@@ -55,7 +55,6 @@ export function createWorkerPlacementMoveAbandonment(
           "Device folders cannot be abandoned onto the Gateway; reconnect the device and stop its session instead.",
         );
       }
-      // Capture the selected owner before journal cleanup can yield to a replacement.
       const environment = environments.get(environmentId);
       const sessionId = environment?.attachedSessionIds[0];
       const abandonment =
@@ -178,13 +177,9 @@ export function createWorkerPlacementMoveAbandonment(
           authorize: assertCurrent,
         });
       }
-      // The completion transaction compares this acknowledged generation after teardown.
       return failed;
     });
     authorize?.();
-    if (fenced?.state !== "failed") {
-      throw new Error(`Session ${request.sessionKey} abandonment did not fence its remote owner`);
-    }
     const local = await placements.completeAbandonedPlacementMoveSourceToLocal(
       {
         operationId: intent.operationId,

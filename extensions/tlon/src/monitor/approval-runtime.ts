@@ -55,21 +55,24 @@ export function createTlonApprovalRuntime(params: {
     }
   };
 
-  const addToDmAllowlist = async (ship: string): Promise<void> => {
+  const addToDmAllowlist = async (ship: string): Promise<boolean> => {
     const normalizedShip = normalizeShip(ship);
-    const nextAllowlist = state.effectiveDmAllowlist.includes(normalizedShip)
-      ? state.effectiveDmAllowlist
-      : [...state.effectiveDmAllowlist, normalizedShip];
-    state.effectiveDmAllowlist = nextAllowlist;
+    const previous = state.effectiveDmAllowlist;
+    const next = previous.includes(normalizedShip) ? previous : [...previous, normalizedShip];
     try {
-      await putTlonSetting(api, "dmAllowlist", nextAllowlist);
+      await putTlonSetting(api, "dmAllowlist", next);
+      if (state.effectiveDmAllowlist === previous) {
+        state.effectiveDmAllowlist = next;
+      }
       runtime.log?.(`[tlon] Added ${normalizedShip} to dmAllowlist`);
+      return true;
     } catch (err) {
       runtime.error?.(`[tlon] Failed to update dmAllowlist: ${String(err)}`);
+      return false;
     }
   };
 
-  const addToChannelAllowlist = async (ship: string, channelNest: string): Promise<void> => {
+  const addToChannelAllowlist = async (ship: string, channelNest: string): Promise<boolean> => {
     const normalizedShip = normalizeShip(ship);
     const currentSettings = state.currentSettings;
     const channelRules = currentSettings.channelRules ?? {};
@@ -84,19 +87,21 @@ export function createTlonApprovalRuntime(params: {
       ...channelRules,
       [channelNest]: { ...rule, allowedShips },
     };
-    state.currentSettings = { ...currentSettings, channelRules: updatedRules };
-
     try {
       await putTlonSetting(api, "channelRules", JSON.stringify(updatedRules));
+      if (state.currentSettings.channelRules === currentSettings.channelRules) {
+        state.currentSettings = { ...state.currentSettings, channelRules: updatedRules };
+      }
       runtime.log?.(`[tlon] Added ${normalizedShip} to ${channelNest} allowlist`);
+      return true;
     } catch (err) {
       runtime.error?.(`[tlon] Failed to update channelRules: ${String(err)}`);
+      return false;
     }
   };
 
   const setClubRule = async (clubId: string, rule: "allow" | "deny"): Promise<void> => {
     const clubRules = { ...state.effectiveClubRules, [clubId]: rule };
-    // Publish the grant only after the settings owner accepts it. A failed write leaves it pending.
     await putTlonSetting(api, "clubRules", JSON.stringify(clubRules));
     state.effectiveClubRules = clubRules;
     state.currentSettings = { ...state.currentSettings, clubRules };
@@ -190,14 +195,12 @@ export function createTlonApprovalRuntime(params: {
     });
 
     if (existing) {
-      // One conversation prompt retains the first message and does not notify on every new claim.
       if (approval.type === "club") {
         return true;
       }
       if (approval.originalMessage) {
         existing.originalMessage = approval.originalMessage;
         existing.messagePreview = approval.messagePreview;
-        // The stored message now comes from this request, so its provenance must follow it.
         if (approval.verifiedDirect === true) {
           existing.verifiedDirect = true;
         } else {
@@ -237,7 +240,6 @@ export function createTlonApprovalRuntime(params: {
     return true;
   };
 
-  // Different ingress lanes can request approval together; serialize their shared settings row.
   let pendingRequestWrite = Promise.resolve();
   const queueApprovalRequest = (approval: PendingApproval): Promise<boolean> => {
     const result = pendingRequestWrite.then(() => queueApprovalRequestUnqueued(approval));
@@ -266,7 +268,6 @@ export function createTlonApprovalRuntime(params: {
       return true;
     }
 
-    // A queued decision checks the current policy when it starts. In-flight work may finish.
     if (
       approval.clubId !== undefined &&
       (state.effectiveClubPolicy === "disabled" ||
@@ -279,6 +280,13 @@ export function createTlonApprovalRuntime(params: {
       await savePendingApprovals();
       return true;
     }
+
+    const reportUnconfirmedAction = async () => {
+      await sendOwnerNotification(
+        `Could not confirm "${parsed.action} ${approval.id}". The request is still pending. Check the ship before retrying.`,
+      );
+      return true;
+    };
 
     if (parsed.action === "approve") {
       switch (approval.type) {
@@ -302,8 +310,8 @@ export function createTlonApprovalRuntime(params: {
           }
           break;
         case "dm":
-          if (approval.clubId === undefined) {
-            await addToDmAllowlist(approval.requestingShip);
+          if (approval.clubId === undefined && !(await addToDmAllowlist(approval.requestingShip))) {
+            return await reportUnconfirmedAction();
           }
           if (requiresResendAfterApproval(approval)) {
             runtime.log?.(
@@ -318,7 +326,9 @@ export function createTlonApprovalRuntime(params: {
           break;
         case "channel":
           if (approval.channelNest) {
-            await addToChannelAllowlist(approval.requestingShip, approval.channelNest);
+            if (!(await addToChannelAllowlist(approval.requestingShip, approval.channelNest))) {
+              return await reportUnconfirmedAction();
+            }
             if (approval.originalMessage) {
               runtime.log?.(
                 `[tlon] Processing original message from ${approval.requestingShip} in ${approval.channelNest} after approval`,
@@ -357,6 +367,7 @@ export function createTlonApprovalRuntime(params: {
               }, 2000);
             } catch (err) {
               runtime.error?.(`[tlon] Failed to join group ${approval.groupFlag}: ${String(err)}`);
+              return await reportUnconfirmedAction();
             }
           }
           break;
@@ -364,7 +375,9 @@ export function createTlonApprovalRuntime(params: {
     } else if (approval.type === "club" && approval.clubId) {
       await setClubRule(approval.clubId, "deny");
     } else if (parsed.action === "block" && approval.clubId === undefined) {
-      await setShipBlocked(approval.requestingShip, true);
+      if (!(await setShipBlocked(approval.requestingShip, true))) {
+        return await reportUnconfirmedAction();
+      }
     }
     await sendOwnerNotification(formatApprovalConfirmation(approval, parsed.action));
 

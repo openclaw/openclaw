@@ -123,9 +123,7 @@ export type GatewayPluginReloadResult = {
 };
 
 export type GatewayRuntimePublication = {
-  /** Synchronous selection; a throw must leave the previous runtime authoritative. */
   publish: () => void;
-  /** Runs after config and plugin selection have committed; failures cannot restore old state. */
   afterCommit?: () => void;
 };
 
@@ -133,7 +131,6 @@ export type GatewayReloadHandlerParams = {
   scheduler: GatewayScheduler;
   deps: CliDeps;
   broadcast: (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
-  /** Kept across cron rebuilds so a hot reload does not drop scheduler gateway context. */
   resolveGatewayContext?: () =>
     | import("./server-methods/types.js").GatewayRequestContext
     | undefined;
@@ -153,9 +150,9 @@ export type GatewayReloadHandlerParams = {
     sourceConfig: OpenClawConfig;
     changedPaths: readonly string[];
     reloadPluginIds?: ReadonlySet<string>;
+    drainedPluginInstances?: GatewayReloadPlan["drainedPluginInstances"];
     restartServiceIds?: ReadonlySet<string>;
     pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
-    /** Fence execution before drain; retire active facts only when replacement can begin. */
     prepareConfigEffects: (replacement: {
       pluginIds: ReadonlySet<string>;
       channels: ReadonlySet<ChannelKind>;
@@ -180,7 +177,6 @@ export type GatewayReloadHandlerParams = {
   onCronRestart?: () => void;
   requestRecoveryRestart?: GatewayRestartEmitter;
   restartRecoveryAvailable?: boolean;
-  /** Revalidate successor-owned startup state before the current listener is closed. */
   assertRestartReady?: (config: OpenClawConfig) => Promise<void> | void;
 };
 
@@ -199,19 +195,21 @@ export type ManagedGatewayConfigReloaderParams = Omit<
   initialCompareConfig?: OpenClawConfig;
   initialSnapshotRawHash: string | null;
   initialAuthoredConfig: unknown;
+  initialSshSource?: import("../config/types.gateway.js").GatewayNodesConfig["ssh"];
   initialIncludedPaths?: readonly string[];
   initialSnapshotValid: boolean;
   initialSnapshotIssues: ConfigFileSnapshot["issues"];
   watchPath: string;
   readSnapshot: typeof import("../config/io.js").readConfigFileSnapshotForRuntimeTransaction;
   promoteSnapshot: typeof import("../config/config.js").promoteConfigSnapshotToLastKnownGood;
-  subscribeToWrites: typeof import("../config/config.js").registerConfigWriteListener;
+  subscribeToWrites: NonNullable<
+    import("./config-reload.types.js").GatewayConfigReloaderOptions["subscribeToWrites"]
+  >;
   logReload: GatewayReloadLog & { error: (msg: string) => void };
   channelManager: ChannelManager & {
     pruneInactiveChannelAccountState: GatewayReloadHandlerParams["pruneInactiveChannelAccountState"];
   };
   activateRuntimeSecrets: ActivateRuntimeSecrets;
-  /** Applies one immutable effective config/compare snapshot before reload planning. */
   prepareConfigCandidate?: (params: {
     runtimeConfig: OpenClawConfig;
     sourceConfig: OpenClawConfig;
@@ -221,7 +219,6 @@ export type ManagedGatewayConfigReloaderParams = Omit<
     reapplyRuntimeOverlays?: (config: OpenClawConfig) => OpenClawConfig;
     reapplyCompareOverlays?: (config: OpenClawConfig) => OpenClawConfig;
   }>;
-  /** Reapplies fixed process-lifetime overlays before secrets preparation. */
   applyRuntimeConfigOverrides?: (config: OpenClawConfig) => OpenClawConfig;
   resolveSharedGatewaySessionGenerationForConfig: (config: OpenClawConfig) => string | undefined;
   sharedGatewaySessionGenerationState: SharedGatewaySessionGenerationState;

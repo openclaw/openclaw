@@ -1,11 +1,15 @@
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { iterateSessionContextEntries } from "../../packages/agent-core/src/harness/session/session.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { transcriptEventContextEligibility } from "../config/sessions/session-transcript-projection-append.js";
+import { isSessionTranscriptReplayMetadataType } from "../config/sessions/session-transcript-replay.types.js";
 import { sameTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import {
   findSessionTranscriptPrefixAnchor,
   matchesSessionTranscriptAddress,
 } from "../config/sessions/transcript-store-identity.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PromptCacheIdleCompaction } from "./prompt-cache-keep-warm-candidates.js";
 import { sessionManagerReadMessageAnchor } from "./sessions/session-manager-message-anchor.js";
 import {
@@ -14,12 +18,58 @@ import {
 } from "./sessions/session-manager-view-types.js";
 import type { SessionEntry, SessionManager } from "./sessions/session-manager.js";
 
+/** From this prompt size a cold return costs enough to compact it. */
+export const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
+
+const EARLY_SUMMARY_LEAD_TOKENS = 60_000;
+
+export function resolveCompactionTrigger(contextWindow: number, reserveTokens = 0): number {
+  return Math.max(
+    1,
+    resolveCompactionThreshold({
+      contextWindowTokens: contextWindow,
+      reserveTokensFloor: reserveTokens,
+    }),
+  );
+}
+
+export function resolveEarlySummaryLead(contextWindow: number): number {
+  return Math.min(EARLY_SUMMARY_LEAD_TOKENS, Math.floor(contextWindow * 0.15));
+}
+
+export function coversCompactionTrigger(tokensBefore: number, trigger: number): boolean {
+  return tokensBefore >= trigger / 2;
+}
+
+/** Ordinary history reads omit metadata and excluded entries, so kept history must not start there. */
+export function canStartKeptHistory(entry: SessionEntry): boolean {
+  return (
+    transcriptEventContextEligibility(entry) === 1 &&
+    (entry.type !== "custom" ||
+      !isSessionTranscriptReplayMetadataType(entry.type, entry.customType))
+  );
+}
+
+/** Settings under which no held idle summary may be read, applied or kept. */
+export function isIdleSummaryDisabled(config: OpenClawConfig | undefined): boolean {
+  const defaults = config?.agents?.defaults;
+  return (
+    defaults?.compaction?.enabled === false ||
+    defaults?.compaction?.idle === false ||
+    defaults?.promptCacheKeepWarm === false
+  );
+}
+
+/**
+ * The summary's source as `scope` addresses it. A logical store locator is resolved through the
+ * store, so a runner that opened the session by its locator still matches the physical source.
+ */
 export function resolveIdleCompactionSource(
   idle: PromptCacheIdleCompaction,
   manager: SessionManager,
   signal?: AbortSignal,
+  scope = manager.getSessionTarget(),
 ) {
-  const scope = manager.getSessionTarget();
   if (matchesSessionTranscriptAddress(scope, idle.source)) {
     return scope;
   }
@@ -42,12 +92,16 @@ export function matchesIdleCompactionHistory(
   scope: SessionTranscriptRuntimeTarget | undefined,
   manager: SessionManager,
   branch: readonly SessionEntry[],
+  laterReplies = false,
 ): boolean {
-  const anchorIndex = findSessionTranscriptPrefixAnchor(idle.source, {
-    sessionId: manager.getSessionId(),
-    version: manager.getTranscriptSnapshotVersion(),
-    branch,
-  });
+  const version = manager.getTranscriptSnapshotVersion();
+  const generation = version?.generation;
+  const anchorIndex = findSessionTranscriptPrefixAnchor(
+    generation && idle.earlierGenerations?.has(generation)
+      ? { ...idle.source, generation }
+      : idle.source,
+    { sessionId: manager.getSessionId(), version, branch },
+  );
   if (anchorIndex < 0) {
     return false;
   }
@@ -68,10 +122,46 @@ export function matchesIdleCompactionHistory(
         (entry) =>
           entry.type === "compaction" ||
           entry.type === "reset" ||
-          entry.type === "model_change" ||
-          (entry.type === "message" && entry.message.role !== "user"),
+          (!laterReplies &&
+            (entry.type === "model_change" ||
+              (entry.type === "message" && entry.message.role !== "user"))),
       )
   );
+}
+
+/**
+ * Whether another model's switch view may read this held summary: its history is still the
+ * branch's prefix (later replies allowed), with the source resolved through the store so a
+ * session opened by its logical locator matches the physical source.
+ */
+export async function readsForeignIdleSummary(
+  idle: PromptCacheIdleCompaction,
+  manager: SessionManager,
+  signal?: AbortSignal,
+  scope = manager.getSessionTarget(),
+  laterReplies = true,
+): Promise<boolean> {
+  const source = await resolveIdleCompactionSource(idle, manager, signal, scope);
+  return (
+    source !== undefined &&
+    matchesIdleCompactionHistory(
+      idle,
+      source,
+      manager,
+      manager[sessionManagerReadTranscriptBranch](),
+      laterReplies,
+    )
+  );
+}
+
+/** Whether its own model's next request can still commit this held summary. */
+export function appliesOwnIdleSummary(
+  idle: PromptCacheIdleCompaction,
+  manager: SessionManager,
+  signal?: AbortSignal,
+  scope = manager.getSessionTarget(),
+): Promise<boolean> {
+  return readsForeignIdleSummary(idle, manager, signal, scope, false);
 }
 
 export async function resolveIdleCompactionAppend(

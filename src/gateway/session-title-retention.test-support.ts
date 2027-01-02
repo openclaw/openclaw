@@ -1,4 +1,3 @@
-// Compile the runtime root before the retention child's bounded heap measurement.
 const currentModuleUrl = import.meta.url;
 
 export const sessionTitleRetentionEntrypoints = {

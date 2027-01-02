@@ -1,4 +1,3 @@
-// Resolves persisted session model metadata without loading Gateway projections.
 import {
   hasSessionActiveAutoModelFallback,
   resolveSessionModelOverrideRouteResolution,
@@ -35,7 +34,6 @@ type SessionModelEntry =
       | "modelOverrideFallbackOriginModel"
     >;
 
-/** Preserve a known submitted selection without mistaking automatic failover for a user edit. */
 export function resolveSessionSubmittedModelRef(
   entry: SessionEntry | undefined,
 ): { provider: string; model: string } | undefined {
@@ -62,7 +60,6 @@ export function resolveSessionSubmittedModelRef(
     : undefined;
 }
 
-/** Keep prepared host metadata outside the published session-model resolver contract. */
 export function resolveSessionModelRef(
   cfg: OpenClawConfig,
   entry?: SessionModelEntry,
@@ -125,7 +122,6 @@ function resolveSessionModelRefCore(
   agentId?: string,
   options?: SessionModelResolutionOptions,
 ): { provider: string; model: string } | undefined {
-  // Default snapshots are historical context, not a pin on the next turn.
   if (entry?.modelOverrideSource === "default") {
     return resolveSessionConfiguredDefault(cfg, agentId, options);
   }
@@ -149,9 +145,6 @@ function resolveSessionModelRefCore(
 
   const persisted = resolvePersistedSelectedModelRef({
     defaultProvider: resolved?.provider ?? DEFAULT_PROVIDER,
-    // Runtime fields record the previous run. Agent-scoped selection must use
-    // current config or an explicit override; legacy callers without an agent
-    // still use the persisted pair as their fallback selection context.
     runtimeProvider: agentId ? undefined : entry?.modelProvider,
     runtimeModel: agentId ? undefined : entry?.model,
     overrideProvider: normalizedOverride.providerOverride,

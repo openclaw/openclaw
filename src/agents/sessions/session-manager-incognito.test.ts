@@ -25,8 +25,10 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-ag
 import { rewriteTranscriptEntriesInSessionManager } from "../embedded-agent-runner/transcript-rewrite.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import { SessionTranscriptMessageCommittedError } from "./session-manager-message-error.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
   withSessionManagerWrite,
@@ -79,7 +81,7 @@ async function create(name: string) {
       authority,
     ),
   ).toMatchObject({ kind: "committed" });
-  return { target, binding, run: <T>(run: () => T) => runWithSessionActorStorage(binding, run) };
+  return { target, binding };
 }
 async function withCommitRevocation(
   target: SessionTranscriptRuntimeTarget,
@@ -145,6 +147,67 @@ it("persists deduplicated messages, metadata, suffixes, rewrites, branches, and 
       ?.readSession(target.sessionKey, authority)?.entry,
   ).toMatchObject({ sessionId: branchedId, compactionCount: 1 });
   expect((await SessionManager.openAsync(currentTarget)).getBranch()).toEqual(manager.getBranch());
+});
+
+it("refuses a trim after a late notice even when asked to keep it", async () => {
+  const { target } = await create("late-notice");
+  const manager = await SessionManager.openAsync(target);
+  await manager.appendMessageAsync(makeUserMessage("keep", 1));
+  const removed = await manager.appendMessageAsync(makeUserMessage("temporary", 2));
+  await (
+    await SessionManager.openAsync(target)
+  ).appendMessageAsync({
+    role: "custom",
+    customType: "openclaw:shell-approval-outcome",
+    content: "exited",
+    display: false,
+    timestamp: 3,
+  });
+  const stored = async () => (await SessionManager.openAsync(target)).getBranch();
+  const before = await stored();
+
+  await expect(
+    manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+      [keepPendingResults]: true,
+    }),
+  ).rejects.toThrow("Transcript changed while preparing rewrite");
+
+  expect(await stored()).toEqual(before);
+  expect(manager.getLeafId()).toBe(removed);
+});
+
+it("keeps a pending background result between trimmed replies", async () => {
+  const { target } = await create("pending-result-trim");
+  const manager = await SessionManager.openAsync(target);
+  const user = await manager.appendMessageAsync(makeUserMessage("Continue", 1));
+  const reply = (timestamp: number) =>
+    makeAgentAssistantMessage({ content: [], stopReason: "error", timestamp });
+  await manager.appendMessageAsync(reply(2));
+  const result = await manager.appendMessageAsync(
+    Object.assign(makeAgentAssistantMessage({ content: [{ type: "text", text: "Finding" }] }), {
+      api: "openclaw-transcript",
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  await manager.appendMessageAsync(reply(4));
+
+  expect(
+    await manager.removeTrailingEntriesAsync(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+      { [keepPendingResults]: true },
+    ),
+  ).toBe(2);
+
+  for (const view of [manager, await SessionManager.openAsync(target)]) {
+    expect(view.getBranch().map((entry) => [entry.id, entry.parentId])).toEqual([
+      [user, null],
+      [result, user],
+    ]);
+    expect(view.getLeafId()).toBe(result);
+  }
 });
 
 it("rolls back fresh-message refusal and checks queued caller authority before mutation", async () => {
@@ -342,7 +405,6 @@ it("refuses synchronous SDK writes before view mutation or tool-result hooks", a
 });
 
 type DeltaParams = Parameters<typeof readSessionTranscriptVisibleMessageDelta>[0];
-// Drains every visible-delta page the way a context engine would.
 async function drainVisible(params: DeltaParams) {
   const ids: string[] = [];
   let cursor = params.cursor;
@@ -396,11 +458,9 @@ it("drains incognito reset windows with retained tool pairs and reports later re
   await manager.appendResetBoundaryAsync("idle", kept);
   const current = await append(makeUserMessage("current question", 5));
 
-  // The default start is unchanged and still includes pre-reset history.
   await expect(drainVisible({ ...target, maxMessages: 3 })).resolves.toMatchObject({
     ids: [oldUser, oldAnswer, kept, call, paired, orphan, summary, current],
   });
-  // The retained tail keeps the paired tool result and drops the orphan.
   const windowed = await drainVisible({ ...target, maxMessages: 2, start: "reset-window" });
   expect(windowed.ids).toEqual([kept, call, paired, summary, current]);
 
@@ -435,7 +495,6 @@ it("records the replaced entry id on repeated incognito rewrites", async () => {
   const markers = async () => {
     const visible = await readVisibleSessionTranscriptMessageEntries(target);
     const delta = await drainVisible(target);
-    // Both plugin read paths project the same marker.
     expect(delta.ids).toEqual(visible.map((entry) => entry.entryId));
     return visible.map((entry) => [entry.entryId, entry.supersedesEntryId]);
   };
@@ -461,7 +520,6 @@ it("records the replaced entry id on repeated incognito rewrites", async () => {
     [tailCopy, tailId],
   ]);
 
-  // A reopened view matches its committed rows, so a later rewrite chains from the copy.
   const reopened = await SessionManager.openAsync(target);
   const [toolSecond, tailSecond] = await rewriteTool(
     reopened,

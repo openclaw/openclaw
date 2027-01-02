@@ -18,7 +18,6 @@ export function presentConfirmDialog(
   return withPromiseModalHost<ConfirmDialogChoice>(
     { signal: options.signal, value: null },
     ({ render, finish }) => {
-      // Mount before an unrelated held action can capture the dialog's first frame.
       render(() => (
         <Loading>
           <ConfirmDialogView options={options} finish={finish} />

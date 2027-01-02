@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { isMainModule } from "./is-main.js";
 
-const detect = (overrides: Partial<Parameters<typeof isMainModule>[0]> = {}) =>
+const detect = (overrides: Partial<Parameters<typeof isMainModule>[0]>) =>
   isMainModule({
     currentFile: "/repo/dist/index.js",
     argv: ["node", "/repo/openclaw.mjs"],

@@ -15,8 +15,6 @@ function hash(bytes, algorithm = "sha256", encoding = "hex") {
   return createHash(algorithm).update(bytes).digest(encoding);
 }
 
-// Verification runs next to the resident Gateway. Do not retain the full archive
-// or individual dist assets in memory while hashing them.
 const digestBuffer = Buffer.allocUnsafe(64 * 1024);
 
 function hashFile(file, ...algorithms) {
@@ -46,7 +44,6 @@ function writeJson(file, value) {
 
 export function residentPackageManifestBytes(packedBytes) {
   const manifest = JSON.parse(packedBytes.toString());
-  // src/update/prepare-package.ts:115-128 removes these development-only fields.
   delete manifest.devDependencies;
   if (manifest.scripts) {
     delete manifest.scripts.prepare;
@@ -54,8 +51,6 @@ export function residentPackageManifestBytes(packedBytes) {
   return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-// npm owns dependency reification. Compare the immutable application payload,
-// including its complete dist inventory, separately from installed node_modules.
 export function readWorkerCellPackageIdentity(packageRoot) {
   /** @type {Record<string, { symlink: string, sha256?: never } | { sha256: string, size: number }>} */
   const files = {};
@@ -106,7 +101,6 @@ export function resolveWorkerCellExport(source, name) {
   return matches[0];
 }
 
-/** Generated forwarding entries can share the defining owner's filename prefix. */
 export async function resolveWorkerCellFunctionBinding(
   identity,
   packageRoot,
@@ -234,8 +228,6 @@ async function main() {
       process.env.OPENCLAW_DOCKER_E2E_SELECTED_SHA,
       "Candidate build commit must equal the selected source SHA",
     );
-    // Only audited baseline flows produce this receipt; generic survivor flows
-    // verify the selected source and installed payload without a baseline audit.
     if (baselineIdentityPath) {
       const baseline = readJson(baselineIdentityPath);
       assert.notEqual(

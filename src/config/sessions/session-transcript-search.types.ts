@@ -1,17 +1,17 @@
 import type { SessionsSearchHit } from "../../../packages/gateway-protocol/src/schema/sessions-search.js";
 
-/** The host applies current visibility before the worker fills its result window. */
 export type SessionTranscriptSearchFilter = (sessionKeys: string[]) => Promise<boolean[]>;
 
 export type SessionTranscriptSearchResult = {
   hits: SessionsSearchHit[];
   indexing: boolean;
   truncated: boolean;
+  metadataSessionKeys?: string[];
   archivedTranscriptsExcluded?: number;
 };
 
 export type SessionTranscriptSearchReadResult = Omit<SessionTranscriptSearchResult, "indexing"> & {
-  found: boolean;
+  staleSessionIds?: string[];
 };
 
 export type SessionTranscriptSearchParams = {
@@ -19,16 +19,15 @@ export type SessionTranscriptSearchParams = {
   env?: NodeJS.ProcessEnv;
   limit?: number;
   query: string;
-  /** Interactive search completes the final word; tool queries retain exact terms. */
   match?: "prefix";
-  /** A scoped UI result can navigate to the specific display parts covered by its excerpt. */
   includeMatchLines?: boolean;
   role?: "assistant" | "user";
   sessionId?: string;
   sessionKeys?: string[];
   order?: "relevance" | "recent";
+  recentWindow?: boolean;
   storePath?: string;
   sessionKey?: string;
-  /** Internal host-filtered recall; never enumerate the session inventory. */
   filterCandidates?: boolean;
+  stopFlag?: Int32Array<SharedArrayBuffer>;
 };

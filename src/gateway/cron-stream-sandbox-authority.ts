@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
@@ -10,7 +11,9 @@ import type { SandboxContext } from "../agents/sandbox/types.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
 import type { SessionSharingEntry } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCronOwnerSender } from "../cron/scheduled-owner-sender.js";
 import { resolveCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { parseCronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -22,8 +25,8 @@ import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveCronSkillsSnapshot } from "../skills/runtime/cron-snapshot.js";
 import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
-import type { OperatorAdmissionContext } from "./operator-admission.js";
-import { restoreScheduledAutomationOperator } from "./operator-run-recovery.js";
+import { admitCronHostRun } from "./cron-owner-admission.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import {
   authorizePreparedSessionMutation,
@@ -43,10 +46,9 @@ class PolicySessionReadRequired extends Error {
   }
 }
 
-/** Admit current requester policy once; retain the sandbox and session data owners. */
 export async function prepareCronStreamSandboxAuthority(params: {
   job: CronStoredJob;
-  context: OperatorAdmissionContext;
+  context: GatewayRequestContext;
   assertCurrent: () => void;
   signal?: AbortSignal;
 }): Promise<{
@@ -61,10 +63,8 @@ export async function prepareCronStreamSandboxAuthority(params: {
   }
   const selections = structuredClone(params.job.skillLibrarySelections);
   let config = (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)();
-  const { operatorSource, ...sandboxTarget } = target;
   params.assertCurrent();
   params.signal?.throwIfAborted();
-  let requester: Awaited<ReturnType<typeof restoreScheduledAutomationOperator>> | undefined;
   const revoked = new AbortController();
   const subscriptions: Array<() => void> = [];
   let session: PreparedSession | undefined;
@@ -89,7 +89,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
       for (const related of policySessions.values()) {
         related.release();
       }
-      requester?.release();
     }
   };
   const release = () => {
@@ -100,6 +99,7 @@ export async function prepareCronStreamSandboxAuthority(params: {
       disposeSandbox?.();
     }
   };
+  let ownerHasFullAccess = false;
   const assertExecutionPolicy = (
     currentConfig: OpenClawConfig,
     entry: SessionSharingEntry,
@@ -118,7 +118,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
       base: applyExecPolicyLayer(globalExec ?? {}, agentExec),
       permissionPolicy: entry.permissionMode ? { mode: entry.permissionMode } : undefined,
     });
-    // Saved consent covers asks for this exact stream; it never overrides current denial or placement.
     if (
       defaults.kind !== "resolved" ||
       defaults.defaults.effectiveHost !== "sandbox" ||
@@ -127,7 +126,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
     ) {
       throw unavailable();
     }
-    // Native locked model ownership needs the same retained projection as session resource policy.
     if (entry.modelSelectionLocked) {
       throw unavailable();
     }
@@ -149,6 +147,9 @@ export async function prepareCronStreamSandboxAuthority(params: {
       source: { entry, readSourceEntry: readEntry },
       manifestPlugins: metadata ?? [],
     });
+    const ownerSender = ownerHasFullAccess
+      ? undefined
+      : resolveCronOwnerSender(currentConfig, params.job);
     const scheduledToolPolicy = resolveScheduledToolPolicyContext({
       toolsAllow: params.job.payload.toolsAllow,
       scheduledToolPolicy: resolveCronScheduledToolPolicy({
@@ -158,25 +159,32 @@ export async function prepareCronStreamSandboxAuthority(params: {
       }),
       callerOrigin: params.job.toolsAllowProvenance?.callerOrigin,
     });
-    const capability = resolveConversationCapabilityProfile({
-      config: currentConfig,
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      sessionId: entry.sessionId,
-      spawnedBy: entry.spawnedBy,
-      preparedSessionEntry: { sessionKey: target.sessionKey, entry },
-      preparedSessionCapabilityStore: {
-        authoritative: true,
-        get: readEntry,
-        getById: () => undefined,
-      },
-      modelProvider: model?.provider,
-      modelId: model?.model,
-      pluginMetadataSnapshot: metadata,
-      sandboxToolPolicy: currentRuntime.toolPolicy,
-      scheduledToolPolicy,
-    });
-    if (!isConversationToolAllowed(capability, "exec")) {
+    const resolveCapability = (owner: typeof ownerSender) =>
+      resolveConversationCapabilityProfile({
+        config: currentConfig,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionId: entry.sessionId,
+        spawnedBy: resolveSessionLimitSource(entry).sessionKey,
+        preparedSessionEntry: { sessionKey: target.sessionKey, entry },
+        preparedSessionCapabilityStore: {
+          authoritative: true,
+          get: readEntry,
+          getById: () => undefined,
+        },
+        modelProvider: model?.provider,
+        modelId: model?.model,
+        pluginMetadataSnapshot: metadata,
+        sandboxToolPolicy: currentRuntime.toolPolicy,
+        scheduledToolPolicy,
+        scheduledOwnerSender: owner,
+      });
+    if (!isConversationToolAllowed(resolveCapability(ownerSender), "exec")) {
+      if (ownerSender && isConversationToolAllowed(resolveCapability(undefined), "exec")) {
+        throw new Error(
+          "This automation's owner isn't allowed to run commands, so its sandbox watcher can't start. Ask an administrator to change the owner's tool limits.",
+        );
+      }
       throw unavailable();
     }
   };
@@ -243,7 +251,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
   const sourceAborted = () => revoke(params.signal?.reason ?? unavailable());
   subscriptions.push(
     sessionChanges.subscribe((change) => {
-      // Run projections do not change authority and can arrive before entry writes settle.
       if (
         ("sessionKey" in change && change.scope === "runtime") ||
         ("all" in change && change.scope === "agent-runs")
@@ -272,18 +279,21 @@ export async function prepareCronStreamSandboxAuthority(params: {
   subscriptions.push(() => params.signal?.removeEventListener("abort", sourceAborted));
   try {
     assertAuthorityCurrent();
-    requester = await restoreScheduledAutomationOperator({
-      source: operatorSource,
-      requiredStartScope: "operator.write",
-      agentId: target.agentId,
+    const operator = await admitCronHostRun({
+      job: params.job,
       context: params.context,
       assertCurrent: assertAuthorityCurrent,
+      sandboxed: true,
+      watcher: true,
     });
-    config = requester.config;
-    const operator = requester.authority;
+    if (!operator) {
+      throw new Error("This automation has no owner. Create it again from your own chat.");
+    }
+    config = operator.config;
+    ownerHasFullAccess = operator.grant.owner;
+    const profileId = operator.profileId ?? GATEWAY_OWNER_PROFILE_ID;
     const client = createSyntheticPluginRuntimeClient({
-      operatorRoleActor: { kind: "operator", profileId: operator.profileId },
-      openclawIdPrincipal: operator.openclawIdPrincipal,
+      operatorRoleActor: { kind: "operator", profileId },
       scopes: [...operator.scopes],
     });
     session = await prepareSessionMutationFacts({
@@ -301,8 +311,8 @@ export async function prepareCronStreamSandboxAuthority(params: {
           { cfg: config, client, agentId: target.agentId, sessionKey: target.sessionKey },
           prepared.facts,
           {
-            policy: requester?.authority.readCurrentRoleFacts?.().policy,
-            aliases: readResidentUserProfileAliases(operator.profileId),
+            policy: operator.ceiling?.role,
+            aliases: readResidentUserProfileAliases(profileId),
           },
         )
       ) {
@@ -316,8 +326,6 @@ export async function prepareCronStreamSandboxAuthority(params: {
       sessionKey: target.sessionKey,
       preparedSessionEntry: prepared.entry,
     });
-    // Discover only lineage requested by the canonical policy resolvers. Retained reads prevent
-    // their synchronous lookup from opening SQLite or adopting a new parent after preparation.
     for (;;) {
       const current = assertPreparedCurrent();
       if (!current.entry) {
@@ -341,25 +349,26 @@ export async function prepareCronStreamSandboxAuthority(params: {
         assertAuthorityCurrent();
       }
     }
-    // Policy changes affect the next process start, not this admitted process.
     admitted = true;
-    const authority = requester
-      ? createAdmittedRunOperatorAuthority({
-          ...requester.authority,
-          signal: revoked.signal,
-          retain: () => {
-            assertAuthorityCurrent();
-            references += 1;
-            let done = false;
-            return () => {
-              if (!done) {
-                done = true;
-                dropReference();
-              }
-            };
-          },
-        })
-      : undefined;
+    const authority = createAdmittedRunOperatorAuthority({
+      profileId,
+      canonicalIdentity: operator.profileId ? { profileId } : null,
+      scopes: operator.scopes,
+      grant: operator.grant,
+      gatewayAccessGrant: operator.gatewayAccessGrant,
+      signal: revoked.signal,
+      retain: () => {
+        assertAuthorityCurrent();
+        references += 1;
+        let done = false;
+        return () => {
+          if (!done) {
+            done = true;
+            dropReference();
+          }
+        };
+      },
+    });
     const skillsSnapshot = await resolveCronSkillsSnapshot({
       workspaceDir: target.agentWorkspaceDir,
       config: prepared.currentConfig,
@@ -401,8 +410,7 @@ export async function prepareCronStreamSandboxAuthority(params: {
           sessionKey: target.sessionKey,
           entry: current.entry,
         });
-        const { operatorSource: _source, ...currentTarget } = captured;
-        if (!isDeepStrictEqual(currentTarget, sandboxTarget)) {
+        if (!isDeepStrictEqual(captured, target)) {
           throw unavailable();
         }
         assertAuthorityCurrent();

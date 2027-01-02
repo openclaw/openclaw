@@ -45,10 +45,15 @@ on:
       - "ui/src/build-info-normalizers.ts"
       - "ui/package.json"
       - "ui/vite.config.ts"
+      - "ui/tsconfig.json"
       - "tsdown.config.ts"
+      - "tsdown.ai.config.ts"
+      - "tsconfig.json"
+      - "tsconfig.packages.json"
       - "!scripts/README.md"
       - "!scripts/AGENTS.md"
       - "!scripts/test-ios-shell-gateway.mjs"
+      - "!scripts/lib/ci-node-test-plan.mts"
       - "!patches/README.md"
 
 permissions:
@@ -231,6 +236,33 @@ jobs:
           fi
           test -f dist/build-info.json
           test -f dist/control-ui/index.html
+
+      - name: Check built Gateway dispatcher retention
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 8
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PROBE_WORKFLOW: .github/workflows/ci-build-artifacts-testbox.yml
+          PROBE_INPUTS: |
+            scripts/perf/dispatcher-retention-gateway.mjs
+            scripts/perf/dispatcher-retention-measure.mjs
+            scripts/lib/loopback-listen.ts
+            scripts/e2e/lib/stop-process-group.mjs
+        run: |
+          set -euo pipefail
+          base="$(node scripts/lib/merge-head-diff-base.mjs --base "$BASE_SHA" --head HEAD --prefer-first-parent)"
+          mapfile -t inputs < <(printf '%s' "$PROBE_INPUTS")
+          changed="$(git diff --name-only "$base" HEAD -- "$PROBE_WORKFLOW" "${inputs[@]}")"
+          if [[ -n "$changed" ]]; then
+            test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+            echo "Testing merge $(git rev-parse HEAD) of base $base and PR head $PR_HEAD"
+            git diff --quiet HEAD -- "${inputs[@]}"
+            git ls-tree HEAD -- "${inputs[@]}"
+            git ls-tree "$PR_HEAD" -- "${inputs[@]}"
+            exec node test/scripts/fixtures/dispatcher-retention-built.mjs
+          fi
 
       - name: Save dist build cache
         if: steps.setup-node-env.outputs.cache-mode == 'read-write' && steps.dist-cache.outputs.cache-hit != 'true'

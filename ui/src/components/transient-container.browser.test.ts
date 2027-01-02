@@ -29,12 +29,8 @@ async function modalFixture(shadow = false, variant = "") {
   await modal.updateComplete;
   const dialog = modal.querySelector("dialog")!;
   expect(dialog.open).toBe(true);
-  return { modal, dialog, trigger, page };
-}
 
-describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfaces", () => {
-  it("keeps native-link menu actions spaced and clickable without dismissing the modal", async () => {
-    const { modal, dialog, trigger, page } = await modalFixture();
+  function mountLinkMenu() {
     const openInline = vi.fn();
     const rect = trigger.getBoundingClientRect();
     const menu = mountNativeLinkMenu({
@@ -47,6 +43,16 @@ describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfa
       openExternal: vi.fn(),
       openInline,
     });
+    return { menu, openInline, rect };
+  }
+
+  return { modal, dialog, trigger, page, mountLinkMenu };
+}
+
+describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfaces", () => {
+  it("keeps native-link menu actions spaced and clickable without dismissing the modal", async () => {
+    const { dialog, mountLinkMenu, page } = await modalFixture();
+    const { menu, openInline } = mountLinkMenu();
     expect(menu).not.toBeNull();
     await menu!.updateComplete;
     finishElementAnimations(dialog);
@@ -77,20 +83,9 @@ describe.runIf("__vitest_browser__" in globalThis)("native modal transient surfa
   ])(
     "keeps point anchors viewport-relative in a settled modal ($variant, shadow=$shadow)",
     async ({ variant, shadow }) => {
-      const { modal, dialog, trigger, page } = await modalFixture(shadow, variant);
+      const { dialog, mountLinkMenu, page } = await modalFixture(shadow, variant);
       await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
-      const openInline = vi.fn();
-      const rect = trigger.getBoundingClientRect();
-      const menu = mountNativeLinkMenu({
-        path: [trigger, dialog, modal, document, window],
-        anchor: trigger,
-        url: new URL(trigger.href),
-        x: rect.left,
-        y: rect.bottom,
-        close: (current) => current.remove(),
-        openExternal: vi.fn(),
-        openInline,
-      });
+      const { menu, openInline, rect } = mountLinkMenu();
       await menu!.updateComplete;
       const surface = menu!.querySelector<HTMLElement>('[role="menu"]')!;
       await expect.poll(() => surface.matches(":popover-open")).toBe(true);

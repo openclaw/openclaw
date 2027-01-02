@@ -1,5 +1,6 @@
 import {
   activeClaimKey,
+  IngressAdoptionLostError,
   isPreAdoptionState,
   type ActiveHandlerState,
 } from "./ingress-drain-state.js";
@@ -24,7 +25,6 @@ type SupersedeActiveStatesParams<TPayload, TMetadata> = {
   log: (message: string) => void;
 };
 
-/** Supersede every accepted pre-adoption claim on one lane, including released deferrals. */
 export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
   params: SupersedeActiveStatesParams<TPayload, TMetadata>,
 ): Promise<boolean> {
@@ -41,11 +41,9 @@ export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
   let supersededAny = false;
   for (const pending of states) {
     const decision = await params.shouldSupersedePending?.(params.candidate, pending.claim);
-    // Async policy can expire before the drain resumes; check it at the effect boundary.
     if (!(typeof decision === "function" ? decision() : decision)) {
       continue;
     }
-    // Revalidate after the async predicate so a late true cannot kill adopted or replaced work.
     if (
       params.activeByClaim.get(activeClaimKey(pending.claim)) !== pending ||
       !isPreAdoptionState(pending) ||
@@ -55,7 +53,7 @@ export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
     }
     pending.superseded = true;
     params.clearStallTimer(pending);
-    pending.abortController.abort(new Error("ingress-superseded"));
+    pending.abortController.abort(new IngressAdoptionLostError("superseded"));
     try {
       await pending.settleOnce(() => params.completeClaim(pending.claim));
     } catch (error) {

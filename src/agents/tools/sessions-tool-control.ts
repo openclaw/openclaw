@@ -44,7 +44,6 @@ export async function prepareSessionToolControlTarget(target: ControlTarget) {
   });
 }
 
-/** The existing Gateway writer owns the effect; this additional target condition reaches its commit. */
 export async function callSessionToolControl<T>(
   target: ControlTarget,
   request: Parameters<AgentToolGatewayRequestCaller>[0],
@@ -112,7 +111,6 @@ export async function stopSessionTool(
     control = await custody.run(() => prepareSessionToolControlTarget(target));
     signal?.throwIfAborted();
     const selected = control;
-    // Accepted Stop belongs to the Gateway, not the calling turn's reply deadline.
     execution = custody.run(() =>
       callGateway({
         method: "sessions.abort",

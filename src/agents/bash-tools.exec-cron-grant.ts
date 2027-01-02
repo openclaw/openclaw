@@ -11,7 +11,6 @@ import { lookupCronRunExecSource, type CronRunExecSource } from "../infra/cron-r
 import { prepareCronExecHostPolicyUse } from "../infra/exec-approvals-cron-policy.js";
 import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
 
-/** Consumption accounts once; live run and host-policy checks gate native initiation. */
 export async function prepareCronStandingGrantConsumption(
   params: Pick<
     ProcessGatewayAllowlistParams,
@@ -65,7 +64,6 @@ export async function prepareCronStandingGrantConsumption(
       });
     initial = await validate();
     if (initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
-      // 11.10 stored runtime scratch in the hash. Retain its exact binding and authority.
       const legacyBinding = buildCronExecOperationBinding({
         command: params.command,
         cwd: params.workdir,
@@ -120,7 +118,6 @@ export async function prepareCronStandingGrantConsumption(
     initiateSpawn<T>(this: void, launch: () => T, settlement?: Promise<unknown>): T {
       assertCurrent();
       try {
-        // Revocation can race a checked launch; committed uses are never replayed.
         return policy.initiate(launch, settlement);
       } finally {
         releaseSpawn();
@@ -138,7 +135,6 @@ export async function prepareCronStandingGrantConsumption(
           assertOccurrence();
           signal?.throwIfAborted();
           if (grantExpired()) {
-            // This attempt refused a previously accounted grant before commit admission.
             refusedExpiredGrant = true;
             throw new Error("Cron standing grant expired before launch");
           }

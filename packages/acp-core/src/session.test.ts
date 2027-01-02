@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInMemorySessionStore } from "./session.js";
 
 describe("acp session manager", () => {
-  let nowMs = 0;
-  let removed: string[] = [];
-  let store = createInMemorySessionStore();
+  let nowMs: number;
+  let removed: string[];
+  let store: ReturnType<typeof createInMemorySessionStore>;
   const onRemove = (id: string) => removed.push(id);
   const createSession = (sessionId?: string) =>
     store.createSession({ sessionId, sessionKey: `acp:${sessionId}`, cwd: "/tmp" });

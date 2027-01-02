@@ -49,7 +49,6 @@ export async function readPublicationCommit(
   };
 }
 
-/** Synthetic Git/GitHub transport for coordinator tests; real-Git fixtures wrap it below. */
 export function createSyntheticPublicationTransport(params: {
   root: string;
   syntheticIndex: string;
@@ -104,7 +103,6 @@ export function createSyntheticPublicationTransport(params: {
   return async (argv: string[], options?: { input?: string }) => {
     commands.push(argv);
     commandCalls.push({ argv, input: options?.input });
-    // Publication pins fsmonitor off on every Git call; replies key on the operation itself.
     const command = argv
       .join(" ")
       .replace(`git -c core.fsmonitor=false -c core.hooksPath=${os.devNull} `, "git ");
@@ -160,7 +158,6 @@ export function createSyntheticPublicationTransport(params: {
     }
     if (argv.includes("merge-base")) {
       if (argv.includes("--is-ancestor")) {
-        // Only the session's own history precedes the published head.
         const [ancestor, descendant] = argv.slice(-2);
         const older = ancestor === baseHead || ancestor === oldHead;
         return commandResult("", older && descendant === newHead ? 0 : 1);
@@ -199,7 +196,6 @@ export function createSyntheticPublicationTransport(params: {
   };
 }
 
-/** Real local Git/index with synthetic remote effects; no credential helper reaches a subprocess. */
 export async function createRealPublicationWorkspace(params: {
   root: string;
   branch: string;
@@ -298,8 +294,16 @@ export async function createRealPublicationWorkspace(params: {
   let remoteHead = "";
   let remoteBranch = branch;
   const remoteHeads = new Map<string, string>([["refs/heads/main", baseHead]]);
-  let publishedPullRequest: PublicationPullRequestFixture | undefined;
+  let publishedPullRequest: (PublicationPullRequestFixture & { draft: boolean }) | undefined;
   const remoteCommits = new Set([baseHead]);
+  const repository = {
+    id: 10,
+    full_name: "openclaw/openclaw",
+    private: false,
+    archived: false,
+    owner: { type: "Organization" },
+    permissions: { push: true },
+  };
   const effects: string[] = [];
   function interrupt(at: typeof interruptAt, message: string, ready = true) {
     if (!interrupted && interruptAt === at && ready) {
@@ -310,18 +314,30 @@ export async function createRealPublicationWorkspace(params: {
   mocks.runCommand.mockImplementation(async (argv: string[], options?: CommandOptions) => {
     if (argv[0] === "gh") {
       const pr = publishedPullRequest;
+      if (argv.includes("GET") && argv.includes("repos/openclaw/openclaw")) {
+        return json(repository);
+      }
+      if (
+        pr &&
+        argv.includes("GET") &&
+        argv.includes(`repos/openclaw/openclaw/branches/${encodeURIComponent(remoteBranch)}`)
+      ) {
+        return json({ name: remoteBranch, commit: { sha: remoteHead }, protected: false });
+      }
       if (
         pr &&
         argv.includes("GET") &&
         argv.some((arg) => arg === `repos/openclaw/openclaw/pulls/${pr.url.split("/").at(-1)}`)
       ) {
-        return json(
-          publicationPullRequestResponse({
-            ...pr,
-            headSha: remoteHead,
-            headRef: remoteBranch,
-          }),
-        );
+        return json({
+          ...publicationPullRequestResponse(pr),
+          user: { id: pr.userId, login: "roboclaw-bot" },
+          draft: pr.draft,
+          merged: false,
+          maintainer_can_modify: false,
+          head: { ref: remoteBranch, sha: remoteHead, repo: repository },
+          base: { ref: pr.baseRef, sha: baseHead, repo: repository },
+        });
       }
       const commitPath = "repos/openclaw/openclaw/git/commits/";
       const commit = argv.find((arg) => arg.startsWith(commitPath))?.slice(commitPath.length);
@@ -344,6 +360,7 @@ export async function createRealPublicationWorkspace(params: {
             url: JSON.parse(response.stdout.toString()).html_url,
             userId: 42,
             state: "open",
+            draft: input.draft === true,
             body: input.body,
             headSha: remoteHead,
             headRef: remoteBranch,

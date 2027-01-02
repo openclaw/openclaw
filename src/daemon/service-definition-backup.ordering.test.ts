@@ -58,7 +58,6 @@ it.each(
     "after-delete",
     "normal",
   ].flatMap((fault) =>
-    // Unattended Gateway installs replace the existing CMD; no new launcher is deleted.
     fault === "after-delete"
       ? [{ fault, mode: "desktop" }]
       : [
@@ -70,7 +69,6 @@ it.each(
   const f = await fixture("win32");
   const desktop = mode === "desktop";
   if (desktop) {
-    // Only the explicit desktop variant still creates a VBS artifact to retire.
     f.env.OPENCLAW_SERVICE_KIND = "node";
     await expect(fs.access(f.files[1]!)).rejects.toMatchObject({ code: "ENOENT" });
   }
@@ -301,7 +299,6 @@ it.each(["publication", "activation"])(
     const f = await fixture("darwin");
     let candidate: Buffer | undefined;
     let loaded = false;
-    // Fixture bootout ends PID 42 with its job; never consult the host process table.
     vi.spyOn(pidAlive, "isPidDefinitelyDead").mockImplementation((pid) => pid === 42 && !loaded);
     native.launchctl.mockImplementation(async (args) => {
       if (args[0] === "bootstrap") {
@@ -387,7 +384,6 @@ it("settles a failed activation receipt after the real definition transaction re
       }),
     ).rejects.toThrow("fixture activation failure");
     expect(await fs.readFile(f.sourcePath)).toEqual(f.original);
-    // Atomic restoration changes file identity even when original bytes are restored.
     const after = await fingerprintGatewayServiceDefinition(f.command);
     expect(after).not.toBe(rewritten);
     expect(currentGatewayServiceRebindReceipt()).toEqual({ before, after, mutated: true });
@@ -431,7 +427,6 @@ it.each([
               if (phase !== "before-publication") {
                 await f.install(hooks);
                 candidate = await fs.readFile(f.sourcePath);
-                // Staging reloads the manager; the assertions count the restore's reloads.
                 native.identity.mockClear();
               }
               if (phase === "cleanup-uncertain") {

@@ -1,10 +1,27 @@
+import { normalizeEnvVarKey } from "../../infra/host-env-security.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 
 export { shellEscape };
 
-/** Build a remote shell command from literal argv entries. */
 export function buildRemoteCommand(argv: string[]): string {
   return argv.map(shellEscape).join(" ");
+}
+
+export function remoteExecEnvironment(env: Record<string, string>) {
+  for (const [key, value] of Object.entries(env)) {
+    if (normalizeEnvVarKey(key, { portable: true }) !== key) {
+      throw new Error(
+        `Invalid sandbox environment variable name ${JSON.stringify(key)}; use a POSIX variable name.`,
+      );
+    }
+    if (value.includes("\0")) {
+      throw new Error(
+        `Invalid sandbox environment variable ${JSON.stringify(key)}; values must not contain NUL bytes.`,
+      );
+    }
+  }
+
+  return Object.entries(env).map(([key, value]) => `export ${key}=${shellEscape(value)}`);
 }
 
 type ExecCommandQuoteState = "plain" | "single" | "double";
@@ -26,8 +43,6 @@ type PendingHeredoc = HeredocMarker & {
 };
 
 function assertValidExecRemoteCommand(command: string): void {
-  // The SSH backend wraps model-provided shell text in `/bin/sh -c`. This parser
-  // catches unbalanced syntax and unresolved placeholders before quoting it.
   const frames: ExecCommandFrame[] = [
     { kind: "root", quote: "plain", escaping: false, parenDepth: 0 },
   ];
@@ -102,8 +117,6 @@ function assertValidExecRemoteCommand(command: string): void {
         (pending) => pending.frameDepth === frames.length,
       );
       if (frameHeredocs.length > 0) {
-        // Here-doc bodies are opaque shell payloads; skip them so placeholder
-        // and quote checks only inspect executable syntax.
         index = skipHeredocBodies(command, index + 1, frameHeredocs) - 1;
         for (const pending of frameHeredocs) {
           pendingHeredocs.splice(pendingHeredocs.indexOf(pending), 1);
@@ -167,7 +180,6 @@ function assertValidExecRemoteCommand(command: string): void {
   }
 }
 
-/** Build the wrapped remote `/bin/sh -c` command for sandbox exec. */
 export function buildExecRemoteCommand(params: {
   command: string;
   workdir?: string;
@@ -184,7 +196,6 @@ export function buildExecRemoteCommand(params: {
   return buildRemoteCommand(["/bin/sh", "-c", body]);
 }
 
-/** Validate and build a remote exec command for untrusted model input. */
 export function buildValidatedExecRemoteCommand(
   params: Parameters<typeof buildExecRemoteCommand>[0],
 ): string {

@@ -3,7 +3,7 @@ import { createSessionCostSummaryAccumulator } from "../infra/session-cost-usage
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
 import type { SessionCostSummary, UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, usageModelIdentity } from "./usage-aggregates.js";
-import { buildUsageOverview } from "./usage-overview.js";
+import { buildSummedUsageOverview, buildUsageOverview } from "./usage-overview.js";
 import type { SessionUsageEntry, UsageOverviewOptions } from "./usage-types.js";
 
 const utc: UsageDailyBucket = { mode: "utc-offset", utcOffsetMinutes: 0 };
@@ -162,6 +162,51 @@ function sources(secondDate = "2026-02-01") {
   ];
 }
 
+it("counts messages on the same days as tokens in both overview paths", () => {
+  const rows = sources();
+  const options = { selectedDays: ["2026-02-02"] };
+  const full = overview(rows);
+  expect(full.aggregates.messages.total).toBe(3);
+  const matched = {
+    usage: rows.slice(0, 1).map((row) => row.usage),
+    attribution: createUsageAggregateAccumulator().finish(),
+    population: 1,
+    tableTotals: full.overview.tableTotals,
+    durationMs: 0,
+    durationCount: 0,
+  };
+  const summed = buildSummedUsageOverview({
+    ...matched,
+    usage: rows.map((row) => row.usage),
+    population: rows.length,
+    filterOptionCounts: { agent: {}, channel: {}, provider: {}, model: {}, tool: {} },
+    pageKeys: [],
+    rows: [],
+    matched,
+    options,
+    dayBucket: utc,
+  });
+  for (const result of [overview(rows, options), summed]) {
+    expect(result.totals.totalTokens).toBe(20);
+    expect(result.aggregates.messages).toEqual({
+      ...zeroMessages,
+      total: 1,
+      assistant: 1,
+      toolCalls: 1,
+    });
+  }
+});
+
+it("keeps undated counts as a fallback but respects a measured zero", () => {
+  const options = { selectedDays: ["2026-02-02"] };
+  const [row] = sources();
+  const summary = { ...row!.usage, dailyMessageCounts: undefined };
+  const legacy = { ...row!, usage: summary };
+  expect(overview([legacy], options).aggregates.messages.total).toBe(2);
+  const measured = { ...summary, dailyMessageCounts: [{ ...zeroMessages, date: "2026-02-02" }] };
+  expect(overview([{ ...legacy, usage: measured }], options).aggregates.messages.total).toBe(0);
+});
+
 it("aggregates all supplied rows before selecting the page", () => {
   const result = overview(sources(), { offset: 1, limit: 1, sort: "recent" });
   expect(result.sessions).toMatchObject([{ key: "family", usage: { totalTokens: 30 } }]);
@@ -171,6 +216,72 @@ it("aggregates all supplied rows before selecting the page", () => {
     missingCostEntries: 3,
     missingCostByModel: { "provider::a/model": 2, "provider/a::model": 1 },
   });
+});
+
+it("counts the recorded model and provider for each creator before paging", () => {
+  const day1 = "2026-02-01";
+  const day2 = "2026-02-02";
+  function session(key: string, ...entries: Array<[string, string, string, number]>) {
+    return {
+      key,
+      creatorKey: key,
+      updatedAt: 1,
+      usage: usage({
+        totalTokens: entries.reduce((sum, entry) => sum + entry[3], 0),
+        activityDates: entries.map(([date]) => date),
+        modelUsage: entries.map(([, model, provider, tokens]) => ({
+          model,
+          provider,
+          count: 1,
+          totals: usage({ totalTokens: tokens }),
+        })),
+        dailyModelUsage: entries.map(([date, model, provider, tokens]) => ({
+          date,
+          model,
+          provider,
+          tokens,
+          cost: 0,
+          count: 1,
+        })),
+      }),
+    };
+  }
+  const rows = [
+    session("A", [day1, "Alpha", "P", 10], [day2, "Beta", "Q", 90]),
+    session("B", [day2, "Alpha", "Q", 20]),
+    session("C", [day1, "Beta", "Q", 30]),
+    ...Array.from({ length: 50 }, (_, i) => ({
+      key: `pending-${i}`,
+      modelProvider: "Q",
+      model: "Alpha",
+      updatedAt: 2,
+      usage: null,
+    })),
+  ];
+  const creatorModel = { provider: "Q", model: "Alpha" };
+  const result = overview(rows, { creatorModel, query: "model:Alpha provider:Q" });
+  expect(result.sessions).toHaveLength(50);
+  expect(result.sessions.some((row) => row.key === "B")).toBe(false);
+  expect(result.totals.totalTokens).toBe(120);
+  expect(result.overview.creatorModelUsage).toEqual({
+    ...creatorModel,
+    rows: [{ key: "B", tokens: 20 }],
+  });
+  const scopedRows = (options: UsageOverviewOptions) =>
+    overview(rows, options).overview.creatorModelUsage?.rows;
+  expect(scopedRows({ creatorModel, selectedSessions: ["A"] })).toEqual([]);
+  expect(scopedRows({ creatorModel: { model: "Alpha" } })).toEqual([
+    { key: "A", tokens: 10 },
+    { key: "B", tokens: 20 },
+  ]);
+  expect(scopedRows({ creatorModel: { provider: "Q" } })).toEqual([
+    { key: "A", tokens: 90 },
+    { key: "B", tokens: 20 },
+    { key: "C", tokens: 30 },
+  ]);
+  expect(scopedRows({ creatorModel: { provider: "Q" }, selectedDays: [day1] })).toEqual([
+    { key: "C", tokens: 30 },
+  ]);
 });
 
 it("keeps excluded days' costs and providers in the calendar while summaries follow selection", () => {
@@ -496,7 +607,6 @@ it("weights overall and daily latency by unequal reply counts; days carry no p95
   expect(result.dailyLatency).toEqual([{ date, ...weighted }]);
   expect(result.dailyLatency?.[0]).not.toHaveProperty("p95Ms");
 
-  // Instances of one family merge their daily latency the same way.
   const family = createSessionCostSummaryAccumulator({ sessionId: "a", sessionFile: "a" });
   for (const stats of [quick, slow]) {
     family.add({

@@ -1,4 +1,3 @@
-/** Tests proactive embedded maintenance and final-reply lifecycle safety. */
 import { describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
@@ -24,8 +23,47 @@ const {
   rotateAgentEventLifecycleGeneration,
 } = compactionTestRuntime;
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
+
+it.each([
+  { deliver: true, notices: 1 },
+  { deliver: false, notices: 0 },
+])("tells the chat about a silent model (deliver=$deliver)", async ({ deliver, notices }) => {
+  const sessionId = "silent-model-notice";
+  if (notices > 0) {
+    state.deliverAgentCommandResultMock.mockImplementationOnce(() => new Promise(() => {}));
+  }
+  state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
+    const data = { phase: "retrying", reason: "silent" };
+    await params.onAgentEvent({ stream: "run_status", data });
+    await params.onAgentEvent({ stream: "run_status", data: { ...data, tellPerson: true } });
+    await vi.waitFor(() =>
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledTimes(notices),
+    );
+    return makeResult({ sessionId, text: "answer", runner: "embedded" });
+  });
+
+  await agentCommand({
+    message: "continue",
+    sessionId,
+    sessionKey: `agent:main:explicit:${sessionId}`,
+    channel: "discord",
+    to: "discord:dm:123",
+    accountId: "main",
+    deliver,
+  });
+
+  const sent = state.deliverAgentCommandResultMock.mock.calls.flatMap(
+    ([params]) => params.payloads as Array<{ text?: string }>,
+  );
+  expect(sent.filter(({ text }) => text?.includes("I'm still trying"))).toHaveLength(notices);
+  expect(sent.at(-1)?.text).toBe("answer");
+  if (notices > 0) {
+    const [notice] = state.deliverAgentCommandResultMock.mock.calls[0]!;
+    expect(notice.liveOnly).toBe(true);
+    expect(notice.opts.abortSignal?.aborted).toBe(true);
+  }
+});
 
 describe("agentCommand embedded maintenance", () => {
   it.each([
@@ -206,6 +244,7 @@ describe("agentCommand embedded maintenance", () => {
       pendingFinalDelivery = params.sessionEntry?.pendingFinalDelivery;
       expect(pendingFinalDelivery).toEqual({
         kind: "transport-only",
+        sourceRunId: expect.any(String),
         intentId: expect.any(String),
         deliveries: [{ id: expect.any(String), state: "prepared" }],
         createdAt: expect.any(Number),

@@ -1,6 +1,5 @@
 import { projectSource, type SourceProjection } from "./projection.ts";
 
-/** Private leaf owners have one callback; the projection owns observation and fan-out. */
 export function projectCallbackOwner<S, T>(
   create: (notify: () => void) => S,
   read: (owner: S) => T,

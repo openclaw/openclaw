@@ -1,4 +1,3 @@
-// QA Lab Matrix tests cover parent-side CLI pipe failures.
 import type { ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -116,7 +115,6 @@ describe("Matrix QA CLI runtime stream errors", () => {
           ),
           signal,
         );
-        // The parent writes the PID before forwarding its child's installed-handler receipt.
         grandchildPid = Number(await readFile(grandchildPidPath, "utf8"));
         expect(Number.isSafeInteger(grandchildPid) && grandchildPid > 0).toBe(true);
         expect(await readFile(grandchildReadyPath, "utf8")).toBe("ready");

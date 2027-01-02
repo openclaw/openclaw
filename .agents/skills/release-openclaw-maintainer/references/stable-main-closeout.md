@@ -8,7 +8,7 @@ and closeout on `main` are separate state transitions; never imply that
 publishing stable also advanced `main`.
 
 Closeout requires the original successful stable/full FRV with soak and blocking
-performance, including any recorded [release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers)
+performance, including any recorded [release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers)
 decisions. Closeout reuses the successful publisher's waiver verdict for that
 manifest; it does not re-evaluate the grants under later tooling. An original
 published receipt-recovery aggregate is also eligible: closeout
@@ -59,7 +59,9 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    Refresh hosted full-release costs from the exact completed normal-CI child in
    the verified validation evidence:
    `node --import ./scripts/tsx.mjs scripts/ci-shard-timings-refresh.mts --run <ci-child-run-id>`.
-   Review and commit the generated `config/ci-test-timings.json` in this closeout.
+   Check coverage first with `--dry-run`. If no eligible shard jobs remain,
+   record the exclusions and defer the refresh with the existing file unchanged.
+   Otherwise rerun without `--dry-run`, review and commit `config/ci-test-timings.json`.
    Successful hosted jobs from failed children remain usable timing samples.
    Keep measured values generator-owned; never adjust them by hand. Native job
    walls include setup; full-release planning targets 12 minutes per measured
@@ -105,7 +107,26 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    `gh workflow run openclaw-stable-main-closeout.yml --ref main -f tag=vYYYY.M.PATCH`
    after a direct Actions publication. Unrelated source pushes do not poll for
    publication completion. Manual initial closeout or replay needs only `tag`
-   when repository drill variables are configured. Replay requires successful
+   when repository drill variables are configured. For a resumed activation
+   waiting only on duplicate Docker approval, use manual `recover_resumed_activation=true`
+   with `resume_original`, `resume_npm`, `resume_docker`, and `resume_activation`
+   each set to its distinct `run_id/attempt`. Do not enable failed-parent recovery.
+   For initial resumed closeout, dispatch on protected `main` with `closeout_pr`
+   set to the merged main closeout PR number for this exact tag. Its merge commit
+   supplies release metadata; dispatch `main` supplies tooling, macOS feeds and
+   feed withdrawal history, which may land after the closeout. Existing-manifest
+   replay uses the recorded `mainSha` instead and needs no PR number.
+   This requires supported pinned workflow sources, successful approval and activation
+   jobs, the original failed publisher, and independent successful npm and Docker proof.
+   Leave the activation run's duplicate `docker-release` gate waiting until the
+   stable closeout manifest is recorded. Do not approve, reject, or cancel it:
+   initial closeout requires a waiting parent. This exception to prompt approval
+   applies only to the duplicate gate, which supplies no publication proof.
+   For checksum repair, repeat the same inputs even if that approval has settled.
+   Only existing-manifest replay accepts a completed parent, including when the
+   duplicate approval succeeded but Docker publication failed or was skipped. The
+   recorded job IDs and independent publication proof must remain unchanged.
+   Replay requires successful
    stable/full evidence with soak and blocking performance. Complete
    manifest/checksum pairs remain recorded without rewriting. Historical
    candidate-side skip-waiver receipt replay and repair remain unsupported: the original

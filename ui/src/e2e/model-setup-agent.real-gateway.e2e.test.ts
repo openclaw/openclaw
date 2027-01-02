@@ -6,8 +6,14 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
+  closeReturnedProviderCatalog,
+  installProviderFromCatalog,
+  openProviderCatalog,
+} from "./model-providers.test-support.ts";
+import {
   loginOrigin,
   loginProvider,
+  connectPairedGateway,
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
@@ -21,8 +27,10 @@ const suite = createControlUiE2eSuite({
     fixture = await startProviderBrowserLoginFixture({
       firstRun: true,
       agents: {
-        // The local provider supplies the Accounts section. Chat still needs provider sign-in.
-        defaults: { modelPolicy: { allow: [`${loginProvider}/*`] } },
+        defaults: {
+          model: `${loginProvider}/ready`,
+          modelPolicy: { allow: [`${loginProvider}/*`] },
+        },
         entries: {
           main: { identity: { name: "Atlas" } },
           research: { identity: { name: "Research" } },
@@ -65,18 +73,7 @@ suite.define(() => {
       },
       async ({ page, context }) => {
         await page.goto(`${loginOrigin}/settings/model-providers`);
-        await page
-          .getByLabel("Gateway secret", { exact: true })
-          .fill(fixture.instance.gatewayToken);
-        await page.locator(".login-gate__connect").click();
-        await page.locator('[data-kind="pairing-required"]').waitFor();
-        const devices = await fixture.instance.cli(["devices", "list", "--json"]);
-        expect(devices.code, devices.stderr).toBe(0);
-        const pending = JSON.parse(devices.stdout).pending;
-        expect(pending).toHaveLength(1);
-        const approved = await fixture.instance.cli(["devices", "approve", pending[0].requestId]);
-        expect(approved.code, approved.stderr).toBe(0);
-        await waitForControlUiGatewayReady(page);
+        await connectPairedGateway(page, fixture.instance);
         const selectedAgent = page.locator(
           ".settings-sidebar openclaw-agent-select .agent-select__trigger",
         );
@@ -102,6 +99,8 @@ suite.define(() => {
             await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
             expect(new URL(page.url()).searchParams.get("provider")).toBeNull();
             if (scenario.entry === "override") {
+              await closeReturnedProviderCatalog(page);
+              await page.getByRole("dialog").waitFor({ state: "hidden" });
               await page
                 .locator(".settings-sidebar openclaw-agent-select .agent-select__trigger")
                 .click();
@@ -110,10 +109,12 @@ suite.define(() => {
                 .filter({ hasText: "Atlas" })
                 .click();
               await selectedAgent.filter({ hasText: "Atlas" }).waitFor();
+              await page.locator("[data-models-add-provider]").click();
             }
           }
+          await openProviderCatalog(page);
           await page.locator("[data-models-catalog-search]").fill(loginProvider);
-          await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+          await installProviderFromCatalog(page, loginProvider);
           const link = page.locator(".wizard-step__external-link");
           await link.waitFor();
           const popup = context.waitForEvent("page");
@@ -130,6 +131,7 @@ suite.define(() => {
             .locator("openclaw-modal-dialog")
             .getByRole("button", { name: "Cancel sign-in", exact: true })
             .click();
+          await closeReturnedProviderCatalog(page, loginProvider);
           await expect.poll(() => page.locator("openclaw-modal-dialog").count()).toBe(0);
           await providerPage.close();
           expect(fixture.requests).not.toContain("/token");

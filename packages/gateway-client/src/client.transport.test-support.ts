@@ -27,7 +27,6 @@ export function transportFixture(beforeSocketCleanup = () => {}) {
     });
   }
   async function waitForSocketDrain() {
-    // A newly accepted socket can start another drain generation while we await.
     while (sockets.size) {
       await drained.promise;
     }

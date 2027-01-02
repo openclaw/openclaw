@@ -82,7 +82,6 @@ export function scanPolicyToolPosture(
     const inheritedAsk = readString(inheritedExec.ask);
     const localMode = readExecMode(localExec.mode);
     const inheritedMode = readExecMode(inheritedExec.mode);
-    // Config conformance intentionally ignores exec-approvals.json runtime/operator state.
     const sandboxMode =
       readString(context.sandbox.mode) ?? readString(context.inheritedSandbox.mode);
     const sandboxCanApply = sandboxMode === "all";
@@ -99,7 +98,6 @@ export function scanPolicyToolPosture(
         ? undefined
         : {
             ...selectedMode,
-            // A selected mode owns both posture fields, so the resolver ignores legacy inputs.
             ...resolveExecModePolicy({
               mode: selectedMode.value,
               security: "full",

@@ -365,8 +365,6 @@ describe("msteams normalizeCompatibilityConfig streaming aliases", () => {
     const msteams = result.config.channels?.msteams as Record<string, unknown>;
     expect(msteams.streamMode).toBeUndefined();
     expect(msteams.streaming).toEqual({ mode: "block" });
-    // Doctor drops mutations without change messages, so the conflict removal
-    // must be reported or the invalid flat key would never be persisted away.
     expect(result.changes).toEqual([
       "Removed channels.msteams.streamMode (channels.msteams.streaming.mode already set).",
     ]);

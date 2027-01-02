@@ -1,4 +1,3 @@
-// Node presence tests cover alive reason normalization for heartbeat metadata.
 import { describe, expect, it } from "vitest";
 import { NODE_PRESENCE_ALIVE_EVENT, normalizeNodePresenceAliveReason } from "./node-presence.js";
 

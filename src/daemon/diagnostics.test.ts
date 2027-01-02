@@ -53,7 +53,6 @@ for (const [name, platform, stdout, stderr, expected] of [
       fs.mkdirSync(stateLogs.logDir, { recursive: true });
       fs.writeFileSync(stateLogs.stderrPath, `${bindError} stale\n`);
     }
-    // Bound native FIFO opens outside the test worker, including on a regressed reader.
     const probe = spawnSync(
       process.execPath,
       [

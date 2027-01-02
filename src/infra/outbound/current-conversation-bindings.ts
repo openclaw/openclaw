@@ -1,5 +1,3 @@
-// Generic current-conversation bindings persist lightweight conversation ->
-// session links for plugin channels without a custom binding adapter.
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   asDateTimestampMs,
@@ -84,7 +82,6 @@ const resolvedBindings = resolveGlobalSingleton(
         for (const [conversationKey, fact] of change.receipt.facts) {
           const key = `${identity}\u0000${CURRENT_BINDINGS_ID_PREFIX}${conversationKey}`;
           if (fact.kind === "postimage" || fact.kind === "absent") {
-            // Receipts replace retained rows; an in-flight read cannot reinstall its older result.
             if (records.has(key)) {
               records.set(
                 key,
@@ -131,7 +128,6 @@ function bindingWriteOptions(
   };
 }
 
-/** Updates one binding from its currently committed row in one synchronous transaction. */
 export function updateCurrentConversationBindingRecord(
   ref: ConversationRef,
   update: (current: SessionBindingRecord | null) => SessionBindingRecord | null | undefined,
@@ -142,7 +138,6 @@ export function updateCurrentConversationBindingRecord(
   );
 }
 
-/** Selects the current row without pruning expiry or rewriting legacy keys. */
 export function inspectCurrentConversationBindingRecord(
   ref: ConversationRef,
 ): SessionBindingRecord | null {
@@ -160,7 +155,6 @@ export function inspectCurrentConversationBindingRecords(
     : [];
 }
 
-/** Reads the latest durable binding and prunes only the exact expired conversation row. */
 export function resolveCurrentConversationBindingRecord(
   ref: ConversationRef,
 ): SessionBindingRecord | null {
@@ -172,7 +166,6 @@ export function resolveCurrentConversationBindingRecord(
     : result.record;
 }
 
-/** Lists latest durable bindings using the exact target key and optional account scope. */
 export function listCurrentConversationBindingRecordsBySession(
   targetSessionKey: string,
   scope?: CurrentConversationBindingScope,
@@ -186,7 +179,6 @@ export function listCurrentConversationBindingRecordsBySession(
     : prepared.records;
 }
 
-/** Awaited listing retains the existing create-on-first-use and expiry-prune behavior. */
 export async function listCurrentConversationBindingRecordsBySessionsAsync(
   targetSessionKeys: readonly string[],
   scope?: CurrentConversationBindingScope,
@@ -209,7 +201,6 @@ export async function listCurrentConversationBindingRecordsBySessionsAsync(
   return records;
 }
 
-/** Deletes exact account-owned or generic session rows without disturbing sibling owners. */
 export function deleteCurrentConversationBindingRecordsBySession(
   targetSessionKey: string,
   scope?: CurrentConversationBindingScope,
@@ -235,16 +226,12 @@ function resolveChannelConversationBindingSupport(params: SessionBindingScope) {
     (plugin.meta?.aliases ?? []).some(
       (alias) => normalizeOptionalLowercaseString(alias) === normalized,
     );
-  // Read the already-installed runtime channel registry from shared state only.
-  // Importing plugins/runtime here creates a module cycle through plugin-sdk
-  // surfaces during bundled channel discovery.
   const plugin = (getActivePluginChannelRegistryFromState()?.channels ?? []).find((entry) =>
     matchesPluginId(entry.plugin),
   )?.plugin;
   return plugin?.conversationBindings;
 }
 
-/** True when an active channel lifecycle owns bindings through a registered adapter. */
 export function requiresRegisteredSessionBindingAdapter(params: SessionBindingScope): boolean {
   const support = resolveChannelConversationBindingSupport(params);
   return support?.bindingStore === "adapter" || typeof support?.createManager === "function";
@@ -277,7 +264,6 @@ function bindingRefFromId(bindingId: string, scope?: SessionBindingScope): Conve
   const [channel, accountId, parentConversationId, ...conversationParts] = bindingId
     .slice(CURRENT_BINDINGS_ID_PREFIX.length)
     .split("\u241f");
-  // Conversation ids may contain the separator; they are the key's final field.
   const conversationId = conversationParts.join("\u241f");
   if (!channel || !accountId || !conversationId) {
     return null;
@@ -293,7 +279,6 @@ function bindingRefFromId(bindingId: string, scope?: SessionBindingScope): Conve
   };
 }
 
-/** Reports generic current-conversation binding support for plugin-owned channels. */
 export function getGenericCurrentConversationBindingCapabilities(
   params: SessionBindingScope,
 ): SessionBindingCapabilities | null {
@@ -308,7 +293,6 @@ export function getGenericCurrentConversationBindingCapabilities(
   };
 }
 
-/** Stores or replaces the current-conversation binding for a normalized conversation ref. */
 export async function bindGenericCurrentConversation(
   input: SessionBindingBindInput & CurrentSessionBindingExpectation,
 ): Promise<SessionBindingRecord | null> {
@@ -361,7 +345,6 @@ export async function bindGenericCurrentConversation(
   );
 }
 
-/** Resolves a current-conversation binding and prunes it if its TTL has expired. */
 export function resolveGenericCurrentConversationBinding(
   ref: ConversationRef,
 ): SessionBindingRecord | null {
@@ -372,7 +355,6 @@ export function resolveGenericCurrentConversationBinding(
   return record?.bindingId.startsWith(CURRENT_BINDINGS_ID_PREFIX) ? record : null;
 }
 
-/** Lists non-expired current-conversation bindings owned by one target session. */
 export function listGenericCurrentConversationBindingsBySession(
   targetSessionKey: string,
 ): SessionBindingRecord[] {
@@ -383,7 +365,6 @@ export function listGenericCurrentConversationBindingsBySession(
   );
 }
 
-/** Persists last-activity metadata for an existing generic current-conversation binding. */
 export function touchGenericCurrentConversationBinding(
   bindingId: string,
   at = Date.now(),
@@ -408,7 +389,6 @@ export function touchGenericCurrentConversationBinding(
   );
 }
 
-/** Removes generic bindings in the same worker that owns binding creation and refresh. */
 export async function unbindGenericCurrentConversationBindings(
   input: SessionBindingUnbindInput & CurrentSessionBindingExpectation,
 ): Promise<SessionBindingRecord[]> {
@@ -451,7 +431,6 @@ export async function unbindGenericCurrentConversationBindings(
     : [];
 }
 
-/** Captures persistence bytes before yielding; the worker merges against the committed row. */
 export function bindCurrentConversationRecordAsync(
   input: CurrentConversationBindingBind,
   assertCurrent?: () => void,
@@ -499,7 +478,6 @@ export function removeCurrentConversationBindingsAsync(
   );
 }
 
-/** Reads committed state without creating the store, pruning expiry, or repairing rows. */
 export async function inspectCurrentConversationBindingRecordAsync(
   ref: ConversationRef,
 ): Promise<SessionBindingRecord | null> {
@@ -524,7 +502,6 @@ export async function resolveCurrentConversationBindingRecordAsync(
   let pending = resolvedBindings.get(key);
   if (pending) {
     const record = await pending;
-    // Expiry remains the worker's pruning responsibility, even without a write receipt.
     if (record && isBindingExpired(record)) {
       resolvedBindings.delete(key);
       pending = undefined;
@@ -539,7 +516,6 @@ export async function resolveCurrentConversationBindingRecordAsync(
     if (resolvedBindings.size >= 256) {
       resolvedBindings.delete(resolvedBindings.keys().next().value!);
     }
-    // In-flight reads are evicted with completed facts and never reinsert themselves.
     resolvedBindings.set(key, pending);
     void pending.catch(() => {
       if (resolvedBindings.get(key) === pending) {
@@ -553,7 +529,6 @@ export async function resolveCurrentConversationBindingRecordAsync(
   return structuredClone(result);
 }
 
-/** Reads one live ordered selection without repairing rows or inheriting discovery snapshots. */
 export async function readCurrentConversationBindingSelectionAsync(
   refs: readonly ConversationRef[],
   assertCurrent?: () => void,
@@ -570,7 +545,6 @@ export async function readCurrentConversationBindingSelectionAsync(
   return result ?? conversations.map(() => null);
 }
 
-/** Domain input only crosses IPC; read/modify/write predicates execute in one worker transaction. */
 export async function touchCurrentConversationBindingRecordAsync(
   input: CurrentConversationBindingTouch,
   assertCurrent?: () => void,
@@ -600,7 +574,6 @@ export async function touchCurrentConversationBindingRecordAsync(
   );
 }
 
-/** Eligibility callbacks run before IPC; native grants only revalidate recorded ownership. */
 export function captureGenericBindingSupport(ref: ConversationRef) {
   const registry = getActivePluginChannelRegistrySnapshotFromState();
   const support = resolveChannelConversationBindingSupport(ref);
@@ -680,7 +653,6 @@ export async function readGenericCurrentConversationBindingSelectionAsync(
   });
 }
 
-/** Plugin eligibility is evaluated only after native listing has settled. */
 export async function listGenericCurrentConversationBindingsBySessionsAsync(
   targetSessionKeys: readonly string[],
   context: OpenClawStateWorkerContext,

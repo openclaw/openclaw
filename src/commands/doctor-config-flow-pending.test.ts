@@ -32,10 +32,10 @@ import type {
 } from "./doctor-maintenance-pending.js";
 import { retireSkillWorkshopProposals } from "./doctor-skill-workshop-retire-proposals.js";
 
-// The migration graph steps that run on every Doctor pass, in graph order.
 const LEGACY_STATE_STEPS = [
   "config-machine-state",
   "transcript-directives",
+  "worker-placement-execution-mode",
   "orphan-session-keys",
   "shared-auth-store",
   "delivery-queues",
@@ -56,7 +56,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-/** A home with its own state directory and a current config naming one agent. */
 function makeInstall(config: Record<string, unknown> = {}) {
   const home = tempDirs.make("config-flow-pending-");
   const stateDir = path.join(home, ".openclaw");
@@ -69,7 +68,6 @@ function makeInstall(config: Record<string, unknown> = {}) {
   return { home, stateDir, env };
 }
 
-/** Creates the state database, closes it and removes its sidecars, as a stopped Gateway leaves it. */
 async function createStateDatabase(env: NodeJS.ProcessEnv) {
   const databasePath = openOpenClawStateDatabase({ env }).path;
   await closeOpenClawStateDatabaseAsync();
@@ -77,11 +75,32 @@ async function createStateDatabase(env: NodeJS.ProcessEnv) {
   return databasePath;
 }
 
-/** Holds a store open as the serving Gateway does, so its WAL sidecars exist. */
 function holdOpen(databasePath: string) {
   const gateway = new DatabaseSync(databasePath);
   gateway.prepare("SELECT count(*) FROM sqlite_schema").get();
   handles.push(gateway);
+}
+
+function recordObligation(env: NodeJS.ProcessEnv) {
+  return recordDeferredPluginMigrations({
+    env,
+    pending: [
+      {
+        pluginId: "retained-owner",
+        reason: "The plugin has not reported completion.",
+        command: "openclaw update repair",
+      },
+    ],
+  });
+}
+
+function trackStore(
+  stateDir: string,
+  options?: Parameters<typeof storeFiles.snapshotStoreFiles>[1],
+) {
+  const snapshot = () => storeFiles.snapshotStoreFiles(stateDir, options);
+  const before = snapshot();
+  return () => expect(storeFiles.changedStoreFiles(before, snapshot())).toEqual([]);
 }
 
 async function decide(id: string, params: DoctorConfigFlowPendingParams) {
@@ -108,13 +127,12 @@ describe("doctor config-flow pending", () => {
     const { stateDir, env } = makeInstall();
     holdOpen(await createStateDatabase(env));
     const agentDatabaseMigrationDiscovery = await prepareDoctorAgentDatabaseDiscovery({}, env);
-    const before = storeFiles.snapshotStoreFiles(stateDir);
+    const expectUnchanged = trackStore(stateDir);
 
     const traced = new Map(
       await traceAll({ env, integrityCheck: "quick", agentDatabaseMigrationDiscovery }),
     );
 
-    // One trace per owner, in the order the flow reaches them, then the step.
     expect([...traced.keys()]).toEqual([
       ...[
         "state-write-admission",
@@ -136,14 +154,11 @@ describe("doctor config-flow pending", () => {
       ].map((id) => `config-flow.${id}`),
       "config-flow",
     ]);
-    // An input without a read-only predicate is work, so the step cannot answer none.
     expect(traced.get("config-flow.config-repairs")).toBe("work");
     expect(traced.get("config-flow.agent-databases")).toBe("none");
     expect(traced.get("config-flow.update-history")).toBe("none");
     expect(traced.get("config-flow")).toBe("work");
-    expect(storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(stateDir))).toEqual(
-      [],
-    );
+    expectUnchanged();
   });
 
   it("answers work when state write admission would harden or quarantine files", async () => {
@@ -171,7 +186,6 @@ describe("doctor config-flow pending", () => {
     expect(await decide("legacy-config", { env: current.env, integrityCheck: "quick" })).toBe(
       "none",
     );
-    // `routing` is a retired root key the preflight migrates.
     const legacy = makeInstall({ routing: { transcribeAudio: { command: ["whisper"] } } });
     expect(await decide("legacy-config", { env: legacy.env, integrityCheck: "quick" })).toBe(
       "work",
@@ -188,16 +202,10 @@ describe("doctor config-flow pending", () => {
 
   it("answers work for a retired cron store and none without one", async () => {
     const { stateDir, env } = makeInstall();
-    // The partition selection and job reads go through the held state database.
     holdOpen(await createStateDatabase(env));
-    const before = storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true });
+    const expectUnchanged = trackStore(stateDir, { ignoreReadSidecars: true });
     expect(await decide("cron", { env, integrityCheck: "quick" })).toBe("none");
-    expect(
-      storeFiles.changedStoreFiles(
-        before,
-        storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true }),
-      ),
-    ).toEqual([]);
+    expectUnchanged();
     fs.mkdirSync(path.join(stateDir, "cron"), { recursive: true });
     fs.writeFileSync(path.join(stateDir, "cron", "jobs.json"), JSON.stringify({ jobs: [] }));
     expect(await decide("cron", { env, integrityCheck: "quick" })).toBe("work");
@@ -213,16 +221,7 @@ describe("doctor config-flow pending", () => {
     it("answers work while any obligation is recorded", async () => {
       const { env } = makeInstall();
       holdOpen(await createStateDatabase(env));
-      await recordDeferredPluginMigrations({
-        env,
-        pending: [
-          {
-            pluginId: "retained-owner",
-            reason: "The plugin has not reported completion.",
-            command: "openclaw update repair",
-          },
-        ],
-      });
+      await recordObligation(env);
       expect(await decide("plugin-obligations", { env, integrityCheck: "quick" })).toBe("work");
     });
 
@@ -231,16 +230,7 @@ describe("doctor config-flow pending", () => {
       fs.rmSync(path.join(stateDir, "openclaw.json"));
       holdOpen(await createStateDatabase(env));
       expect(await decide("plugin-obligations", { env, integrityCheck: "quick" })).toBe("none");
-      await recordDeferredPluginMigrations({
-        env,
-        pending: [
-          {
-            pluginId: "retained-owner",
-            reason: "The plugin has not reported completion.",
-            command: "openclaw update repair",
-          },
-        ],
-      });
+      await recordObligation(env);
       expect(await decide("plugin-obligations", { env, integrityCheck: "quick" })).toBe("work");
     });
 
@@ -257,7 +247,7 @@ describe("doctor config-flow pending", () => {
     const agentDatabaseMigrationDiscovery = await prepareDoctorAgentDatabaseDiscovery({}, env);
     await closeOpenClawStateDatabaseAsync();
     storeFiles.removeEmptySqliteSidecars(stateDir);
-    const before = storeFiles.snapshotStoreFiles(stateDir);
+    const expectUnchanged = trackStore(stateDir);
     const params = { env, integrityCheck: "quick" as const, agentDatabaseMigrationDiscovery };
 
     for (const id of [
@@ -275,13 +265,10 @@ describe("doctor config-flow pending", () => {
       expect([id, await decide(id, params)]).toEqual([id, "undecidable"]);
     }
     expect(storeFiles.listSqliteSidecars(stateDir)).toEqual([]);
-    expect(storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(stateDir))).toEqual(
-      [],
-    );
+    expectUnchanged();
   });
 
   describe("legacy state steps", () => {
-    /** Holds the state database and every discovered agent database, as a serving Gateway does. */
     async function heldParams(env: NodeJS.ProcessEnv): Promise<DoctorConfigFlowPendingParams> {
       await releaseStores(env);
       holdOpen(path.join(env.OPENCLAW_STATE_DIR!, "state", "openclaw.sqlite"));
@@ -292,7 +279,6 @@ describe("doctor config-flow pending", () => {
       return { env, integrityCheck: "quick", agentDatabaseMigrationDiscovery };
     }
 
-    /** Closes every connection, as a stopped Gateway leaves the stores. */
     async function releaseStores(env: NodeJS.ProcessEnv) {
       for (const handle of handles.splice(0)) {
         handle.close();
@@ -302,26 +288,17 @@ describe("doctor config-flow pending", () => {
       storeFiles.removeEmptySqliteSidecars(env.OPENCLAW_STATE_DIR!);
     }
 
-    /** Decides one step and proves the check changed no store file. */
     async function decideStep(step: (typeof LEGACY_STATE_STEPS)[number], env: NodeJS.ProcessEnv) {
       const params = await heldParams(env);
-      const before = storeFiles.snapshotStoreFiles(env.OPENCLAW_STATE_DIR!, {
-        ignoreReadSidecars: true,
-      });
+      const expectUnchanged = trackStore(env.OPENCLAW_STATE_DIR!, { ignoreReadSidecars: true });
       const answer = await decide(`legacy-state-steps.${step}`, params);
-      expect(
-        storeFiles.changedStoreFiles(
-          before,
-          storeFiles.snapshotStoreFiles(env.OPENCLAW_STATE_DIR!, { ignoreReadSidecars: true }),
-        ),
-      ).toEqual([]);
+      expectUnchanged();
       return answer;
     }
 
     it("decides runtime pins and machine-owned config fields from their own receipts", async () => {
       const { stateDir, env } = makeInstall();
       await createStateDatabase(env);
-      // No completed runtime pin receipt yet: the handoff still runs.
       expect(await decideStep("config-machine-state", env)).toBe("work");
       await closeOpenClawStateDatabaseAsync();
       expect(await migrateDaemonRuntimePins(env)).toEqual({ changes: [], warnings: [] });
@@ -337,7 +314,6 @@ describe("doctor config-flow pending", () => {
       const { env } = makeInstall();
       await createStateDatabase(env);
       openOpenClawAgentDatabase({ agentId: "main", env });
-      // A database whose migration cursor was never written still needs the pass.
       expect(await decideStep("transcript-directives", env)).toBe("work");
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
@@ -365,7 +341,6 @@ describe("doctor config-flow pending", () => {
     it("decides the shared auth store from the detection the writer acts on", async () => {
       const { stateDir, env } = makeInstall();
       await createStateDatabase(env);
-      // Without an ownership record the main agent's store still owns shared credentials.
       expect(await decideStep("shared-auth-store", env)).toBe("work");
       await closeOpenClawStateDatabaseAsync();
       const detected = await detectLegacyStateMigrations({
@@ -391,7 +366,6 @@ describe("doctor config-flow pending", () => {
     it("decides workspace aliases only for the process's own state root", async () => {
       const { home, stateDir, env } = makeInstall();
       await createStateDatabase(env);
-      // The alias inspection resolves workspaces from the process environment.
       expect(await decideStep("workspace-aliases", env)).toBe("undecidable");
       vi.stubEnv("HOME", home);
       vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -406,17 +380,11 @@ describe("doctor config-flow pending", () => {
       const { stateDir, env } = makeInstall({ agents: { entries: { main: {} } } });
       await createStateDatabase(env);
       await heldParams(env);
-      const before = storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true });
+      const expectUnchanged = trackStore(stateDir, { ignoreReadSidecars: true });
       expect(
         await retireSkillWorkshopProposals({ config: { agents: { entries: { main: {} } } }, env }),
       ).toEqual({ changes: [], warnings: [] });
-      // A writable open re-admits the store and removes its clean-close seal.
-      expect(
-        storeFiles.changedStoreFiles(
-          before,
-          storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true }),
-        ),
-      ).toEqual([]);
+      expectUnchanged();
     });
 
     it("decides Skill Workshop retirement from the retired tables, files and exports", async () => {
@@ -424,7 +392,6 @@ describe("doctor config-flow pending", () => {
       await createStateDatabase(env);
       const config = { agents: { entries: { main: {} } } };
       expect(await decideStep("skill-workshop", env)).toBe("none");
-      // An older release's retired table.
       openOpenClawStateDatabase({ env }).db.exec(
         "CREATE TABLE skill_workshop_collection_reviews (review_id TEXT NOT NULL PRIMARY KEY) STRICT",
       );

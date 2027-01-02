@@ -20,7 +20,6 @@ export type SessionInitResult = Required<
   sessionEntryHandle: ReplySessionEntryHandle;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
-  /** This turn's runtime policy identity; a main-session external DM uses its peer key. */
   runtimePolicySessionKey: string;
   isNewSession: boolean;
   resetTriggered: boolean;
@@ -39,6 +38,7 @@ export type InitSessionLifecycleMutation = {
   sessionKey: string;
   lifecycleRevision?: string;
   resetTriggered: boolean;
+  endReason: NonNullable<import("../../agents/harness/types.js").AgentHarnessResetParams["reason"]>;
 };
 export type InitSessionStateAttemptOutcome =
   | { kind: "complete"; result: SessionInitResult }

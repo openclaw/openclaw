@@ -3,7 +3,6 @@ import { getSqliteDatabaseAdmissionIdentityForPath } from "../../infra/sqlite-da
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
-/** Match admitted aliases without probing paths or admitting a new database. */
 export function sameSessionTranscriptStorePath(
   left: string | undefined,
   right: string | undefined,
@@ -19,7 +18,6 @@ export function sameSessionTranscriptStorePath(
   if (!leftIdentity || !rightIdentity) {
     return false;
   }
-  // The registry gate keeps PostgreSQL fact reads on already admitted paths.
   const leftPostgres = getPostgresPhysicalFactsForPath(left);
   const rightPostgres = getPostgresPhysicalFactsForPath(right);
   if (leftPostgres || rightPostgres) {
@@ -35,7 +33,6 @@ export function sameSessionTranscriptStorePath(
   );
 }
 
-/** Match a transcript within its already selected session store. */
 export function matchesSessionTranscriptRef(
   source: { sessionKey?: string; sessionId?: string },
   sessionKey: string,
@@ -44,7 +41,6 @@ export function matchesSessionTranscriptRef(
   return source.sessionKey === sessionKey && source.sessionId === sessionId;
 }
 
-/** Match the exact physical transcript captured by a session-scoped lifecycle writer. */
 export function matchesSessionTranscriptAddress(
   source:
     | { agentId?: string; sessionKey?: string; sessionId?: string; storePath?: string }

@@ -61,9 +61,14 @@ import {
 } from "./matrix/accounts.js";
 import { prepareMatrixConversationRouteOwnersAsync } from "./matrix/conversation-route-owner.js";
 import { normalizeMatrixUserId, resolveMatrixDirectTarget } from "./matrix/monitor/allowlist.js";
-import { buildMatrixRoomScopeTree, resolveMatrixRoomScopePath } from "./matrix/monitor/rooms.js";
+import {
+  buildMatrixRoomScopeTree,
+  resolveMatrixRoomConfig,
+  resolveMatrixRoomScopePath,
+} from "./matrix/monitor/rooms.js";
 import type { MatrixProbe } from "./matrix/probe.js";
 import {
+  isMatrixRoomId,
   normalizeMatrixMessagingTarget,
   normalizeMatrixResolvableTarget,
   resolveMatrixDirectUserId,
@@ -89,7 +94,6 @@ const loadMatrixChannelRuntime = createLazyRuntimeNamedExport(
   "matrixChannelRuntime",
 );
 
-// Share the import across account starts; the monitor pulls in the reply pipeline.
 const loadMatrixMonitorModule = createLazyRuntimeModule(() =>
   import("./matrix/monitor/index.js").catch((error: unknown) => {
     loadMatrixMonitorModule.clear();
@@ -126,13 +130,35 @@ function resolveMatrixGroupScope(params: ChannelGroupContext, useMonitorToolPoli
   const tree = buildMatrixRoomScopeTree(rooms);
   const roomId = normalizeMatrixResolvableTarget(params.groupId ?? "");
   const groupChannel = normalizeMatrixResolvableTarget(params.groupChannel ?? "");
-  // Core may fall back to the display name; only recover the same room ID's casing.
   const aliases =
     roomId && groupChannel.toLowerCase() === roomId.toLowerCase() ? [groupChannel] : [];
   return {
     tree,
     path: resolveMatrixRoomScopePath({ tree, roomId, aliases }),
   };
+}
+
+function resolveMatrixGroupSystemPrompt(
+  params: ChannelGroupContext & { chatType: string },
+): string | undefined {
+  const roomId = normalizeMatrixResolvableTarget(params.groupId ?? "");
+  if (params.chatType === "direct" || !roomId) {
+    return undefined;
+  }
+  const accountId = params.accountId ?? resolveDefaultMatrixAccountId(params.cfg);
+  const rooms = resolveMatrixRoomToolPolicyProjection({
+    cfg: params.cfg,
+    accountId,
+    config: resolveMatrixAccountConfig({ cfg: params.cfg, accountId }),
+  });
+  const { config, matchSource } = resolveMatrixRoomConfig({ rooms, roomId, aliases: [] });
+  const isKnownRoom = normalizeMatrixResolvableTarget(params.groupChannel ?? "") === roomId;
+  const hasUnresolvedRoom = Object.keys(rooms ?? {}).some(
+    (key) => key !== "*" && !isMatrixRoomId(normalizeMatrixResolvableTarget(key)),
+  );
+  return matchSource === "direct" || (isKnownRoom && !hasUnresolvedRoom)
+    ? config?.systemPrompt
+    : undefined;
 }
 
 function resolveMatrixDirectoryAccount(cfg: CoreConfig, accountId?: string | null) {
@@ -286,7 +312,6 @@ function matchesMatrixToolContextRoom(params: {
     ? resolveMatrixTargetIdentity(toolContext.currentChannelId)
     : null;
   const target = resolveMatrixTargetIdentity(params.target);
-  // A Matrix user target can select a different DM room; only verified room IDs may share threads.
   return (
     currentTarget?.kind === "room" && target?.kind === "room" && currentTarget.id === target.id
   );
@@ -415,12 +440,12 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
           const policy = resolveScopeToolsPolicy(scope);
           return { ...policy, deny: policy?.deny ?? [] };
         },
+        resolveSystemPrompt: resolveMatrixGroupSystemPrompt,
       },
       conversationBindings: {
         supportsCurrentConversationBinding: true,
         bindingStore: "adapter",
         defaultTopLevelPlacement,
-        // Released synchronous runtime setters dispatch here through 2026-12-31.
         setIdleTimeoutBySessionKey: ({ targetSessionKey, accountId, idleTimeoutMs }) =>
           setMatrixThreadBindingIdleTimeoutBySessionKey({
             targetSessionKey,

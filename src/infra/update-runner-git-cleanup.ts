@@ -18,7 +18,6 @@ async function reportCleanupProgress(
   try {
     await report();
   } catch (error) {
-    // Closed forward reporting does not revoke this temporary worktree's cleanup.
     const refusal = error instanceof Error ? error.cause : undefined;
     if (hasCommandProcessCleanupError(error) || error instanceof AggregateError) {
       throw error;
@@ -55,8 +54,6 @@ export async function cleanupGitPreflight(
   const onReportingError = (error: unknown) => {
     reportingFailures.push(error);
   };
-  // Cancellation ends candidate work, not cleanup of the worktree and its Git metadata.
-  // Keep cleanup commands in the owned process tree with their existing bounded budget.
   const cleanupSignal = new AbortController().signal;
   const cleanupTimeoutMs = Math.min(
     options.timeoutMs ?? PREFLIGHT_CLEANUP_TIMEOUT_MS,
@@ -68,8 +65,6 @@ export async function cleanupGitPreflight(
       signal: cleanupSignal,
       timeoutMs: cleanupTimeoutMs,
     });
-  // Interrupted creation can retain Git's initialization lock. This exact temporary
-  // worktree is owned here, so force twice instead of leaving a stale registration.
   const removeStep = await runStep({
     ...options,
     progress: {
@@ -81,7 +76,6 @@ export async function cleanupGitPreflight(
     runCommand: runCleanupCommand,
     timeoutMs: cleanupTimeoutMs,
   });
-  // The worktree is a child of this private root; one recursive removal owns both.
   const removed = await fs
     .rm(preflightRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
     .then(
@@ -127,7 +121,6 @@ export async function cleanupGitPreflight(
     onReportingError,
   );
   if (reportingFailures.length > 0) {
-    // Reporting is not runtime verification and cannot revoke private scratch cleanup.
     options.results?.push({
       name: "preflight-cleanup-reporting",
       command: "",

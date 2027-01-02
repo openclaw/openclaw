@@ -114,8 +114,6 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
           return;
         }
         const retainedRequester = req.screencastAuthority?.retainRequester();
-        // The session checks each navigation from a page listener on the shared connection,
-        // which runs in another call's async context. Resolve policy as this minting request.
         const runInMintingRequest = AsyncLocalStorage.snapshot();
         try {
           const { token, expiresAtMs } = mintBrowserScreencastToken({
@@ -253,7 +251,6 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
   registerBrowserAgentStorageRoutes(app, ctx);
 }
 
-/** Operator take-over: the Control UI connection that takes control is the only input source. */
 function registerBrowserControlRoutes(app: BrowserRouteRegistrar, ctx: BrowserRouteContext) {
   const withProfile =
     (

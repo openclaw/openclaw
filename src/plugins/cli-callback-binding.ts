@@ -7,8 +7,6 @@ import {
   withPluginServiceSchedulerBinding,
 } from "./service-scheduler-binding.js";
 
-// These mark native objects whose public registration methods have been adapted,
-// not runtime owners. Each callback resolves its owner from the existing invocation.
 const commands = new WeakSet<Command>();
 const parsers = new WeakSet<Option | Argument>();
 
@@ -23,7 +21,6 @@ function bindCallback<T>(value: T): T {
       instance.run(() => Reflect.apply(value, this, args)),
     );
   };
-  // CLI callbacks receive native Commander objects and parser-produced data, not plugin views.
   // SAFETY: The wrapper forwards the same receiver, arguments, and return value.
   return bound as T;
 }
@@ -59,13 +56,10 @@ function bindConfiguration<T>(value: T): T {
       descriptor.value = bindCallback(descriptor.value);
     }
   }
-  // Keep configuration prototypes/accessors and data identities; only supplied
-  // callbacks become managed handles, not Commander or its callback arguments.
   return Object.create(Object.getPrototypeOf(value), descriptors);
 }
 
 function bindParser(parser: Option | Argument): void {
-  // Commander prints parser failures itself; keep its error classification intact.
   if (parsers.has(parser)) {
     return;
   }
@@ -111,8 +105,6 @@ function bindStoredCallbackCollection(
             value.value = bind(value.value);
           }
         }
-        // Node retains dispatch/copy-on-write metadata on listener arrays.
-        // Keep every own descriptor, including symbols, on a real native array.
         const rebound: unknown[] = [];
         Object.setPrototypeOf(rebound, Object.getPrototypeOf(values));
         entry.value = Object.defineProperties(rebound, descriptors);
@@ -129,9 +121,6 @@ function bindPreparedCommandCallbacks(
   program: Command,
   toCommandFailure: (error: unknown) => unknown,
 ): void {
-  // Commander 15 exposes setters but no getters for these retained callbacks.
-  // Adopt only the named slots of a tree explicitly registered by this plugin,
-  // never callbacks already present on the shared host command tree.
   const bindSlot = (key: string, bind: (value: unknown) => unknown) => {
     const descriptor = Object.getOwnPropertyDescriptor(program, key);
     if (!descriptor || !("value" in descriptor)) {
@@ -155,8 +144,6 @@ function bindPreparedCommandCallbacks(
 }
 
 function bindPluginCliEvents(program: EventEmitter, adoptPrepared: boolean): void {
-  // EventEmitter's once/prependOnceListener use these public listener methods.
-  // Preserve listener/removal identity, including once's own removal callback.
   const listenerOrigins = new WeakMap<Function, Function>();
   const wrapListener = <T extends Function>(listener: T) => {
     const managed = bindCallback(listener);
@@ -173,8 +160,6 @@ function bindPluginCliEvents(program: EventEmitter, adoptPrepared: boolean): voi
     return bound;
   };
   if (adoptPrepared) {
-    // Preserve Node's native listener order/once wrappers without invoking
-    // newListener/removeListener callbacks during ownership adoption.
     bindStoredCallbackCollection(program, "_events", (listener) =>
       typeof listener === "function" ? wrapListener(listener) : listener,
     );
@@ -194,8 +179,6 @@ function bindPluginCliEvents(program: EventEmitter, adoptPrepared: boolean): voi
           Reflect.get(candidate, "listener") === listener ||
           listenerOrigins.get(candidate) === listener,
       );
-      // Prefer native matching (and its removeListener argument) when possible;
-      // only translate the hidden once wrapper's self-removal identity.
       const needsOrigin =
         registered && registered !== listener && Reflect.get(registered, "listener") !== listener;
       return method.call(this, event, needsOrigin ? registered : listener);
@@ -203,11 +186,6 @@ function bindPluginCliEvents(program: EventEmitter, adoptPrepared: boolean): voi
   }
 }
 
-/**
- * Bind registrations made through the host's native CLI surface. Existing host
- * callbacks remain caller-owned; newly created or explicitly added command trees
- * also transfer their preconfigured callbacks to the active adding instance.
- */
 export function bindPluginCliProgram(
   program: Command,
   toCommandFailure: (error: unknown) => unknown,
@@ -222,8 +200,6 @@ export function bindPluginCliProgram(
     bindPreparedCommandCallbacks(program, toCommandFailure);
   }
 
-  // Commander 15 invokes these callbacks later, after the registrar has returned.
-  // Retain each supported method's native receiver, overloads and fluent return.
   for (const [name, callbackIndex] of [
     ["action", 0],
     ["hook", 1],
@@ -266,8 +242,6 @@ export function bindPluginCliProgram(
   };
   const addCommand = program.addCommand.bind(program);
   program.addCommand = function (command, options) {
-    // Native validation can throw after attaching the child to the host tree.
-    // Bind before insertion so a caught registration error cannot leave an escape.
     bindPluginCliProgram(command, toCommandFailure, true);
     return addCommand.call(this, command, options);
   };

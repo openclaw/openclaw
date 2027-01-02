@@ -53,6 +53,7 @@ it("selects current and cached agent windows without reviving a retired current 
 it("applies the saved roster filter before its first read and releases it with the data owner", async () => {
   const rows = [row("mine", 1), row("other", 2)];
   const rosterFilters: unknown[] = [];
+  const pending = Promise.withResolvers<void>();
   const request = vi.fn(async (method: string, params?: unknown) => {
     if (method === "sessions.subscribe") {
       return { subscribed: true };
@@ -69,6 +70,10 @@ it("applies the saved roster filter before its first read and releases it with t
       ) {
         const involvingMe = "involvingMe" in params ? params.involvingMe : undefined;
         rosterFilters.push(involvingMe);
+        if (rosterFilters.length === 2) {
+          await pending.promise;
+          return sessionsResult([rows[1]!], 2);
+        }
         return sessionsResult(involvingMe ? [rows[0]!] : rows, 1);
       }
       return sessionsResult([], 1);
@@ -88,12 +93,29 @@ it("applies the saved roster filter before its first read and releases it with t
   const roster = rosterActivityStore(context);
   try {
     owner.connect();
+    await owner.refreshSidebarSessions();
+    expect(owner.rosterSnapshot?.membershipReady).toBe(true);
     await vi.waitFor(() =>
       expect(owner.sessionsResult?.sessions.map((session) => session.key)).toEqual([
         "agent:main:mine",
       ]),
     );
     expect(rosterFilters).toEqual([true]);
+
+    host.navigationVisible = false;
+    owner.synchronize();
+    host.navigationVisible = true;
+    owner.synchronize();
+    await vi.waitFor(() => expect(rosterFilters).toEqual([true, true]));
+    expect(owner.sessionsResult?.sessions.map((session) => session.key)).toEqual([
+      "agent:main:mine",
+    ]);
+    pending.resolve();
+    await vi.waitFor(() =>
+      expect(owner.sessionsResult?.sessions.map((session) => session.key)).toEqual([
+        "agent:main:other",
+      ]),
+    );
 
     involvingMe = false;
     owner.synchronize();
@@ -103,7 +125,7 @@ it("applies the saved roster filter before its first read and releases it with t
         "agent:main:other",
       ]),
     );
-    expect(rosterFilters).toEqual([true, undefined]);
+    expect(rosterFilters).toEqual([true, true, undefined]);
 
     involvingMe = true;
     owner.synchronize();
@@ -137,6 +159,9 @@ it.each([
     const responses = [firstList, reconnectList];
     const request = vi.fn((method: string, params?: unknown) => {
       if (method === "sessions.list") {
+        if (params && typeof params === "object" && "unreadAgentsOnly" in params) {
+          return { ...sessionsResult([]), unreadAgentIds: [] };
+        }
         if (params && typeof params === "object" && "archived" in params) {
           return archived;
         }

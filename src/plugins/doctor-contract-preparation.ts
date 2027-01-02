@@ -18,7 +18,6 @@ export async function preparePluginDoctorSessionStoreAgentIds(
   return await readPluginDoctorContracts({ ...params, surface: "resolveSessionStoreAgentIds" });
 }
 
-/** Keep the exact selected records through preparation and descriptor validation. */
 export async function prepareLivePluginDoctorStateMigrationInventory(
   params: LiveDoctorInventoryParams & { assertCurrent?: () => void },
 ): Promise<PluginDoctorStateMigrationInventory> {
@@ -29,7 +28,6 @@ export async function prepareLivePluginDoctorStateMigrationInventory(
   });
 }
 
-/** Inspect plugin-owned migration paths before the updater captures its recovery set. */
 export async function preparePluginDoctorMigrationBackupResources(
   params: PluginDoctorMigrationResourceCollectionParams,
 ) {

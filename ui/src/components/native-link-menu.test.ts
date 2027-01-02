@@ -38,7 +38,7 @@ async function mountMenu(withTrigger = false) {
   const items = () => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
   const labels = () =>
     items().map((item) => item.querySelector(".session-menu__text")?.textContent?.trim());
-  return { menu, trigger, onClose, calls, items, labels, item: items()[0]! };
+  return { menu, trigger, onClose, calls, labels, item: items()[0]! };
 }
 
 it.each([

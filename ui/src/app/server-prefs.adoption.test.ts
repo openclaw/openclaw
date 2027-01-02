@@ -35,7 +35,6 @@ it.each(["empty", "order"])(
     Object.assign(b.writer.state, { connected: false });
     const hooks = { profileId: "a", canWrite: true };
     flushServerUiPrefs(b.writer, hooks);
-    // Another realm persists its offline addition after B adopted an empty pin pool.
     localStorage.setItem(
       pendingKey,
       JSON.stringify({

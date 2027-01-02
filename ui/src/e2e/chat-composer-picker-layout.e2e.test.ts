@@ -126,7 +126,6 @@ suite.define(() => {
         };
         await prepareComposer();
 
-        // Files keeps the first two composers narrow; 600 uses the phone touch targets.
         for (const width of [1100, 1280, 560, 600, 900, 393, 320]) {
           if (width === 560) {
             await selectChatLayoutAction(page, /^(Side panel|Minimize side panel)$/);
@@ -135,7 +134,6 @@ suite.define(() => {
           await page.setViewportSize({ width, height: 729 });
           await composer.locator("textarea").click();
           await page.mouse.move(0, 0);
-          // The permission label is whole beside its icon or absent, never clipped.
           await expect
             .poll(() => composer.locator(".chat-controls__permission-label").isVisible())
             .toBe(width === 600 || width === 900);
@@ -225,8 +223,6 @@ suite.define(() => {
           expect(layout.gap).toBeGreaterThanOrEqual(0);
           expect(layout.gap).toBeLessThanOrEqual(8);
           expect(layout.centerOffset).toBeLessThanOrEqual(1);
-          // The third close reproduced the WebKit hang. Exercise every delay with
-          // both dismissal paths without reloading the document between presses.
           const delays =
             width === 560
               ? Array.from({ length: 10 }, (_, i) => [100, 0, 16, 32, 64][i % 5]!)
@@ -254,10 +250,8 @@ suite.define(() => {
               if (cycle % 2 === 0) {
                 await page.keyboard.press("Escape");
               } else if (triggerSelector === "model" && width <= 640) {
-                // The phone sheet covers its trigger; tap its exposed backdrop instead.
                 await page.mouse.click(width / 2, 0);
                 await expect.poll(() => overlay.getAttribute("data-phase")).toBe("hidden");
-                // An outside tap also collapses the phone composer; resume editing.
                 await composer.locator("textarea").click();
               } else {
                 await trigger.click();

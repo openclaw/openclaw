@@ -1,4 +1,5 @@
-import { createSignal, For, untrack } from "solid-js";
+import { createSignal, For, onSettled, untrack } from "solid-js";
+import { isNativeAndroidHost } from "../app/native-web-chrome.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../lib/reactive/pending-focus.ts";
 import { createMediaQuery } from "../lib/reactive/platform.ts";
@@ -9,6 +10,8 @@ import type {
 } from "./confirm-dialog-types.ts";
 import { Checkbox } from "./solid/checkbox.tsx";
 import { DialogHeader } from "./solid/dialog-header.tsx";
+import { retainShadowStyles } from "./solid/shadow-styles.ts";
+import androidDialogStyles from "../styles/native-android.css?inline";
 
 export type ConfirmDialogViewOptions = ConfirmDialogOptions & Partial<ConfirmDialogChoiceOptions>;
 
@@ -16,11 +19,15 @@ export function ConfirmDialogView(props: {
   options: ConfirmDialogViewOptions;
   finish(value: ConfirmDialogChoice): void;
 }) {
-  // A confirmation keeps the request it opened for until it settles.
   const initialOptions = untrack(() => props.options);
   let skipRequested = false;
   let cancelButton!: HTMLButtonElement;
   let actions!: HTMLElement;
+  onSettled(() =>
+    initialOptions.compact && isNativeAndroidHost()
+      ? retainShadowStyles(actions.ownerDocument, [androidDialogStyles])
+      : undefined,
+  );
   const [acknowledged, setAcknowledged] = createSignal(!initialOptions.requiredAcknowledgement);
   const mobileChoices = initialOptions.groupChoicesOnMobile
     ? createMediaQuery("(max-width: 640px)")
@@ -34,7 +41,6 @@ export function ConfirmDialogView(props: {
           if (!(focused instanceof HTMLElement) || !actions.contains(focused)) {
             return;
           }
-          // Keyed DOM moves can blur the retained control; never replace newer user focus.
           queueMicrotask(() => {
             const doc = focused.ownerDocument;
             if (

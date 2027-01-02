@@ -36,7 +36,6 @@ afterEach(async () => {
   vi.mocked(onAgentEvent).mockReset();
 });
 
-// Restart recovery re-admits this saved source for the woken parent turn.
 it("saves the spawning requester's restart source on the registered run", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     setRuntimeConfigSnapshot({});
@@ -125,6 +124,7 @@ it("records the newly admitted requester when a completed child starts a new tas
         sessionEntry: { sessionId: "new-requester-child" },
         requesterSessionKey: "agent:main:main",
         requesterDisplayKey: "main",
+        permissionCeiling: "read-only",
         task: "original task",
         cleanup: "keep",
         spawnMode: "session",
@@ -155,9 +155,10 @@ it("records the newly admitted requester when a completed child starts a new tas
     const rows = loadSubagentRegistryFromSqlite();
     expect(rows.get("original-task")?.execution.startedByPluginId).toBe("worker-plugin");
     expect(rows.get("next-task")?.execution.startedByPluginId).toBeUndefined();
-    expect(rows.get("original-task")?.requesterOperatorSource).toEqual(
-      captureQueuedOperatorRecoverySource(original.sourceAuthority),
-    );
+    expect(rows.get("original-task")?.requesterOperatorSource).toEqual({
+      ...captureQueuedOperatorRecoverySource(original.sourceAuthority),
+      permissionCeiling: "read-only",
+    });
     expect(rows.get("next-task")).toMatchObject({
       taskRunId: "next-task",
       task: "next task",

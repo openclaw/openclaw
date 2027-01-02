@@ -54,6 +54,18 @@ it("recognizes each fully-streamed message across a multi-message turn", async (
   );
 });
 
+it("leaves only a refused message out of terminal delivery", async () => {
+  const { pipeline } = createPipeline();
+  pipeline.enqueue(blockFor("Partial refused text", 1));
+  await pipeline.flush({ force: true });
+  expect(pipeline.didStreamTerminalReply?.(0)).toBe(true);
+  expect(pipeline.didStreamTerminalReply?.(0, 1)).toBe(false);
+
+  pipeline.enqueue(blockFor("Earlier final answer", 0));
+  await pipeline.flush({ force: true });
+  expect(pipeline.didStreamTerminalReply?.(0, 1)).toBe(true);
+});
+
 it("delivers matching text from separate assistant messages", async () => {
   for (const coalescing of [false, true]) {
     const { pipeline, sent } = createPipeline(coalescing);

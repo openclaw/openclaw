@@ -62,7 +62,6 @@ async function runParentAgentTurn(
     .slice(cursor)
     .map((raw) => {
       const request = JSON.parse(raw) as { input: Array<{ role?: string }> };
-      // Earlier runtime snapshots stay in history; inspect this turn's appended context.
       const previousReply = request.input.findLastIndex((item) => item.role === "assistant");
       return JSON.stringify(request.input.slice(previousReply + 1));
     })
@@ -165,11 +164,10 @@ test.each(["lifecycle", "outstanding"] as const)(
               },
               delivery: { status: "failed" },
             };
-            // The prompt consumes the registry receipt, not a child transcript or active child.
             persistRegistryFixture(new Map([[retained.runId, retained]]), [retained.runId]);
             const before = loadSubagentRegistryFromSqlite().get(retained.runId);
             const parentRequest = await turn("Continue using any outstanding child result.");
-            expect(parentRequest).toContain("## Child results awaiting delivery");
+            expect(parentRequest).toContain("## Child Results Awaiting Delivery");
             expect(parentRequest).toContain(result);
             expect(parentRequest).not.toContain("## Recently Completed Subagents");
             expect(loadSubagentRegistryFromSqlite().get(retained.runId)).toEqual(before);
@@ -210,9 +208,8 @@ test.each(["lifecycle", "outstanding"] as const)(
             .toBe("terminal");
 
           const laterParentTurn = await turn("later parent turn");
-          // Settlement may finish first; either projection must preserve discovery.
           expect(laterParentTurn).toMatch(
-            /## (Child results awaiting delivery|Recently Completed Subagents)/,
+            /## (Child Results Awaiting Delivery|Recently Completed Subagents)/,
           );
           expect(laterParentTurn).toContain(RUN_ID);
           expect(laterParentTurn).toContain(CHILD_SESSION_KEY);

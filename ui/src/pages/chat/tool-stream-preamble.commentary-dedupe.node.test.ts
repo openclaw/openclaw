@@ -95,9 +95,6 @@ const callIdsOrText = (message: unknown, fallback: string) => {
   return cards.length ? cards.map((card) => card.callId) : [fallback];
 };
 
-// Live and replayed starts carry different send anchors; the saved call is older than the
-// commentary, and nested work must not claim it. Commentary stays before a steer, and an
-// older run's reused call ID is not an anchor.
 it.each(["live", "history"] as const)("binds %s commentary to the next root call", (source) => {
   const h = commentaryHarness();
   const steered = source === "history";
@@ -173,6 +170,45 @@ it("orders completed native text before each root call without rolling over the 
   h.stream(undefined, cumulative + "\n\nAmber. New result.");
   expect(order()).toEqual(["Amber.", "amber", "Cobalt.", "cobalt", "Amber. New result."]);
 });
+
+it.each(["before tool start", "after the next delta"])(
+  "keeps saved commentary out of cumulative snapshots when saved %s",
+  (order) => {
+    const h = commentaryHarness();
+    const save = (text: string) =>
+      h.save(text, {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [
+          ...assistant(text).content,
+          { type: "toolCall", id: text, name: "read", arguments: {} },
+        ],
+      });
+    let cumulative = "";
+    h.stream(undefined, "Amber.");
+    for (const [text, next] of [
+      ["Amber.", "Cobalt."],
+      ["Cobalt.", "Done."],
+    ] as const) {
+      cumulative = cumulative ? `${cumulative}\n\n${text}` : text;
+      if (order === "before tool start") {
+        save(text);
+      }
+      h.agent("tool", {
+        name: "read",
+        phase: "start",
+        toolCallId: text,
+        textLengthBeforeTool: cumulative.length,
+      });
+      h.stream(undefined, `${cumulative}\n\n${next}`);
+      if (order === "after the next delta") {
+        save(text);
+      }
+      h.expectParts([next, undefined]);
+    }
+    expect(h.host.chatMessages.map(extractText)).toEqual(["Amber.", "Cobalt."]);
+  },
+);
 
 it("does not let stale item identity prune a newer unscoped append", () => {
   const h = commentaryHarness();

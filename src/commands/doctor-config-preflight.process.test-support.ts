@@ -7,9 +7,6 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 
 const execFileAsync = promisify(execFile);
 const isolatedRuntimeNodeExecPath = resolveTestNodeExecPath();
-// The fixture owns its package assets; resolving linked source back to the checkout
-// makes Doctor repair that checkout instead, including building its Control UI.
-// Dependency realpaths still own their transitive packages under isolated installs.
 export const ISOLATED_RUNTIME_NODE_ARGS = [
   "--preserve-symlinks",
   "--preserve-symlinks-main",
@@ -129,8 +126,6 @@ export function createBuiltRuntime(
   options: { copyDirectories?: boolean; emptyExtensions?: boolean } = {},
 ): string {
   const runtimeRoot = createSourceRuntime(root);
-  // The pretest owner supplies immutable built modules once; mutable package
-  // metadata and Control UI assets remain private to each fixture.
   for (const entry of fs.readdirSync(sourceDist, { withFileTypes: true })) {
     if (entry.name === "build-info.json" || entry.name === "control-ui") {
       continue;
@@ -140,7 +135,6 @@ export function createBuiltRuntime(
     if (entry.isDirectory() && entry.name === "extensions" && options.emptyExtensions) {
       fs.mkdirSync(target);
     } else if (entry.isDirectory() && options.copyDirectories) {
-      // Direct package entry invocations do not pass --preserve-symlinks.
       fs.cpSync(source, target, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
     } else if (entry.isDirectory()) {
       fs.symlinkSync(source, target, process.platform === "win32" ? "junction" : "dir");

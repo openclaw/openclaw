@@ -1,4 +1,3 @@
-// Command queue tests cover bounded command execution and queue ordering.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
@@ -59,8 +58,6 @@ describe("command queue", () => {
   beforeEach(() => {
     vi.useRealTimers();
     resetCommandQueueStateForTest();
-    // Queue state is global across module instances, so reset main lane
-    // concurrency explicitly to avoid cross-file leakage.
     queue.setCommandLaneConcurrency(CommandLane.Main, 1);
     for (const mock of [
       diagnosticMocks.logLaneEnqueue,
@@ -408,6 +405,7 @@ describe("command queue", () => {
       import.meta.url,
       "./command-queue.js?scope=shared-a",
     );
+    vi.resetModules();
     const commandQueueB = await importFreshModule<typeof import("./command-queue.js")>(
       import.meta.url,
       "./command-queue.js?scope=shared-b",

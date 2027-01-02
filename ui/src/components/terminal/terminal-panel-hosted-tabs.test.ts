@@ -3,8 +3,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { createApplicationConfigCapability } from "../../app/config.ts";
+import type { NativeTerminalHost } from "../../app/native-terminal-toolbar.ts";
 import { createInitializationContext } from "../../pages/chat/chat-application-context.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
+import {
+  createModalDialogTestFixture,
+  getRenderedModalDialog,
+} from "../../test-helpers/modal-dialog.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import * as confirmation from "../confirm-dialog.ts";
 import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "../panel-hosted-tabs.ts";
@@ -26,6 +31,7 @@ import {
   type CreateGhosttyTerminalMock,
 } from "./terminal-panel.test-support.ts";
 import type { OpenClawTerminalPanel } from "./terminal-panel.ts";
+import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 
 const createGhosttyTerminalMock: CreateGhosttyTerminalMock = vi.fn();
 const tagName = defineTestTerminalPanelElement(createGhosttyTerminalMock);
@@ -39,7 +45,6 @@ panelTestStorage(
     vi.useRealTimers();
   },
   () => {
-    // No destination panel consumes this fixture's queued docking handoff.
     for (const panel of document.querySelectorAll<OpenClawTerminalPanel>(tagName)) {
       panel.closeTerminalPanel();
     }
@@ -106,7 +111,6 @@ describe("Terminal panel hosted tabs", () => {
       panel.available = panel.embedded = panel.tabsInHeader = true;
       provider.append(panel);
       document.body.append(provider);
-      // The native bridge has not attached its presentation yet.
       panel.toggle();
       await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
       await panel.updateComplete;
@@ -274,23 +278,28 @@ describe("Terminal panel hosted tabs", () => {
         vi.spyOn(confirmation, "showConfirmDialog").mockRejectedValueOnce(failure);
       }
       const id = panel.activeHostedTabId!;
-      const closing = panel.closeHostedTab(id);
-      if (outcome === "cancel") {
-        await import("../confirm-dialog-view.tsx");
-        await waitForFast(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
-        const cancel = [
-          ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-        ].find((control) => control.textContent?.trim() === "Cancel");
-        expect(cancel).toBeDefined();
-        cancel!.click();
+      const modal = createModalDialogTestFixture();
+      try {
+        const closing = modal.track(panel.closeHostedTab(id));
+        if (outcome === "cancel") {
+          const { dialog } = await getRenderedModalDialog(document.body);
+          const cancel = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+            (control) => control.textContent?.trim() === "Cancel",
+          );
+          expect(cancel).toBeDefined();
+          cancel!.click();
+        }
+        await closing;
+        if (outcome === "reject") {
+          await waitForFast(() => expect(panel.textContent).toContain(failure.message));
+        }
+        expect(panel.activeHostedTabId).toBe(id);
+        expect(panel.hostedTabs).toHaveLength(1);
+        expect(request.mock.calls.some(([method]) => method === "terminal.close")).toBe(false);
+      } finally {
+        panel.closeTerminalPanel();
+        await modal.cleanup();
       }
-      await closing;
-      if (outcome === "reject") {
-        await waitForFast(() => expect(panel.textContent).toContain(failure.message));
-      }
-      expect(panel.activeHostedTabId).toBe(id);
-      expect(panel.hostedTabs).toHaveLength(1);
-      expect(request.mock.calls.some(([method]) => method === "terminal.close")).toBe(false);
     },
   );
 });
@@ -318,6 +327,288 @@ function createPickerClient(
             : { ok: true }) as T,
   ) satisfies TerminalGatewayClient;
 }
+
+describe("Native terminal toolbar", () => {
+  it("keeps one bar for back, tabs and a confirmed close of the active shell", async () => {
+    localStorage.clear();
+    createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+    let sequence = 0;
+    let running: string[] = [];
+    const request = vi.fn(async (method: string): Promise<unknown> =>
+      method === "terminal.open"
+        ? { ...terminalOpenResult(`session-${++sequence}`), title: `Shell ${sequence}` }
+        : method === "terminal.attach"
+          ? { ...terminalOpenResult("session-3"), title: "Shell 3", buffer: "", seq: 0 }
+          : method === "terminal.list"
+            ? {
+                sessions: running.map((id) =>
+                  Object.assign(terminalOpenResult(id), { attached: false, createdAtMs: 1 }),
+                ),
+              }
+            : { ok: true },
+    );
+    let describeHost = (_host: NativeTerminalHost) => {};
+    const toolbar = {
+      back: vi.fn(),
+      setVisible: vi.fn(),
+      onHost: (listener: (host: NativeTerminalHost) => void) => {
+        describeHost = listener;
+        listener({ gatewayName: "Studio" });
+        return () => {};
+      },
+    };
+    const client = createTerminalGatewayClient(request as TerminalGatewayClient["request"]);
+    const panel = mountPanel(
+      tagName,
+      { client, available: true, fullscreen: true, toolbar },
+      false,
+    );
+    const bar = () => panel.querySelector<HTMLElement>(".tp-toolbar")!;
+    const tabs = () => [...panel.querySelectorAll<HTMLElement>('.tp-toolbar [role="tab"]')];
+    const closed = () => request.mock.calls.filter(([method]) => method === "terminal.close");
+    const nativeBack = () => {
+      const event = new Event("openclaw:native-file-back", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    await waitForFast(() => expect(bar().textContent).toContain("Shell 1"));
+    expect(toolbar.setVisible).toHaveBeenLastCalledWith(true);
+    expect(panel.querySelector(".tp-header")).toBeNull();
+    expect(tabs()).toHaveLength(0);
+    const labelledBy = panel.querySelector(".tp-viewport")!.getAttribute("aria-labelledby")!;
+    expect(document.getElementById(labelledBy)?.textContent).toContain("Shell 1");
+    button(bar(), "Back").click();
+    expect(toolbar.back).toHaveBeenCalledOnce();
+    describeHost({ gatewayName: "Studio", keyboardVisible: true });
+    await Promise.resolve();
+    button(bar(), "Back").click();
+    expect(toolbar.back).toHaveBeenCalledOnce();
+    describeHost({ gatewayName: "Studio" });
+
+    button(bar(), "New terminal session").click();
+    await waitForFast(() => expect(tabs()).toHaveLength(2));
+    button(bar(), "New terminal session").click();
+    await waitForFast(() => expect(tabs()).toHaveLength(3));
+    tabs()[0]!.click();
+    await waitForFast(() =>
+      expect(
+        [...bar().querySelectorAll(".tabstrip-tab__close")].map((close) =>
+          close.getAttribute("aria-label"),
+        ),
+      ).toEqual(["Close terminal session: Shell 1"]),
+    );
+
+    button(bar(), "Close terminal session: Shell 1").click();
+    await waitForFast(() =>
+      expect(document.body.textContent).toContain("This ends the running shell on Studio."),
+    );
+    expect(nativeBack()).toBe(true);
+    await waitForFast(() => expect(document.querySelector(".confirm-dialog")).toBeNull());
+    expect(closed()).toHaveLength(0);
+    expect(nativeBack()).toBe(false);
+
+    button(bar(), "Close terminal session: Shell 1").click();
+    await waitForFast(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".confirm-dialog .danger")!.click();
+    await waitForFast(() => expect(tabs()).toHaveLength(2));
+    expect(closed()).toEqual([["terminal.close", { sessionId: "session-1" }]]);
+    expect(tabs().map((tab) => tab.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+    panel.remove();
+    await waitForFast(() => expect(toolbar.setVisible).toHaveBeenLastCalledWith(false));
+
+    sessionStorage.clear();
+    running = ["session-3"];
+    const reopened = mountPanel(
+      tagName,
+      { client, available: true, fullscreen: true, toolbar },
+      false,
+    );
+    await waitForFast(() =>
+      expect(reopened.querySelector(".tp-toolbar__title")?.textContent).toContain("Shell 3"),
+    );
+    expect(request.mock.calls.filter(([method]) => method === "terminal.open")).toHaveLength(3);
+    expect(request.mock.calls.filter(([method]) => method === "terminal.attach")).toHaveLength(1);
+    reopened.remove();
+  });
+});
+
+it("keeps folder names stable and marks output until the session is visited", async () => {
+  localStorage.clear();
+  createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+  let sequence = 0;
+  let attached = 0;
+  let running: string[] = [];
+  const gateway = eventGateway((method) =>
+    method === "terminal.open"
+      ? { ...terminalOpenResult(`session-${++sequence}`), cwd: "/work/Launch notes" }
+      : method === "terminal.list"
+        ? {
+            sessions: running.map((id) => ({
+              ...terminalOpenResult(id),
+              attached: false,
+              createdAtMs: 1,
+            })),
+          }
+        : method === "terminal.attach"
+          ? {
+              ...terminalOpenResult(running[attached++]!),
+              cwd: "/work/Launch notes",
+              buffer: "",
+              seq: 0,
+            }
+          : { ok: true },
+  );
+  const toolbar = { back: vi.fn(), setVisible: vi.fn(), onHost: () => () => {} };
+  let panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar },
+    false,
+  );
+  const bar = () => panel.querySelector<HTMLElement>(".tp-toolbar")!;
+  const tabs = () =>
+    [...bar().querySelectorAll<HTMLElement>('[role="tab"]')].map((tab) => [
+      tab.querySelector(".tabstrip-tab__label")!.textContent,
+      tab.querySelector(".tabstrip-tab__status")!.textContent,
+    ]);
+  await waitForFast(() => expect(bar().textContent).toContain("Launch notes"));
+  for (const count of [2, 3]) {
+    button(bar(), "New terminal session").click();
+    await waitForFast(() => expect(tabs()).toHaveLength(count));
+  }
+  await waitForFast(() => expect(tabs()[2]).toEqual(["Launch notes · 3", "Running"]));
+  gateway.emit("terminal.data", { sessionId: "session-2", seq: 4, data: "done" });
+  await waitForFast(() => expect(tabs()[1]).toEqual(["Launch notes · 2", "New output"]));
+  gateway.emit("terminal.exit", { sessionId: "session-1", exitCode: 0, reason: "process_exit" });
+  await waitForFast(() =>
+    expect(tabs()).toEqual([
+      ["Launch notes · 2", "New output"],
+      ["Launch notes · 3", "Running"],
+    ]),
+  );
+  bar().querySelector<HTMLElement>('[role="tab"]')!.click();
+  await waitForFast(() => expect(tabs()[0]).toEqual(["Launch notes · 2", "Running"]));
+  panel.remove();
+
+  sessionStorage.clear();
+  running = ["session-2", "session-3"];
+  panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar },
+    false,
+  );
+  await waitForFast(() =>
+    expect(tabs().map(([name]) => name)).toEqual(["Launch notes · 2", "Launch notes · 3"]),
+  );
+  button(bar(), "New terminal session").click();
+  await waitForFast(() => expect(tabs()[2]?.[0]).toBe("Launch notes"));
+  panel.remove();
+});
+
+it("reconnects a paused shell and warns once about input that may have arrived", async () => {
+  localStorage.clear();
+  createGhosttyTerminalMock.mockImplementation(async () => {
+    const controller = createTerminalController();
+    controller.setReadOnly.mockImplementation((readOnly: boolean) => {
+      controller.readOnly = readOnly;
+    });
+    return controller;
+  });
+  const attaching = createDeferred();
+  let rejectInput = true;
+  const gateway = eventGateway(async (method) => {
+    if (method === "terminal.input" && rejectInput) {
+      throw new Error("connection lost");
+    }
+    if (method === "terminal.attach") {
+      await attaching.promise;
+    }
+    return method === "terminal.open"
+      ? terminalOpenResult("session-1")
+      : method === "terminal.attach"
+        ? { ...terminalOpenResult("session-1"), buffer: "", seq: 0 }
+        : method === "terminal.list"
+          ? { sessions: [{ ...terminalOpenResult("session-1"), attached: true, createdAtMs: 1 }] }
+          : { ok: true };
+  });
+  const onReconnect = vi.fn();
+  const toolbar = { back: vi.fn(), setVisible: vi.fn(), onHost: () => () => {} };
+  const panel = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar, onReconnect },
+    false,
+  );
+  const type = (text: string) =>
+    createGhosttyTerminalMock.mock.calls[0]![0].onData?.(new TextEncoder().encode(text));
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__light")).not.toBeNull());
+  type("deploy");
+  await waitForFast(() =>
+    expect(panel.textContent).toContain("Input may have reached the Gateway."),
+  );
+  panel.gatewayConnected = false;
+  await waitForFast(() => expect(panel.textContent).toContain("Terminal input paused"));
+  panel.querySelector<HTMLButtonElement>(".tp-strip__action")!.click();
+  expect(onReconnect).toHaveBeenCalledOnce();
+  type("dropped while paused");
+
+  rejectInput = false;
+  panel.gatewayConnected = true;
+  await waitForFast(() => expect(gateway.calls("terminal.attach")).toHaveLength(1));
+  type("dropped while reattaching");
+  expect(panel.querySelector(".tp-strip")?.textContent).toBe("Terminal input paused");
+  attaching.resolve();
+  await waitForFast(() => expect(panel.querySelector(".tp-strip")).toBeNull());
+  expect(panel.textContent).toContain("Input may have reached the Gateway.");
+  expect(gateway.calls("terminal.input")).toEqual([{ sessionId: "session-1", data: "deploy" }]);
+  document.documentElement.style.setProperty("--bg", "#0e1015");
+  const query = "\u001b]11;?\u0007";
+  gateway.emit("terminal.data", { sessionId: "session-1", seq: query.length, data: query });
+  await waitForFast(() => expect(gateway.calls("terminal.input")).toHaveLength(2));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  expect(panel.querySelector(".tp-toolbar__uncertain")).not.toBeNull();
+  type("status");
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__uncertain")).toBeNull());
+
+  gateway.emit("terminal.data", { sessionId: "session-1", seq: 1000, data: "gap" });
+  type("refused while recovering");
+  await waitForFast(() => expect(panel.textContent).toContain("Terminal input is paused."));
+  await waitForFast(() => {
+    type("ready");
+    expect(panel.textContent).not.toContain("Terminal input is paused.");
+  });
+
+  const large = new File(["x"], "recording.mov");
+  Object.defineProperty(large, "size", { value: 64 * 1024 * 1024 });
+  const input = panel.querySelector<HTMLInputElement>(".tp-file-input")!;
+  Object.defineProperty(input, "files", { value: [large] });
+  input.dispatchEvent(new Event("change"));
+  await waitForFast(() =>
+    expect(panel.querySelector(".tp-strip__text")?.textContent).toBe(
+      "Couldn’t upload recording.mov. Choose a file no larger than 16 MiB.",
+    ),
+  );
+  const actions = panel.querySelectorAll<HTMLButtonElement>(".tp-strip__action");
+  expect([...actions].map((action) => action.textContent)).toEqual(["Dismiss"]);
+  actions[0]!.click();
+  await waitForFast(() => expect(panel.querySelector(".tp-strip")).toBeNull());
+
+  rejectInput = true;
+  type("deploy again");
+  await waitForFast(() => expect(panel.querySelector(".tp-toolbar__uncertain")).not.toBeNull());
+  panel.remove();
+  sessionStorage.clear();
+  const reopened = mountPanel(
+    tagName,
+    { client: gateway.client, available: true, fullscreen: true, toolbar, onReconnect },
+    false,
+  );
+  await waitForFast(() =>
+    expect(reopened.textContent).toContain("Input may have reached the Gateway."),
+  );
+  expect(gateway.calls("terminal.open")).toHaveLength(1);
+  reopened.remove();
+});
 
 describe("OpenClawTerminalPanel accessibility", () => {
   beforeEach(() => {
@@ -384,6 +675,46 @@ describe("OpenClawTerminalPanel accessibility", () => {
     }
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it.each(["none", "before mount", "keydown", "pointerdown"] as const)(
+    "focuses the sole chat shell only after reveal and without newer input (%s)",
+    async (interaction) => {
+      const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
+      const listing = createDeferred();
+      const { client, calls } = eventGateway(async (method) => {
+        if (method === "terminal.list") {
+          await listing.promise;
+          return { sessions: [current] };
+        }
+        return method === "terminal.open" ? current : { ok: true };
+      });
+      const controller = createTerminalController();
+      createGhosttyTerminalMock.mockResolvedValue(controller);
+      const openingInput =
+        interaction === "before mount" ? observeTerminalRestoreInput(document) : undefined;
+      if (openingInput) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
+      }
+      const panel = createPanel(client, {
+        embedded: true,
+        sessionKey: "agent:main:review",
+        openingInput,
+      });
+      const viewport = () => panel.findTerminalPanelViewport()!;
+      const focusWhileHidden: (string | null)[] = [];
+      controller.terminal.focus.mockImplementation(() => {
+        focusWhileHidden.push(viewport().getAttribute("aria-hidden"));
+      });
+      await waitForFast(() => expect(calls("terminal.list")).toHaveLength(1));
+      expect(viewport().getAttribute("aria-hidden")).toBe("true");
+      if (interaction !== "none" && !openingInput) {
+        document.dispatchEvent(new Event(interaction));
+      }
+      listing.resolve();
+      await waitForFast(() => expect(viewport().getAttribute("aria-hidden")).toBe("false"));
+      expect(focusWhileHidden).toEqual(interaction === "none" ? ["false"] : []);
+    },
+  );
 
   it.each(["current", "empty", "multiple", "different", "detached", "exited"] as const)(
     "uses the initial chat shell only when confirmed by the list (%s)",
@@ -589,7 +920,6 @@ it("enforces mobile upload policy during pending reads and leaves text drops alo
   Object.defineProperty(pendingFile, "arrayBuffer", { value: () => pending.promise });
   dropFiles(panel, [pendingFile]);
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).not.toBeNull());
-  // Change the owner policy without notifying the renderer: the pending read must recheck it.
   config.current.uploadsEnabled = false;
   pending.resolve(new ArrayBuffer(1));
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).toBeNull());

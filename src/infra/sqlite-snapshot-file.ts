@@ -1,4 +1,3 @@
-// Keep file observation independent of publication cleanup and its runtime logger.
 import fsSync, { type BigIntStats, type Stats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
@@ -84,7 +83,6 @@ export function hashPublishedFileSync(
       if (!sameFileStatFingerprint(initialStat, finalStat)) {
         throw new Error(`SQLite snapshot file changed while reading: ${filePath}`);
       }
-      // FUSE may settle timestamps after publication; only matching bytes can admit that drift.
       assertExpectedContent(hashDescriptor(fileDescriptor), content, filePath);
     }
     assertOpenFileIdentitySync(fileDescriptor, filePath, expectedIdentity);
@@ -116,7 +114,6 @@ export function removePublishedTargetIfOwned(
       expectedFingerprint.mtimeMs === currentFingerprint.mtimeMs &&
       expectedFingerprint.ctimeMs === currentFingerprint.ctimeMs &&
       expectedFingerprint.birthtimeMs === currentFingerprint.birthtimeMs);
-  // Unknown Windows identity can admit a read, but cannot authorize deletion.
   const unknownIdentity =
     process.platform === "win32" &&
     [expectedIdentity.dev, expectedIdentity.ino, currentIdentity.dev, currentIdentity.ino].some(
@@ -130,8 +127,6 @@ export function removePublishedTargetIfOwned(
   ) {
     return false;
   }
-  // Node has no cross-platform unlink-by-inode primitive. Keep the ownership
-  // check and unlink synchronous so no in-process task can replace the path.
   try {
     fsSync.unlinkSync(filePath);
     return true;
@@ -144,8 +139,6 @@ export function sameFileStatFingerprint(
   left: Pick<Stats | BigIntStats, "dev" | "ino" | "size">,
   right: Pick<Stats | BigIntStats, "dev" | "ino" | "size">,
 ): boolean {
-  // Linking/unlinking changes ctime, which Linux can expose as birthtime without statx.
-  // Publication separately verifies bytes; timestamps do not identify the transferred file.
   return sameFileIdentity(left, right) && left.size === right.size;
 }
 
@@ -160,7 +153,6 @@ export async function assertMutationFingerprintUnchanged(
     if (!sameFileStatFingerprint(current, expected)) {
       throw new Error(`SQLite snapshot file changed while reading: ${filePath}`);
     }
-    // Re-read the pinned snapshot when FUSE timestamps settle after copying or hashing.
     const { digest, bytes } = await sha256File(handle);
     assertExpectedContent({ sha256: digest, sizeBytes: bytes }, expectedContent, filePath);
   }
@@ -209,7 +201,6 @@ export async function hashOpenPublishedFile(
   return content;
 }
 
-/** Published-byte comparison retained until the backup consumes the image. */
 export type DeferredSqliteContentCheck = { identity: BigIntStats; content: SqliteFileContent };
 
 export async function assertDeferredSqliteContent(

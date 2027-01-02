@@ -7,18 +7,20 @@ import {
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { recordYieldedAgentJobStop } from "../agent-turn/agent-job.js";
+import type { ChatRunState } from "../server-chat-state.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 
-/** Capture the session writer and lifecycle generation before cancellation can yield. */
 export function createSessionAbortPersistence(params: {
+  chatRunState: ChatRunState | undefined;
   sessionKey: string;
+  stopRequested: boolean;
   agentId?: string;
   lifecycleRevision?: string;
-  startedAt?: number;
   lifecycleGeneration: string;
   stopReason?: string;
   assertCurrent?: () => void;
 }) {
+  const persist = params.chatRunState?.persistSessionAbort ?? persistGatewaySessionLifecycleEvent;
   return async (
     owner: Pick<ActiveEmbeddedRunOwner, "runId" | "sessionId" | "startedAtMs">,
     yielded?: { chat: ChatRef; lifecycleRevision?: string; publish: () => void },
@@ -34,12 +36,11 @@ export function createSessionAbortPersistence(params: {
         status: "cancelled",
         aborted: true,
         stopReason: params.stopReason ?? "rpc",
-        startedAt: owner.startedAtMs ?? (yielded ? undefined : params.startedAt),
+        startedAt: owner.startedAtMs,
         endedAt,
       },
     };
     if (yielded) {
-      // Retiring the wake stops its job, even if compaction replaced the transcript.
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
       recordYieldedAgentJobStop(yielded.chat, event);
       let lease: TranscriptLease | undefined;
@@ -52,7 +53,6 @@ export function createSessionAbortPersistence(params: {
         lease.assertCurrent();
         yielded.publish();
       } catch (error) {
-        // Do not wake a reset or recreated chat about the old job.
         if (!isSessionDeliveryGenerationRevokedError(error)) {
           throw error;
         }
@@ -60,8 +60,8 @@ export function createSessionAbortPersistence(params: {
         lease?.release();
       }
     }
-    // Only the original physical writer may change the row.
-    await persistGatewaySessionLifecycleEvent({
+    await persist({
+      stopRequested: params.stopRequested,
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
       agentId: yielded?.chat.agentId ?? params.agentId,
       event,

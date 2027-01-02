@@ -9,13 +9,14 @@ export type MSTeamsAttachmentLike = {
 
 export type MSTeamsAccessTokenProvider = {
   getAccessToken: (scope: string) => Promise<string>;
+  graphOrigin?: string;
+  mediaAuthHosts?: readonly string[];
 };
 
 export type MSTeamsInboundMedia = {
   path?: string;
   contentType?: string;
   kind: Extract<import("openclaw/plugin-sdk/media-runtime").MediaKind, "image" | "document">;
-  /** Transport resource identity used only to align fallback downloads. */
   sourceId?: string;
 };
 

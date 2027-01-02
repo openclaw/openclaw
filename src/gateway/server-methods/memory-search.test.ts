@@ -7,7 +7,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemorySearchManager } from "../../../packages/memory-host-sdk/src/host/search-manager.types.js";
-import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
+import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -29,7 +29,6 @@ import {
   type PluginStateKeyedStore,
 } from "../../plugin-state/plugin-state-store.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
-import { loadBundledPluginPublicArtifactModuleSync } from "../../plugins/public-surface-loader.js";
 import type {
   MemoryPluginRuntime,
   RegisteredMemorySearchManager,
@@ -44,17 +43,16 @@ import type { GatewayRequestContext, RespondFn } from "./types.js";
 const getActiveMemorySearchManagerCore = vi.hoisted(() => vi.fn());
 const resolveActiveMemoryBackendConfig = vi.hoisted(() => vi.fn());
 const isActiveMemoryProviderNative = vi.hoisted(() => vi.fn());
-const resolveDefaultAgentId = vi.hoisted(() => vi.fn(() => "main"));
 
 vi.mock("../../plugins/memory-runtime.js", () => ({
   getActiveMemorySearchManagerCore,
   isActiveMemoryProviderNative,
   resolveActiveMemoryBackendConfig,
 }));
-vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/agent-scope.js")>()),
-  resolveDefaultAgentId,
-}));
+vi.mock("../../agents/agent-scope.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/agent-scope.js")>();
+  return { ...actual, resolveDefaultAgentId: vi.fn(actual.resolveDefaultAgentId) };
+});
 
 import { memorySearchHandlers } from "./memory-search.js";
 
@@ -140,7 +138,6 @@ async function expectSearchRetrievalBudget(
     expect(requests, "the real status worker must be observable").toBeGreaterThan(0);
     requests = 0;
     await search();
-    // Keep index admission and retrieval; full status counts are diagnostics.
     expect
       .soft(requests, "warm keyword search retrieval requests")
       .toBeLessThanOrEqual(maxRequests);
@@ -159,7 +156,7 @@ describe("memory.search gateway method", () => {
     getActiveMemorySearchManagerCore.mockReset();
     resolveActiveMemoryBackendConfig.mockReset().mockReturnValue({ backend: "builtin" });
     isActiveMemoryProviderNative.mockReset().mockReturnValue(false);
-    resolveDefaultAgentId.mockClear();
+    vi.mocked(resolveDefaultAgentId).mockClear();
   });
 
   afterEach(async () => {
@@ -186,7 +183,11 @@ describe("memory.search gateway method", () => {
 
   it("keeps CLI result limits, session scope, and rebuild diagnostics when routed", async () => {
     const cfg = createConfig(testState.workspaceDir);
-    cfg.plugins = { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } };
+    cfg.agents = {
+      ownership: "explicit",
+      defaults: { ...cfg.agents?.defaults, systemAgent: { agentId: "ops" } },
+      entries: { alpha: {}, ops: {} },
+    };
     const manager = createStubManager();
     const notice = { sequence: 0, warning: "" };
     manager.status.mockReturnValue({
@@ -243,13 +244,13 @@ describe("memory.search gateway method", () => {
         expect(manager.search).toHaveBeenLastCalledWith(" matching fact ", {
           maxResults,
           minScore: 0.3,
-          sessionKey: "agent:main:cli:direct:memory-search",
+          sessionKey: "agent:ops:cli:direct:memory-search",
         });
       }
     });
     expect(getActiveMemorySearchManagerCore).toHaveBeenCalledWith({
       cfg,
-      agentId: "main",
+      agentId: "ops",
       purpose: "cli",
       inspectSources: true,
     });
@@ -321,28 +322,10 @@ describe("memory.search gateway method", () => {
     });
   });
 
-  it("records routed recalls before replying and refuses revoked or mismatched owners", async () => {
+  it("returns routed results and refuses revoked or mismatched owners", async () => {
     const cfg = createConfig(testState.workspaceDir);
-    const { configureMemoryCoreDreamingState } = loadBundledPluginPublicArtifactModuleSync<{
-      configureMemoryCoreDreamingState: (
-        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-      ) => void;
-    }>({ dirName: "memory-core", artifactBasename: "runtime-api.js" });
     let current = true;
-    let revokeOnRecall = false;
     const instance = new PluginInstance("memory-core");
-    instance.run(() =>
-      configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) => {
-        const store = createPluginStateKeyedStore<T>("memory-core", {
-          ...options,
-          env: testState.env,
-        });
-        if (revokeOnRecall && options.namespace === "short-term-recall") {
-          current = false;
-        }
-        return store;
-      }),
-    );
     const manager = createStubManager();
     manager.status.mockReturnValue({
       backend: "builtin",
@@ -363,11 +346,6 @@ describe("memory.search gateway method", () => {
     getActiveMemorySearchManagerCore.mockResolvedValue({
       manager,
       searchForCli: instance.wrap(searchForCli),
-    });
-    const recalls = createPluginStateKeyedStore<{ value: { recallCount: number } }>("memory-core", {
-      namespace: "short-term-recall",
-      maxEntries: 50_000,
-      env: testState.env,
     });
     try {
       await withOwner(cfg, async (expectedOwnerId) => {
@@ -402,9 +380,6 @@ describe("memory.search gateway method", () => {
           "memory.search.owner",
         );
         expect(response).toHaveBeenCalledWith(true, { results: [hit] }, undefined);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
         manager.search.mockImplementationOnce(async () => {
           current = false;
           return [hit];
@@ -416,28 +391,6 @@ describe("memory.search gateway method", () => {
           () => current,
         );
         expect(revoked).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
-        current = true;
-        revokeOnRecall = true;
-        const duringRecall = await invokeMemorySearch(
-          { query: "tea", expectedOwnerId },
-          cfg,
-          "memory.search.owner",
-          () => current,
-        );
-        expect(current).toBe(false);
-        expect(duringRecall).not.toHaveBeenCalledWith(true, expect.anything(), undefined);
-        const locks = createPluginStateKeyedStore("memory-core", {
-          namespace: "short-term-locks",
-          maxEntries: 4096,
-          env: testState.env,
-        });
-        expect(await locks.entries()).toEqual([]);
-        expect((await recalls.entries()).map((entry) => entry.value.value.recallCount)).toEqual([
-          1,
-        ]);
       });
     } finally {
       await instance.dispose();
@@ -520,32 +473,32 @@ describe("memory.search gateway method", () => {
     expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
   });
 
-  it("returns typed selection-required when an explicit fleet omits agentId", async () => {
-    const cfg = createConfig(testState.workspaceDir);
-    cfg.agents = {
-      ...cfg.agents,
-      ownership: "explicit",
-      entries: { ops: {}, research: {} },
-    };
-    resolveDefaultAgentId.mockImplementationOnce(() => {
-      throw new AgentSelectionRequiredError(["ops", "research"], {
-        surface: "memory search",
-        hint: "Pass agentId to select a configured agent.",
-      });
-    });
+  it.each([undefined, "ops"])(
+    "requires agentId for ordinary search in an explicit fleet with system agent %j",
+    async (systemAgentId) => {
+      const cfg = createConfig(testState.workspaceDir);
+      cfg.agents = {
+        ownership: "explicit",
+        defaults: {
+          ...cfg.agents?.defaults,
+          ...(systemAgentId ? { systemAgent: { agentId: systemAgentId } } : {}),
+        },
+        entries: { ops: {}, research: {} },
+      };
 
-    const respond = await invokeMemorySearch({ query: "lantern" }, cfg);
+      const respond = await invokeMemorySearch({ query: "lantern" }, cfg);
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("agent"),
-      }),
-    );
-    expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
-  });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("Pass agentId to select a configured agent."),
+        }),
+      );
+      expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects a non-string agentId without acquiring a manager", async () => {
     const cfg = createConfig(testState.workspaceDir);
@@ -677,8 +630,7 @@ describe("memory.search gateway method", () => {
         results: [],
         stale: true,
         warning: "Memory index has pending updates. Results use the last published index.",
-        action:
-          "Retry after background indexing, or run: openclaw memory status --index --agent main. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+        action: "Retry the search after background indexing completes.",
       },
       undefined,
     );
@@ -709,7 +661,7 @@ describe("memory.search gateway method", () => {
         warning:
           "Memory index is stale: embedding request timed out. Search results may be incomplete.",
         action:
-          "Run: openclaw memory status --index --agent main. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+          "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
       },
       undefined,
     );
@@ -748,31 +700,29 @@ describe("memory.search gateway method", () => {
         warning:
           "Memory index is stale: index provenance classifier changed (owner: openclaw, code: provenance_version). Search results may be incomplete.",
         action:
-          "Run: openclaw memory status --index --agent main. Rebuilding may call the configured embedding provider and can incur provider cost.",
+          "Run: openclaw memory status --index --agent main. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding may call the configured embedding provider and can incur provider cost.",
       },
       undefined,
     );
   });
 
   it("shares one service-owned index and format repair across Gateway searches", async () => {
-    const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
-      createMemoryRuntime: (host: { runInBackgroundContext: <T>(run: () => T) => T }) => Omit<
-        MemoryPluginRuntime,
-        "getMemorySearchManager"
-      > & {
+    const { createMemoryRuntime } = await vi.importActual<{
+      createMemoryRuntime: (host: {
+        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
+        runInBackgroundContext: <T>(run: () => T) => T;
+      }) => Omit<MemoryPluginRuntime, "getMemorySearchManager"> & {
         getMemorySearchManager: (
           params: Parameters<MemoryPluginRuntime["getMemorySearchManager"]>[0],
         ) => Promise<{ manager: MemorySearchManager | null; error?: string }>;
       };
-      configureMemoryCoreDreamingState: (
-        openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
-      ) => void;
     }>("../../../extensions/memory-core/runtime-api.js");
-    const memoryRuntime = createMemoryRuntime({ runInBackgroundContext: (run) => run() });
     const stateEnv = testState.env;
-    configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
-      createPluginStateKeyedStore<T>("memory-core", { ...options, env: stateEnv }),
-    );
+    const memoryRuntime = createMemoryRuntime({
+      runInBackgroundContext: (run) => run(),
+      openKeyedStore: <T>(options: OpenKeyedStoreOptions) =>
+        createPluginStateKeyedStore<T>("memory-core", { ...options, env: stateEnv }),
+    });
     const cfg: OpenClawConfig = {
       ...createConfig(testState.workspaceDir),
       plugins: { enabled: false },
@@ -841,7 +791,6 @@ describe("memory.search gateway method", () => {
         );
         if (!repaired) {
           const payload = respond.mock.calls[0]?.[1];
-          // Resident watchers can still have pending work after the format repair.
           if (
             payload?.warning ===
             "Memory index has pending updates. Results use the last published index."
@@ -859,7 +808,6 @@ describe("memory.search gateway method", () => {
       markOldProvenance();
       const beforeControl = readRevision();
       expectRecall(await invokeMemorySearch({ query: "Juniper", agentId: "main" }, cfg));
-      // A rebuild writes several rows. Measure one real repair instead of assuming a fixed count.
       const singleRepairWrites = readRevision() - beforeControl;
       expect(singleRepairWrites).toBeGreaterThan(0);
 

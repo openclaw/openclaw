@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   installPluginFromNpmSpec: vi.fn(),
   loadInstalledPluginIndexInstallRecords: vi.fn(),
   loadManifestMetadataSnapshot: vi.fn(),
-  listOfficialExternalPluginCatalogEntries: vi.fn(),
   writePersistedInstalledPluginIndexInstallRecordsWithLease:
     vi.fn<
       typeof import("../../../plugins/installed-plugin-index-records.js").writePersistedInstalledPluginIndexInstallRecordsWithLease
@@ -37,22 +36,6 @@ vi.mock("../../../plugins/manifest-contract-eligibility.js", async (importOrigin
   ...(await importOriginal<typeof import("../../../plugins/manifest-contract-eligibility.js")>()),
   loadManifestMetadataSnapshot: mocks.loadManifestMetadataSnapshot,
 }));
-vi.mock("../../../plugins/manifest-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../plugins/manifest-registry.js")>()),
-  loadPluginManifestRegistryCore: () => ({ plugins: [], diagnostics: [] }),
-}));
-vi.mock("../../../channels/plugins/catalog.js", () => ({
-  listRawChannelPluginCatalogEntries: () => [],
-}));
-vi.mock("../../../plugins/provider-install-catalog.js", () => ({
-  resolveProviderInstallCatalogEntries: () => [],
-}));
-vi.mock("../../../plugins/official-external-plugin-catalog.js", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("../../../plugins/official-external-plugin-catalog.js")
-  >()),
-  listOfficialExternalPluginCatalogEntries: mocks.listOfficialExternalPluginCatalogEntries,
-}));
 vi.mock("../../../plugins/capability-consent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/capability-consent.js")>()),
   prepareManagedPluginArtifactConsentHandler: async () => ({
@@ -60,12 +43,6 @@ vi.mock("../../../plugins/capability-consent.js", async (importOriginal) => ({
     onBeforePluginArtifactCommit: async () => {},
     applyAcceptedSurface: (_pluginId: string, record: PluginInstallRecord) => record,
   }),
-}));
-vi.mock("../../../plugins/provider-policy-surface.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../plugins/provider-policy-surface.js")>()),
-  resolveDirectBundledProviderPolicySurface: (
-    await import("./missing-configured-plugin-install.fixtures.test-support.js")
-  ).openaiPolicySurface,
 }));
 
 const { testEnv: isolatedEnv, tempDirs } = await setupPluginInstallTestState();
@@ -79,11 +56,7 @@ beforeAll(async () => {
 });
 
 it("refreshes a stale ClawHub Codex runtime using its declared official catalog source", async () => {
-  const catalogEntry = expectDefined(
-    getOfficialExternalPluginCatalogEntry("codex"),
-    "official Codex catalog entry",
-  );
-  mocks.listOfficialExternalPluginCatalogEntries.mockReturnValue([catalogEntry]);
+  expectDefined(getOfficialExternalPluginCatalogEntry("codex"), "official Codex catalog entry");
   const installDir = tempDirs.make("openclaw-clawhub-runtime-repair-");
   fs.writeFileSync(
     path.join(installDir, "package.json"),

@@ -30,7 +30,6 @@ describe.each([false, true])("progress draft item labels (rich=%s)", (richMessag
     }
   });
 
-  // Item input, raw tool formatting, HTML/rich text (undefined = length bound).
   it.each([
     [{ itemKind: "preamble", title: "Preamble", progressText: "**p**" }, false, ["<b>p</b>", "p"]],
     [

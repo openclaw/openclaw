@@ -1,9 +1,5 @@
-// Tunnel server: accepts iroh connections on ALPN openclaw/tunnel/1, admits a
-// peer only if the Gateway's latest membership push lists its key (checked
-// before any stream is accepted), and proxies each bidirectional stream to the
-// Gateway ingress socket as HTTP or WebSocket. Nothing is admitted before the
-// first membership push: the Gateway is the membership authority.
 import {
+  BROWSER_CHANNEL_ALPN,
   CONNECTION_CLOSE,
   HEAD_TIMEOUT_MS,
   MAX_CONCURRENT_STREAMS,
@@ -16,18 +12,25 @@ import {
   type IrohEndpointKey,
   type TunnelRequestHead,
 } from "../../../../packages/openclaw-id-protocol/src/index.js";
+import type { AnswerBrowserChannel } from "../tunnel-ipc.js";
 import type { IrohConnection, IrohEndpoint, IrohRecvStream, IrohSendStream } from "./addon.js";
+import { exchangeBrowserChannel } from "./browser-channel.js";
 import { FrameReader } from "./frames.js";
 import { upstreamHeaders } from "./headers.js";
 import { proxyHttp, type GatewayIngressTarget } from "./http-proxy.js";
 import { logFingerprint } from "./keyfile.js";
 import { proxyWs } from "./ws-proxy.js";
 
-/** The ALPN as bytes for `bind`. */
 export const TUNNEL_ALPN_BYTES = new TextEncoder().encode(TUNNEL_ALPN);
 
-/** Accept loop, admission, connection registry and stream dispatch. */
+export const BROWSER_CHANNEL_ALPN_BYTES = new TextEncoder().encode(BROWSER_CHANNEL_ALPN);
+
+type BrowserConnection = { id?: number; peerKey: IrohEndpointKey; controller: AbortController };
+
 export class IngressServer {
+  private nextChannelId = 0;
+  private pendingCount = 0;
+  private readonly channels = new Map<IrohConnection, BrowserConnection>();
   private readonly conns = new Map<string, Set<IrohConnection>>();
   private admitted = new Set<string>();
   private stopping = false;
@@ -35,6 +38,7 @@ export class IngressServer {
   constructor(
     private readonly params: {
       endpoint: IrohEndpoint;
+      answerBrowserChannel?: AnswerBrowserChannel;
       target: GatewayIngressTarget;
       proxyToken: string;
       forwardedProto: "http" | "https";
@@ -44,12 +48,13 @@ export class IngressServer {
     },
   ) {}
 
-  /**
-   * Replaces the admitted peer keys and closes every live connection whose key
-   * is no longer admitted with `revoked`.
-   */
   setMembership(admitted: readonly string[]): void {
     this.admitted = new Set(admitted);
+    for (const { peerKey, controller } of this.channels.values()) {
+      if (!this.admitted.has(peerKey)) {
+        controller.abort();
+      }
+    }
     for (const [peerKey, set] of this.conns) {
       if (!this.admitted.has(peerKey)) {
         this.conns.delete(peerKey);
@@ -64,7 +69,6 @@ export class IngressServer {
     }
   }
 
-  /** Live connections across all peers. */
   connectionCount(): number {
     let count = 0;
     for (const set of this.conns.values()) {
@@ -73,14 +77,12 @@ export class IngressServer {
     return count;
   }
 
-  /** Accepts connections until the endpoint closes. */
   async run(): Promise<void> {
     for (;;) {
       let conn: IrohConnection | null;
       try {
         conn = await this.params.endpoint.accept();
       } catch {
-        // A failed handshake rejects this accept only; keep serving.
         continue;
       }
       if (!conn) {
@@ -92,9 +94,11 @@ export class IngressServer {
     }
   }
 
-  /** Closes every connection with `shutdown` and the endpoint, waiting at most 2 s. */
   async shutdown(): Promise<void> {
     this.stopping = true;
+    for (const { controller } of this.channels.values()) {
+      controller.abort();
+    }
     for (const set of this.conns.values()) {
       for (const conn of set) {
         conn.close(CONNECTION_CLOSE.shutdown, "shutdown");
@@ -109,7 +113,6 @@ export class IngressServer {
     ]);
   }
 
-  // Admits or refuses the authenticated peer before any stream, then serves streams.
   private async handleConnection(conn: IrohConnection): Promise<void> {
     const hex = conn.remoteId();
     // SAFETY: remoteId() is the 64-hex endpoint id, so iroh:<hex> is the formatted key.
@@ -120,6 +123,13 @@ export class IngressServer {
       this.params.log(`admission rejected: peer=${fp}`);
       return;
     }
+    if (
+      this.params.answerBrowserChannel &&
+      !(await this.admitBrowser(conn, peerKey, this.params.answerBrowserChannel))
+    ) {
+      conn.close(CONNECTION_CLOSE.not_a_member, "browser channel refused");
+      return;
+    }
     conn.setMaxConcurrentBiStreams(MAX_CONCURRENT_STREAMS);
     this.track(peerKey, conn);
     this.params.log(`admission allowed: peer=${fp} path=${conn.pathKind()}`);
@@ -127,7 +137,64 @@ export class IngressServer {
     await this.serveStreams(conn, peerKey, peerAddress, fp);
   }
 
-  // Remembers conn under its key until it closes, for revocation and status.
+  private async admitBrowser(
+    conn: IrohConnection,
+    peerKey: IrohEndpointKey,
+    answer: AnswerBrowserChannel,
+  ): Promise<boolean> {
+    if (
+      this.pendingCount >= MAX_CONCURRENT_STREAMS ||
+      this.nextChannelId >= Number.MAX_SAFE_INTEGER
+    ) {
+      return false;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const channel: BrowserConnection = { peerKey, controller };
+    const cancel = () => {
+      controller.abort();
+      this.channels.delete(conn);
+    };
+    this.pendingCount++;
+    this.channels.set(conn, channel);
+    const timer = setTimeout(cancel, HEAD_TIMEOUT_MS).unref();
+    const deadline = performance.now() + HEAD_TIMEOUT_MS;
+    try {
+      conn.setMaxConcurrentBiStreams(1);
+      void conn.closed().then(cancel, cancel);
+      await Promise.race([
+        exchangeBrowserChannel({
+          conn,
+          clientKey: peerKey,
+          serverKey: `iroh:${this.params.endpoint.id()}`,
+          answer: (facts) => {
+            channel.id = ++this.nextChannelId;
+            return answer({ ...facts, id: channel.id });
+          },
+          signal,
+        }),
+        new Promise<never>((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("Browser channel admission stopped", { cause: signal.reason })),
+            { once: true },
+          );
+        }),
+      ]);
+      if (signal.aborted || performance.now() >= deadline) {
+        cancel();
+        return false;
+      }
+      return true;
+    } catch {
+      cancel();
+      return false;
+    } finally {
+      clearTimeout(timer);
+      this.pendingCount--;
+    }
+  }
+
   private track(peerKey: string, conn: IrohConnection): void {
     let set = this.conns.get(peerKey);
     if (!set) {
@@ -149,8 +216,6 @@ export class IngressServer {
     this.params.onConnectionsChanged?.(this.connectionCount());
   }
 
-  // Accepts streams while at most MAX_CONCURRENT_STREAMS run; QUIC stream credit
-  // (setMaxConcurrentBiStreams) queues further client opens instead of resetting them.
   private async serveStreams(
     conn: IrohConnection,
     peerKey: IrohEndpointKey,
@@ -172,7 +237,6 @@ export class IngressServer {
     }
   }
 
-  // Reads the HEAD frame, re-checks admission and dispatches to a proxy.
   private async handleStream(
     conn: IrohConnection,
     bi: { send: IrohSendStream; recv: IrohRecvStream },
@@ -186,7 +250,11 @@ export class IngressServer {
       await bi.send.reset(STREAM_RESET.bad_request).catch(() => {});
       return;
     }
-    if (!this.admitted.has(peerKey)) {
+    const channel = this.channels.get(conn);
+    if (
+      !this.admitted.has(peerKey) ||
+      (this.params.answerBrowserChannel && (!channel?.id || channel.controller.signal.aborted))
+    ) {
       conn.close(CONNECTION_CLOSE.revoked, "revoked");
       return;
     }
@@ -194,6 +262,7 @@ export class IngressServer {
       head.headers,
       {
         peerKey,
+        channelId: channel?.id,
         proxyToken: this.params.proxyToken,
         peerAddress,
         forwardedProto: this.params.forwardedProto,
@@ -219,7 +288,6 @@ export class IngressServer {
   }
 }
 
-// Reads and validates the HEAD frame within the HEAD timeout; null when invalid.
 async function readHead(reader: FrameReader): Promise<TunnelRequestHead | null> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -233,7 +301,6 @@ async function readHead(reader: FrameReader): Promise<TunnelRequestHead | null> 
       return null;
     }
     const head = parseRequestHead(frame);
-    // Origin-form paths only: no authority form and no control characters.
     return head.path.startsWith("//") || hasControlOrSpace(head.path) ? null : head;
   } catch {
     return null;
@@ -242,7 +309,6 @@ async function readHead(reader: FrameReader): Promise<TunnelRequestHead | null> 
   }
 }
 
-// True when a path holds a space, DEL or an ASCII control character.
 function hasControlOrSpace(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -253,7 +319,6 @@ function hasControlOrSpace(value: string): boolean {
   return false;
 }
 
-// Counting semaphore for concurrent streams.
 class Slots {
   private waiters: Array<() => void> = [];
 
@@ -283,7 +348,6 @@ function hexOf(peerKey: string): string {
   return peerKey.startsWith("iroh:") ? peerKey.slice("iroh:".length) : peerKey;
 }
 
-// First line of an error, without stack, for logs.
 function short(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 160);
 }

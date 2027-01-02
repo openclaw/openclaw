@@ -18,6 +18,7 @@ import {
 } from "../infra/exec-approvals.js";
 import { findSecretStoreRedactedValueFindings } from "../secrets/audit-store.js";
 import { classifyConfigSecretTarget } from "../secrets/config-secret-target.js";
+import { inspectSingleValueSecretFiles } from "../secrets/single-value-file.js";
 import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import { collectChannelSecurityFindingsCore } from "../security/audit-channel.js";
 import type { SecurityAuditFinding } from "../security/audit.types.js";
@@ -203,6 +204,23 @@ function collectPlaintextConfigSecretWarnings(cfg: OpenClawConfig): SecurityAudi
   ];
 }
 
+async function collectSecretFileWarnings(cfg: OpenClawConfig): Promise<SecurityAuditFinding[]> {
+  const uses = discoverConfigSecretTargets(cfg).flatMap(({ path, value, refValue }) => {
+    const { ref } = resolveSecretInputRef({ value, refValue, defaults: cfg.secrets?.defaults });
+    return ref?.source === "file" ? [{ path, provider: ref.provider }] : [];
+  });
+  const issues = await inspectSingleValueSecretFiles(cfg, new Set(uses.map((u) => u.provider)));
+  return issues.map(({ provider, message, readable }) => ({
+    checkId: "doctor.secret_file",
+    severity: "warn",
+    title: readable ? "Credential file" : "Unavailable credential",
+    detail: `${uses.flatMap((u) => (u.provider === provider ? [u.path] : [])).join(", ")}: ${message}`,
+    remediation: readable
+      ? undefined
+      : `Then run ${formatCliCommand("openclaw secrets reload")}, or ${formatCliCommand("openclaw gateway start")} if the Gateway is stopped.`,
+  }));
+}
+
 export async function collectSecurityWarnings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -230,14 +248,13 @@ export async function collectSecurityWarnings(
     if (!(error instanceof ExecApprovalsMigrationRequiredError)) {
       throw error;
     }
-    // Preflight already reported why it preserved the legacy source.
-    // Skip only approval-dependent checks so the rest of Doctor can continue.
   }
   if (approvals) {
     findings.push(...collectExecPolicyConflictWarnings(cfg, approvals));
   }
   findings.push(...collectExecFilesystemPolicyWarnings(cfg));
   findings.push(...collectPlaintextConfigSecretWarnings(cfg));
+  findings.push(...(await collectSecretFileWarnings(cfg)));
   const gatewayTokenRef = resolveSecretInputRef({
     value: cfg.gateway?.auth?.token,
     defaults: cfg.secrets?.defaults,
@@ -260,7 +277,6 @@ export async function collectSecurityWarnings(
     findings.push(...collectDurableExecApprovalWarnings(approvals));
   }
 
-  // Network exposure needs auth proof before doctor can treat non-loopback bind as intentional.
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
   const gatewayBind = (cfg.gateway?.bind ?? "loopback") as string;
   const customBindHost = cfg.gateway?.customBindHost?.trim();

@@ -21,7 +21,6 @@ export const OPEN_CODE_TRANSPORTS = [
   },
 ] as const;
 
-/** Select only offers already validated against this credential's catalog origin. */
 export function selectOpenCodeProxyOffer(
   providerId: string,
   modelId: string,
@@ -55,7 +54,6 @@ export function selectOpenCodeProxyOffer(
     );
     const native = eligible.filter((offer) => offer.routeKind === "native");
     const selected = native.length > 0 ? native : eligible;
-    // Multiple distinct endpoint declarations are not ordered routing policy.
     if (selected.length !== 1) {
       if (selected.length > 1) {
         return undefined;

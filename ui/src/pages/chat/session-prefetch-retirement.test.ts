@@ -14,7 +14,6 @@ import {
   prefetchSnapshotHost as snapshotHost,
   prefetchSessionRow as row,
   prefetchHistoryResult as historyResult,
-  prefetchSessionKeyFromCall as sessionKeyFromCall,
   settleSessionPrefetch as settlePromises,
 } from "./session-prefetch.test-support.ts";
 import { clearStoredChatSnapshots } from "./session-snapshot-invalidation.ts";
@@ -31,43 +30,9 @@ describe("prefetch read retirement", () => {
     ({ cache, store, updatePrefetch } = fixture);
   });
   afterEach(async () => fixture.dispose());
-  it("retires the running reader and keeps the short schedule for new intent", async () => {
-    const first = "agent:main:first";
-    const intended = "agent:main:intended";
-    const response = createDeferred<ReturnType<typeof historyResult>>();
-    let signal: AbortSignal | undefined;
-    const request = vi.fn(
-      (_method: string, params: unknown, options?: { signal?: AbortSignal }) => {
-        if ((params as { sessionKey: string }).sessionKey !== first) {
-          return Promise.resolve(historyResult(intended));
-        }
-        signal = options?.signal;
-        return response.promise;
-      },
-    );
-    onTestFinished(() => response.resolve(historyResult(first)));
-    const state = prefetchState(request, [row(first, NOW - 1), row(intended, NOW - 2)]);
-    updatePrefetch(state);
-    fixture.intend(first);
-    await advancePrefetch(300);
-    fixture.intend(intended);
-    expect(signal?.aborted).toBe(true);
-    await settlePromises();
-    await advancePrefetch(74);
-    expect(request).toHaveBeenCalledOnce();
-    await advancePrefetch(1);
-    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([first, intended]);
-    response.resolve(historyResult(first));
-    await settlePromises();
-    expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey: first })).toBeNull();
-    expect(
-      readChatSessionSnapshot(cache, snapshotHost, { sessionKey: intended })?.messages,
-    ).toEqual(historyResult(intended).messages);
-  });
   it.each([
-    "new intent",
+    "opening the chat",
     "foreground loading",
-    "opened pane",
     "hidden document",
     "disconnect",
     "target invalidation",
@@ -79,10 +44,12 @@ describe("prefetch read retirement", () => {
       const response = createDeferred<
         ReturnType<typeof historyResult> | { kind: "reset"; reason: string }
       >();
+      const started = createDeferred();
       let signal: AbortSignal | undefined;
       const snapshot = prefetchState(
         (_method, _params, options) => {
           signal = options?.signal;
+          started.resolve();
           return response.promise;
         },
         [row(key, NOW - 1), row("agent:main:next", NOW - 2)],
@@ -90,16 +57,14 @@ describe("prefetch read retirement", () => {
       const request = vi.spyOn(snapshot.client!, "request");
       onTestFinished(() => response.resolve(historyResult(key)));
       updatePrefetch(snapshot);
-      fixture.intend(key);
-      await advancePrefetch(300);
+      await advancePrefetch();
+      await started.promise;
       expect(request).toHaveBeenCalledOnce();
 
-      if (change === "new intent") {
-        fixture.intend("agent:main:next");
+      if (change === "opening the chat") {
+        updatePrefetch({ ...snapshot, openSessionKeys: [key] });
       } else if (change === "foreground loading") {
         updatePrefetch({ ...snapshot, loadingSessionKeys: snapshot.openSessionKeys });
-      } else if (change === "opened pane") {
-        updatePrefetch({ ...snapshot, openSessionKeys: [key] });
       } else if (change === "hidden document") {
         fixture.setVisibility("hidden");
         document.dispatchEvent(new Event("visibilitychange"));
@@ -124,18 +89,20 @@ describe("prefetch read retirement", () => {
   it("keeps a held prefetch when a different session is invalidated", async () => {
     const key = "agent:main:current";
     const response = createDeferred<ReturnType<typeof historyResult>>();
+    const started = createDeferred();
     let signal: AbortSignal | undefined;
     const snapshot = prefetchState(
       (_method, _params, options) => {
         signal = options?.signal;
+        started.resolve();
         return response.promise;
       },
       [row(key, NOW - 1)],
     );
     onTestFinished(() => response.resolve(historyResult(key)));
     updatePrefetch(snapshot);
-    fixture.intend(key);
-    await advancePrefetch(300);
+    await advancePrefetch();
+    await started.promise;
     clearChatMessagesFromCache(cache, snapshotHost, { sessionKey: "agent:main:other" });
     expect(signal?.aborted).toBe(false);
     response.resolve(historyResult(key));

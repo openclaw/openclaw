@@ -44,7 +44,6 @@ describe("resolveEmbeddedRunTerminalToolFailure", () => {
   });
 
   it("recognizes the wrapped bridge error a live exec failure actually records", () => {
-    // Real cron failure: Error prefix, bridge recovery phrasing, and stack frame.
     expect(
       resolve(
         "Error: Unknown tool id: MCP.notes.frobnicate. Did you mean: automations, browser? Use tools.search to find a tool, tools.describe to inspect it, then tools.call with the exact id or name.\n    at settle (openclaw-code-mode:controller.js:125:49)\n",
@@ -104,7 +103,6 @@ describe("resolveEmbeddedRunTerminalToolFailure", () => {
       configuredToolName: "granola__list_meetings",
     };
     const allowlist = ["read", "granola__list_meetings"];
-    // The Tool Search runtime's own formatter, with and without suggestions.
     expect(dispatch(formatUnknownToolIdError(id, []), allowlist)).toEqual(expected);
     expect(dispatch(dispatchMiss(id), allowlist)).toEqual(expected);
   });
@@ -127,7 +125,6 @@ describe("resolveEmbeddedRunTerminalToolFailure", () => {
     const secretShaped = dispatchMiss("mcp:granola:sk_test_abcdefghijklmnopqrstuvwxyz");
     expect(dispatch(secretShaped, ["granola__list_meetings"])).toBeUndefined();
     expect(dispatch(secretShaped)).toBeUndefined();
-    // A bare core tool name is not an MCP tool.
     expect(dispatch(formatUnknownToolIdError("browser", []), ["browser"])).toBeUndefined();
   });
 });

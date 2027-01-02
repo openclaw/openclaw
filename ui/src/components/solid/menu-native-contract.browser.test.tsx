@@ -7,6 +7,7 @@ import {
   ChatPaneLayoutMenu,
   type HeaderPanelAction,
 } from "../../pages/chat/components/chat-header-panel-actions.tsx";
+import "../../pages/chat/components/chat-header-session-menu.ts";
 import "../../styles.css";
 import { afterModalHidden, nextFrame } from "../../test-helpers/modal-dialog.ts";
 import {
@@ -61,6 +62,39 @@ afterEach(async () => {
     }
   }
   await page.viewport(originalViewport.width, originalViewport.height);
+});
+
+it("releases and reacquires compact Versions demand when its rendered section changes", async () => {
+  const changed = vi.fn();
+  const menu = document.createElement("openclaw-chat-header-session-menu");
+  const versions = {
+    branches: [],
+    query: { status: "ready" as const },
+    disabledReason: null,
+    onOpenChange: changed,
+    onSelect: vi.fn(),
+  };
+  Object.assign(menu, { compact: true, versions });
+  extraNodes.push(menu);
+  document.body.append(menu);
+  await menu.updateComplete;
+  menu.openMenu();
+  await userEvent.click(page.getByRole("menuitem", { name: "Versions" }));
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true]);
+  menu.versions = undefined;
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true, false]);
+  expect(menu.querySelector(".chat-header-session-menu__panel")?.matches(":popover-open")).toBe(
+    true,
+  );
+  menu.versions = { ...versions };
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true, false, true]);
+  await userEvent.click(page.getByRole("menuitem", { name: "Back", exact: true }));
+  await expect
+    .poll(() => changed.mock.calls.map(([open]) => open))
+    .toEqual([true, false, true, false]);
+  expect(menu.querySelector(".chat-header-session-menu__panel")?.matches(":popover-open")).toBe(
+    true,
+  );
 });
 
 it("keeps disabled leaf explanations reachable without enabling activation", async () => {
@@ -393,11 +427,34 @@ function liveMenu(
 }
 
 describe("Solid menu branch lifetime", () => {
+  it("releases submenu presentation when its branch or owner is disposed", async () => {
+    const changed = vi.fn();
+    const branch = {
+      ...submenuBranch("versions", [{ id: "older", label: "Older" }]),
+      onOpenChange: changed,
+    };
+    const remaining = { id: "remaining", label: "Remaining" };
+    const view = liveMenu([branch, remaining]);
+    await openMenu();
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.update([remaining]);
+    expect(changed).toHaveBeenLastCalledWith(false);
+    expect(surface().matches(":popover-open")).toBe(true);
+    view.update([branch, remaining]);
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.unmount();
+    expect(changed).toHaveBeenLastCalledWith(false);
+  });
+
   it("opens a clicked submenu without waiting for its pending hover delay", async () => {
     mountMenu();
     await openMenu();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await userEvent.hover(trigger("people-assign"));
+    trigger("people-assign").dispatchEvent(
+      new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(surface("people-assign").matches(":popover-open")).toBe(false);
     trigger("people-assign").click();
@@ -472,9 +529,14 @@ describe("Solid menu branch lifetime", () => {
       const view = mountMenu();
       await openMenu();
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      await userEvent.hover(trigger("people-assign"));
+      trigger("people-assign").dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
       if (operation === "leave trigger") {
-        await userEvent.hover(item("Archive"));
+        trigger("people-assign").dispatchEvent(
+          new PointerEvent("pointerleave", { pointerType: "mouse" }),
+        );
       } else if (operation === "native reopen") {
         surface().hidePopover();
         surface().showPopover();
@@ -585,7 +647,6 @@ it.each(["ltr", "rtl"] as const)(
     const menu = page.getByRole("menu", { name: "Layout", exact: true }).element();
     await waitForSolid(() => {
       expect(menu.getAttribute("data-phase")).toBe("open");
-      // The opening transition scales DOM bounds; measure its final geometry.
       expect(getComputedStyle(menu).scale).toBe("1");
       expect(menu.querySelectorAll(".shortcut-kbd")).toHaveLength(4);
     });
@@ -600,7 +661,6 @@ it.each(["ltr", "rtl"] as const)(
     ).toBeLessThan(1);
     await import("../../styles/chat/side-panel.css");
     const after = bounds();
-    // WebKit can retain ~0.03px rounding; a real style-induced shift is whole pixels.
     for (const [index, rect] of after.entries()) {
       expect(Math.abs(rect[edge] - before[index]![edge])).toBeLessThan(0.5);
       expect(Math.abs(rect.width - before[index]!.width)).toBeLessThan(0.5);

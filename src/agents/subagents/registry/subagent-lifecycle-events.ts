@@ -13,12 +13,6 @@ export type SubagentLifecycleEndedReason =
   | typeof SUBAGENT_ENDED_REASON_GATEWAY_RESTART
   | typeof SUBAGENT_ENDED_REASON_KILLED;
 
-/**
- * The one ended status of a subagent run, for every projection (wait, info, context,
- * completions, progress drafts, session rows, collectors, hooks). The ended reason wins
- * over the recorded outcome, so a stop reads as killed even without an outcome and a
- * Gateway restart reads as interrupted. Callers adapt it to their own contract.
- */
 export function subagentWorkerOutcomeStatus(
   reason: SubagentLifecycleEndedReason | undefined,
   outcome: SubagentRunOutcome | undefined,
@@ -28,6 +22,21 @@ export function subagentWorkerOutcomeStatus(
     : reason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART
       ? "interrupted"
       : (outcome?.status ?? "unknown");
+}
+
+export const SUBAGENT_GATEWAY_STOPPED_ERROR = "Gateway stopped";
+
+export function subagentStoppedWithGateway(outcome: SubagentRunOutcome | undefined): boolean {
+  return outcome?.status === "error" && outcome.error === SUBAGENT_GATEWAY_STOPPED_ERROR;
+}
+
+export function subagentCompletionStatus(
+  reason: SubagentLifecycleEndedReason | undefined,
+  outcome: SubagentRunOutcome | undefined,
+) {
+  return subagentStoppedWithGateway(outcome)
+    ? SUBAGENT_ENDED_OUTCOME_KILLED
+    : subagentWorkerOutcomeStatus(reason, outcome);
 }
 
 export const SUBAGENT_ENDED_OUTCOME_OK = "ok" as const;

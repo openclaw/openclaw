@@ -1,8 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  inspectCronOwnerRowsForDoctor,
-  inspectCronRowsForDoctor,
-} from "../../commands/doctor/cron/store-inventory.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import {
   runSqliteReadOnlyWorker,
@@ -14,17 +11,22 @@ import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { cronRunRecordToRunLogEntry } from "../run-history-detail.js";
 import { serializeCronLoadError } from "./load-error.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
-import type {
-  CronReadOnlyRequest,
-  CronReadOnlyResult,
-  CronRunHistoryBinding,
-  CronRunHistorySelector,
+import {
+  createCronInspectionReader,
+  type CronReadOnlyRequest,
+  type CronReadOnlyResult,
+  type CronRunHistoryBinding,
+  type CronRunHistorySelector,
 } from "./read-only.types.js";
 import {
   readCronRunHistoryCandidatesInDatabase,
   readCronRunHistoryRecordsInDatabase,
 } from "./run-history-read.worker.js";
 import type { CronRunRecord } from "./run-history.types.js";
+
+const { inspectJobs, inspectOwnerRows } = createCronInspectionReader(
+  (db, query) => executeSqliteQuerySync(db, query).rows,
+);
 
 function selectTranscriptBinding(
   records: CronRunRecord[],
@@ -43,7 +45,6 @@ function selectTranscriptBinding(
     ) {
       continue;
     }
-    // A matching row without transcript identity still makes the selector ambiguous.
     if (selected) {
       return undefined;
     }
@@ -57,7 +58,6 @@ function selectTranscriptBinding(
     return undefined;
   }
   return {
-    // Keep cursor identity bytes stable, including both internal and public run IDs.
     binding: createHash("sha256")
       .update(
         JSON.stringify([
@@ -96,7 +96,6 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
     return await control.runNativeSection(() =>
       withSqliteReadOnlyWorkerScope(
         async () => {
-          // Copying stays in a separate process; the parent owns every unpublished child artifact.
           const connection = postgres
             ? stateRead!.openOpenClawStateReadConnection(location, location)
             : stagingRoot
@@ -111,7 +110,6 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
                   stagingRoot,
                 )
               : undefined;
-          // The connection owner retains failed-close token custody without imposing a schema gate.
           const db =
             connection?.database.db ?? openNodeSqliteDatabase(location, { readOnly: true });
           try {
@@ -121,12 +119,11 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
                 ok: true,
                 owners:
                   input.inspect === "owners" && storeKey !== undefined
-                    ? inspectCronOwnerRowsForDoctor(db, storeKey)
+                    ? inspectOwnerRows(db, storeKey)
                     : undefined,
               } satisfies CronReadOnlyResult;
             }
             if (input.history && storeKey !== undefined) {
-              // History consumes the canonical released table only after read admission.
               stateRead!.assertStateReadSchema(db, location);
               if (input.history.taskIds) {
                 return {
@@ -163,7 +160,7 @@ serveWorkerTasks<CronReadOnlyResult, CronReadOnlyRequest>(async (input, _channel
             }
             return {
               ok: true,
-              inventory: storeKey === undefined ? inspectCronRowsForDoctor(db) : undefined,
+              inventory: storeKey === undefined ? inspectJobs(db) : undefined,
               loaded:
                 storeKey !== undefined && tableExists(db, "cron_jobs")
                   ? loadCronStoreFromDatabase(db, storeKey)

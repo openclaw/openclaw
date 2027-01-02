@@ -28,8 +28,6 @@ vi.mock("../process/kill-tree.js", () => ({
   killProcessTree: killProcessTreeMock,
 }));
 
-// Keep the real spawnProcess: the placement decision under test lives in it, so
-// replacing it would assert the argument instead of the resulting broker cgroup.
 vi.mock("../process/linux-exec-cgroup.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../process/linux-exec-cgroup.js")>();
   return { ...actual, getAgentExecCgroup: getAgentExecCgroupMock };
@@ -46,7 +44,6 @@ function fakeChild(pid: number): ChildProcess {
   return child;
 }
 
-/** Simulate the capture shell writing its stdout capture file, then exiting. */
 function captureShellWritesOutput(command: string): boolean {
   const target = command.match(/>\s*'([^']*snapshot\.out)'/u)?.[1];
   if (!target) {
@@ -106,8 +103,6 @@ describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () 
     fs.writeFileSync(cgroupProcs, "");
     getAgentExecCgroupMock.mockReturnValue(agentExecCgroup);
 
-    // Run the real launcher: the pid the cgroup receives has to be the pid that
-    // went on to exec the shell, so no fake child can stand in for it.
     type SpawnFunction = (...args: Parameters<typeof nativeSpawn>) => ChildProcess;
     const { spawn } =
       await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -134,7 +129,6 @@ describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () 
     expect(started).toHaveLength(2);
     const byPid = (left: number, right: number) => left - right;
     expect(placed.toSorted(byPid)).toEqual(started.toSorted(byPid));
-    // A validated snapshot is published and used to wrap the command.
     expect(wrapped).toContain("shell-snapshots");
     expect(wrapped).toContain("echo captured");
   });
@@ -144,8 +138,6 @@ describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () 
     getAgentExecCgroupMock.mockReturnValue(agentExecCgroup);
 
     let nextPid = 5000;
-    // Type the implementation with the broker's whole tuple so mock.calls keeps
-    // all five arguments and the placement index stays checkable.
     const brokerSpawn = vi.fn((...args: Parameters<SpawnBrokerHost["spawn"]>) => {
       const child = fakeChild(nextPid++);
       const command = args[1].at(-1) ?? "";
@@ -171,12 +163,9 @@ describe.skipIf(process.platform === "win32")("shell snapshot subprocesses", () 
         }),
     );
 
-    // Capture and validation both run through the broker; each must carry the
-    // agent exec cgroup, which is what actually selects kernel placement.
     expect(brokerSpawn).toHaveBeenCalledTimes(2);
     const placement = brokerSpawn.mock.calls.map((call) => call[4]);
     expect(placement).toEqual([agentExecCgroup, agentExecCgroup]);
-    // A validated snapshot is published and used to wrap the command.
     expect(wrapped).toContain("shell-snapshots");
     expect(wrapped).toContain("echo captured");
   });

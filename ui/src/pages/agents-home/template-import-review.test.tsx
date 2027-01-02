@@ -2,6 +2,7 @@
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { templateImportFacts } from "./template-import-facts.ts";
 import { TemplateImportReview } from "./template-import-review.tsx";
 import type { TemplateAddReviewPlan } from "./templates-catalog-client.ts";
 
@@ -67,6 +68,11 @@ describe("shared local Template review", () => {
     const value = plan();
     value.reviewFiles = [
       { path: "SOUL.md", content: "Reviewed instructions", workspacePaths: ["SOUL.md"] },
+      {
+        path: "template-scripts/guide.md",
+        content: "Private notes",
+        workspacePaths: ["AGENTS.md"],
+      },
     ];
     value.skillReviews = [
       {
@@ -86,11 +92,13 @@ describe("shared local Template review", () => {
     expect(view.getByRole("heading", { name: "Example briefing" })).toBeTruthy();
     expect(view.getByText("@example/briefing · v0.1.2")).toBeTruthy();
     expect(view.queryByText("Behavior and authority")).toBeNull();
+    expect(view.queryByText("Optional scripts")).toBeNull();
     expect(view.queryByText("Skill warning")).toBeNull();
     expect(view.container.querySelector(".template-creator__status")).toBeNull();
     expect(view.container.querySelector(".template-package-art svg")).not.toBeNull();
     view.getByRole("button", { name: /Workspace files/ }).click();
     flush();
+    expect(view.getByRole("button", { name: "AGENTS.md" })).toBeTruthy();
     view.getByRole("button", { name: "SOUL.md" }).click();
     flush();
     expect(view.container.textContent).toContain("Reviewed instructions");
@@ -112,7 +120,12 @@ describe("shared local Template review", () => {
     value.manifestDisclosure!.manifestJson = JSON.stringify({
       ...manifest,
       automations: [{ id: "daily-check", name: "Morning briefing" }],
+      mcpServers: { reports: { headerInputs: ["Authorization", "X-Key"] } },
     });
+    value.readiness = {
+      ready: false,
+      requirements: [{ kind: "mcp-header", owner: "reports" }],
+    };
     value.scheduledJobs = {
       coverage: "package-declarations",
       jobs: [
@@ -131,6 +144,21 @@ describe("shared local Template review", () => {
         },
       ],
     };
+    const headerInputs = ["X-Key"];
+    value.actions.push({
+      kind: "mcpServer",
+      id: "reports",
+      action: "configure",
+      blocked: false,
+      effect: {
+        type: "mcp-server",
+        proposed: {
+          transport: "streamable-http",
+          authentication: "none",
+          headerInputs,
+        },
+      },
+    });
     value.actions.push({
       kind: "mcpServer",
       id: "incident-tools",
@@ -153,6 +181,15 @@ describe("shared local Template review", () => {
     expect(view.queryByRole("button", { name: /Workspace files|Plugins/ })).toBeNull();
     view.getByRole("button", { name: /MCP servers/ }).click();
     flush();
+    expect(
+      view.getByText("These servers let the agent use tools from other services."),
+    ).toBeTruthy();
+    view.getByRole("button", { name: "reports" }).click();
+    flush();
+    expect(view.getByText("Headers to fill in").nextElementSibling?.textContent).toBe("X-Key");
+    expect(view.getByText("Authorization")).toBeTruthy();
+    view.getByRole("button", { name: "Back to contents" }).click();
+    flush();
     view.getByRole("button", { name: "incident-tools" }).click();
     flush();
     expect(view.getByText("Arguments")).toBeTruthy();
@@ -168,6 +205,12 @@ describe("shared local Template review", () => {
     view.getByRole("button", { name: "Morning briefing" }).click();
     flush();
     expect(view.getByText("Prepare briefing")).toBeTruthy();
+    expect(view.getByText(/Paused when installed/)).toBeTruthy();
     view.unmount();
+
+    headerInputs.unshift("Authorization");
+    expect(templateImportFacts(value).mcpServers[0]?.headers).toEqual({
+      unknownHeaders: ["Authorization", "X-Key"],
+    });
   });
 });

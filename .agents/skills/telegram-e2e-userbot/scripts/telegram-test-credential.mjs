@@ -6,7 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { acquireQaLease } from "./qa-credential-lease.mjs";
-import { createTelegramRuntimeEnvironment } from "./telegram-runtime.mjs";
+import {
+  prepareTelegramRuntime,
+  createIsolatedTelegramEnvironment,
+  createTelegramRuntimeEnvironment,
+} from "./telegram-runtime.mjs";
 
 const TELEGRAM_TEST_CREDENTIAL_KIND = "telegram-test-userbot";
 
@@ -40,8 +44,15 @@ function decodeBase64(value) {
   return Buffer.from(value, "base64");
 }
 
-export function parseTelegramTestCredential(value) {
-  const payload = requireObject(value, "Telegram Test Server credential");
+export function telegramTestIdentity(payload) {
+  return {
+    sutBotId: requireIntegerString(payload, "sutBotId", /^\d+$/u),
+    testerUserId: requireIntegerString(payload, "testerUserId", /^\d+$/u),
+  };
+}
+
+export function parseTelegramTestCredential(input) {
+  const payload = requireObject(input, "Telegram Test Server credential");
   if (payload.schemaVersion !== 1 || payload.environment !== "test") {
     throw new Error("Telegram Test Server credential has an unsupported schema or environment.");
   }
@@ -57,8 +68,7 @@ export function parseTelegramTestCredential(value) {
     groupId: requireIntegerString(payload, "groupId", /^-?\d+$/u),
     sutToken: requireString(payload, "sutToken"),
     sutUsername: requireString(payload, "sutUsername").replace(/^@/u, ""),
-    sutBotId: requireIntegerString(payload, "sutBotId", /^\d+$/u),
-    testerUserId: requireIntegerString(payload, "testerUserId", /^\d+$/u),
+    ...telegramTestIdentity(payload),
     tdlibArchiveBase64,
     tdlibArchiveSha256,
     tdlibVersion: requireString(payload, "tdlibVersion"),
@@ -145,7 +155,19 @@ function verifyArchiveEntries(archivePath) {
   }
 }
 
-export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv = process.env) {
+export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv, prepared) {
+  return restorePreparedTelegramTestCredential(payloadValue, stateRoot, (root) =>
+    createTelegramRuntimeEnvironment(root, hostEnv, prepared),
+  );
+}
+
+// Mantis has already verified the pinned TDLib package. Probing the host for
+// another runtime here can stall an active lease before its first request.
+export function restorePreparedTelegramTestCredential(
+  payloadValue,
+  stateRoot,
+  environment = createIsolatedTelegramEnvironment,
+) {
   const payload = parseTelegramTestCredential(payloadValue);
   const root = path.resolve(stateRoot);
   const userDriverDir = path.join(root, "user-driver");
@@ -179,6 +201,11 @@ export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv =
     throw new Error("Telegram Test Server TDLib config does not match the leased tester.");
   }
   fs.chmodSync(configPath, 0o600);
+  // Only the operator can select executable code. A leased session carries identity and database settings.
+  if (Object.hasOwn(config, "tdlibPath")) {
+    delete config.tdlibPath;
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
+  }
   fs.chmodSync(path.join(userDriverDir, "db", "td_test.binlog"), 0o600);
   const credentialsPath = path.join(root, "credentials.local.json");
   fs.writeFileSync(
@@ -192,7 +219,7 @@ export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv =
     credentialsPath,
     userDriverDir,
     driverEnv: {
-      ...createTelegramRuntimeEnvironment(root, hostEnv),
+      ...environment(root),
       TELEGRAM_E2E_STATE_DIR: root,
       TELEGRAM_USER_DRIVER_STATE_DIR: userDriverDir,
       TELEGRAM_USER_DRIVER_SUT_ID: payload.sutBotId,
@@ -207,7 +234,13 @@ async function cleanupTemporaryCredential(leaseDir, upstreamRelease) {
   fs.rmSync(leaseDir, { recursive: true, force: true });
 }
 
-async function restoreTemporaryCredential(payload, lease, hostEnv) {
+async function restoreTemporaryCredential(
+  payload,
+  lease,
+  hostEnv,
+  publishedUpgradeRunId,
+  prepared,
+) {
   const upstreamRelease = lease.release;
   let leaseDir;
   try {
@@ -219,10 +252,24 @@ async function restoreTemporaryCredential(payload, lease, hostEnv) {
   const stateRoot = path.join(leaseDir, "state");
   try {
     // A failed fixture cleanup must leave a recoverable broker owner after exit.
-    fs.writeFileSync(path.join(leaseDir, "lease.json"), JSON.stringify(lease.recovery), {
-      mode: 0o600,
-    });
-    const credential = restoreTelegramTestCredential(payload, stateRoot, hostEnv);
+    fs.writeFileSync(
+      path.join(leaseDir, "lease.json"),
+      JSON.stringify(
+        publishedUpgradeRunId
+          ? {
+              ...lease.recovery,
+              publishedUpgrade: true,
+              publishedUpgradeRunId,
+              // Keep identity independent of the removable session so a stopped cleanup can resume.
+              publishedUpgradeIdentity: telegramTestIdentity(payload),
+            }
+          : lease.recovery,
+      ),
+      {
+        mode: 0o600,
+      },
+    );
+    const credential = restoreTelegramTestCredential(payload, stateRoot, hostEnv, prepared);
     let releasing;
     return {
       ...credential,
@@ -238,6 +285,7 @@ async function restoreTemporaryCredential(payload, lease, hostEnv) {
       throw new AggregateError(
         [error, cleanupError],
         "Telegram credential restore and cleanup failed.",
+        { cause: cleanupError },
       );
     }
     throw error;
@@ -248,9 +296,19 @@ export async function acquireTelegramTestCredential({
   env = process.env,
   hostEnv = process.env,
   signal,
+  prepareRuntime = prepareTelegramRuntime,
+  publishedUpgradeRunId,
 } = {}) {
+  const prepared = await prepareRuntime(signal, hostEnv);
+  signal?.throwIfAborted();
   const lease = await acquireQaLease({ kind: TELEGRAM_TEST_CREDENTIAL_KIND, env, signal });
-  const credential = await restoreTemporaryCredential(lease.payload, lease, hostEnv);
+  const credential = await restoreTemporaryCredential(
+    lease.payload,
+    lease,
+    hostEnv,
+    publishedUpgradeRunId,
+    prepared,
+  );
   return {
     ...credential,
     credentialSource: "convex",

@@ -1,13 +1,13 @@
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { USER_PROFILE_ID_MAX_LENGTH } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { bindSessionIndependentCheck } from "../config/sessions/session-source-authority.js";
 import { prepareUserProfileSelectionAuthority } from "../state/user-channel-identity-operations.js";
 import { readResidentUserProfileIdentity } from "../state/user-profile-list.js";
 import type { GatewayClient, RespondFn } from "./server-methods/types.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 
-/** Prepare at identity lifecycle boundaries; serialization must never query profile storage. */
 export function prepareGatewayRecipientProfile(
   client: GatewayClient & Pick<GatewayWsClient, "connectionKind" | "preparedRecipientProfileId">,
   prepared?: { identity: GatewayWsClient["preparedSessionProfile"] },
@@ -34,14 +34,11 @@ export function prepareGatewayRecipientProfile(
       client.preparedSessionProfile = profile;
       client.preparedRecipientProfileId = profile.profileId;
     }
-  } catch {
-    // Failed acquisition leaves prepared identity unavailable; existing authentication stays intact.
-  }
+  } catch {}
 }
 
 export class ExpectedProfileMismatchError extends SessionMutationAuthorizationChangedError {}
 
-/** Request-local selection precondition, independent of socket and accepted-run lifetime. */
 export async function createExpectedProfileBinding(
   expectedProfileId: string | undefined,
   client: GatewayClient | null,
@@ -72,13 +69,10 @@ export async function createExpectedProfileBinding(
       : undefined;
     assertRequestCurrent?.();
   } catch {
-    // Unavailable canonical identity cannot prove the selected account.
     prepared = undefined;
   }
   let invoked = false;
   const resolvedProfileError = (profileId: string | undefined) => {
-    // Only the authenticated side follows merges. A selection must never silently
-    // move to another account because its former ID now aliases that account.
     if (profileId === expectedProfileId) {
       return undefined;
     }
@@ -102,20 +96,19 @@ export async function createExpectedProfileBinding(
         prepared?.isCurrent()
           ? prepared.profileId
           : undefined;
-    } catch {
-      // Canonical selection is unavailable; response delivery retains its own transport owner.
-    }
+    } catch {}
     return resolvedProfileError(resolvedProfileId);
   };
+  const assertCurrent = () => {
+    assertRequestCurrent?.();
+    const error = currentError();
+    if (error) {
+      throw new ExpectedProfileMismatchError(error);
+    }
+  };
+  bindSessionIndependentCheck(assertCurrent, assertRequestCurrent);
   return {
-    assertCurrent: () => {
-      assertRequestCurrent?.();
-      const error = currentError();
-      if (error) {
-        throw new ExpectedProfileMismatchError(error);
-      }
-    },
-    /** Compare a profile resolved by the storage owner on its transaction connection. */
+    assertCurrent,
     assertMatchesResolvedProfile: (profileId: string | undefined) => {
       const error = resolvedProfileError(profileId);
       if (error) {

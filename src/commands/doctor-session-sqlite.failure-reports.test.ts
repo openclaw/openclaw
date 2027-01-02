@@ -11,6 +11,13 @@ import {
   createSessionSqliteMigrationFailureIssue,
   writeSessionSqliteMigrationFailureReports,
 } from "./doctor-session-sqlite-failure.js";
+import { recoverDoctorSessionSqliteTargets } from "./doctor-session-sqlite-recover-report.js";
+import { createDoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
+import {
+  jsonl,
+  writeJson,
+  writePrivateFile,
+} from "./doctor-session-sqlite.fixtures.test-support.js";
 import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
 import {
   importLegacyStore,
@@ -50,6 +57,60 @@ function failureManifest(
 }
 
 describe("runDoctorSessionSqlite", () => {
+  it.each(["historical", "shared", "equivalent path"])(
+    "attributes restore conflicts to the failed store (%s)",
+    async (scenario) => {
+      const shared = scenario !== "historical";
+      const store = createLegacyStore();
+      const options = {
+        cfg: { agents: { ownership: "explicit" as const, entries: { main: {}, other: {} } } },
+        env: store.env,
+      };
+      const dir = path.join(store.stateDir, "agents", "other", "sessions");
+      fs.mkdirSync(dir, { recursive: true });
+      writeJson(path.join(dir, "sessions.json"), {
+        "agent:other:main": { sessionId: "s2", sessionFile: "s2.jsonl", updatedAt: 2000 },
+      });
+      const transcript = path.join(dir, "s2.jsonl");
+      const header = { type: "session", sessionId: "s2" };
+      writePrivateFile(transcript, jsonl(header, { type: "event", id: "evt-1" }));
+      if (!shared) {
+        await runDoctorSessionSqlite({ ...options, mode: "import", agent: "main" });
+      }
+      const imported = await runDoctorSessionSqlite({
+        ...options,
+        mode: "import",
+        ...(shared ? { allAgents: true } : { agent: "other" }),
+      });
+      const manifestPath = requireMigrationManifestPath(imported.migrationRun?.manifestPath);
+      const manifest = readMigrationManifest(manifestPath);
+      manifest.failedAt = "2030-01-01T00:00:00.000Z";
+      writeJson(manifestPath, manifest);
+      writePrivateFile(transcript, jsonl(header));
+
+      const report =
+        scenario === "equivalent path"
+          ? await recoverDoctorSessionSqliteTargets({
+              env: store.env,
+              targets: [
+                { agentId: "main", storePath: store.storePath },
+                { agentId: "other", storePath: `${dir}${path.sep}.${path.sep}sessions.json` },
+              ],
+              validateTarget: async (target) => createDoctorSessionSqliteTargetReport(target),
+            })
+          : await runDoctorSessionSqlite({ ...options, mode: "recover", allAgents: true });
+      const [main, other] = report.targets;
+      expect(main?.agentId).toBe("main");
+      expect(main?.restore?.conflicts).toEqual(shared ? [] : undefined);
+      expect(other?.agentId).toBe("other");
+      expect(other?.restore?.conflicts).toEqual([
+        expect.objectContaining({ sourcePath: canonicalTestPaths([transcript])[0] }),
+      ]);
+      expect(other?.issues.map((issue) => issue.code)).toContain("restore_conflict");
+      expect(report.supportIssue?.body).toContain("restore_conflict");
+    },
+  );
+
   it.each(["HOME", "USERPROFILE"] as const)(
     "redacts home paths in generated and saved failure issues using %s",
     (homeSource) => {
@@ -558,7 +619,6 @@ describe("runDoctorSessionSqlite", () => {
     let padding = limit - 1 - markerOffset - marker.length;
     expect(padding).toBeGreaterThanOrEqual(0);
 
-    // Fill earlier fields within their 500-unit caps to align the body boundary.
     for (let index = 0; index < messages.length; index += 1) {
       const length = Math.min(padding, 500);
       messages[index] = "x".repeat(length);

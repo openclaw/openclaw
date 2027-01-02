@@ -41,6 +41,11 @@ it("falls back to the static provider on HTTP 503", async () => {
 });
 
 it("preserves thinking and vision for live-only upstream models", () => {
+  expect(resolveModel("mistral/nemochonk-flash-422b-a24b-preview")).toMatchObject({
+    api: "anthropic-messages",
+    reasoning: true,
+    input: ["text", "image"],
+  });
   expect(resolveModel("openai/gpt-5.5")).toMatchObject({
     reasoning: true,
     input: ["text", "image"],
@@ -81,7 +86,6 @@ it("propagates a malformed model list row", async () => {
 });
 
 it.each(["1e400", "1e308"])("normalizes limits and prices (%s)", async (price) => {
-  // Keep the wire number: JSON.stringify would turn numeric Infinity into null.
   const release = mockResponse(
     new Response(`{"data":[
             {"id":"anthropic/claude-opus-4.6","name":"Opus","context_window":-1,"max_tokens":128000.5,"pricing":{"input":${price}}},

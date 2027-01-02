@@ -23,6 +23,14 @@ describe("config schema regressions", () => {
     expect(OpenClawSchema.parse({ tools: { media } }).tools?.media).toEqual(media);
   });
 
+  it("requires a positive duration for retired automation retention", () => {
+    const cron = { retiredJobRetention: "1h30m" };
+    expect(OpenClawSchema.parse({ cron }).cron).toEqual(cron);
+    for (const retiredJobRetention of ["0d", "invalid"]) {
+      expect(OpenClawSchema.safeParse({ cron: { retiredJobRetention } }).success).toBe(false);
+    }
+  });
+
   it("rejects invalid cron.sessionRetention durations", () => {
     expect(() => OpenClawSchema.parse({ cron: { sessionRetention: "abc" } })).toThrow(
       /sessionRetention|duration/i,

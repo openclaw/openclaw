@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { issueChannelLinkCode, takeChannelLinkCode } from "./channel-link-codes.js";
 
-// Codes are process state; each test uses its own profile.
 const person = () => ({ profileId: randomUUID(), channelId: "slack", accountId: "default" });
 
 it("redeems a code once, in any case and with or without its hyphen", () => {

@@ -14,7 +14,6 @@ type AcpControllerStopParams = {
   assertActive?: () => void;
 };
 
-/** Capture the real Stop receipt so tests can distinguish acceptance from producer settlement. */
 export function startAcpControllerStop(params: AcpControllerStopParams) {
   const { storePath, storeSessionKey, agentId } = resolveSessionStorePathForAcp(params);
   const capture = captureSessionControllerStop({
@@ -31,7 +30,6 @@ export function startAcpControllerStop(params: AcpControllerStopParams) {
   });
 }
 
-/** Exercise the production Stop owner rather than the idle-backend adapter. */
 export async function stopAcpControllerTurns(params: AcpControllerStopParams): Promise<void> {
   const stop = startAcpControllerStop(params);
   const results = await Promise.allSettled([stop.completed, stop.settled]);

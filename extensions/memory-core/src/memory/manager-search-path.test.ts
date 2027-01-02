@@ -40,7 +40,6 @@ describe("searchPathKeyword", () => {
     async (ftsTokenizer, query) => {
       using db = createDb({ ftsTokenizer });
       insertKeywordFixture(db, { id: "seed", path: "seed.md" });
-      // Analyze an almost-empty index before it grows, as during an upgrade.
       db.exec("PRAGMA analysis_limit=1000; ANALYZE main");
       db.prepare(
         "INSERT INTO memory_index_sources (path, source, hash, mtime, size) VALUES (?, 'memory', '', 0, 0)",
@@ -67,7 +66,6 @@ describe("searchPathKeyword", () => {
       const prepare = db.prepare.bind(db);
       using prepareSpy = vi.spyOn(db, "prepare");
       prepareSpy.mockImplementation((sql) => {
-        // Observe sorting work without replacing the indexed chunks table.
         const statement = prepare(
           sql.replaceAll("candidate.start_line", "observe_path_chunk_line(candidate.start_line)"),
         );
@@ -113,6 +111,18 @@ describe("searchPathKeyword", () => {
       undefined,
       ["memory/notes/foo.md", "memory/notes/bar.md", "memory/notes/baz.md"],
       [["foo.md", 10, ["0"]]],
+    ],
+    [
+      "filenames with standalone underscores",
+      undefined,
+      ["memory/Finance _ Payroll.md", "memory/Exports/__/Handbook.md", "memory/Finance_Payroll.md"],
+      [
+        ["Finance _ Payroll.md", 1, ["0"], 2],
+        ["Finance _ Payroll", 1, ["0"], 1],
+        ["memory/Finance _ Payroll.md", 1, ["0"], 3],
+        ["memory/Exports/__/Handbook.md", 1, ["1"], 3],
+        ["Finance_Payroll.md", 1, ["2"], 2],
+      ],
     ],
     [
       "CJK and normalized exact paths",

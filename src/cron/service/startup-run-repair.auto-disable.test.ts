@@ -1,5 +1,6 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it, vi } from "vitest";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { makeCronRecoveryState } from "./run-recovery.test-support.js";
@@ -72,7 +73,6 @@ it.each([
       schedule: { kind: "at", at: runAt },
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "do not replay" },
-      // Current policy is intentionally mutable and must not decide replay.
       delivery: { mode, bestEffort: true },
       failureAlert: { mode: "webhook", to: "https://alerts.example.test/cron" },
       state: { runningAtMs },
@@ -120,13 +120,42 @@ it("buffers quiet-trigger repair notifications until the recovery commit", () =>
   });
   restore(
     { durationMs: undefined },
-    // A retired trigger writer keeps the error streak, so this replay disables the job.
     { triggerEval: { fired: false, stateChanged: false }, triggerStateRetired: true },
   );
 
   expect(job.state.autoDisabled?.reason).toBe("schedule-errors");
   expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
   expect(deferredNotifications).toHaveLength(1);
+});
+
+it.each(["error", "skipped", "ok"] as const)("replays a saved condition check: %s", (status) => {
+  const refusal = operatorRefusalText("role-denies", "run this automation");
+  const failed = status === "error";
+  const nextRunAtMs = runningAtMs + 60_000;
+  const { job, deferredNotifications, restore } = repairFixture({
+    sessionTarget: "isolated",
+    payload: { kind: "agentTurn", message: "Collect the report" },
+    delivery: { mode: "none" },
+    trigger: { script: "return { fire: false }" },
+    state: {
+      nextRunAtMs: runningAtMs,
+      runningAtMs,
+      lastError: failed ? undefined : refusal,
+      lastRunStatus: failed ? "ok" : "error",
+      lastStatus: failed ? "ok" : "error",
+    },
+  });
+  restore(
+    { status, nextRunAtMs, ...(failed ? { error: refusal } : {}) },
+    { triggerEval: { fired: false, stateChanged: false } },
+  );
+
+  expect(job.state.lastError).toBe(failed ? refusal : undefined);
+  expect(job.state.lastRunStatus).toBe(failed ? "error" : undefined);
+  expect(job.state.lastStatus).toBe(failed ? "error" : undefined);
+  expect(job.enabled).toBe(true);
+  expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
+  expect(deferredNotifications).toEqual([]);
 });
 
 it("ignores finalized startup history with an invalid timestamp", () => {

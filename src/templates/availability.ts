@@ -11,7 +11,6 @@ export class TemplatesDisabledError extends Error {
 }
 
 export function isTemplatesEnabled(config: OpenClawConfig): boolean {
-  // Retain the shipped opt-out without requiring a Labs opt-in on upgrade.
   return config.gateway?.controlUi?.experimental?.templates !== false;
 }
 

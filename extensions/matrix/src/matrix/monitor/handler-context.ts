@@ -7,7 +7,6 @@ import {
   resolveChannelContextVisibilityMode,
 } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixReplyToEventId } from "../relations.js";
 import { resolveMatrixAckReactionConfig } from "./ack-config.js";
 import { resolveMatrixAllowListMatch } from "./allowlist.js";
@@ -77,6 +76,7 @@ export async function resolveMatrixInboundContext(config: {
     locationPayload,
     media,
     preflightAudioTranscript,
+    rawBody,
     hasExplicitSessionBinding,
   } = ingress;
   const contextVisibilityMode = resolveChannelContextVisibilityMode({
@@ -162,7 +162,6 @@ export async function resolveMatrixInboundContext(config: {
     timestamp: eventTs ?? undefined,
     body: textWithId,
   });
-  const groupSystemPrompt = normalizeOptionalString(roomConfig?.systemPrompt);
   const quoteHidden = Boolean(
     replyContext &&
     !evaluateSupplementalContextVisibility({
@@ -171,7 +170,6 @@ export async function resolveMatrixInboundContext(config: {
       senderAllowed: replySenderAllowed,
     }).include,
   );
-  // Thread and conversation bindings finalize the Matrix session after the access preflight.
   const channelIngress = await resolveMessageIngress(
     {
       agentId: _route.agentId,
@@ -203,7 +201,6 @@ export async function resolveMatrixInboundContext(config: {
         starterBody: threadContext?.threadStarterBody,
         senderAllowed: threadContext ? true : undefined,
       },
-      groupSystemPrompt: isRoom ? groupSystemPrompt : undefined,
     },
     media: await toInboundMediaFactsWithMetadata(
       media
@@ -232,7 +229,6 @@ export async function resolveMatrixInboundContext(config: {
       nativeChannelId: roomId,
       threadId: threadTarget,
     },
-    // Preserve model ancestry without requesting a room-transcript fork.
     route: {
       ..._route,
       routeSessionKey: _route.sessionKey,
@@ -248,7 +244,7 @@ export async function resolveMatrixInboundContext(config: {
     },
     message: {
       body,
-      rawBody: bodyText,
+      rawBody,
       commandBody: commandBodyText,
       bodyForAgent: bodyText,
       inboundHistory: inboundHistory && inboundHistory.length > 0 ? inboundHistory : undefined,
@@ -270,6 +266,7 @@ export async function resolveMatrixInboundContext(config: {
       },
     },
     extra: {
+      Transcript: preflightAudioTranscript,
       GroupSubject: isRoom ? (roomName ?? roomId) : undefined,
       GroupChannel: isRoom ? roomId : undefined,
       GroupId: isRoom ? roomId : undefined,
@@ -307,15 +304,28 @@ export async function resolveMatrixInboundContext(config: {
       shouldBypassMention,
     }),
   );
-  if (shouldAckReaction && messageId) {
-    loadMatrixSendModule()
-      .then(({ reactMatrixMessage }) =>
-        reactMatrixMessage(roomId, messageId, ackReaction, { client }),
-      )
-      .catch((err: unknown) => {
-        logVerboseMessage(`matrix react failed for room ${roomId}: ${String(err)}`);
-      });
-  }
+  const sendReaction = async (emoji: string, onError: (err: unknown) => void) => {
+    try {
+      const { reactMatrixMessage } = await loadMatrixSendModule();
+      await reactMatrixMessage(roomId, messageId, emoji, { client });
+      return true;
+    } catch (err) {
+      onError(err);
+      return false;
+    }
+  };
+  const ackReactionPromise =
+    shouldAckReaction && messageId
+      ? sendReaction(ackReaction, (err) =>
+          logVerboseMessage(`matrix react failed for room ${roomId}: ${String(err)}`),
+        )
+      : Promise.resolve(false);
+  const showJoinedReaction = async (): Promise<void> => {
+    if (!messageId || !ackReaction || ackScope !== "group-mentions" || (await ackReactionPromise)) {
+      return;
+    }
+    await sendReaction("👍", () => logVerboseMessage("matrix: joined reaction failed"));
+  };
 
   if (messageId) {
     loadMatrixSendModule()
@@ -334,5 +344,6 @@ export async function resolveMatrixInboundContext(config: {
     ctxPayload,
     replyTarget,
     sharedDmContextNotice,
+    showJoinedReaction,
   };
 }

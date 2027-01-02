@@ -3,7 +3,6 @@ import type { Readable } from "node:stream";
 import type { Plugin } from "vite";
 import { createDeferredCore } from "../../../src/shared/deferred.ts";
 
-/** Keep each preview response on one deployment while replacing its served directory. */
 export function createControlUiE2eBuildPublication(outDir: string): {
   plugin: Plugin;
   replaceBuild: (nextDir: string, previousDir: string) => Promise<void>;
@@ -50,7 +49,6 @@ export function createControlUiE2eBuildPublication(outDir: string): {
               settle();
             };
             const onClose = () => {
-              // A cancelled response can leave its file stream waiting for an asynchronous open.
               for (const source of sources) {
                 source.destroy();
               }
@@ -120,7 +118,6 @@ export async function controlUiE2eBuildPlugins(
         if (!id.endsWith("/packages/gateway-protocol/src/version.ts")) {
           return null;
         }
-        // Compile a genuinely incompatible bundle without changing shared source files.
         return source.replace(
           /(export const (?:MIN_CLIENT_PROTOCOL_VERSION|PROTOCOL_VERSION) = )\d+/gu,
           (_match, prefix: string) => `${prefix}${options.protocolVersion}`,

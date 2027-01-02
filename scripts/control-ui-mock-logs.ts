@@ -85,7 +85,6 @@ const ENTRIES: ReadonlyArray<readonly [LogLevelName, string, string]> = [
   ],
 ];
 
-/** Gateway-formatted file log lines, followed by empty tails once the page holds a cursor. */
 export function buildLogsTailMock(now = Date.now()) {
   const lines = Array.from({ length: 3 }, () => ENTRIES)
     .flat()

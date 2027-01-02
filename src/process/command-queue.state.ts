@@ -1,4 +1,3 @@
-// Capacity policy reads this state without importing the queue runtime.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { CommandQueueAdmissionOptions, CommandQueueWait } from "./command-queue.types.js";
 import { CommandLane, SUBAGENT_LANE_PREFIX, SWARM_LANE_PREFIX } from "./lanes.js";
@@ -23,7 +22,6 @@ export type QueueEntry = CommandQueueWait & {
   task: () => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
-  /** Monotonic enqueue time; wall-clock corrections must not reorder work. */
   enqueuedAt: number;
   sequence: number;
   priority: QueuePriority;
@@ -41,6 +39,7 @@ type QueueFifo = {
 };
 
 type LaneQueue = {
+  holds?: Map<string, Set<{ sessionKey: string; requesterSessionKey: string }>>;
   background: QueueFifo;
   normal: QueueFifo;
   foreground: QueueFifo;
@@ -105,7 +104,6 @@ function getPriorityFifo(queue: LaneQueue, priority: QueuePriority): QueueFifo {
   }
 }
 
-/** Append to a priority FIFO; return enqueue-time backlog, not predicted admission order. */
 export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
   const fifo = getPriorityFifo(queue, entry.priority);
   const queuedAhead = queue.length;
@@ -122,9 +120,28 @@ export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
   return queuedAhead;
 }
 
+function isHeld(holds: NonNullable<LaneQueue["holds"]>, task: QueueEntry["taskIdentity"]) {
+  const reservations = task?.runId && holds.get(task.runId);
+  if (reservations) {
+    for (const hold of reservations) {
+      if (
+        hold.sessionKey === task.sessionKey &&
+        hold.requesterSessionKey === task.requesterSessionKey
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function peekLaneQueue(queue: LaneQueue): QueueEntry | undefined {
-  let selected = queue.foreground.head;
-  for (const head of [queue.normal.head, queue.background.head]) {
+  let selected: QueueEntry | undefined;
+  for (const fifo of [queue.foreground, queue.normal, queue.background]) {
+    let head = fifo.head;
+    while (head && queue.holds && isHeld(queue.holds, head.taskIdentity)) {
+      head = head.next;
+    }
     if (head && (!selected || compareQueueEntries(head, selected) < 0)) {
       selected = head;
     }
@@ -132,7 +149,6 @@ export function peekLaneQueue(queue: LaneQueue): QueueEntry | undefined {
   return selected;
 }
 
-/** Bound priority overtaking without timers, promotion, or scanning a backlog. */
 export function compareQueueEntries(left: QueueEntry, right: QueueEntry): number {
   return (
     left.enqueuedAt -
@@ -149,7 +165,6 @@ export function dequeueLaneQueue(queue: LaneQueue): QueueEntry | undefined {
   return entry;
 }
 
-/** Unlink without scanning successors, including when one abort cancels an entire backlog. */
 export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boolean {
   if (!entry.queued) {
     return false;
@@ -167,8 +182,6 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   }
   entry.queued = undefined;
   queue.length -= 1;
-  // A completed entry must not retain its neighbours or expose stale membership
-  // if listener cleanup reenters the queue.
   const releaseQueuedAbort = entry.releaseQueuedAbort;
   entry.previous = undefined;
   entry.next = undefined;
@@ -177,10 +190,6 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   return true;
 }
 
-/**
- * Keep queue runtime state on globalThis so every bundled entry/chunk shares
- * the same lanes, counters, and draining flag in production builds.
- */
 const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
 const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
   lanes: new Map<string, LaneState>(),

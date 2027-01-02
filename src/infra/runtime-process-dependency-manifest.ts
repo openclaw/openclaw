@@ -1,4 +1,3 @@
-/** Dependency programs retain their installed package topology and disk runtime. */
 export const runtimeProcessDependencyEntrypoints = {
   npm: {
     specifier: "npm/bin/npm-cli.js",

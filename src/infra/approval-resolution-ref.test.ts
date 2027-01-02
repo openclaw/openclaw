@@ -1,4 +1,3 @@
-// Approval transport reference tests cover deterministic, kind-bound locators.
 import { describe, expect, it } from "vitest";
 import { buildApprovalResolutionRef, isApprovalResolutionRef } from "./approval-resolution-ref.js";
 

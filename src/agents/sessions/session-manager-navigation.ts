@@ -1,3 +1,4 @@
+import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import {
   resolveOpaqueSessionFirstKeptEntryId,
   SessionEntryNavigation,
@@ -6,26 +7,28 @@ import {
   isIndexedSessionEntry,
   migrateToCurrentVersion,
   prepareSessionManagerEntries,
-  prepareSessionManagerBoundedIndexes,
 } from "./session-manager-codec.js";
 import type { FileEntry, PreservedOpaqueFileEntry, SessionEntry } from "./session-manager-types.js";
-import type { SessionManagerBoundedView } from "./session-manager-view-types.js";
 
-/** Transcript navigation shared by host managers and read-only preparation workers. */
 export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntry> {
   migrated = false;
   protected fileEntries: FileEntry[] = [];
   protected opaqueFileEntries: PreservedOpaqueFileEntry[] = [];
-  protected boundedFirstKeptById = new Map<string, string>();
+  protected boundedFirstKeptById = new Map<string, { entryId: string; truncated: boolean }>();
   protected pendingDeliberateAppend = false;
 
-  constructor(input?: { events: readonly unknown[]; bounded: SessionManagerBoundedView }) {
+  constructor(input?: { events: readonly unknown[] }) {
     super();
     if (!input) {
       return;
     }
-    const { events, bounded } = input;
+    const { events } = input;
     const partitioned = prepareSessionManagerEntries(events);
+    if (events.length > 0) {
+      assertCurrentSessionTranscriptHeader(
+        partitioned.fileEntries.find((entry) => entry.type === "session"),
+      );
+    }
     this.fileEntries = partitioned.fileEntries;
     this.opaqueFileEntries = partitioned.opaqueEntries;
     this.migrated = migrateToCurrentVersion(
@@ -33,24 +36,20 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
       partitioned.fileEntriesByOriginalIndex,
     );
     this.buildIndex();
-    for (const [id, parentId] of bounded.opaqueParents) {
-      this.opaqueParentsById.set(id, parentId);
-    }
-    this.adoptSelectedTranscriptPath(bounded.activeLeafEntryId, bounded.parents);
-    this.boundedFirstKeptById = prepareSessionManagerBoundedIndexes(
-      bounded,
-      partitioned.fileEntriesByOriginalIndex,
-      () => this.getBranch(),
-      this.byId,
-    ).boundedFirstKeptById;
+    this.adoptLoadedTranscriptPath();
+  }
+
+  protected adoptLoadedTranscriptPath(): void {
+    this.adoptSelectedTranscriptPath(
+      this.appendParentId,
+      [...this.byId].map(([id, entry]) => [id, entry.parentId]),
+    );
   }
 
   protected adoptSelectedTranscriptPath(
     appendParentId: string | null,
     parents: Iterable<readonly [string, string | null]>,
   ): void {
-    // Selected payloads omit navigation controls. Use their resolved ancestry,
-    // not the side-append parent guesses made while indexing those payloads.
     this.logicalParentsById.clear();
     for (const [id, parentId] of parents) {
       this.logicalParentsById.set(id, this.resolveCanonicalParentId(parentId));
@@ -70,8 +69,6 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
         opaqueIndex += 1;
       }
       const entry = this.fileEntries[index];
-      // Current entries were validated by partition/append. Legacy imports retain readable rows
-      // through migration, so only those need the final shape check before indexing.
       if (!entry || entry.type === "session" || (this.migrated && !isIndexedSessionEntry(entry))) {
         continue;
       }
@@ -82,7 +79,7 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
 
   protected override normalizeEntryParent(entry: SessionEntry): SessionEntry {
     let normalized = super.normalizeEntryParent(entry);
-    const boundedFirstKept = this.boundedFirstKeptById.get(normalized.id);
+    const boundedFirstKept = this.boundedFirstKeptById.get(normalized.id)?.entryId;
     if (
       boundedFirstKept !== undefined &&
       (normalized.type === "compaction" || normalized.type === "reset")

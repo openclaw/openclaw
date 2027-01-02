@@ -15,13 +15,14 @@ import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellatio
 import { shutdownProcessSupervisor } from "../../process/supervisor/index.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { requestSettledExitWatchdog } from "../one-shot-exit.js";
-import { flushGatewayLogsBeforeExit } from "./run-loop-exit.js";
+import { armGatewayShutdownHardExitWatchdog, flushGatewayLogsBeforeExit } from "./run-loop-exit.js";
 import type { GatewayShutdownFailure } from "./run-loop-terminal.js";
 import type { ShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
 
 const SETTLED_EXIT_WATCHDOG_MS = 1_000;
+// Covers the provider-service and snapshot drain graces plus the exit tail.
+const CUSTODY_RELEASED_EXIT_MS = 15_000;
 
-/** Retains accepted cleanup, including native watchdog cancellation, until its real settlement. */
 export function createGatewayRunCleanup(
   ownsProcessLifecycle: boolean | undefined,
   runtime: Pick<typeof import("./lifecycle.runtime.js"), "stopActiveManagedProviderLocalServices">,
@@ -30,20 +31,26 @@ export function createGatewayRunCleanup(
   onRetained: () => void,
   onFailed: () => void,
 ) {
-  // Process-owned signal handling must survive gaps with no listening server.
-  // Node's signal listeners and pending promises do not retain the event loop.
   const processLifetime = ownsProcessLifecycle ? new MessageChannel() : undefined;
   processLifetime?.port1.ref();
-  // A settled rejection leaves custody, but must not lose the failed outcome.
   let cleanupFailed = false;
   let processResourcesDrained = false;
   let resourcesRetained = false;
+  // Overrun steps count until they settle; retention errors never do.
+  let unsettled = 0;
+  let custodyWatchdog: ShutdownHardExitWatchdog | undefined;
   const retainedDetails = new Set<string>();
-  const canClearRequestWatchdogs = () => !resourcesRetained;
-  const retainResources = (name: string, detail: string) => {
+  const canClearRequestWatchdogs = () => unsettled === 0;
+  const retainResources = (name: string, detail: string, work?: Promise<void>) => {
     resourcesRetained = true;
+    unsettled += 1;
+    void work?.then(
+      () => {
+        unsettled -= 1;
+      },
+      () => undefined,
+    );
     onRetained();
-    // The CLI fallback can observe a supervisor failure already included in core close.
     if ([...retainedDetails].some((reported) => reported.includes(detail))) {
       return;
     }
@@ -52,8 +59,9 @@ export function createGatewayRunCleanup(
   };
   const settleResource = async (name: string, run: () => void | Promise<void>, graceMs = 5_000) => {
     try {
-      if (!(await settlesWithin(measureGatewayCloseStep(name, run), graceMs))) {
-        retainResources(name, `cleanup exceeded ${graceMs}ms`);
+      const work = measureGatewayCloseStep(name, run);
+      if (!(await settlesWithin(work, graceMs))) {
+        retainResources(name, `cleanup exceeded ${graceMs}ms`, work);
         return false;
       }
       return true;
@@ -111,7 +119,6 @@ export function createGatewayRunCleanup(
       await flushLogs();
       return;
     }
-    // Retained callbacks remain callable after an update replaces on-disk chunks.
     if (!isForegroundUpdateClosed()) {
       await settleResource("restart.close.provider-local-services", () =>
         runtime.stopActiveManagedProviderLocalServices(),
@@ -150,7 +157,6 @@ export function createGatewayRunCleanup(
       } catch (error) {
         failure = { error };
       }
-      // A successful late handle is published before the startup promise settles.
       try {
         await settleResource(
           "restart.close.startup",
@@ -174,22 +180,18 @@ export function createGatewayRunCleanup(
       if (loopFailure) {
         errors.unshift(loopFailure.error);
       } else {
-        // Terminal cleanup failures belong to shutdown, not the CLI's startup recovery.
         for (const error of errors.splice(0)) {
           this.classifyShutdownFailure(error, "final-resource-cleanup");
         }
       }
       const exitCode = cleanupFailed && code === 0 ? 1 : code;
       if (ownsProcessLifecycle && canClearRequestWatchdogs()) {
-        // Settled cleanup retired the deadline watchdogs. A handle nobody closed must not
-        // hold the process until the supervisor's stop timeout once the CLI finishes.
         requestSettledExitWatchdog(
           SETTLED_EXIT_WATCHDOG_MS,
           cleanupFailed && exitCode === 1 ? "SIGUSR2" : undefined,
           flushLogger,
         );
       }
-      // Final diagnostics follow the actual producer joins, including failed cleanup.
       finishDiagnosticsTimeline(
         ownsProcessLifecycle === true &&
           this.drained &&
@@ -207,7 +209,6 @@ export function createGatewayRunCleanup(
         });
       }
       if (ownsProcessLifecycle) {
-        // Leaked handles remain the deadline or settled-exit watchdog's responsibility.
         process.exitCode = exitCode;
       }
       return exitCode;
@@ -217,7 +218,6 @@ export function createGatewayRunCleanup(
         return;
       }
       try {
-        // Idle background commands outlive their agent loop, including retained runtimes.
         await settleResource(
           "process cleanup",
           shutdownProcessSupervisor,
@@ -234,15 +234,20 @@ export function createGatewayRunCleanup(
       completion: Promise<void> | undefined,
     ) {
       if (!(await waitForPersistence(completion))) {
-        throw new Error("Gateway state custody release did not settle; successor cannot start");
+        logger.warn("state custody release is waiting for restart.close.persistence");
+        await completion;
       }
-      // The accepted stop's watchdog owns the deadline. A reporting grace must not
-      // turn an active native borrower into a rejected release with a live owner.
       await measureGatewayCloseStep(
         "restart.close.state-custody",
         () => lock?.release(),
         () => ({ stateDir: lock?.stateDir }),
       );
+    },
+    // Non-state teardown, a blocked main thread or a hung exit must not outlive state custody.
+    boundTeardownAfterCustodyRelease() {
+      if (ownsProcessLifecycle) {
+        custodyWatchdog ??= armGatewayShutdownHardExitWatchdog(CUSTODY_RELEASED_EXIT_MS, logger);
+      }
     },
     async waitForStop(owner: { getStopCompletion: () => Promise<void> | undefined }) {
       const completion = owner.getStopCompletion();
@@ -288,7 +293,6 @@ export function createGatewayRunCleanup(
       onSettled?: (outcome: "drained" | "retained") => void;
     }): Promise<unknown[]> {
       const failures: unknown[] = [];
-      // Every admitted owner gets its ordered retirement even if an earlier one rejects.
       const finalizers: Array<[string, () => void | Promise<void>]> = [
         ["retire-signals", operations.retireSignals],
         ["drain-signals", operations.drainSignals],
@@ -302,7 +306,6 @@ export function createGatewayRunCleanup(
         [
           "request-watchdogs",
           () => {
-            // Retained native handles still need the owned process's hard-exit safety net.
             if (canClearRequestWatchdogs()) {
               operations.clearRequestWatchdogs();
             }
@@ -319,7 +322,6 @@ export function createGatewayRunCleanup(
           failures.push(error);
         }
       }
-      // A failed owner stays retained; the outer CLI must not retry it with a global sweep.
       try {
         operations.onSettled?.(
           processResourcesDrained && !cleanupFailed && !resourcesRetained ? "drained" : "retained",

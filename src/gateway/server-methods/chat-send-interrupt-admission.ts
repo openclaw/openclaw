@@ -6,7 +6,6 @@ import {
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Retain the caller before an interrupt can change session state. */
 export async function prepareChatSendInterruptAdmission(params: {
   operator: Parameters<typeof retainGatewayOperatorRun>[0] &
     Pick<GatewayRequestHandlerOptions, "sessionMutationAuthorization">;

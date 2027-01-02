@@ -189,7 +189,6 @@ export async function deliverReplies(
             }
           : {}),
       });
-      // Failed blocks must leave the shared first-reply slot available to the final reply.
       replyPlan.markSent();
       const messageId = result.messageId.trim();
       if (messageId) {
@@ -314,8 +313,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     const endpointProbeSignal = opts.abortSignal
       ? AbortSignal.any([opts.abortSignal, startupTimeoutSignal])
       : startupTimeoutSignal;
-    // Readiness alone cannot prove ownership: an unrelated service can answer /api/v1/check
-    // while signal-cli exits on EADDRINUSE. Probe the configured bind before starting it.
     try {
       await assertSignalDaemonEndpointAvailable({
         httpHost,
@@ -335,8 +332,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       }
       throw error;
     }
-    // Abort can land after the probe resolves but before this continuation resumes.
-    // Recheck at the spawn boundary so a cancelled monitor never creates a daemon.
     if (opts.abortSignal?.aborted) {
       return;
     }
@@ -499,7 +494,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       account,
       abortSignal,
       runtime,
-      // signal-cli can keep the SSE event endpoint idle until the next inbound event.
       timeoutMs: 0,
       transportKind,
       policy: opts.reconnectPolicy,
@@ -520,8 +514,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     throw err;
   } finally {
     await ingressMonitor?.stop();
-    // Daemon attachment finishes before monitor tasks start. Keep teardown open until both the
-    // child has exited and already-started reply work has drained.
     await Promise.all([stopDaemon(), monitorTaskRunner.waitForIdle()]);
     opts.abortSignal?.removeEventListener("abort", onAbort);
   }
