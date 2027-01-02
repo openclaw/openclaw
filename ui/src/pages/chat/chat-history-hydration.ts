@@ -80,7 +80,11 @@ import {
 } from "./history-merge.ts";
 import { restoreSavedRecordings } from "./saved-recordings.ts";
 import { applyHistoryDeltaMessages } from "./session-message-apply.ts";
-import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
+import {
+  readChatHistoryCursor,
+  readChatHistoryState,
+  reconcileCachedReply,
+} from "./session-message-cache.ts";
 import {
   isLiveTerminalForRun,
   reconcileAuthoritativeTerminalHistory,
@@ -730,7 +734,11 @@ export async function hydrateChatHistory(
       applyPartial = partial.apply;
     }
     const previousMessages = state.chatMessages;
-    const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
+    const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId ?? null;
+    const hasActiveLeafEntryId = Object.hasOwn(response.sessionInfo ?? {}, "activeLeafEntryId");
+    const nextDisplayedLeafEntryId = hasActiveLeafEntryId
+      ? response.sessionInfo?.activeLeafEntryId?.trim() || null
+      : previousDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
     if (
       response.metadata &&
@@ -769,10 +777,10 @@ export async function hydrateChatHistory(
         applyStream,
         observedRunActivity,
       );
-    const commitSnapshot = () =>
+    const commitSnapshot = (retainedReply = false) =>
       commitCurrentChatHistorySnapshot(
         state,
-        response.deltaCursor ?? null,
+        retainedReply ? null : (response.deltaCursor ?? null),
         response.sessionInfo,
         historyState,
       );
@@ -832,8 +840,8 @@ export async function hydrateChatHistory(
       }
       const runActive = isSessionRunStateActive(response.sessionInfo);
       const historyProjection = applyHistoryDeltaMessages(state, response.messages, runActive);
-      if (Object.hasOwn(response.sessionInfo, "activeLeafEntryId")) {
-        state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;
+      if (hasActiveLeafEntryId) {
+        state.chatDisplayedLeafEntryId = nextDisplayedLeafEntryId;
       }
       applySessionIdentity(
         response.sessionInfo.sessionId?.trim() || previousSessionId,
@@ -875,10 +883,6 @@ export async function hydrateChatHistory(
       sessionKey,
       visibleMessages,
     });
-    const hasActiveLeafEntryId = Object.hasOwn(res.sessionInfo ?? {}, "activeLeafEntryId");
-    const nextDisplayedLeafEntryId = hasActiveLeafEntryId
-      ? res.sessionInfo?.activeLeafEntryId?.trim() || null
-      : (previousDisplayedLeafEntryId ?? null);
     const held = prepareHeldHistory?.(state, res, {
       heldSession,
       beforeReset,
@@ -889,7 +893,18 @@ export async function hydrateChatHistory(
       nextPagination,
     });
     const reconciledHistory = held?.tail;
-    const authoritativeMessages = reconciledHistory?.messages ?? visibleMessages;
+    const pageMessages = reconciledHistory?.messages ?? visibleMessages;
+    const lastEntry = atRead.entries.at(-1);
+    const authoritativeMessages =
+      beforeReset ||
+      !previousSessionId ||
+      previousSessionId !== nextSessionId ||
+      previousDisplayedLeafEntryId !== nextDisplayedLeafEntryId ||
+      lastEntry?.live ||
+      lastEntry?.pending ||
+      lastEntry?.message !== previousTerminalMessages.at(-1)
+        ? pageMessages
+        : reconcileCachedReply(previousTerminalMessages, pageMessages);
     const scope = readChatSessionProjectionScope(state, {
       sessionKey,
       agentId: requestAgentId,
@@ -933,7 +948,7 @@ export async function hydrateChatHistory(
     delete requests.windowReset;
     applySessionIdentity(nextSessionId, historyProjection);
     applyInputs();
-    commitSnapshot();
+    commitSnapshot(authoritativeMessages !== pageMessages);
     if (
       state.reconnectResumeSessionId &&
       state.reconnectResumeSessionId !== state.currentSessionId

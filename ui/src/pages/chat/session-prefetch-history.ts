@@ -1,7 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import { mergeHistoryTail } from "./chat-history-held-gap.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
 import {
   type ChatHistoryDeltaResult,
@@ -16,13 +18,15 @@ import {
   cacheChatSessionSnapshot,
   projectChatTranscriptMetadata,
   readChatSessionSnapshot,
+  readChatSnapshotCursor,
+  reconcileCachedReply,
   type ChatMessageCache,
   type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 type ChatSessionSnapshotRequestResult =
-  | { kind: "snapshot"; snapshot: ChatSessionSnapshot }
+  | { kind: "snapshot"; snapshot: ChatSessionSnapshot; windowReset?: boolean }
   | (ChatHistoryDeltaResult & { sessionInfo: GatewaySessionRow })
   | ChatHistoryResetResult;
 
@@ -79,6 +83,7 @@ async function requestChatSessionSnapshot(
   const sessionInfo = result.sessionInfo;
   return {
     kind: "snapshot",
+    windowReset: result.windowReset,
     snapshot: {
       ...(result.deltaCursor !== undefined ? { deltaCursor: result.deltaCursor } : {}),
       ...(Object.hasOwn(sessionInfo ?? {}, "activeLeafEntryId")
@@ -144,7 +149,7 @@ export async function refreshSessionHistory({
       sessionKey,
       owner,
       isCurrent,
-      existing?.deltaCursor,
+      readChatSnapshotCursor(existing),
       signal,
     );
     if (!isCurrent()) {
@@ -154,10 +159,10 @@ export async function refreshSessionHistory({
       if (existing?.deltaCursor !== undefined) {
         const { deltaCursor: _deltaCursor, ...withoutCursor } = existing;
         cacheSnapshot(withoutCursor);
-        existing = withoutCursor;
         ownsCache.dispose();
         ownsCache = store.captureReadScope(snapshotKey);
       }
+      existing = null;
       result = await requestChatSessionSnapshot(
         client,
         sessionKey,
@@ -195,6 +200,26 @@ export async function refreshSessionHistory({
       };
     } else if (result.kind === "snapshot") {
       cached = result.snapshot;
+      if (
+        !result.windowReset &&
+        existing?.sessionId &&
+        existing.sessionId === cached.sessionId &&
+        (existing.displayedLeafEntryId ?? null) === (cached.displayedLeafEntryId ?? null)
+      ) {
+        if (cached.pagination.hasMore) {
+          const tail = mergeHistoryTail({
+            sameLeaf: true,
+            requireOverlap: true,
+            previousMessages: existing.messages.filter(nativeHistoryMessageSourceIdentity),
+            previousPagination: existing.pagination,
+            messages: cached.messages,
+            nextPagination: cached.pagination,
+          });
+          cached.messages = tail.messages;
+          cached.pagination = tail.pagination;
+        }
+        cached.messages = reconcileCachedReply(existing.messages, cached.messages);
+      }
     } else {
       throw new Error("chat history page request returned a cursor reset");
     }

@@ -108,7 +108,7 @@ function openingPane(approvals = false) {
     initialHistory: { ok: true; payload: ChatHistoryResult };
   }>();
   const history = {
-    messages: [{ role: "assistant", content: [{ type: "text", text: "Pipelined transcript" }] }],
+    messages: [nativeHistoryMessage(2, "Pipelined transcript")],
     sessionId: "pipeline-session",
   } satisfies ChatHistoryResult;
   const requestApproval = vi.fn(() => approval.promise);
@@ -523,7 +523,7 @@ describe("chat pane connection lifecycle", () => {
     const subscribe = vi.spyOn(sessions, "subscribeMessages");
     pane.sessionKey = state.sessionKey;
     pane.applyGatewaySnapshot({ ...connected, phase: "connecting", hello: null });
-    const messages = [{ role: "assistant", content: "Saved conversation" }];
+    const messages = [nativeHistoryMessage(2, "Saved conversation")];
     const saved = { messages, sessionId: "saved-session", deltaCursor: "saved-cursor" };
     applyChatCacheSnapshot(state, { ...saved, pagination: { hasMore: false } });
     await client.connectSent;

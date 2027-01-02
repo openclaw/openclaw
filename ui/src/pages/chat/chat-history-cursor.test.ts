@@ -252,6 +252,53 @@ describe("chat history cursor revalidation", () => {
     expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "cursor-1" }));
   });
 
+  it("replaces a cached anonymous reply with its persisted history row", async () => {
+    const user = message("user", "First turn", "user-1", 1);
+    const reply = message("assistant", "Same reply", "answer-2", 2);
+    const cached = [user, { role: "assistant", content: "Same reply" }];
+    const handler = vi.fn(async (params?: unknown) =>
+      asOptionalRecord(params)?.cursor
+        ? delta("cursor-2", [persisted(reply)])
+        : { messages: [user, reply], sessionId: "session-cursor", deltaCursor: "cursor-2" },
+    );
+    handler.mockResolvedValueOnce({
+      messages: [user],
+      sessionId: "session-cursor",
+      deltaCursor: "cursor-1",
+    });
+    const state = createState(handler);
+    seedCachedHistory(state, cached, "cursor-1");
+    await loadChatHistory(state);
+    expect(state.chatMessages).toEqual(cached);
+    expect(cachedSnapshot(state)?.messages).toEqual(cached);
+    await loadChatHistory(state);
+    expect(state.chatMessages).toEqual([user, reply]);
+    expect(handler.mock.calls.map(([params]) => asOptionalRecord(params)?.cursor)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it.each(["prompt", "session", "branch", "reset"])(
+    "drops the cached anonymous reply on a %s change",
+    async (change) => {
+      const user = message("user", "First turn", "user-1", 1);
+      const saved = change === "prompt" ? message("user", "First turn", "user-2", 1) : user;
+      const state = createState(() => ({
+        messages: [saved],
+        windowReset: change === "reset",
+        sessionInfo: sessionInfo({
+          sessionId: change === "session" ? "other" : "session-cursor",
+          activeLeafEntryId: change === "branch" ? "other" : "leaf",
+        }),
+      }));
+      state.chatDisplayedLeafEntryId = "leaf";
+      seedCachedHistory(state, [user, { role: "assistant", content: "Old reply" }], "cursor-1");
+      await loadChatHistory(state);
+      expect(state.chatMessages).toEqual([saved]);
+    },
+  );
+
   it.each(["session", "agent", "transcript", "reset"] as const)(
     "does not reuse a pane cursor after its %s changes",
     async (transition) => {

@@ -171,16 +171,40 @@ describe("saved chat refresh", () => {
     expect(await store.read(cacheKey(key))).toEqual(expected);
   });
 
-  it.each([false, true])(
-    "hydrates persisted history and fences its cursor-reset reread (clear during reread: %s)",
-    async (clearDuringReread) => {
+  it.each([
+    { source: "anonymous", metadata: {}, clearDuringReread: false },
+    { source: "prompt-only", metadata: {}, clearDuringReread: false },
+    { source: "no-overlap", metadata: {}, clearDuringReread: false },
+    { source: "replaced-session", metadata: {}, clearDuringReread: false },
+    { source: "changed-branch", metadata: {}, clearDuringReread: false },
+    { source: "reset-window", metadata: {}, clearDuringReread: false },
+    { source: "identified", metadata: { id: "saved" }, clearDuringReread: false },
+    { source: "sequenced", metadata: { seq: 1 }, clearDuringReread: false },
+    { source: "imported", metadata: { importedFrom: "cli" }, clearDuringReread: false },
+    { source: "cleared", metadata: { id: "saved" }, clearDuringReread: true },
+  ])(
+    "revalidates $source assistant history from storage",
+    async ({ source, metadata, clearDuringReread }) => {
       const key = "agent:main:persisted";
+      const older = untimedMessage("assistant", "Earlier answer", { id: "older", seq: 4 });
+      const prompt = untimedMessage("user", "Question", { id: "prompt", seq: 5 });
+      const reply = untimedMessage("assistant", "Stored history", metadata);
+      const savedReply = untimedMessage("assistant", "Stored history", { id: "answer", seq: 6 });
+      const saved = historyResult(key);
+      const anonymous = !Object.keys(metadata).length;
+      const promptOnly = anonymous && source !== "anonymous" && source !== "no-overlap";
       cacheChatSessionSnapshot(
         cache,
         snapshotHost,
         { sessionKey: key },
         {
-          ...historySnapshot("Stored history"),
+          ...historySnapshot(
+            "Stored history",
+            source === "replaced-session" ? "old" : saved.sessionId,
+          ),
+          ...(source === "changed-branch" ? { displayedLeafEntryId: "old" } : {}),
+          messages: [older, prompt, reply],
+          pagination: { hasMore: true, olderCursor: "held", nextOffset: 2, totalMessages: 5 },
           deltaCursor: "stored-cursor",
         },
       );
@@ -196,16 +220,43 @@ describe("saved chat refresh", () => {
       await advancePrefetch();
       expect(
         request.mock.calls.map(([, params]) => (params as { cursor?: string }).cursor),
-      ).toEqual(["stored-cursor", undefined]);
+      ).toEqual(anonymous ? [undefined] : ["stored-cursor", undefined]);
       if (clearDuringReread) {
         await clearStoredChatSnapshots();
       }
-      page.resolve(historyResult(key));
+      const messages =
+        source === "no-overlap" ? [savedReply] : promptOnly ? [prompt] : [prompt, savedReply];
+      const pagination = {
+        hasMore: true,
+        olderCursor: "page",
+        nextOffset: messages.length,
+        totalMessages: promptOnly ? 5 : 6,
+      };
+      const refreshed = {
+        ...saved,
+        ...pagination,
+        completeSnapshot: false,
+        messages,
+        windowReset: source === "reset-window",
+      };
+      page.resolve(refreshed);
       await settlePromises();
       const snapshot = readChatSessionSnapshot(cache, snapshotHost, { sessionKey: key });
-      expect(snapshot?.messages ?? null).toEqual(
-        clearDuringReread ? null : historyResult(key).messages,
-      );
+      if (source === "anonymous" || source === "prompt-only") {
+        expect(snapshot?.messages).toEqual([
+          older,
+          prompt,
+          source === "anonymous" ? savedReply : reply,
+        ]);
+        expect(snapshot?.pagination).toEqual({
+          ...pagination,
+          olderCursor: "held",
+          nextOffset: source === "anonymous" ? 3 : 2,
+        });
+      } else {
+        expect(snapshot?.messages ?? null).toEqual(clearDuringReread ? null : messages);
+        expect(snapshot?.pagination).toEqual(clearDuringReread ? undefined : pagination);
+      }
       await store.flush();
       expect(await store.read(cacheKey(key))).toEqual(snapshot);
     },

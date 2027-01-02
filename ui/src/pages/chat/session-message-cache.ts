@@ -1,10 +1,12 @@
 import {
   createSessionProjection,
+  readSessionMessageIdentity,
   readSessionMessageSequence,
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
 import { createSignal } from "solid-js";
+import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import { removePrivateCommandDisplay } from "../../../../src/shared/private-command-display.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import type { ChatFastModePresentation } from "../../lib/chat/model-select-state.ts";
@@ -384,6 +386,35 @@ export function readChatHistoryState(
   return snapshot?.sessionId === state.currentSessionId ? snapshot.historyState : undefined;
 }
 
+function isAnonymousAnswer(message: unknown) {
+  const identity = readSessionMessageIdentity(message);
+  return (
+    identity?.role === "assistant" &&
+    identity.id === null &&
+    identity.sequence === null &&
+    !identity.isImported
+  );
+}
+
+export function readChatSnapshotCursor(snapshot: ChatSessionSnapshot | null): string | undefined {
+  return snapshot?.deltaCursor !== undefined && !snapshot.messages.some(isAnonymousAnswer)
+    ? snapshot.deltaCursor
+    : undefined;
+}
+
+export function reconcileCachedReply(previous: readonly unknown[], page: unknown[]): unknown[] {
+  const reply = previous.at(-1);
+  if (!isAnonymousAnswer(reply)) {
+    return page;
+  }
+  const prompt = readSessionMessageIdentity(page.at(-1));
+  return prompt?.role === "user" &&
+    !prompt.isImported &&
+    sameTranscriptIdentity(prompt, readSessionMessageIdentity(previous.at(-2)))
+    ? [...page, reply]
+    : page;
+}
+
 export function setChatHistoryCursor(
   state: ChatHistoryCursorHost,
   cursor: string | undefined,
@@ -435,7 +466,7 @@ export function applyChatCacheSnapshot(
   state.chatHistoryPagination = snapshot.pagination;
   state.currentSessionId = snapshot.sessionId;
   state.chatDisplayedLeafEntryId = snapshot.displayedLeafEntryId;
-  setChatHistoryCursor(state, snapshot.deltaCursor);
+  setChatHistoryCursor(state, readChatSnapshotCursor(snapshot));
 }
 
 export function appendChatMessageToCache(
