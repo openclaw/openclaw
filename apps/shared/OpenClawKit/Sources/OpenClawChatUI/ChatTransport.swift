@@ -440,7 +440,11 @@ public struct OpenClawChatSessionSettingsRouteLease: Sendable {
 
     public let patchSessionSettings: PatchSessionSettings
 
-    public init(patchSessionSettings: @escaping PatchSessionSettings) {
+    public typealias Create = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
+    let create: Create?
+
+    public init(create: Create? = nil, patchSessionSettings: @escaping PatchSessionSettings) {
+        self.create = create
         self.patchSessionSettings = patchSessionSettings
     }
 }

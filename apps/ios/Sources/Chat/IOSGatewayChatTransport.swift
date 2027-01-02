@@ -310,13 +310,15 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
     func acquireSessionSettingsRouteLease() async -> OpenClawChatSessionSettingsRouteLease? {
         guard let route = await currentSessionMutationRoute() else { return nil }
-        return OpenClawChatSessionSettingsRouteLease { sessionKey, agentID, patch in
-            try await self.patchSessionSettings(
-                sessionKey: sessionKey,
-                agentID: agentID,
-                patch: patch,
-                ifCurrentRoute: route)
-        }
+        return OpenClawChatSessionSettingsRouteLease(
+            create: { try await self.requestSessionMutation($0, ifCurrentRoute: route) },
+            patchSessionSettings: { sessionKey, agentID, patch in
+                try await self.patchSessionSettings(
+                    sessionKey: sessionKey,
+                    agentID: agentID,
+                    patch: patch,
+                    ifCurrentRoute: route)
+            })
     }
 
     func acquireSessionMutationRouteLease() async -> OpenClawChatSessionMutationRouteLease? {

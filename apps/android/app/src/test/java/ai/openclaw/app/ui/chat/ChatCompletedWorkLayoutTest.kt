@@ -14,6 +14,8 @@ import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -142,6 +144,14 @@ class ChatCompletedWorkLayoutTest {
     }
     Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     val prefs = SecurePrefs(app, app.getSharedPreferences("completed-work-" + UUID.randomUUID(), Context.MODE_PRIVATE))
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(
+        AndroidScreenshotFixture.gatewayId,
+        GatewayRegistryEntryKind.MANUAL,
+        "Screenshot fixture",
+      ),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
     AndroidScreenshotFixture.configure(AndroidScreenshotScene.Chat)
     runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     bindNodeRuntimeTestFixture(app, runtime)
@@ -310,7 +320,7 @@ class ChatCompletedWorkLayoutTest {
         """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"live-exec","args":{"command":"pnpm test"}}}""",
       )
     }
-    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.size == 2 } }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.calls.size == 2 } }
     assertActivityClosed()
     composeRule.onNode(activityLine).assert(hasText("Running pnpm test")).performClick()
     composeRule.onNodeWithText("2 steps").assertIsDisplayed()
