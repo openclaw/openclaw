@@ -20,6 +20,9 @@ function unknownStatus(container: SandboxContainerInfo) {
   if (container.unknownReason === "docker-identity") {
     return "unknown (Docker container identity unverified)";
   }
+  if (container.inspectionFailure) {
+    return "unknown (Docker inspection failed)";
+  }
   if (container.backendId === "ssh" || container.backendId === "openshell") {
     return container.backendId === "ssh"
       ? "unknown (check SSH ownership and connection)"
@@ -479,10 +482,13 @@ export async function sandboxRecreateCommand(
 
       let successCount = 0;
       const remove = selected.browser ? removeSandboxBrowserContainer : removeSandboxContainer;
-      await removeSandboxRuntimes<{ containerName: string }>(
+      await removeSandboxRuntimes<SandboxContainerInfo>(
         containers,
-        async ({ containerName }) => {
+        async ({ containerName, inspectionFailure }) => {
           assertCurrent();
+          if (inspectionFailure) {
+            throw inspectionFailure.error;
+          }
           if (selected.session === "shared" && selected.runtime === containerName) {
             await remove(containerName, assertCurrent, true);
           } else {

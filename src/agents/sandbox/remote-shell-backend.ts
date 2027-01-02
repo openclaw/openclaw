@@ -331,19 +331,20 @@ class RemoteShellSandboxBackendImpl {
       this.params.createParams.assertRuntimeCurrent?.();
       const shared = this.params.createParams.sharedWorkspaceV1;
       const claim = this.params.workspaceClaim;
+      const verify = shared && !requireFresh;
       const exists = await session.runCommand({
         signal,
         remoteCommand: remoteWorkspaceAdmission(
           this.params.runtimePaths.runtimeRootDir,
-          shared ? { claim } : undefined,
+          shared ? { claim, verify } : undefined,
         ),
       });
       const presence = exists.stdout.toString("utf8").trim();
-      if (claim && presence === "claimed") {
+      if (verify || (claim && presence === "claimed")) {
         this.admittedClaim = claim;
         return;
       }
-      if ((requireFresh || shared) && presence !== "0") {
+      if (requireFresh && presence !== "0") {
         throw new Error(
           `Cannot verify the shared SSH workspace at ${this.params.runtimePaths.runtimeRootDir}. Restore the original directory or have its owner save a backup and move the existing directory aside before retrying.`,
         );
@@ -356,7 +357,7 @@ class RemoteShellSandboxBackendImpl {
         session,
         this.params.runtimePaths.runtimeRootDir,
         signal,
-        requireFresh ? claim : undefined,
+        claim,
       );
       stagingRoot = stage.directory;
       signal?.throwIfAborted();
@@ -400,7 +401,7 @@ class RemoteShellSandboxBackendImpl {
             PUBLISH_REMOTE_WORKSPACE,
             stage.directory,
             this.params.runtimePaths.runtimeRootDir,
-            ...(requireFresh || shared ? ["fresh"] : []),
+            ...(requireFresh ? ["fresh"] : []),
           ]),
         });
         stagingRoot = undefined;

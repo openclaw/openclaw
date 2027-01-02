@@ -693,7 +693,7 @@ exit 1
       await expectText(file, "edited");
     });
 
-    it("reports actual provisioning once when a bound SSH workspace disappears", async () => {
+    it("provisions shared SSH only after the missing workspace registration is released", async () => {
       const root = await fs.realpath(tempDirs.make("remote-new-"));
       const local = path.join(root, "local");
       await writeFile(path.join(local, "seed.txt"), "seed");
@@ -723,8 +723,11 @@ exit 1
       const restart = () => create([first.runtimeId]);
       expect(provisioned).toHaveBeenCalledTimes(1);
       await fs.rename(path.dirname(first.workdir), path.join(root, "previous"));
+      await expect(restart()).rejects.toThrow(/shared SSH workspace/);
+      expect(provisioned).toHaveBeenCalledTimes(1);
       const previous = workspaceClaim;
-      const fresh = await restart();
+      workspaceClaim = undefined;
+      const fresh = await create();
       expect(workspaceClaim).not.toBe(previous);
       await run(fresh);
       expect(provisioned).toHaveBeenCalledTimes(2);

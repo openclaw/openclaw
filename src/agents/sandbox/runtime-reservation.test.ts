@@ -991,7 +991,19 @@ case "$cmd" in *openclaw-sandbox-publish*) exit 33;; esac
       expect(await readRegistryEntry(runtimeId)).toEqual(entry);
       expect(await fs.readFile(file, "utf8")).toBe("other");
       await fs.rename(runtimeRootDir, path.join(root, "other"));
+      await closeStateDatabaseForTest();
+      await expect(resolve()).rejects.toThrow(/shared SSH workspace/);
+      expect(await readRegistryEntry(runtimeId)).toEqual(entry);
+      await expect(fs.stat(runtimeRootDir)).rejects.toMatchObject({ code: "ENOENT" });
       await fs.rename(saved, runtimeRootDir);
+      {
+        using restored = disposeContext(await resolve());
+        const result = await restored.context!.backend!.runShellCommand({
+          script: 'cat "$1"',
+          args: [file],
+        });
+        expect(result.stdout.toString()).toBe("owner");
+      }
       await expect(manager.describeRuntime({ config, entry })).resolves.toMatchObject({
         running: true,
       });

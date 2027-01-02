@@ -82,8 +82,9 @@ the SSH runtime directory aside or archive the OpenShell sandbox before retrying
 unrelated remote files and private folders in place.
 
 For shared SSH sandboxes, keep the entire runtime directory, including its hidden files.
-If another directory takes its place, OpenClaw stops using it and leaves it in place during
-cleanup. Have the owner restore the original directory before reopening the chat.
+If the directory goes missing or another directory takes its place, OpenClaw keeps the
+registration and leaves the remote files alone. Have the owner restore the original
+directory before reopening the chat.
 
 OpenClaw checks the OpenShell instance before replacing files or removing a shared sandbox.
 If the name now belongs to another instance, leave its files in place and contact its owner.

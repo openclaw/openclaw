@@ -41,6 +41,7 @@ type ListedRuntime<T> = T & {
   running: boolean | null;
   imageMatch: boolean | null;
   unknownReason?: "docker-identity";
+  inspectionFailure?: { error: unknown };
 };
 export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
 export type SandboxBrowserInfo = ListedRuntime<SandboxBrowserRegistryEntry>;
@@ -89,12 +90,18 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
           })
         : { running: false, configLabelMatch: true };
     } catch (error) {
-      if (error instanceof SharedDockerIdentityError) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      const sharedDocker =
+        entry.sessionKey === "shared" && (entry.backendId ?? "docker") === "docker";
+      if (error instanceof SharedDockerIdentityError || (requireLiveStatus && sharedDocker)) {
         results.push({
           ...entry,
           running: null,
           imageMatch: null,
-          unknownReason: "docker-identity",
+          unknownReason: error instanceof SharedDockerIdentityError ? "docker-identity" : undefined,
+          ...(requireLiveStatus ? { inspectionFailure: { error } } : {}),
         });
         continue;
       }
@@ -105,7 +112,7 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
         !requireLiveStatus &&
         error instanceof SandboxContainerEngineNotFoundError &&
         error.engineId === "docker";
-      if (isAbortError(error) || (!remote && !missingDocker)) {
+      if (!remote && !missingDocker) {
         throw error;
       }
       runtime = null;

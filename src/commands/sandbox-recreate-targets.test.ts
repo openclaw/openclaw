@@ -140,11 +140,16 @@ it.each(["container", "browser"] as const)(
           .spyOn(namespace, "resolveDockerSourceNamespace")
           .mockResolvedValue(undefined);
         let daemonId = "original";
+        let failInspection = false;
         using engine = vi
           .spyOn(commands, "execContainer")
           .mockImplementation(async (_engine, args) => {
             if (args[0] === "rm" && args.at(-1) === "neighbor") {
               return { code: 0, stdout: "", stderr: "" };
+            }
+            if (failInspection && args[0] === "inspect" && args.at(-1) === entry.containerName) {
+              failInspection = false;
+              return { code: 1, stdout: "", stderr: "transport unavailable" };
             }
             if (args[0] !== "info" && args[0] !== "inspect") {
               throw new Error("Unexpected Docker mutation");
@@ -219,11 +224,13 @@ it.each(["container", "browser"] as const)(
             sandboxListCommand({ browser, json: false }, createThrowingTestRuntime()),
           ).rejects.toBe(error);
         }
-        for (const mismatch of ["instance", "daemon"]) {
-          if (mismatch === "daemon") {
-            live.Id = instance;
-            daemonId = "replacement";
-          }
+        for (const [failure, message] of [
+          ["instance", /old-shared.*identity changed/i],
+          ["daemon", /old-shared.*original Docker daemon/i],
+          ["inspect", /old-shared.*transport unavailable/i],
+        ] as const) {
+          live.Id = failure === "instance" ? "b".repeat(64) : instance;
+          daemonId = failure === "daemon" ? "replacement" : "original";
           engine.mockClear();
           const runtime = createThrowingTestRuntime();
           const neighbor = { ...entry, containerName: "neighbor", sessionKey: "agent:main:main" };
@@ -232,22 +239,27 @@ it.each(["container", "browser"] as const)(
           } else {
             await updateRegistry(neighbor);
           }
-          await sandboxListCommand({ browser, json: false }, runtime);
-          expect(runtime.log).toHaveBeenCalledWith(
-            expect.stringMatching(/unknown.*Docker.*identity/i),
-          );
-          expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 running, 1 unknown"));
+          if (failure === "inspect") {
+            const cancel = new DOMException("canceled", "AbortError");
+            engine.mockRejectedValueOnce(cancel);
+            await expect(
+              sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
+            ).rejects.toBe(cancel);
+            failInspection = true;
+          } else {
+            await sandboxListCommand({ browser, json: false }, runtime);
+            expect(runtime.log).toHaveBeenCalledWith(
+              expect.stringMatching(/unknown.*Docker.*identity/i),
+            );
+            expect(runtime.log).toHaveBeenCalledWith(
+              expect.stringContaining("1 running, 1 unknown"),
+            );
+          }
           await expect(
             sandboxRecreateCommand({ browser, all: true, force: true }, runtime),
           ).rejects.toThrow("exit");
           expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 removed, 1 failed"));
-          expect(runtime.error).toHaveBeenCalledWith(
-            expect.stringMatching(
-              mismatch === "daemon"
-                ? /old-shared.*original Docker daemon/i
-                : /old-shared.*identity changed/i,
-            ),
-          );
+          expect(runtime.error).toHaveBeenCalledWith(expect.stringMatching(message));
           expect(
             engine.mock.calls.filter(([, args]) => args[0] === "rm").map(([, args]) => args.at(-1)),
           ).toEqual(["neighbor"]);
