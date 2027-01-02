@@ -38,6 +38,7 @@ import {
 } from "./lib/workflow-lint-tools.mts";
 
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
+const ACTIONLINT_MIN_PRE_COMMIT_MAJOR = 3;
 const WORKFLOW_DIR = ".github/workflows";
 
 function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string) {
@@ -449,10 +450,10 @@ function installedPreCommit(
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    // A warm store can outlive the runner. Only the pinned actionlint hook requires pre-commit 3.
     return (
       result.status === 0 &&
-      (stock !== "actionlint" || Number(/^pre-commit (\d+)\./mu.exec(result.stdout)?.[1]) >= 3)
+      (stock !== "actionlint" ||
+        Number(/^pre-commit (\d+)\./mu.exec(result.stdout)?.[1]) >= ACTIONLINT_MIN_PRE_COMMIT_MAJOR)
     );
   });
 }
