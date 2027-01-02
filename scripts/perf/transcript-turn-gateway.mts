@@ -263,13 +263,36 @@ for (const [signal, code] of [
 ] as const) {
   process.once(signal, () => void cleanup().finally(() => process.exit(code)));
 }
-const turns: Array<{ turn: number; start: number; end: number; elapsedMs: number }> = [];
+const turns: Array<{
+  turn: number;
+  start: number;
+  end: number;
+  elapsedMs: number;
+  pendingWaits: number;
+}> = [];
 const filesystem: unknown[] = [];
 let history: Array<{ role: string; text: string }> = [];
 let receipt:
   | { sessionKey: string; runId: string; start: number; firstAssistantDeltaMs?: number }
   | undefined;
 let warmWire: Awaited<ReturnType<typeof measureWarmFollowups>> | undefined;
+type TurnRpc = (method: string, params: unknown, timeoutMs?: number) => Promise<unknown>;
+
+async function waitForTurn(rpc: TurnRpc, runId: string) {
+  const deadline = performance.now() + 100_000;
+  for (let pendingWaits = 0; ; pendingWaits++) {
+    const timeoutMs = Math.ceil(deadline - performance.now());
+    assert(timeoutMs > 0, "Turn remained queued past the wait deadline");
+    const settled = await rpc("agent.wait", { runId, timeoutMs }, timeoutMs);
+    assert(performance.now() <= deadline, "Turn reply arrived after the wait deadline");
+    assert(isRecord(settled) && settled.runId === runId, "agent.wait returned a different run");
+    if (settled.status !== "pending") {
+      return { settled, pendingWaits };
+    }
+    await delay(Math.min(20, Math.max(0, deadline - performance.now())));
+  }
+}
+
 async function run() {
   const validation = spawnSync(process.execPath, [...entryArgs, "config", "validate", "--json"], {
     env,
@@ -358,8 +381,8 @@ async function run() {
   });
   client = connected;
   await connected.waitOpen();
-  const rpc = async (method: string, params: unknown) => {
-    const response = await connected.request(method, params, 120_000);
+  const rpc: TurnRpc = async (method, params, timeoutMs = 120_000) => {
+    const response = await connected.request(method, params, timeoutMs);
     assert(response.ok, `${method} failed: ${JSON.stringify(response.error)}`);
     return response.payload;
   };
@@ -433,11 +456,11 @@ async function run() {
       originatingAccountId: "default",
     });
     assert(isRecord(started) && started.status === "started" && typeof started.runId === "string");
-    const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 100_000 });
+    const { settled, pendingWaits } = await waitForTurn(rpc, started.runId);
     const end = performance.timeOrigin + performance.now();
     assert(
-      isRecord(settled) && settled.status === "ok",
-      `Turn ${turn} returned agent.wait status ${isRecord(settled) ? String(settled.status) : "missing"}`,
+      settled.status === "ok",
+      `Turn ${turn} returned agent.wait status ${String(settled.status)}`,
     );
     if (probePort && !steadyMs) {
       filesystem.push({
@@ -445,7 +468,7 @@ async function run() {
         ...(await (await probeFetch(`http://127.0.0.1:${probePort}/stop`)).json()),
       });
     }
-    turns.push({ turn, start, end, elapsedMs: end - start });
+    turns.push({ turn, start, end, elapsedMs: end - start, pendingWaits });
     const result = await rpc("chat.history", { sessionKey, limit: 1_000 });
     assert(isRecord(result) && Array.isArray(result.messages));
     const previousHistoryLength = history.length;
@@ -580,6 +603,7 @@ try {
       start: turn.start,
       end: turn.end,
       elapsedMs: turn.elapsedMs,
+      pendingWaits: turn.pendingWaits,
       statements: sql.length,
       trips: selected.filter((event) => event.engine === "postgres").length,
       transactions: sql.filter((statement: string) => /^\s*BEGIN\b/iu.test(statement)).length,
@@ -620,16 +644,13 @@ if (failure) {
   throw failure instanceof Error ? failure : new Error("Gateway proof failed", { cause: failure });
 }
 
-async function measureWarmFollowups(
-  sessionKey: string,
-  rpc: (method: string, params: unknown) => Promise<unknown>,
-) {
+async function measureWarmFollowups(sessionKey: string, rpc: TurnRpc) {
   const phases = ["initial", "follow-up", "stop", "after-stop", "tool", "after-tool"] as const;
   const payload = "Synthetic reading: violet.";
   writeFileSync(path.join(workspace, "reading.txt"), payload);
   await rpc("sessions.subscribe", {});
   await rpc("sessions.messages.subscribe", { key: sessionKey });
-  const firstVisibleMs: Array<number | null> = [];
+  const observations: Array<{ firstVisibleMs: number | null; pendingWaits: number }> = [];
   for (const [i, phase] of phases.entries()) {
     const stop = phase === "stop";
     const answer = `Synthetic answer ${i}.`;
@@ -674,15 +695,14 @@ async function measureWarmFollowups(
           aborted.runIds.includes(runId),
       );
     }
-    const settled = await rpc("agent.wait", { runId, timeoutMs: 100_000 });
-    assert(isRecord(settled));
+    const { settled, pendingWaits } = await waitForTurn(rpc, runId);
     if (stop) {
       assert(
         settled.status === "error" &&
           settled.stopReason === "rpc" &&
           receipt.firstAssistantDeltaMs === undefined,
       );
-      firstVisibleMs.push(null);
+      observations.push({ firstVisibleMs: null, pendingWaits });
     } else {
       assert(
         settled.status === "ok" &&
@@ -695,7 +715,7 @@ async function measureWarmFollowups(
         assert(performance.now() < deadline, "Missing visible assistant delta");
         await delay(10);
       }
-      firstVisibleMs.push(receipt.firstAssistantDeltaMs);
+      observations.push({ firstVisibleMs: receipt.firstAssistantDeltaMs, pendingWaits });
     }
     const idleDeadline = performance.now() + 10_000;
     for (;;) {
@@ -785,7 +805,8 @@ async function measureWarmFollowups(
       fullCarriers,
       renewals,
       providerCalls: phase === "tool" ? 2 : 1,
-      firstVisibleMs: firstVisibleMs[i],
+      firstVisibleMs: observations[i]!.firstVisibleMs,
+      pendingWaits: observations[i]!.pendingWaits,
     };
   });
 }
