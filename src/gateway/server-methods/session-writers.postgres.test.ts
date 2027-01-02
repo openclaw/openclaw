@@ -79,6 +79,7 @@ import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-suppo
 import { handleGatewayRequest } from "../server-methods.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import * as backfill from "../session-row-transcript-backfill.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
@@ -1031,6 +1032,11 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       abort.abort();
     }
   });
+  function storeWriteQueued({ scope }: Chat) {
+    return state.queues
+      .get(scope.storePath)
+      ?.pending.some((task) => !task.keys && !task.sharedKeys);
+  }
   function sharedConversation(label?: string) {
     const a = chat({ fresh: true }),
       b = chat({ fresh: true });
@@ -1059,15 +1065,14 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const { a, b, to } = sharedConversation("Old label");
     const source = await captureSource(chat());
     const blocked = await hold();
-    const { rows } = await gate!.query<{ pid: number }>(
-      `select pg_backend_pid() as pid from ${a.schema}.session_nodes where current_session_id=$1 for update`,
+    await gate!.query(
+      `select session_key from ${a.schema}.session_nodes where current_session_id=$1 for update`,
       [a.scope.sessionId],
     );
     const rename = track(
       applySessionEntryPatch({ ...a.scope, patch: { label: "New label" }, skipMaintenance: true }),
     );
     await poll(blocked).toBe(1);
-    const writer = await client.query<{ pid: number }>(blockerSql, [rows[0]!.pid]);
     const clear = track(
       applySessionEntryPatch({
         ...b.scope,
@@ -1076,7 +1081,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         skipMaintenance: true,
       }),
     );
-    await poll(() => blockedBy(writer.rows[0]!.pid)).toBe(1);
+    await poll(() => storeWriteQueued(b)).toBe(true);
     await gate!.query("ROLLBACK");
     expect(await rename).toMatchObject({ label: "New label" });
     expect(await clear).toMatchObject({ sessionId: b.scope.sessionId });
@@ -1577,11 +1582,13 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
-  it.each([2, 3])(
+  it.each([1, 2, 3])(
     "replies to Stop and saves the run as killed with %i writers blocked",
     async (count) => {
       const runId = randomUUID();
       const [a, b] = pair();
+      const catalog = count === 1 ? sharedConversation("Old label") : undefined;
+      const source = catalog && (await captureSource(b));
       const d = chat({ runId });
       const { sessionId, sessionKey, agentId } = d.scope;
       const activity = Date.now();
@@ -1606,8 +1613,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       if (c) {
         await send(c, "seed");
       }
-      const blocked = await block(a, b, ...queued);
-      void send(b, "blocked B");
+      const blocked = catalog ? await block(a) : await block(a, b, ...queued);
+      if (!catalog) {
+        void send(b, "blocked B");
+      }
       if (c) {
         await gate!.query("SAVEPOINT release_c");
         await lockWindow(gate!, c);
@@ -1619,6 +1628,17 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const params = createSubscriptionTestFixture().createParams();
       const { toolEventRecipients } = chatRunState;
       const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
+      const reading = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const read = backfill.readVisibleSessionActivityAt;
+      using activityRead =
+        catalog &&
+        vi.spyOn(backfill, "readVisibleSessionActivityAt").mockImplementationOnce(async (input) => {
+          reading.resolve();
+          await resume.promise;
+          return read(input);
+        });
+      let rename: ReturnType<typeof applySessionEntryPatch> | undefined;
       try {
         await poll(blocked).toBe(count);
         for (const target of queued) {
@@ -1639,6 +1659,26 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           replied = mock.calls.some(([ok, r]) => ok && isRecord(r) && Boolean(r.aborted));
         });
         void track(reply);
+        if (catalog && source) {
+          await reading.promise;
+          expect(activityRead).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionKey, sessionId }),
+          );
+          const { rows } = await gate!.query<{ pid: number }>("select pg_backend_pid() as pid");
+          const writer = await client.query<{ pid: number }>(blockerSql, [rows[0]!.pid]);
+          rename = track(
+            applySessionEntryPatch({
+              ...catalog.b.scope,
+              patch: { label: "New label" },
+              authority: { kind: "source", source },
+              skipMaintenance: true,
+            }),
+          );
+          await poll(
+            async () => storeWriteQueued(d) || (await blockedBy(writer.rows[0]!.pid)) === 1,
+          ).toBe(true);
+          resume.resolve();
+        }
         if (c) {
           await poll(waiting).toBe(queued.length + 1);
           await gate!.query("ROLLBACK TO SAVEPOINT release_c");
@@ -1646,11 +1686,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         await poll(async () => {
           return { blockedAtStop, replied, row: await saved(), blocked: await blocked() };
         }).toEqual({ blockedAtStop: count, replied: true, row, blocked: count });
+        if (rename) {
+          expect(storeWriteQueued(d)).toBe(true);
+        }
       } finally {
+        resume.resolve();
         await gate?.query("ROLLBACK");
         await subs.agentUnsub();
         subs.transcriptUnsub();
         subs.lifecycleUnsub();
+      }
+      if (rename) {
+        expect(await rename).toMatchObject({ label: "New label" });
       }
     },
   );

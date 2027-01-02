@@ -83,6 +83,8 @@ import {
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionWriteCaller } from "./session-write-caller.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 import { mergeSessionEntry } from "./types.js";
@@ -328,7 +330,7 @@ async function patchSessionEntryTargetInScope(
     : withPreparedSqliteScope(target, patch, options.signal, true);
 }
 
-function patchSourceKeys(
+function fixedSourcePatch(
   { options, update }: SqliteSessionEntrySnapshotPatchParams,
   databaseKey: string,
 ) {
@@ -336,7 +338,7 @@ function patchSourceKeys(
   if (
     !guard?.source ||
     typeof update === "function" ||
-    update.kind === "lifecycle" ||
+    (update.kind !== "public-fields" && update.kind !== "fields") ||
     options.assertCommitAllowed ||
     options.shouldCommit ||
     guard?.assertCurrent ||
@@ -347,7 +349,8 @@ function patchSourceKeys(
   ) {
     return undefined;
   }
-  return plainSessionEntryKeys(guard.source, databaseKey);
+  const keys = plainSessionEntryKeys(guard.source, databaseKey);
+  return keys?.length ? { keys, operation: update } : undefined;
 }
 
 function matchesPatchSourceKeys(
@@ -497,19 +500,49 @@ async function patchSqliteSessionEntrySnapshot(
         )
       : undefined;
   let queuedExecution = creatingExecution;
-  const sourceKeys =
+  const sourcePatch =
     !chatKeys && useWorker && getDatabaseEngineInput("agent")
-      ? patchSourceKeys(params, targetIdentity.key)
+      ? fixedSourcePatch(params, targetIdentity.key)
       : undefined;
-  const writeKeys = sourceKeys?.length
+  let writeKeys = sourcePatch
     ? [
         sessionKey,
         ...(params.selection.kind === "target"
           ? [params.selection.target.canonicalKey, ...params.selection.target.storeKeys]
           : []),
-        ...sourceKeys,
+        ...sourcePatch.keys,
       ]
     : chatKeys;
+  const resolveChatKeys =
+    sourcePatch &&
+    (async () => {
+      const retained = await withSessionHistoryWorkerDatabase(
+        { ...databaseOptions, path: databasePath },
+        async (reader) => {
+          const result = await reader.readExactEntries(
+            {
+              projection: "patch-binding",
+              sessionKeys: [sessionKey],
+              expectedIdentity: targetIdentity,
+              env: resolved.env ?? {},
+              patch: {
+                operation: sourcePatch.operation,
+                preserveActivity: options.preserveActivity,
+                replaceEntry: options.replaceEntry,
+              },
+            },
+            options.signal,
+          );
+          reader.assertCurrent();
+          return result.retainsPatchConversation;
+        },
+        sessionStoreLane,
+      );
+      if (!retained) {
+        writeKeys = undefined;
+      }
+      return writeKeys ?? [];
+    });
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
       chatKeys: writeKeys,
@@ -580,7 +613,7 @@ async function patchSqliteSessionEntrySnapshot(
         const source = await prepareSessionSourceAuthority(sourceAssertion);
         if (
           (chatKeys && (source.checks.length || source.transaction)) ||
-          (sourceKeys && !matchesPatchSourceKeys(source, sourceKeys, targetIdentity.key))
+          (sourcePatch && !matchesPatchSourceKeys(source, sourcePatch.keys, targetIdentity.key))
         ) {
           await source.release?.();
           throw new Error("Session source changed during patch admission");
@@ -710,6 +743,7 @@ async function patchSqliteSessionEntrySnapshot(
     writeKeys,
     stop ? "stop" : undefined,
     sqliteScoped,
+    resolveChatKeys,
   );
   let committed: SessionEntry | null;
   try {

@@ -18,9 +18,8 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { prepareRetainedSessionConversationForWrite } from "./session-accessor.sqlite-conversation.js";
+import { retainsPatchConversation } from "./session-accessor.sqlite-conversation.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
-import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
 import {
   applySessionEntryPatchInDatabase,
   writeSessionEntryPatchInDatabase,
@@ -34,7 +33,6 @@ import {
   boundSessionEntryReplacementPublication,
   prepareSessionEntryReplacementPublication,
 } from "./session-accessor.sqlite-replacement-publication.js";
-import { resolveSqliteSessionScope } from "./session-accessor.sqlite-session-row.js";
 import { prepareSessionActorEntryPatch } from "./session-actor-entry-publication.worker.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
@@ -167,43 +165,11 @@ export function readSessionEntryPatchSnapshot(
       );
 }
 
-function retainsPatchConversation(
-  database: OpenClawAgentDatabase,
-  sessionKey: string,
-  current: SqliteLifecycleTargetSnapshot[number] | undefined,
-  entry: SessionEntry,
-) {
-  return (
-    current?.sessionKey === sessionKey &&
-    prepareRetainedSessionConversationForWrite({
-      database,
-      entry,
-      canonicalPreviousEntry: current.entry,
-      previousWindow: current.window?.row,
-      sessionScope: resolveSqliteSessionScope(entry, sessionKey),
-    })
-  );
-}
-
 export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
-  { open, writeTransaction, admit }: AgentWorkerOperationContext,
+  { writeTransaction, admit }: AgentWorkerOperationContext,
 ): SessionEntryPatchReceipt {
-  let sourceKeys: readonly string[] | undefined;
-  if (input.sourceWriteKeys?.length && "operation" in input) {
-    const database = open();
-    const current = readSessionEntryPatchSnapshot(database, input.selection, true)[0];
-    const next =
-      current &&
-      projectSessionEntryPatch({
-        ...input,
-        existing: current.entry,
-        writeBase: current.entry,
-      });
-    if (next && retainsPatchConversation(database, input.sessionKey, current, next)) {
-      sourceKeys = input.sourceWriteKeys;
-    }
-  }
+  const sourceKeys = input.sourceWriteKeys?.length ? input.sourceWriteKeys : undefined;
   const commit = (database: OpenClawAgentDatabase) => {
     const reuseEntry =
       input.retainedEntry &&
@@ -304,11 +270,7 @@ export function commitSessionEntryPatch(
             lifecycleEffects = effects;
           },
         });
-        if (
-          sourceKeys &&
-          next &&
-          !retainsPatchConversation(database, input.sessionKey, fresh[0], next)
-        ) {
+        if (sourceKeys && next && !retainsPatchConversation(input.sessionKey, fresh[0], next)) {
           throw new SqliteSessionMutationConflictError(input.operationLabel);
         }
         mutation = writeSessionEntryPatchInDatabase(database, {
