@@ -735,6 +735,7 @@ async function startSharedSession(
     tools,
     teamServer,
     gateway: {
+      publicOrigin: `https://127.0.0.1:${port}`,
       trustedProxies: ["127.0.0.1"],
       auth: {
         mode: "trusted-proxy",
