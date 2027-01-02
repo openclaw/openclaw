@@ -221,6 +221,11 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--napi-modules",
   "--node-memory-debug",
   "--trace-events-enabled",
+  "--trace-ignition-dispatches-output-file",
+  "--trace-turbo-cfg-file",
+  "--trace-turbo-file-prefix",
+  "--trace-turbo-filter",
+  "--trace-turbo-path",
   ...[
     "addons",
     "allow-addons",
@@ -568,6 +573,10 @@ function readNodeOptions(argv: string[], inspectStart?: number) {
       index += option.hasInlineValue ? 1 : 2;
     } else if (
       NODE_RUNTIME_FLAGS.has(name) ||
+      (option.hasInlineValue &&
+        (name === "--trace-allocation-stack-interval" ||
+          name === "--trace-duplicate-threshold-kb") &&
+        /^(?:[+-]?\d+)?$/u.test(option.inlineValue)) ||
       (option.hasInlineValue
         ? NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue)
         : NODE_BARE_FLAGS.has(name))
