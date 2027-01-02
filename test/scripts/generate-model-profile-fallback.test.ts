@@ -3,7 +3,6 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { transform } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OPENAI_SOL_PROFILE_ROUTES } from "../../extensions/openai/model-route-contract.js";
 import {
   generateModelProfileModules,
   type ProfileRegistration,
@@ -750,7 +749,14 @@ describe("the emitted Astra binding", () => {
       "extensions/openai/model-profiles/gpt-6-astra.yml",
       { selector: { classId: astraClass } },
     ],
-    ["OPENAI_GPT6_SOL", OPENAI_SOL_PROFILE_ROUTES.gpt6],
+    [
+      "OPENAI_GPT6_SOL",
+      {
+        profileName: "openai-gpt-6-sol",
+        parentProfileId: "openclaw/openai",
+        classId: "openclaw:openai-gpt-6-sol",
+      },
+    ],
   ] as const satisfies readonly ProfileRegistration[];
   const host = { compileHostRegistry: true };
   const sharedFamily = parseAgentProfileV2Yaml(readFileSync(new URL(family, root), "utf8"));
