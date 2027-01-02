@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { exceedsContextWindow, isToolBatchBoundarySafe } from "./context-pressure.js";
+import {
+  clearHistoryGuardSummaryTimeouts,
+  defersHistoryGuardSummaryRetry,
+  exceedsContextWindow,
+  historyGuardTimeoutKey,
+  historyGuardTimeoutSegment,
+  isToolBatchBoundarySafe,
+  rememberHistoryGuardSummaryTimeout,
+} from "./context-pressure.js";
 
 const WINDOW = 272_000;
 
@@ -34,5 +42,28 @@ describe("isToolBatchBoundarySafe", () => {
     expect(isToolBatchBoundarySafe({ ...settled, asyncActivity: true })).toBe(false);
     expect(isToolBatchBoundarySafe({ ...settled, approvalPromptSent: true })).toBe(false);
     expect(isToolBatchBoundarySafe({ ...settled, parkedCodeModeRun: true })).toBe(false);
+  });
+});
+
+describe("history-guard timeout pause", () => {
+  it("expires and ignores a later saved-history segment", () => {
+    clearHistoryGuardSummaryTimeouts();
+    const session = {
+      getSessionId: () => "guard",
+      getSessionTarget: () => ({ storePath: "/tmp/guard.sqlite", sessionId: "guard" }),
+    };
+    const key = historyGuardTimeoutKey(session);
+    rememberHistoryGuardSummaryTimeout(key, {
+      until: Date.now() + 60_000,
+      segment: historyGuardTimeoutSegment([{ type: "message", id: "m1" }]),
+    });
+    expect(defersHistoryGuardSummaryRetry(key, "")).toBe(true);
+    expect(defersHistoryGuardSummaryRetry(key, "compact-1")).toBe(false);
+    rememberHistoryGuardSummaryTimeout(key, {
+      until: Date.now() - 1,
+      segment: "",
+    });
+    expect(defersHistoryGuardSummaryRetry(key, "")).toBe(false);
+    clearHistoryGuardSummaryTimeouts();
   });
 });

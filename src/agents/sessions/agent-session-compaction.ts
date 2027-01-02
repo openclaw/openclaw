@@ -19,8 +19,10 @@ import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instr
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import { minPositiveContextTokens } from "../context-cache.js";
 import {
+  CompactionWatchdogTimeoutError,
   compactionDeadlineAt,
   compactWithSafetyTimeout,
+  isCompactionWatchdogTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
@@ -171,6 +173,7 @@ type CompactionWorkOptions = {
   tokensBefore?: number;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
+  optionalHistoryGuardWait?: true;
 };
 
 /** @internal */
@@ -548,19 +551,38 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const timeoutMs = options.summaryTimeoutMs;
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
+    const shareForegroundWait = options.optionalHistoryGuardWait === true;
+    let remainingHistoryGuardMs = timeoutMs;
     const bound =
       (request: CheckpointRequest): CheckpointRequest =>
       (instruction, signal, onProgress) =>
-        checkpointSummaryRequest.run(true, () =>
-          timeoutMs === undefined
-            ? request(instruction, signal, onProgress)
-            : compactWithSafetyTimeout(
-                (timeoutSignal, resetTimeout) =>
-                  request(instruction, timeoutSignal ?? signal, resetTimeout),
-                timeoutMs,
-                { abortSignal: signal, deadlineAt },
-              ),
-        );
+        checkpointSummaryRequest.run(true, async () => {
+          if (timeoutMs === undefined) {
+            return request(instruction, signal, onProgress);
+          }
+          if (shareForegroundWait && remainingHistoryGuardMs !== undefined) {
+            if (remainingHistoryGuardMs <= 0) {
+              throw new CompactionWatchdogTimeoutError();
+            }
+          }
+          const waitMs =
+            shareForegroundWait && remainingHistoryGuardMs !== undefined
+              ? remainingHistoryGuardMs
+              : timeoutMs;
+          try {
+            return await compactWithSafetyTimeout(
+              (timeoutSignal, resetTimeout) =>
+                request(instruction, timeoutSignal ?? signal, resetTimeout),
+              waitMs,
+              { abortSignal: signal, deadlineAt },
+            );
+          } catch (error) {
+            if (shareForegroundWait && isCompactionWatchdogTimeout(error)) {
+              remainingHistoryGuardMs = 0;
+            }
+            throw error;
+          }
+        });
     const warmSummary = options.warmSummary && bound(options.warmSummary);
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
@@ -1002,6 +1024,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       transport?: CompactionTransportBudget;
       reason?: "threshold" | "history_guard";
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
+      optionalHistoryGuardWait?: true;
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       writer?: UtilityCheckpointWriter;
@@ -1061,6 +1084,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
+        ...(options.optionalHistoryGuardWait ? { optionalHistoryGuardWait: true as const } : {}),
         onExtensionCancel: options.onExtensionCancel,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.writer ? { writer: options.writer } : {}),

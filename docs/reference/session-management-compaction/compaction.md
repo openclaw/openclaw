@@ -35,7 +35,7 @@ Compaction never separates a tool call from its `toolResult`. If the cut would l
 
 1. **Before a model request**, when the estimated request reaches the smaller of 85% of the context window and the window minus the compaction reserve. A 1M window compacts at 850,000 tokens. The check also runs between tool rounds, and the same turn then continues. If compaction fails, the turn continues when the request still fits and ends with an error when it does not.
 
-2. **Before the history load limit**, when active history reaches 80% of 16 MiB or 10,000 entries, even below the token threshold. If this compaction fails, the turn continues when the request still fits, as in step 1.
+2. **Before the history load limit**, when active history reaches 80% of 16 MiB or 10,000 entries, even below the token threshold. If this compaction fails, the turn continues when the request still fits, as in step 1. After a saved-history summary times out, fitting follow-ups keep using the saved history for up to ten times `timeoutSeconds`, then OpenClaw tries the summary again.
 
 3. **After the provider rejects a request as too large**, for example `request_too_large` or `context length exceeded`. OpenClaw compacts once, with a background summary if one is ready, and retries once. A second rejection shows an error.
 

@@ -58,6 +58,7 @@ import { useSessionStoreTempDirs } from "../../../test-utils/session-state-clean
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
 import {
   clearBoundaryMaintenance,
+  clearHistoryGuardSummaryTimeouts,
   declineEngineCompaction,
   waitForHeldSummary,
 } from "../../context-pressure.js";
@@ -175,7 +176,9 @@ type Reply =
   | "slow-done"
   | "billing-error"
   | "overloaded"
-  | "too-long";
+  | "too-long"
+  | "fetch-failed"
+  | "socket-hang-up";
 let requests: Payload[];
 let requestUrls: string[];
 let replies: Reply[];
@@ -193,6 +196,8 @@ const anthropicEvents = (
     | "billing-error"
     | "overloaded"
     | "too-long"
+    | "fetch-failed"
+    | "socket-hang-up"
   >,
 ) => {
   const toolBlock = { type: "tool_use", id: "toolu_fixture", name: "lookup", input: {} };
@@ -318,6 +323,12 @@ beforeEach(() => {
     if (next === "hang") {
       return await new Promise<Response>(() => {});
     }
+    if (next === "fetch-failed") {
+      throw new TypeError("fetch failed");
+    }
+    if (next === "socket-hang-up") {
+      throw new Error("socket hang up");
+    }
     if (next === "slow-summary" || next === "slow-done") {
       const summary = next === "slow-summary";
       const text = summary
@@ -382,6 +393,7 @@ afterEach(() => {
   for (const runId of ["warm-run", "pr205959-check-false", "pr205959-check-true", "engine-run"]) {
     clearBoundaryMaintenance(runId);
   }
+  clearHistoryGuardSummaryTimeouts();
 });
 
 const isSummaryRequest = (payload: Payload) =>
@@ -1900,6 +1912,257 @@ describe("history guard compaction at the request boundary", () => {
     await second.submit("and again");
     expect(second.session.getLastAssistantText()).toBe("done");
   });
+
+  it("bounds stalled history-guard summaries and defers the retry while the reply still fits", async () => {
+    const limits = { maxBytes: 65_536, maxEvents: 60 };
+    const timeoutMs = 400;
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 25; i++) {
+      await appendTurn(writer, i);
+    }
+    const stallSummaries = () => {
+      beforeSummaryReply = () => new Promise(() => {});
+    };
+    const savedHistory = async () => (await SessionManager.openAsync(scope)).getEntries();
+    const firstHistory = await open(scope, limits);
+    const first = await fixture({
+      history: firstHistory,
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    const before = await savedHistory();
+    stallSummaries();
+    const turn1Started = Date.now();
+    await first.submit("keep going");
+    const turn1Ms = Date.now() - turn1Started;
+    expect(requests.map(isSummaryRequest)).toEqual([true, false]);
+    expect(turn1Ms).toBeGreaterThanOrEqual(timeoutMs - 50);
+    expect(turn1Ms).toBeLessThan(timeoutMs * 2 - 50);
+    expect(first.session.getLastAssistantText()).toBe("done");
+    expect(first.sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(
+      false,
+    );
+    const afterTurn1 = await savedHistory();
+    expect(afterTurn1.slice(0, before.length)).toEqual(before);
+    expect(afterTurn1.some((entry) => entry.type === "compaction")).toBe(false);
+    first.session.dispose();
+
+    const reopened = await open(scope, limits);
+    expect(reopened.getHistoryGuardPressure(limits)).toEqual({
+      shouldCompact: true,
+      historyDropped: false,
+    });
+    const second = await fixture({
+      history: reopened,
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    requests = [];
+    stallSummaries();
+    const turn2Started = Date.now();
+    await second.submit("and again");
+    const turn2Ms = Date.now() - turn2Started;
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(turn2Ms).toBeLessThan(timeoutMs);
+    expect(second.session.getLastAssistantText()).toBe("done");
+    const afterTurn2 = await savedHistory();
+    expect(afterTurn2.slice(0, afterTurn1.length)).toEqual(afterTurn1);
+    expect(afterTurn2.some((entry) => entry.type === "compaction")).toBe(false);
+    second.session.dispose();
+
+    const recoveredHistory = await open(scope, limits);
+    const recovered = await fixture({
+      history: recoveredHistory,
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    requests = [];
+    stallSummaries();
+    const recoveredStarted = Date.now();
+    const recoveredOutcome = await recovered.prepareRequest(130_000);
+    expect(requests.map(isSummaryRequest).some(Boolean)).toBe(true);
+    expect(Date.now() - recoveredStarted).toBeLessThan(timeoutMs * 3);
+    expect(recoveredOutcome).toEqual(
+      expect.objectContaining({
+        messages: expect.arrayContaining([
+          expect.objectContaining({ role: "user", content: "and again" }),
+        ]),
+      }),
+    );
+    expect(recoveredOutcome?.messages.length).toBeLessThan(recovered.session.messages.length);
+    expect((await savedHistory()).slice(0, afterTurn2.length)).toEqual(afterTurn2);
+    recovered.session.dispose();
+
+    const blockedHistory = await open(scope, limits);
+    await blockedHistory.appendMessageAsync({
+      role: "user",
+      content: "this latest message cannot fit ".repeat(400),
+      timestamp: 99,
+    });
+    const blocked = await fixture({
+      history: blockedHistory,
+      initialHistoryGuard: true,
+      model: { ...guardModel, contextWindow: 200, maxTokens: 32 },
+      contextTokenBudget: 200,
+      settingsManager: settings(),
+      timeoutMs,
+    });
+    requests = [];
+    stallSummaries();
+    await expect(blocked.prepareRequest(250)).rejects.toThrow(
+      /couldn't summarize this chat's older messages/,
+    );
+    expect(blocked.events.findLast((event) => event.type === "compaction_end")).toMatchObject({
+      reason: "history_guard",
+      outcome: { status: "failed" },
+    });
+    expect((await savedHistory()).slice(0, afterTurn2.length)).toEqual(afterTurn2);
+  });
+
+  it.each(["too large", "mutable", "unverified"] as const)(
+    "retries history-guard compaction when the reply reservation is %s",
+    async (reservation) => {
+      const limits = { maxBytes: 65_536, maxEvents: 60 };
+      const timeoutMs = 400;
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 25; i++) {
+        await appendTurn(writer, i);
+      }
+      const first = await fixture({
+        history: await open(scope, limits),
+        initialHistoryGuard: true,
+        model: guardModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        timeoutMs,
+      });
+      beforeSummaryReply = () => new Promise(() => {});
+      await first.submit("keep going");
+      first.session.dispose();
+
+      const second = await fixture({
+        history: await open(scope, limits),
+        initialHistoryGuard: true,
+        model: { ...guardModel, contextWindow: 8_000, maxTokens: 1_200 },
+        contextTokenBudget: 8_000,
+        maxOutputTokens: reservation === "too large" ? 1200 : 256,
+        resolveOutputTokens: reservation === "unverified" ? () => null : undefined,
+        settingsManager: settings(),
+        timeoutMs,
+      });
+      requests = [];
+      replies = ["summary"];
+      beforeSummaryReply = undefined;
+      await expect(
+        second.prepareRequest(
+          7_500,
+          reservation === "mutable"
+            ? { maxTokens: 256, onPayload: () => ({ max_tokens: 3000 }) }
+            : undefined,
+        ),
+      ).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(completedCompactions(second.events)).toMatchObject([{ reason: "history_guard" }]);
+    },
+  );
+
+  it("retries a required cold summary after the first required attempt times out", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 0);
+    await writer.appendMessageAsync(
+      createAssistant(
+        guardModel,
+        [{ type: "toolCall", id: "large", name: "lookup", arguments: {} }],
+        "toolUse",
+      ),
+    );
+    await writer.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "large",
+      toolName: "lookup",
+      content: [{ type: "text", text: "large result ".repeat(6_000) }],
+      isError: false,
+      timestamp: 3,
+    });
+    const manager = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
+    expect(manager.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 })).toEqual({
+      shouldCompact: true,
+      historyDropped: true,
+    });
+    const f = await fixture({
+      history: manager,
+      initialHistoryGuard: true,
+      shortenedHistory: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      timeoutMs: 400,
+    });
+    let stalled = true;
+    beforeSummaryReply = () => {
+      if (!stalled) {
+        return Promise.resolve();
+      }
+      stalled = false;
+      return new Promise(() => {});
+    };
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
+  it.each(["fetch-failed", "socket-hang-up"] as const)(
+    "does not treat %s as a history-guard watchdog timeout",
+    async (failure) => {
+      const limits = { maxBytes: 65_536, maxEvents: 60 };
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 25; i++) {
+        await appendTurn(writer, i);
+      }
+      const first = await fixture({
+        history: await open(scope, limits),
+        initialHistoryGuard: true,
+        model: guardModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        timeoutMs: 400,
+      });
+      replies = [failure, failure, "done"];
+      await first.submit("keep going");
+      expect(requests.map(isSummaryRequest)).toEqual([true, true, false]);
+      expect(first.session.getLastAssistantText()).toBe("done");
+      first.session.dispose();
+
+      const second = await fixture({
+        history: await open(scope, limits),
+        initialHistoryGuard: true,
+        model: guardModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        timeoutMs: 400,
+      });
+      requests = [];
+      replies = ["summary", "done"];
+      await expect(second.prepareRequest(100)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+    },
+  );
 });
 
 describe("warm text compaction at the request boundary", () => {

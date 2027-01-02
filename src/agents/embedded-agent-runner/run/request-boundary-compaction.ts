@@ -20,10 +20,15 @@ import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-
 import { runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
-  deferBoundaryMaintenanceOnce,
-  isEngineCompactionDeclined,
   claimSwitchSummary,
+  clearHistoryGuardSummaryTimeout,
+  deferBoundaryMaintenanceOnce,
+  defersHistoryGuardSummaryRetry,
   endHeldSummaryWait,
+  historyGuardTimeoutKey,
+  historyGuardTimeoutSegment,
+  isEngineCompactionDeclined,
+  rememberHistoryGuardSummaryTimeout,
   skipsHeldSummary,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
@@ -58,6 +63,7 @@ import type { AgentSession } from "../../sessions/agent-session.js";
 import {
   CHECKPOINT_BUDGET_TOKENS,
   CheckpointFitError,
+  CheckpointSummaryError,
 } from "../../sessions/compaction/checkpoint.js";
 import type { CompactionTransportBudget } from "../../sessions/compaction/preparation.types.js";
 import {
@@ -80,6 +86,7 @@ import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import type { UtilityCheckpointWriter } from "../../utility-checkpoint.types.js";
 import { ACCOUNT_FAILURES, resolveCompactionFailoverError } from "../compact-reasons.js";
 import type { runCompactionHooks, runPostCompactionSideEffects } from "../compaction-hooks.js";
+import { isCompactionWatchdogTimeout } from "../compaction-safety-timeout.js";
 import { log } from "../logger.js";
 import { takePreparedSummary } from "../prepared-summary.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
@@ -434,6 +441,8 @@ export function createRequestBoundaryCompaction(params: {
       return anchor;
     };
     let startAnnounced = false;
+    let optionalHistoryGuardWait = false;
+    let foregroundTimeoutMs = params.timeoutMs;
     const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
@@ -470,13 +479,14 @@ export function createRequestBoundaryCompaction(params: {
       const { replaced, ...checkpointSource } = source;
       assertActive();
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
-        timeoutMs: params.timeoutMs,
+        timeoutMs: foregroundTimeoutMs,
         hooksHandled: Boolean(params.hookContext),
         reason: compactionReason,
         ...(historyGuard.shouldCompact && !idle
           ? {
               historyGuardLimits:
                 params.session.sessionManager.getHistoryGuardLimits(historyLimits),
+              ...(optionalHistoryGuardWait ? { optionalHistoryGuardWait: true as const } : {}),
             }
           : {}),
         onError: (error) => {
@@ -488,6 +498,7 @@ export function createRequestBoundaryCompaction(params: {
       if (!compacted) {
         return compactionError;
       }
+      clearHistoryGuardSummaryTimeout(historyGuardTimeoutKey(params.session.sessionManager));
       if (replaced) {
         const target = params.session.sessionManager.getSessionTarget();
         const superseded = idleKey ? promptCacheKeepWarmState.held.get(idleKey, target) : undefined;
@@ -947,6 +958,11 @@ export function createRequestBoundaryCompaction(params: {
       : transport.outputClamp
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const replyCompletionTokens = requiredReplyTokens(window, transport) ?? summaryOutputTokens;
+    const replyFits =
+      !mutable &&
+      !transport.replyUnverified &&
+      promptTokens + replyCompletionTokens <= Math.min(contextTokens, window);
     if (
       params.discardsHistory &&
       !historyGuard.shouldCompact &&
@@ -1054,8 +1070,25 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && !boundarySafe) {
       return undefined;
     }
+    const liveHistoryIncomplete =
+      params.projectedHistory ||
+      liveHistoryDropped ||
+      (historyGuard.shouldCompact && params.shortenedHistory);
+    optionalHistoryGuardWait =
+      historyGuard.shouldCompact &&
+      replyFits &&
+      !historyGuard.historyDropped &&
+      !liveHistoryIncomplete;
+    const pause = optionalHistoryGuardWait
+      ? {
+          key: historyGuardTimeoutKey(manager),
+          segment: historyGuardTimeoutSegment(manager[sessionManagerReadTranscriptBranch]()),
+        }
+      : undefined;
+    const paused = pause && defersHistoryGuardSummaryRetry(pause.key, pause.segment);
+    const started = Date.now();
     const mayUseHeldSummary = boundarySafe && !guardDroppedHistory && !heldSummaryTried;
-    using announced = mayUseHeldSummary ? await settleRunningSummary() : undefined;
+    using announced = mayUseHeldSummary && !paused ? await settleRunningSummary() : undefined;
     if (mayUseHeldSummary) {
       await applyHeldSummary(true, transportBudget, announced);
     }
@@ -1063,10 +1096,19 @@ export function createRequestBoundaryCompaction(params: {
       failed = true;
       return continueWithoutCompaction();
     }
-    const liveHistoryIncomplete =
-      params.projectedHistory ||
-      liveHistoryDropped ||
-      (historyGuard.shouldCompact && params.shortenedHistory);
+    if (paused) {
+      return continueWithoutCompaction();
+    }
+    if (pause && announced) {
+      foregroundTimeoutMs -= Date.now() - started;
+      if (foregroundTimeoutMs <= 0) {
+        rememberHistoryGuardSummaryTimeout(pause.key, {
+          until: Date.now() + params.timeoutMs,
+          segment: pause.segment,
+        });
+        return continueWithoutCompaction();
+      }
+    }
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     await runBoundaryMemoryCheckpoint();
@@ -1145,6 +1187,17 @@ export function createRequestBoundaryCompaction(params: {
     const failure = compactionError && formatErrorMessage(compactionError);
     const failureKind =
       failure && classifyFailoverSignal({ message: failure, provider: model.provider })?.kind;
+    if (
+      pause &&
+      compactionError &&
+      ((compactionError instanceof CheckpointSummaryError && compactionError.watchdogTimedOut) ||
+        isCompactionWatchdogTimeout(compactionError))
+    ) {
+      rememberHistoryGuardSummaryTimeout(pause.key, {
+        until: Date.now() + params.timeoutMs,
+        segment: pause.segment,
+      });
+    }
     if (
       alreadyFailed &&
       failure &&

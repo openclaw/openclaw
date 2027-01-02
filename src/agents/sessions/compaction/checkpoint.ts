@@ -61,6 +61,7 @@ import {
   extractObservedOverflowTokenCount,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
+import { isCompactionWatchdogTimeout } from "../../embedded-agent-runner/compaction-safety-timeout.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -1125,6 +1126,7 @@ export class CheckpointSummaryError extends Error {
   constructor(
     message: string,
     readonly requestFailures: readonly CheckpointRequestFailure[] = [],
+    readonly watchdogTimedOut = false,
   ) {
     super(message);
   }
@@ -1140,6 +1142,7 @@ type Attempt =
       failure: string;
       requestFailure?: CheckpointRequestFailure;
       tooLong?: CheckpointReply["tooLong"];
+      watchdogTimedOut?: true;
     };
 
 async function ask(
@@ -1156,6 +1159,7 @@ async function ask(
     return {
       failure,
       requestFailure: captureApiRejection(failure, error, projectProviderError(error)),
+      ...(isCompactionWatchdogTimeout(error) ? { watchdogTimedOut: true as const } : {}),
     };
   }
   signal.throwIfAborted();
@@ -1310,6 +1314,7 @@ export async function runCheckpointCompaction(params: {
   // Warm and cold requests can use different APIs. Keep each error paired
   // with its own route, without retaining the full provider response.
   const requestFailures: CheckpointRequestFailure[] = [];
+  let watchdogTimedOut = false;
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -1341,6 +1346,7 @@ export async function runCheckpointCompaction(params: {
         if (attempt.requestFailure) {
           requestFailures.push(attempt.requestFailure);
         }
+        watchdogTimedOut ||= attempt.watchdogTimedOut === true;
         failures.push(`${label}: ${attempt.failure}`);
         if (attempt.tooLong !== "retry") {
           exhausted = attempt.tooLong === "exhausted";
@@ -1378,5 +1384,6 @@ export async function runCheckpointCompaction(params: {
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
     requestFailures,
+    watchdogTimedOut,
   );
 }

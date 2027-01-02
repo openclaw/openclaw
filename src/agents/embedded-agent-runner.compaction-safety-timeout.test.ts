@@ -4,6 +4,7 @@ import type { CompactResult, ContextEngine } from "../context-engine/types.js";
 import {
   compactContextEngineWithSafetyTimeout as compactEngine,
   compactWithSafetyTimeout,
+  CompactionWatchdogTimeoutError,
   resolveCompactionTimeoutMs,
 } from "./embedded-agent-runner/compaction-safety-timeout.js";
 
@@ -43,7 +44,7 @@ it.each([true, false, undefined])("keeps progress opt-in (capability=%s)", async
   }
   const assertion = reporting
     ? expect(pending).resolves.toBe(result)
-    : expect(pending).rejects.toThrow("Compaction timed out");
+    : expect(pending).rejects.toBeInstanceOf(CompactionWatchdogTimeoutError);
 
   for (let tick = 0; tick < 2; tick++) {
     await vi.advanceTimersByTimeAsync(20);
@@ -115,9 +116,16 @@ it.each([
   expect(resolveCompactionTimeoutMs(config)).toBe(expected);
 });
 
+it("preserves an engine error with the watchdog's message", async () => {
+  const failure = new Error("Compaction timed out");
+  const { completion, pending } = startCompaction();
+  completion.reject(failure);
+  await expect(pending).rejects.toBe(failure);
+});
+
 it("does not start an engine after caller cancellation", async () => {
   const controller = new AbortController();
-  const reason = new Error("run aborted before compaction");
+  const reason = new Error("Compaction timed out");
   controller.abort(reason);
   const { compact, pending } = startCompaction(undefined, controller.signal);
   await expect(pending).rejects.toBe(reason);

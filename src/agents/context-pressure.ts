@@ -106,3 +106,56 @@ export function clearBoundaryMaintenance(runId: string): void {
   declinedRuns.delete(runId);
   switchSummaryRuns.delete(runId);
 }
+
+const HISTORY_GUARD_TIMEOUT_KEY = Symbol.for("openclaw.historyGuardSummaryTimeouts");
+const historyGuardSummaryTimeouts = resolveGlobalSingleton(
+  HISTORY_GUARD_TIMEOUT_KEY,
+  () => new Map<string, { until: number; segment: string }>(),
+);
+
+export function historyGuardTimeoutKey(session: {
+  getSessionId(): string;
+  getSessionTarget(): { storePath?: string; sessionId?: string } | undefined;
+}): string {
+  const target = session.getSessionTarget();
+  return `${target?.storePath ?? ""}\0${target?.sessionId ?? session.getSessionId()}`;
+}
+
+function pruneHistoryGuardSummaryTimeouts(now: number): void {
+  for (const [sessionKey, pause] of historyGuardSummaryTimeouts) {
+    if (pause.until <= now) {
+      historyGuardSummaryTimeouts.delete(sessionKey);
+    }
+  }
+}
+
+export function rememberHistoryGuardSummaryTimeout(
+  sessionKey: string,
+  pause: { until: number; segment: string },
+): void {
+  pruneHistoryGuardSummaryTimeouts(Date.now());
+  historyGuardSummaryTimeouts.set(sessionKey, pause);
+}
+
+export function defersHistoryGuardSummaryRetry(sessionKey: string, segment: string): boolean {
+  const now = Date.now();
+  pruneHistoryGuardSummaryTimeouts(now);
+  const pause = historyGuardSummaryTimeouts.get(sessionKey);
+  return pause !== undefined && pause.segment === segment && pause.until > now;
+}
+
+export function historyGuardTimeoutSegment(
+  branch: ReadonlyArray<{ type: string; id: string }>,
+): string {
+  return (
+    branch.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? ""
+  );
+}
+
+export function clearHistoryGuardSummaryTimeout(sessionKey: string): void {
+  historyGuardSummaryTimeouts.delete(sessionKey);
+}
+
+export function clearHistoryGuardSummaryTimeouts(): void {
+  historyGuardSummaryTimeouts.clear();
+}
