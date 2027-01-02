@@ -67,8 +67,6 @@ Register each capability inside `register(api)` alongside your existing
     Models key or an environment key. Keep service and destination checks in the speech provider.
     The host supplies the returned key through `providerConfig.apiKey` and rechecks readiness once;
     native-ready providers bypass recovery. `selectedExplicitly` keeps its existing meaning.
-    The OpenAI-compatible factory forwards this optional callback only for its canonical service
-    endpoint; constructing a compatible provider does not itself authorize saved-key recovery.
 
     Use `assertOkOrThrowProviderError(...)` for HTTP failures. When requests carry credentials, pass
     `{ requestHeaders: headers }` as its third argument to redact reflected header values, and pass the same option to

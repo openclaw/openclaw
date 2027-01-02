@@ -46,7 +46,6 @@ export type OpenAiCompatibleSpeechProviderOptions<
   defaultModel: string;
   defaultVoice: string;
   defaultBaseUrl: string;
-  resolveSavedApiKey?: SpeechProviderPlugin["resolveSavedApiKey"];
   defaultTimeoutMs?: number;
   envKey: string;
   responseFormats: readonly string[];
@@ -204,17 +203,6 @@ export function createOpenAiCompatibleSpeechProvider<
     label: options.label,
     autoSelectOrder: options.autoSelectOrder,
     defaultModel: options.defaultModel,
-    resolveSavedApiKey: options.resolveSavedApiKey
-      ? async (ctx) => {
-          const config = readProviderConfig(ctx.providerConfig);
-          const baseUrl = normalizeBaseUrl(
-            config.baseUrl ?? readModelProviderConfig(ctx.cfg, providerConfigKey)?.baseUrl,
-          );
-          return baseUrl === normalizeBaseUrl(options.defaultBaseUrl)
-            ? options.resolveSavedApiKey?.(ctx)
-            : undefined;
-        }
-      : undefined,
     defaultTimeoutMs: options.defaultTimeoutMs,
     models: [...options.models],
     voices: [...options.voices],

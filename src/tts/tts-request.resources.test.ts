@@ -357,7 +357,7 @@ describe.each([
         expect(fallback.state.connections.flatMap((entry) => entry.requests)).toMatchObject(
           primaryFails ? [{ selectedExplicitly: false }] : [],
         );
-        if (disableFallback) {
+        if (!primaryFails) {
           expect(fallback.state.connections).toHaveLength(0);
         }
         expectDisposed([primary, fallback]);

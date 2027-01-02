@@ -147,27 +147,6 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     },
   );
 
-  it("requires the owner to approve saved recovery and keeps it on the native service", async () => {
-    const recover = vi.fn(async () => "speech-key");
-    expect(createOpenAiCompatibleSpeechProvider(demoOptions).resolveSavedApiKey).toBeUndefined();
-    const provider = createOpenAiCompatibleSpeechProvider({
-      ...demoOptions,
-      resolveSavedApiKey: recover,
-    });
-    const custom = "https://other.example.test/v1";
-    for (const ctx of [
-      { ...defaultRequest, providerConfig: { baseUrl: custom } },
-      {
-        ...defaultRequest,
-        cfg: { models: { providers: { demo: { baseUrl: custom, models: [] } } } },
-      },
-    ]) {
-      expect(await provider.resolveSavedApiKey?.(ctx)).toBeUndefined();
-    }
-    expect(recover).not.toHaveBeenCalled();
-    expect(await provider.resolveSavedApiKey?.(defaultRequest)).toBe("speech-key");
-  });
-
   it("reports credential availability through the async readiness check", async () => {
     const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
     vi.stubEnv("DEMO_API_KEY", "");

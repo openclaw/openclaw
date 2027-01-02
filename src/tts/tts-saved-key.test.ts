@@ -107,10 +107,7 @@ describe("speech with a saved ElevenLabs key", () => {
   it.each([
     ["elevenlabs", "https://api.elevenlabs.io"],
     ["openai", "https://api.openai.com/v1"],
-    ["google", "https://generativelanguage.googleapis.com/v1beta"],
     ["xiaomi", "https://api.xiaomimimo.com/v1"],
-    ["openrouter", "https://openrouter.ai/api/v1"],
-    ["deepinfra", "https://api.deepinfra.com/v1/openai"],
     ["vydra", "https://www.vydra.ai/api/v1"],
   ])(
     "%s recovers only its bound Models API-key account when auth order excludes it",

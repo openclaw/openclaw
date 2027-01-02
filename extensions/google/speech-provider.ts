@@ -7,7 +7,6 @@ import type {
   SpeechSynthesisRequest,
 } from "openclaw/plugin-sdk/speech-core";
 import {
-  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   resolveSpeechModelApiKey,
   retryAsync,
@@ -32,7 +31,6 @@ import {
 } from "./speech-models.js";
 import {
   DEFAULT_GOOGLE_API_BASE_URL,
-  isOfficialGoogleAiStudioBaseUrl,
   normalizeGoogleGenerativeAiBaseUrl,
 } from "./src/google-api-base-url.js";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
@@ -591,25 +589,6 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         : { model: normalizeGoogleTtsModel(params.modelId) }),
     }),
     listVoices: async () => GOOGLE_PREBUILT_VOICES.map((voice) => ({ id: voice, name: voice })),
-    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
-      if (
-        !isOfficialGoogleAiStudioBaseUrl(
-          readGoogleTtsProviderConfig(providerConfig).baseUrl ??
-            normalizeOptionalString(cfg?.models?.providers?.google?.baseUrl),
-        )
-      ) {
-        return undefined;
-      }
-      return resolveBoundSpeechApiKey({
-        provider: "google",
-        cfg,
-        agentDir,
-        baseUrl:
-          normalizeGoogleGenerativeAiBaseUrl(readGoogleTtsProviderConfig(providerConfig).baseUrl) ??
-          normalizeGoogleGenerativeAiBaseUrl(cfg?.models?.providers?.google?.baseUrl) ??
-          DEFAULT_GOOGLE_API_BASE_URL,
-      });
-    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     prepareSynthesis: (ctx) => {
