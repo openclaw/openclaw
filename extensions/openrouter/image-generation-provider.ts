@@ -24,7 +24,6 @@ const MAX_IMAGE_RESULTS = 4;
 const CHAT_ENCODED_PAYLOADS_PER_IMAGE = 2;
 const SUPPORTED_MODELS = [
   DEFAULT_MODEL,
-  "google/gemini-3.1-flash-image-preview",
   "google/gemini-3-pro-image-preview",
   "openai/gpt-5.4-image-2",
 ] as const;

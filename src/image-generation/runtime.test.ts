@@ -56,16 +56,19 @@ describe("image-generation runtime", () => {
   const openrouter = {
     id: "openrouter",
     defaultModel: flash,
-    models: [flash, `${flash}-preview`],
+    models: [flash],
     capabilities: { generate: {}, edit: { enabled: true } },
     isConfiguredAsync: async () => true,
   };
 
-  it("keeps slash-based model names outside provider namespaces routable", async () => {
-    const model = "fal-ai/flux/dev";
-    const { run, requests } = imageRuntime({ id: "fal", defaultModel: model });
+  it.each([
+    ["fal", "fal-ai/flux/dev"],
+    ["openrouter", "openai/gpt-5.4-image-2"],
+    ["fal", "openai/gpt-image-2.5/flare/text-to-image"],
+  ])("routes %s model-only shortcut %s", async (provider, model) => {
+    const { run, requests } = imageRuntime({ id: provider, models: [model] });
     await run({ modelOverride: model });
-    expect(requests).toMatchObject([{ provider: "fal", model }]);
+    expect(requests).toMatchObject([{ provider, model }]);
   });
 
   it.each([undefined, [referenceImage]])(
@@ -80,18 +83,33 @@ describe("image-generation runtime", () => {
   );
 
   it.each([flash, `${flash}-preview`])(
-    "preserves saved OpenRouter shorthand and qualified overrides for %s",
+    "routes fully qualified OpenRouter model %s",
     async (model) => {
-      const { run, requests } = imageRuntime({
-        ...openrouter,
-        isConfiguredAsync: async () => false,
-      });
-      await run({ cfg: imageConfig(model) });
-      await run({ cfg: imageConfig("missing/model", [model]) });
+      const { run, requests } = imageRuntime(openrouter);
       await run({ modelOverride: `openrouter/${model}` });
-      expect(requests.map((r) => [r.provider, r.model])).toEqual(
-        Array.from({ length: 3 }, () => ["openrouter", model]),
+      expect(requests).toMatchObject([{ provider: "openrouter", model }]);
+    },
+  );
+
+  it.each([true, false])(
+    "preserves saved Flash destinations with auto fallback %s",
+    async (autoProviderFallback) => {
+      const preview = `${flash}-preview`;
+      const fal = "fal/fal-ai/flux/dev";
+      const { run, requests } = imageRuntime(
+        { ...openrouter, isConfiguredAsync: async () => false },
+        { id: "fal" },
       );
+      await run({ cfg: imageConfig(flash, [fal]), autoProviderFallback });
+      await run({ cfg: imageConfig("missing/model", [flash, fal]), autoProviderFallback });
+      await run({ cfg: imageConfig(preview, [fal]), autoProviderFallback });
+      await run({ cfg: imageConfig("missing/model", [preview, fal]), autoProviderFallback });
+      expect(requests.map(({ provider, model }) => [provider, model])).toEqual([
+        ["openrouter", flash],
+        ["openrouter", flash],
+        ["fal", "fal-ai/flux/dev"],
+        ["fal", "fal-ai/flux/dev"],
+      ]);
     },
   );
 

@@ -105,18 +105,3 @@ export default {
   "xiaomi-token-plan": "Xiaomi MiMo Token Plan",
   zai: "Z.AI",
 };
-export const bundledImageProviderIds: readonly string[] = [
-  "clawrouter",
-  "comfy",
-  "deepinfra",
-  "fal",
-  "google",
-  "litellm",
-  "microsoft-foundry",
-  "minimax",
-  "minimax-portal",
-  "openai",
-  "openrouter",
-  "vydra",
-  "xai",
-];

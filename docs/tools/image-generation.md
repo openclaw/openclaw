@@ -346,7 +346,8 @@ DeepInfra also supports editing.
   <Accordion title="OpenRouter image models">
     Use `openrouter/google/gemini-3.1-flash-image` to select OpenRouter explicitly.
     A per-call `google/gemini-3.1-flash-image` override selects Google, even if Google
-    is unavailable. Existing saved Flash shortcuts keep their previous lookup behavior.
+    is unavailable. Other model shortcuts such as `openai/gpt-5.4-image-2` still work.
+    Saved stable Flash shortcuts can resolve to OpenRouter when Google is not registered.
     Use the full provider prefix in new settings to avoid ambiguity.
 
     OpenClaw forwards `prompt`, `count`, reference images, and Gemini-compatible `aspectRatio` /

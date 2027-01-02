@@ -12,7 +12,7 @@ import { parseGenerationModelRef } from "../../../packages/media-generation-core
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
-import { parseQualifiedImageOverride } from "../../media-generation/model-ref.js";
+import { GOOGLE_FLASH_IMAGE_REF } from "../../media-generation/model-ref.js";
 import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
@@ -187,12 +187,10 @@ export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(
   modelOverride?: string;
   capability?: "image";
 }): T | undefined {
-  const qualified =
-    params.capability === "image" && parseQualifiedImageOverride(params.modelOverride);
-  if (qualified) {
+  if (params.capability === "image" && params.modelOverride?.trim() === GOOGLE_FLASH_IMAGE_REF) {
     return findCapabilityProviderById({
       providers: params.providers,
-      providerId: qualified.provider,
+      providerId: "google",
       normalizeProviderId,
     });
   }
