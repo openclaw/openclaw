@@ -34,8 +34,7 @@ private struct SourceLine: View {
     var body: some View {
         ChatForwardedAttributionLine(
             source: .init(name: "Retired", link: self.link),
-            sharingChanges: self.changes,
-            showsAssistantAvatar: false)
+            sharingChanges: self.changes)
             .environment(\.openClawForwardedSessionAccess, .init(
                 generation: 1, missing: self.$state.missing, read: self.state.read))
             .environment(\.openClawForwardedSession) { _ in }
@@ -132,7 +131,7 @@ struct ChatTranscriptTypographyTests {
         #expect(below < betweenBlocks)
     }
 
-    @Test func inlineFacesPreserveCodeWeightAndDynamicType() throws {
+    @Test func `inline faces preserve code weight and dynamic type`() throws {
         let typography = ChatMarkdownRenderer.Typography.response
         let heading = typography.headingFont(level: 2)
         let headingSpec = OpenClawChatTypography.headingSpec(level: 2, transcript: true)
@@ -382,7 +381,8 @@ struct ChatTranscriptTypographyTests {
         let visit = ChatSideChatVisit(key: "agent:main:main", appModel: app, incognito: false)
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
         let window = try self.window(ChatSideChatSheet(
-            visit: visit, assistantName: "Molty", userAccent: blue, options: [])
+            visit: visit, assistantName: "Molty", userAccent: blue, options: [],
+            dictationControl: nil, voiceNoteControl: nil, onClose: {})
             .environment(app))
         defer { self.close(window) }
         for _ in 0..<50 where visit.model.messages.isEmpty {
@@ -462,11 +462,12 @@ struct ChatTranscriptTypographyTests {
         }
     }
 
-    @Test func `link color is searched once per mode until the accent changes`() {
+    @Test func `link color is searched once per mode until the accent or theme changes`() throws {
         var links = OpenClawChatTheme.MessageLinks()
         var searches = 0
+        var palette = OpenClawThemePalette.native
         func link(_ scheme: ColorScheme, _ accent: Color?, finds result: Color) -> Color {
-            links.link(in: scheme, accent: accent) {
+            links.link(in: scheme, accent: accent, palette: palette) {
                 searches += 1
                 return result
             }
@@ -480,6 +481,9 @@ struct ChatTranscriptTypographyTests {
         #expect(link(.light, nil, finds: .orange) == .orange)
         #expect(link(.dark, .blue, finds: .black) == .green)
         #expect(searches == 3)
+        palette = try #require(OpenClawThemePalette.builtins["tide"])
+        #expect(link(.dark, .blue, finds: .purple) == .purple)
+        #expect(searches == 4)
     }
 
     @Test func `link color stays readable for every accent`() {
@@ -516,6 +520,10 @@ struct ChatTranscriptTypographyTests {
                 }
             }
         }
+        // The app's own accent keeps its brighter dark link, whether the chat names it or not.
+        let named = OpenClawChatTheme.messageLink(in: .dark, accent: OpenClawBrand.accent)
+        let unnamed = OpenClawChatTheme.messageLink(in: .dark, accent: nil)
+        #expect(named.resolve(in: EnvironmentValues()) == unnamed.resolve(in: EnvironmentValues()))
     }
 
     @Test func `answer prose pads code for its fill and marks struck text and links`() throws {

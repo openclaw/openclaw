@@ -4,6 +4,7 @@ import { assert, expect, it } from "vitest";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import { refreshOpenClawAgentDatabaseSchema } from "../../state/openclaw-agent-db-schema-refresh.js";
 import * as agentDb from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { replaceSessionEntrySync } from "./session-accessor.js";
@@ -116,6 +117,27 @@ it.each(["release", "readiness", "post-commit release"])(
         }),
       ).toThrow("no longer current");
     }),
+);
+
+it.each([
+  { change: "an unrelated table", current: true },
+  { change: "an unrelated table and an unchecked session", current: false },
+])("after $change, a schema refresh leaves a held reader current: $current", ({ current }) =>
+  withReaders(({ database }) => {
+    using held = capture(database);
+    database.db.exec("CREATE TABLE unrelated_feature (value TEXT)");
+    if (!current) {
+      runSqliteImmediateTransactionSync(database.db, () =>
+        seedCanonicalSessionValidation(database),
+      );
+    }
+    refreshOpenClawAgentDatabaseSchema(database, () => {});
+    if (current) {
+      held.assertCurrent();
+    } else {
+      expect(() => held.assertCurrent()).toThrow("no longer current");
+    }
+  }),
 );
 
 it("does not export a proof whose readiness changed at its admission commit", () =>

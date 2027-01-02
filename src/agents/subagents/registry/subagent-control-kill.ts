@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { retireAcceptedSessionSpawnCompletionForRun } from "../../accepted-session-spawn.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -71,7 +72,7 @@ async function settleSubagentKill(
   params: Parameters<typeof mutateSubagentRunForKill>[0],
 ): ReturnType<typeof mutateSubagentRunForKill> {
   let captured = captureSubagentExecution(params);
-  const stopAcceptance = { accepted: false };
+  const stopAcceptance: Parameters<typeof mutateSubagentRunForKill>[2] = { accepted: false };
   let result: Awaited<ReturnType<typeof mutateSubagentRunForKill>> = {
     killed: false,
     targetState: resolveSubagentKillTargetState(params.entry),
@@ -106,6 +107,9 @@ async function settleSubagentKill(
   if (captured) {
     assertCapturedSubagentExecutionCurrent(captured, params.entry);
   }
+  if (stopAcceptance.reconcileAdmission && !result.error && !settlement?.failure) {
+    result = await stopAcceptance.reconcileAdmission();
+  }
   if (settlement?.failure) {
     const error =
       "Subagent execution settlement failed: " + formatErrorMessage(settlement.failure.error);
@@ -129,6 +133,7 @@ async function killLatestSubagentRun(params: {
   expectedOwnerKey?: string;
   commands?: ReturnType<typeof captureSubagentCommands>;
   onKilled?: (entry: SubagentRunRecord) => void;
+  onInterrupted?: () => void;
   onContinuationRetired?: () => void;
   onCancelled?: (entry: SubagentRunRecord) => void;
 }): Promise<{
@@ -298,15 +303,33 @@ async function killSubagentRunTree(
   >();
   const retirementBatch = createSubagentRetirementBatch(params.scope.stateContext);
   const visitAll = async (trees: KillTree[], suppressCompletedWakes: boolean): Promise<void> => {
-    const results = await Promise.allSettled(
-      trees.map((tree) => visit(tree, suppressCompletedWakes)),
-    );
+    const held = trees.filter((tree) => tree.commandHeld);
+    const signals: Promise<void>[] = [];
+    const work = (held.length ? trees.filter((tree) => !tree.commandHeld) : trees).map((tree) => {
+      if (!held.length || tree.detachRequester || visits.has(tree)) {
+        return visit(tree, suppressCompletedWakes);
+      }
+      const signal = createDeferredCore();
+      signals.push(signal.promise);
+      return visit(tree, suppressCompletedWakes, signal.resolve).finally(signal.resolve);
+    });
+    if (held.length) {
+      const interrupted = Promise.all(signals);
+      for (const tree of held) {
+        work.push(interrupted.then(() => visit(tree, suppressCompletedWakes)));
+      }
+    }
+    const results = await Promise.allSettled(work);
     const failure = results.find((result) => result.status === "rejected");
     if (failure) {
       throw failure.reason;
     }
   };
-  const visit = async (tree: KillTree, suppressCompletedWakes: boolean): Promise<void> => {
+  const visit = async (
+    tree: KillTree,
+    suppressCompletedWakes: boolean,
+    onInterrupted?: () => void,
+  ): Promise<void> => {
     let result = visits.get(tree);
     try {
       if (!result) {
@@ -354,6 +377,7 @@ async function killSubagentRunTree(
               retirementBatch,
               tree,
               commands,
+              onInterrupted,
               onContinuationRetired: () => {
                 continuationRetired = true;
               },
@@ -364,6 +388,7 @@ async function killSubagentRunTree(
           } catch (error) {
             failure = { error };
           }
+          onInterrupted?.();
           result.execAborted = commands?.owners.some((owner) => owner.signal.aborted) === true;
           try {
             await commands?.settle();
@@ -399,6 +424,8 @@ async function killSubagentRunTree(
           if (stopped.result.superseded) {
             return;
           }
+        } else {
+          onInterrupted?.();
         }
         result.descendants = true;
       }

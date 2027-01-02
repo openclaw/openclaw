@@ -62,6 +62,20 @@ openclaw-app[data-native-titlebar] .shell--embed > .content {
   height: 20px;
 }
 
+.native-embed-header:not(:has(> :not(openclaw-settings-save-indicator:empty))) {
+  display: none;
+
+  & + * {
+    margin-top: 0;
+  }
+}
+
+.shell--host-titled .hub-page-header .page-title,
+.shell--host-titled
+  .hub-page-header--untabbed:has(.page-subtitle:empty):has(.hub-page-header__actions:empty) {
+  display: none;
+}
+
 .native-embed-header > openclaw-settings-save-indicator {
   margin-inline-start: auto;
 }

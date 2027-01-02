@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.chat.ChatReplyTarget
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -18,16 +19,14 @@ class ChatMessageActionsTest {
   }
 
   @Test
-  fun replyQuotesEveryLineAndLeavesComposerSpace() {
-    assertEquals("> first\n>\n> second\n\n", quoteChatMessage("first\n\nsecond"))
-  }
+  fun passageQuotesEveryLineAboveTheDraftAndAWholeMessageOnlyKeepsItsId() {
+    val passage = ChatReplyTarget("Agent *1*", "first\n\n    second", "entry", excerpt = true)
+    assertEquals("> **Agent \\*1\\*:**\n> first\n>\n>     second\n\nWhy?", passage.messageFor("Why?"))
+    assertEquals(null, passage.replyToId)
 
-  @Test
-  fun copyAndReplyPreserveWhitespaceSensitiveContent() {
-    val text = "    indented code\nnext line  "
-    val content = listOf(ChatMessageContent(type = "text", text = text))
-
-    assertEquals(text, chatMessagePlainText(content))
-    assertEquals(">     indented code\n> next line  \n\n", quoteChatMessage(text))
+    val whole = ChatReplyTarget("You", "first", "entry", own = true)
+    assertEquals("Why?", whole.messageFor("Why?"))
+    assertEquals("entry", whole.replyToId)
+    assertEquals("> **User:**\n> first\n\nWhy?", whole.copy(entryId = null).messageFor("Why?"))
   }
 }

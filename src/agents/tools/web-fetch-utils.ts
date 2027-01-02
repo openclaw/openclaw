@@ -392,7 +392,8 @@ function readBacktickRunEnd(value: string, start: number): number {
   return end;
 }
 
-export function markdownToText(markdown: string): string {
+export function markdownToText(input: string): string {
+  const markdown = input.replace(/^\uFEFF+/u, "");
   const codeBlocks: string[] = [];
   const hide = (literal: string) => (literal ? `\0${codeBlocks.push(literal) - 1}\0` : "");
   const hideBlock = (code: string) => {
@@ -401,14 +402,18 @@ export function markdownToText(markdown: string): string {
   };
   let pos = 0;
   let text = "";
-  for (const region of findMarkdownCodeRegions(markdown, { includeFenceBounds: true })) {
-    const { start, end, fence } = region;
-    if (region.block && !fence) {
-      continue;
-    }
-    const prose = markdown.slice(pos, start);
+  for (const region of findMarkdownCodeRegions(markdown, {
+    includeFenceBounds: true,
+    includeIndentedText: true,
+  })) {
+    const { start, end, fence, indented } = region;
+    const prose = markdown.slice(pos, indented?.lineStart ?? start);
     text += (fence ? prose.replace(/(^|[\r\n]) {1,3}$/, "$1") : prose).replaceAll("\0", "\0\0");
     pos = end;
+    if (indented) {
+      text += hide(indented.text);
+      continue;
+    }
     if (!fence) {
       const body = readBacktickRunEnd(markdown, start);
       text += hide(markdown.slice(body, end - (body - start)));

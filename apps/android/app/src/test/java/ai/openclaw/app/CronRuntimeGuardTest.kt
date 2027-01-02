@@ -73,7 +73,7 @@ class CronRuntimeGuardTest {
       actionMutex.lock()
       try {
         runtime.runCronJob("job-1")
-        runtime.setCronJobEnabled(id = "job-1", enabled = false)
+        runtime.setCronJobEnabled(id = "job-1", enabled = false, configRevision = null)
         delay(50)
 
         assertEquals(
@@ -280,6 +280,46 @@ class CronRuntimeGuardTest {
       assertEquals(null, runtime.cronErrorText.value)
       assertEquals(1, runtime.cronJobs.value.size)
       assertEquals(listOf("false", null), requestedDeliveryPreviews(gateway))
+    }
+
+  @Test
+  fun deleteRemovesOnlyTheReviewedRevisionOnGatewaysWithoutRevisionSupport() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      var revision = "sha256:edited"
+      gateway.respond = { wire ->
+        when (wire.method) {
+          "cron.get" -> {
+            """{"id":"job-1","name":"Daily report","enabled":true,"createdAtMs":1,"updatedAtMs":2,"configRevision":"$revision","schedule":{"kind":"every","everyMs":60000},"sessionTarget":"isolated","wakeMode":"now","payload":{"kind":"agentTurn","message":"Run"},"state":{}}"""
+          }
+
+          "cron.remove" -> {
+            if ("expectedConfigRevision" in wire.params) {
+              throw GatewayRequestRejected(
+                ErrorShape("INVALID_REQUEST", "invalid cron.remove params: at root: unexpected property 'expectedConfigRevision'"),
+              )
+            }
+            """{"ok":true,"removed":true}"""
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      gateway.await { runtime.operatorAdminScopeAvailable.value }
+
+      runtime.deleteCronJob("job-1", "sha256:reviewed")
+      gateway.await { runtime.cronActionState.value is GatewayCronActionState.Notice }
+      assertEquals(0, gateway.requests.count { it.method == "cron.remove" })
+
+      revision = "sha256:reviewed"
+      runtime.deleteCronJob("job-1", "sha256:reviewed")
+      gateway.await { (runtime.cronActionState.value as? GatewayCronActionState.Notice)?.deleted == true }
+      val removals = gateway.requests.filter { it.method == "cron.remove" }
+      assertEquals(listOf("job-1", "job-1"), removals.map { it.params["id"]?.jsonPrimitive?.content })
+      assertEquals(listOf("sha256:reviewed", null), removals.map { it.params["expectedConfigRevision"]?.jsonPrimitive?.content })
     }
 
   @Test

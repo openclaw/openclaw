@@ -39,6 +39,12 @@ const FAL_NANO_BANANA_2_MODELS: readonly string[] = [
 ];
 const FAL_NANO_BANANA_2_LITE_MODEL = "google/nano-banana-2-lite";
 const FAL_GROK_IMAGINE_MODEL = "xai/grok-imagine-image";
+const FAL_GPT_IMAGE_2_MODELS = ["openai/gpt-image-2", "openai/gpt-image-2/edit"] as const;
+const GPT_IMAGE_SIZE_STEP = 16;
+const GPT_IMAGE_MAX_EDGE = 3840;
+const GPT_IMAGE_MIN_PIXELS = 655_360;
+const GPT_IMAGE_MAX_PIXELS = 8_294_400;
+const GPT_IMAGE_MAX_ASPECT_RATIO = 3;
 const FAL_GPT_IMAGE_25_MODELS = [
   "openai/gpt-image-2.5/flare/text-to-image",
   "openai/gpt-image-2.5/flare/edit",
@@ -208,6 +214,7 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       ...editDefaults,
       geometry: "image_size",
       maxInputImages: GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES,
+      aspectRatios: [...FAL_SUPPORTED_ASPECT_RATIOS, "1:3"],
       referenceLimitLabel: "fal GPT Image 2.5 edit",
     };
   }
@@ -342,6 +349,41 @@ function aspectRatioToDimensions(
   };
 }
 
+function resolveFalGptImageSize(aspectRatio: string, edge: number): FalImageSize | undefined {
+  const { widthRatio, heightRatio } = parseAspectRatioParts(aspectRatio);
+  const landscape = widthRatio >= heightRatio;
+  const ratio = landscape ? widthRatio / heightRatio : heightRatio / widthRatio;
+  if (ratio > GPT_IMAGE_MAX_ASPECT_RATIO) {
+    return undefined;
+  }
+  const requestedPixels = (edge * edge) / ratio;
+  const pixels = Math.min(GPT_IMAGE_MAX_PIXELS, Math.max(GPT_IMAGE_MIN_PIXELS, requestedPixels));
+  const edgeSteps = Math.sqrt(pixels * ratio) / GPT_IMAGE_SIZE_STEP;
+  const longEdge = Math.min(
+    GPT_IMAGE_MAX_EDGE,
+    (requestedPixels < GPT_IMAGE_MIN_PIXELS ? Math.ceil(edgeSteps) : Math.floor(edgeSteps)) *
+      GPT_IMAGE_SIZE_STEP,
+  );
+  const minShortEdge =
+    Math.ceil(
+      Math.max(GPT_IMAGE_MIN_PIXELS / longEdge, longEdge / GPT_IMAGE_MAX_ASPECT_RATIO) /
+        GPT_IMAGE_SIZE_STEP,
+    ) * GPT_IMAGE_SIZE_STEP;
+  const maxShortEdge =
+    Math.floor(Math.min(GPT_IMAGE_MAX_PIXELS / longEdge, longEdge) / GPT_IMAGE_SIZE_STEP) *
+    GPT_IMAGE_SIZE_STEP;
+  const shortEdge = Math.min(
+    maxShortEdge,
+    Math.max(
+      minShortEdge,
+      Math.round(longEdge / ratio / GPT_IMAGE_SIZE_STEP) * GPT_IMAGE_SIZE_STEP,
+    ),
+  );
+  return landscape
+    ? { width: longEdge, height: shortEdge }
+    : { width: shortEdge, height: longEdge };
+}
+
 function resolveFalImageSize(
   req: ImageGenerationRequest,
   hasInputImages: boolean,
@@ -359,6 +401,16 @@ function resolveFalImageSize(
         ? 2048
         : 1024
     : undefined;
+  if (
+    edge &&
+    (hasInputImages || req.resolution === "4K") &&
+    FAL_GPT_IMAGE_2_MODELS.some((model) => model === req.model?.trim())
+  ) {
+    const imageSize = resolveFalGptImageSize(normalizedAspectRatio || "1:1", edge);
+    if (imageSize !== undefined) {
+      return imageSize;
+    }
+  }
   if (normalizedAspectRatio) {
     if (edge && !hasInputImages) {
       return aspectRatioToDimensions(normalizedAspectRatio, edge);
@@ -378,13 +430,13 @@ function validateFalGptImage25Size(size: FalImageSize | undefined): void {
   const { width, height } = size;
   const pixels = width * height;
   if (
-    width % 16 !== 0 ||
-    height % 16 !== 0 ||
-    Math.max(width, height) > 3840 ||
-    pixels < 655_360 ||
-    pixels > 8_294_400 ||
-    width > height * 3 ||
-    height > width * 3
+    width % GPT_IMAGE_SIZE_STEP !== 0 ||
+    height % GPT_IMAGE_SIZE_STEP !== 0 ||
+    Math.max(width, height) > GPT_IMAGE_MAX_EDGE ||
+    pixels < GPT_IMAGE_MIN_PIXELS ||
+    pixels > GPT_IMAGE_MAX_PIXELS ||
+    width > height * GPT_IMAGE_MAX_ASPECT_RATIO ||
+    height > width * GPT_IMAGE_MAX_ASPECT_RATIO
   ) {
     throw new Error(
       "fal GPT Image 2.5 requires size dimensions divisible by 16, edges up to 3840, " +
@@ -474,6 +526,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
             FAL_KREA_2_MEDIUM_MODEL,
             FAL_KREA_2_LARGE_MODEL,
             ...FAL_NANO_BANANA_2_MODELS,
+            ...FAL_GPT_IMAGE_25_MODELS,
           ].flatMap((model) => {
             const aspectRatios = resolveFalImageModelSchema(model).aspectRatios;
             return aspectRatios ? [[model, [...aspectRatios]] as const] : [];

@@ -531,11 +531,16 @@ export function activateCodexAttemptTurn(
         return {
           transcriptCommit: "unconfirmed" as const,
           errorMessage: formatErrorMessage(error),
+          cause: error,
         };
       }
     }
     return unconfirmed
-      ? { transcriptCommit: "unconfirmed" as const, errorMessage: formatErrorMessage(unconfirmed) }
+      ? {
+          transcriptCommit: "unconfirmed" as const,
+          errorMessage: formatErrorMessage(unconfirmed),
+          cause: unconfirmed,
+        }
       : undefined;
   };
   const messageInjection = {

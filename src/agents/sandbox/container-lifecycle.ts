@@ -1,5 +1,5 @@
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -8,11 +8,10 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import { containerHasTerminated } from "./container-inspect.js";
 
 const log = createSubsystemLogger("docker");
-const sandboxContainerLifecycleQueue = new KeyedAsyncQueue();
-const pendingLifecycles = new Map<string, number>();
+const lifecycleTails = new Map<string, Promise<void>>();
 
 export function isSandboxContainerLifecycleBusy(name: string): boolean {
-  return pendingLifecycles.has(name);
+  return lifecycleTails.has(name);
 }
 
 export type ContainerSourceLease = {
@@ -145,11 +144,11 @@ function retainPrivateContainerSource(params: {
       return;
     }
     container.revoked = true;
-    void sandboxContainerLifecycleQueue
-      .enqueue(params.name, () => stopRevokedPrivateContainer(params.engine, key, container))
-      .catch((error: unknown) =>
-        log.error(`Private sandbox revocation cleanup failed: ${String(error)}`),
-      );
+    void withSandboxContainerLifecycle(params.name, undefined, () =>
+      stopRevokedPrivateContainer(params.engine, key, container),
+    ).catch((error: unknown) =>
+      log.error(`Private sandbox revocation cleanup failed: ${String(error)}`),
+    );
   };
   owner.adopted = true;
   container.sources.set(owner.source, {
@@ -203,16 +202,13 @@ export async function withSandboxContainerLifecycle<T>(
   operation: (source: ContainerSourceLease | undefined) => Promise<T>,
 ): Promise<T> {
   const source = retainContainerSource(authority);
-  pendingLifecycles.set(name, (pendingLifecycles.get(name) ?? 0) + 1);
   try {
-    return await sandboxContainerLifecycleQueue.enqueue(name, () => operation(source));
+    return await enqueueKeyedTask({
+      tails: lifecycleTails,
+      key: name,
+      task: () => operation(source),
+    });
   } finally {
-    const pending = pendingLifecycles.get(name)! - 1;
-    if (pending) {
-      pendingLifecycles.set(name, pending);
-    } else {
-      pendingLifecycles.delete(name);
-    }
     if (source && !source.adopted) {
       source.release();
     }
@@ -289,7 +285,7 @@ export async function removeSandboxContainerRuntime(
   name: string,
   generation?: { id: string | null; assertCurrent: () => void; signal?: AbortSignal },
 ): Promise<void> {
-  await sandboxContainerLifecycleQueue.enqueue(name, async () => {
+  await withSandboxContainerLifecycle(name, undefined, async () => {
     generation?.assertCurrent();
     const key = containerAuthorityKey(engine, name);
     const retained = privateContainers.get(key);

@@ -23,7 +23,6 @@ extension QuickChatCatalogPresentationTests {
             let hosting = NSHostingView(rootView: OpenClawChatView(
                 viewModel: model,
                 drawsBackground: false,
-                showsAssistantAvatars: false,
                 composerChrome: .clean)
                 .environment(\.openClawChatDesktopLayout, true)
                 // Foreground transitions must not refresh history independently of the invalidation.

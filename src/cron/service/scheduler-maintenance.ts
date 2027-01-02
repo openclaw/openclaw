@@ -32,7 +32,7 @@ async function expireRetiredJobs(state: CronServiceState) {
       source: captureCronJobMutationSource(state),
       method: "cron.remove",
       jobMutation: { kind: "remove", ids: candidates.map((job) => job.id), retiredThroughMs },
-      jobMutationSnapshot: { nowMs, scheduler: await captureCronSchedulerSnapshot(state) },
+      jobMutationSnapshot: { nowMs, scheduler: captureCronSchedulerSnapshot(state) },
       afterPublish: () => {
         const remaining = new Set(state.store?.jobs.map((job) => job.id));
         for (const job of candidates) {

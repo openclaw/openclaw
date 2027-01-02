@@ -1,7 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
-import ai.openclaw.app.ui.OpenClawTheme
+import ai.openclaw.app.ui.OpenClawAppTheme
 import android.annotation.SuppressLint
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -70,7 +70,7 @@ class BrowserSignInActivity : ComponentActivity() {
       }
     }
     setContent {
-      OpenClawTheme {
+      OpenClawAppTheme(app.prefs) {
         BrowserSignInScreen(
           currentUrl = currentUrl,
           error = error,

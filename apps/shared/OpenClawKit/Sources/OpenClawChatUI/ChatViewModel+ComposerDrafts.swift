@@ -95,6 +95,7 @@ extension OpenClawChatViewModel {
         to replacement: OpenClawChatViewModel) -> @MainActor () -> OpenClawChatViewModel?
     {
         replacement.input = self.input
+        replacement.openingNewChatMessage = self.openingNewChatMessage
         replacement.sessionPresence.mentionPicks = self.composerMentionPicks
         let resolve = replacement.composerModelResolver()
         self.composerDraftSync.replacementComposer = resolve
@@ -116,6 +117,7 @@ extension OpenClawChatViewModel {
     /// contract for `main`/`global` aliases. Earlier edits stay in memory and
     /// are appended to the stored draft once the key resolves.
     var durableComposerDraftKey: String? {
+        guard !self.isAwaitingSessionOpen else { return nil }
         let qualifiedOwner = OpenClawChatSessionKey.agentID(from: self.sessionKey)
         guard qualifiedOwner ?? self.explicitSessionAgentID ?? self.activeAgentId ?? self.agentCatalog?.defaultId != nil
         else { return nil }

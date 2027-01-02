@@ -3,16 +3,23 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import {
   CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
   FailoverError,
 } from "../../agents/failover/error.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { installSessionToolResultGuard } from "../../agents/session-tool-result-guard.js";
+import { persistAgentSessionMessage } from "../../agents/sessions/agent-session-transcript.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import { createSessionTurnHistory } from "../../config/sessions/session-turn-history.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
+import { bindAgentAssistantSource } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { describeWatchdogStop } from "../../sessions/session-controller.watchdog-error.js";
@@ -22,6 +29,15 @@ import { registerChatAbortController } from "../chat-abort.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import * as partial from "./chat-aborted-partial.js";
 import { createAbortTestRunState } from "./chat.abort.test-helpers.js";
+
+const diskFull = useSqliteWorkerFault([
+  {
+    name: "disk_full",
+    match: /^insert into transcript_events\b/u,
+    sql: `CREATE TEMP TRIGGER disk_full BEFORE INSERT ON main.transcript_events
+      BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`,
+  },
+]);
 
 async function armStoppedRun(
   sessionsDir: string,
@@ -134,11 +150,40 @@ it.each(["rpc", "subagent-kill", "watchdog"] as const)(
 );
 
 it.each([
+  { name: "nothing when the turn had already finished", finished: true, saved: 0 },
+  { name: "once when the message and its turn are both stopped", finished: false, saved: 1 },
+])("saves $name", ({ finished, saved }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const producer = createDeferred<unknown>();
+    const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+    try {
+      if (finished) {
+        producer.resolve(undefined);
+        await producer.promise;
+      }
+      run.stop("watchdog");
+      run.stop("rpc");
+      producer.resolve(undefined);
+      await run.entry.adapter.abortedPartialSave;
+      const events = await loadTranscriptEvents(run.scope);
+      expect(events.filter((event) => JSON.stringify(event).includes(run.text))).toHaveLength(
+        saved,
+      );
+    } finally {
+      producer.resolve(undefined);
+      await run.entry.adapter.abortedPartialSave;
+      run.registration.cleanup();
+    }
+  }),
+);
+
+it.each([
   ["part of", ["Tail."], "Saved.\n\nTail.", [{ type: "text", text: "Tail." }]],
   ["all of", [], "Saved.", []],
+  ["but did not publish", ["Tail."], "Saved.\n\nTail.", [{ type: "text", text: "Tail." }]],
 ] as const)(
   "saves a stopped run that already saved %s its text once for display, whole for the model",
-  (_name, tail, modelText, display) =>
+  (name, tail, modelText, display) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const producer = createDeferred<unknown>();
       const run = await armStoppedRun(
@@ -148,6 +193,10 @@ it.each([
         (runs, runId) => {
           runs.retireBuffer(runId, ["saved"]);
           runs.updateBuffer(runId, { itemId: "saved", text: "Saved." });
+          if (name === "but did not publish") {
+            const item = runs.runs.get(runId)?.assistantItems?.get("saved");
+            expectDefined(item, "saved item").published = false;
+          }
           for (const text of tail) {
             runs.updateBuffer(runId, { itemId: "tail", text });
           }
@@ -171,6 +220,88 @@ it.each([
               openclawAbort: { aborted: true, origin: "rpc", runId: run.runId },
             }),
           }),
+        ]);
+      } finally {
+        producer.resolve(undefined);
+        await run.entry.adapter.abortedPartialSave;
+        run.registration.cleanup();
+      }
+    }),
+);
+
+it("saves a stopped reply once the full disk has space again", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const producer = createDeferred<unknown>();
+    const run = await armStoppedRun(state.sessionsDir(), producer.promise);
+    try {
+      diskFull.enable();
+      run.stop();
+      producer.resolve(undefined);
+      await vi.waitFor(() =>
+        expect(run.warn).toHaveBeenCalledWith(expect.stringContaining("disk is full")),
+      );
+      expect(await loadTranscriptEvents(run.scope)).toEqual(run.before);
+      diskFull.disable();
+      await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+      const saved = (await loadTranscriptEvents(run.scope)).filter(
+        (event) => (event as { type?: string }).type === "message",
+      );
+      expect(saved).toHaveLength(1);
+      expect(run.broadcast).not.toHaveBeenCalled();
+    } finally {
+      diskFull.disable();
+      await run.entry.adapter.abortedPartialSave;
+      run.registration.cleanup();
+    }
+  }));
+
+it.each(["shared turn history", "normal runner"] as const)(
+  "shows an answer once when the %s saved it after the stop",
+  (writer) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const producer = createDeferred<unknown>();
+      const source = { itemId: "saved" };
+      const run = await armStoppedRun(
+        state.sessionsDir(),
+        producer.promise,
+        undefined,
+        (runs, runId) => {
+          runs.updateBuffer(
+            runId,
+            { itemId: "saved", text: "Saved." },
+            writer === "normal runner" ? source : undefined,
+          );
+          runs.updateBuffer(runId, { itemId: "tail", text: "Tail." });
+        },
+      );
+      const answer = {
+        ...makeAgentAssistantMessage({ content: [{ type: "text", text: "Saved." }] }),
+        stopReason: "toolUse" as const,
+      };
+      try {
+        run.stop();
+        if (writer === "normal runner") {
+          const manager = await SessionManager.openAsync(run.scope, state.workspaceDir);
+          installSessionToolResultGuard(manager);
+          bindAgentAssistantSource(answer, source);
+          await persistAgentSessionMessage(manager, answer, {
+            invalidateSerializedPrefixCache: false,
+          });
+        } else {
+          await createSessionTurnHistory({ ...run.scope, runId: run.runId }).append(
+            [{ ...answer, idempotencyKey: "row" }],
+            { itemIds: ["saved"] },
+          );
+        }
+        producer.resolve(undefined);
+        await expect(run.entry.adapter.abortedPartialSave).resolves.toBeUndefined();
+        const shown = (await loadTranscriptEvents(run.scope)).flatMap((event) => {
+          const message = (event as { message?: Record<string, unknown> }).message;
+          return message ? [message.openclawDisplayContent ?? message.content] : [];
+        });
+        expect(shown).toEqual([
+          [{ type: "text", text: "Saved." }],
+          [{ type: "text", text: "Tail." }],
         ]);
       } finally {
         producer.resolve(undefined);
