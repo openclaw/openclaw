@@ -1710,7 +1710,7 @@ describe("sessions.files touched-file folds", () => {
     const filePath = "large-local.bin";
     const payload = Buffer.alloc(600 * 1024);
     for (let index = 0; index < payload.length; index += 1) {
-      payload[index] = (index + (index >> 9)) & 0xff;
+      payload[index] = (index + Math.imul(index >> 16, 37)) & 0xff;
     }
     fs.writeFileSync(workspacePath(filePath), payload);
     mockVisibleMessages([assistantToolCall("read", { path: filePath })]);

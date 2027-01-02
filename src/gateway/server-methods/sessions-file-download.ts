@@ -4,11 +4,7 @@ import { isWorkspaceScratchPath } from "../../shared/scratch-expiry.js";
 import { canCreateArtifactDownload, createArtifactDownload } from "../artifact-download-grants.js";
 import { resolveByteResponse } from "../http-byte-range.js";
 import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "../workspace-file-limits.js";
-import {
-  readSessionFileDownloadRange,
-  readSessionFileDownloadWindow,
-  streamLocalSessionFile,
-} from "./session-file-download.js";
+import { readSessionFileDownloadWindow, streamLocalSessionFile } from "./session-file-download.js";
 import type { createSessionFileReadAuthority } from "./session-file-read-authority.js";
 import { respondSessionFileNotFound, sessionFilesError } from "./session-files-errors.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -137,48 +133,6 @@ export async function respondSessionFileDownload(params: {
       assertCurrent,
       release: params.release,
       read: async (request, preparationSignal) => {
-        if (!repository) {
-          const response = resolveByteResponse({
-            file: { size },
-            method: request.method,
-            request: { headers: request.headers, headersDistinct: {} },
-          });
-          const noBody =
-            request.method === "HEAD" ||
-            response.kind === "not-modified" ||
-            response.kind === "unsatisfiable";
-          const start = response.kind === "partial" ? response.range.start : 0;
-          const end = response.kind === "partial" ? response.range.end + 1 : size;
-          if (noBody || end - start <= WORKSPACE_DOWNLOAD_CHUNK_BYTES) {
-            const readRange = await readSessionFileDownloadRange({
-              ...params.loaded,
-              path: params.path,
-              expectedIdentity: request.expectedDigest,
-              start,
-              end: noBody ? start : end,
-              signal: preparationSignal,
-              authorizeHostRead: hostRead.authorizeHostRead,
-              assertCurrent,
-            });
-            assertCurrent();
-            if (
-              readRange.status === "missing" &&
-              readRange.reason !== "outside_session_boundary" &&
-              (isWorkspaceScratchPath(params.path) || resolveScratchFilePath(params.path))
-            ) {
-              throw new ScratchFileExpiredError();
-            }
-            if (readRange.status !== "ok") {
-              return undefined;
-            }
-            const result = () => ({
-              artifact,
-              response,
-              ...(noBody ? {} : { body: readRange.body }),
-            });
-            return hostRead.hasHostRead() ? hostRead.withCurrent(result) : result();
-          }
-        }
         const current = await prepare(preparationSignal);
         assertCurrent();
         if (

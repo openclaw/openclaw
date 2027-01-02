@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { WORKSPACE_DOWNLOAD_CHUNK_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget } from "./session-file-read.js";
@@ -91,47 +92,6 @@ export async function readSessionFileDownloadWindow(
   };
 }
 
-export async function readSessionFileDownloadRange(
-  params: LoadedSessionFiles & {
-    path: string;
-    expectedIdentity: string;
-    start: number;
-    end: number;
-    signal?: AbortSignal;
-    assertCurrent: () => void;
-  },
-): Promise<
-  | { status: "ok"; body: Uint8Array<ArrayBuffer> }
-  | { status: "missing"; reason?: string }
-  | { status: "changed" }
-> {
-  params.signal?.throwIfAborted();
-  const result = await openSessionFileDownloadHandle(params);
-  if (result.status !== "ok") {
-    return result;
-  }
-  const { opened, identity } = result;
-  await using handle = opened.handle;
-  if (identity !== params.expectedIdentity) {
-    return { status: "changed" };
-  }
-  const length = Math.max(0, params.end - params.start);
-  const body = new Uint8Array(new ArrayBuffer(length));
-  if (length > 0) {
-    const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-    if ((await readFileWindowFully(handle, view, params.start)) !== length) {
-      throw new Error("Session file changed during download; retry the download.");
-    }
-    const afterStat = await handle.stat();
-    if (sessionFileIdentity(opened.realPath, afterStat) !== identity) {
-      throw new Error("Session file changed during download; retry the download.");
-    }
-  }
-  params.signal?.throwIfAborted();
-  params.assertCurrent();
-  return { status: "ok", body };
-}
-
 export async function* streamLocalSessionFile(
   params: LoadedSessionFiles & {
     path: string;
@@ -162,8 +122,11 @@ export async function* streamLocalSessionFile(
     if ((await readFileWindowFully(handle, bytes, offset)) !== chunkBytes) {
       throw new Error("Session file changed during download; retry the download.");
     }
-    const afterStat = await handle.stat();
-    if (sessionFileIdentity(opened.realPath, afterStat) !== identity) {
+    const [afterStat, pathStat] = await Promise.all([handle.stat(), lstat(opened.realPath)]);
+    if (
+      sessionFileIdentity(opened.realPath, afterStat) !== identity ||
+      sessionFileIdentity(opened.realPath, pathStat) !== identity
+    ) {
       throw new Error("Session file changed during download; retry the download.");
     }
     signal.throwIfAborted();
