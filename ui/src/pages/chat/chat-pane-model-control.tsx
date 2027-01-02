@@ -21,7 +21,6 @@ export function ChatPaneModelControl(props: {
   return (
     <div
       class="chat-composer-model-control"
-      style={{ "min-width": pending() && !props.model.modelPickerOpen ? "min(158px, 100%)" : undefined }}
       data-composer-catalog-state={props.model.snapshot ? "stale" : undefined}
     >
       <ChatModelControls
