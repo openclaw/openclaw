@@ -8,6 +8,7 @@ import {
   PERSONAL_USER_CONTEXT_INSTRUCTIONS,
   prepareContextFilesForPrompt,
 } from "../system-prompt-context-files.js";
+import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import {
   buildAgentWorkspaceInstructionSnapshot,
   renderAgentWorkspaceInstructionSnapshot,
@@ -16,8 +17,12 @@ import {
 
 type BootstrapFile = Awaited<ReturnType<typeof resolveBootstrapFilesForRun>>[number];
 
-export type AgentWorkspaceContextParams = Parameters<typeof resolveBootstrapFilesForRun>[0] & {
+export type AgentWorkspaceContextParams = Omit<
+  Parameters<typeof resolveBootstrapFilesForRun>[0],
+  "admittedRunContext" | "preparedRunAdmission"
+> & {
   scope: "full" | "instructions-only";
+  hostCapabilities?: AgentHarnessHostCapabilities;
   memoryToolRouted?: boolean;
   memoryTools?: {
     toolNames: readonly string[];
@@ -48,7 +53,11 @@ export type AgentWorkspaceContext = {
 export async function prepareAgentWorkspaceContext(
   params: AgentWorkspaceContextParams,
 ): Promise<AgentWorkspaceContext> {
-  const bootstrapFiles = await resolveBootstrapFilesForRun(params);
+  const bootstrapFiles = await resolveBootstrapFilesForRun({
+    ...params,
+    admittedRunContext: undefined,
+    preparedRunAdmission: undefined,
+  });
   const instructionsOnly = params.scope === "instructions-only";
   const memoryToolRouted = !instructionsOnly && params.memoryToolRouted === true;
   const memoryToolRoutedBootstrapFiles = memoryToolRouted

@@ -73,6 +73,7 @@ export async function buildAgentsApiInstructions(
   });
   const workspace = await prepareAgentWorkspaceContext({
     scope: "full",
+    hostCapabilities: params.hostCapabilities,
     workspaceDir,
     config: params.config,
     sessionKey: params.sessionKey,

@@ -68,7 +68,10 @@ import {
   workspaceDefaults,
 } from "./host-capability.shard.test-support.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
-import { retainBeforeToolCallForNativeHookRelay } from "./host-private-capabilities.js";
+import {
+  readHarnessBootstrapConnection,
+  retainBeforeToolCallForNativeHookRelay,
+} from "./host-private-capabilities.js";
 
 vi.mock("../agent-tools.before-tool-call.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-tools.before-tool-call.js")>()),
@@ -1138,4 +1141,13 @@ describe("agent harness host capability", () => {
       host.close();
     }
   });
+});
+
+it("binds bootstrap context to the issued host capability and closes it with the host", async () => {
+  const { attempt } = await admittedAttempt("bootstrap-capability");
+  const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+  expect(readHarnessBootstrapConnection(host.capabilities)).toBeUndefined();
+  expect(readHarnessBootstrapConnection({ ...host.capabilities })).toBeUndefined();
+  host.close();
+  expect(() => readHarnessBootstrapConnection(host.capabilities)).toThrow(/no longer active/);
 });

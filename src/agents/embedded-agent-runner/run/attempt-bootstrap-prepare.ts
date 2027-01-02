@@ -30,7 +30,7 @@ import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.j
 
 export async function prepareEmbeddedAttemptBootstrap(params: {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
-    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
+    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime" | "admittedRunContext">;
   modelProfile: PreparedModelProfile | undefined;
   setup: Pick<
     EmbeddedAttemptSetup,
@@ -64,6 +64,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   const resolveWorkspaceBootstrapFiles = () =>
     resolveBootstrapFilesForRun({
       profileBudget,
+      admittedRunContext: attempt.admittedRunContext,
       bootstrapUserProfileId: attempt.sessionUserProfileId,
       config: attempt.config,
       sessionKey: attempt.sessionKey,

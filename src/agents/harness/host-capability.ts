@@ -95,6 +95,7 @@ import {
 import { normalizeNativeOperationCwd, prepareAgentHarnessEnvironment } from "./host-environment.js";
 import { bindHarnessMedia } from "./host-media.js";
 import {
+  bindHarnessBootstrapConnection,
   registerAgentHarnessBeforeToolCallRetention,
   registerAgentHarnessScheduledToolProjectionCapability,
   createHarnessRecordingReader,
@@ -876,6 +877,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         operationalRunInstance,
       );
     },
+  });
+  const bootstrapRunContext = attempt.admittedRunContext;
+  bindHarnessBootstrapConnection(capabilities, () => {
+    assertActive();
+    const ingress = readAdmittedRunOperatorAuthority(bootstrapRunContext)?.ingress;
+    return ingress ? { source: ingress.pluginId, id: ingress.audienceId } : undefined;
   });
   return {
     capabilities,
