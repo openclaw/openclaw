@@ -1,5 +1,4 @@
 import type { McpAppIdentity } from "../../../src/shared/mcp-app-extensions.js";
-import { t } from "../i18n/index.ts";
 import { observeResize } from "../lib/reactive/observers.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import { MCP_APP_OPEN_EVENT, type McpAppDisplayModeDetail } from "./mcp-app-launch.ts";
@@ -60,25 +59,7 @@ export function requestMcpAppDisplayMode(
         bubbles: true,
         composed: true,
         cancelable: true,
-        detail: {
-          sessionKey: view.sessionKey,
-          present: ({ state, openAppPanel }) => {
-            if (mode === "fullscreen") {
-              state.handleOpenSidebar({
-                kind: "mcp-app-preview",
-                title: appIdentity?.label ?? (view.title || t("mcpApp.title")),
-                view,
-                appIdentity,
-              });
-              openAppPanel?.("detail");
-            } else if (
-              state.sidebarContent?.kind === "mcp-app-preview" &&
-              state.sidebarContent.view === view
-            ) {
-              state.handleCloseSidebar("detail");
-            }
-          },
-        },
+        detail: { sessionKey: view.sessionKey, mode, view, appIdentity },
       }),
     );
   view.sidebar = claimed && view.displayMode === "fullscreen";

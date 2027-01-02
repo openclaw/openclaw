@@ -1,17 +1,16 @@
 import type {
   McpAppDiscoveredEntrypoint,
   McpAppExtensionTarget,
+  McpAppIdentity,
 } from "../../../src/shared/mcp-app-extensions.js";
 import type { ApplicationGateway } from "../app/gateway.ts";
+import type { McpAppViewElement } from "./mcp-app-view-types.ts";
 
 export type McpAppDisplayModeDetail = {
   sessionKey: string;
-  present: (
-    owner: Pick<
-      import("../pages/chat/chat-pane-mcp-app.ts").ChatPaneMcpAppOwner,
-      "state" | "openAppPanel"
-    >,
-  ) => void;
+  mode: McpAppViewElement["displayMode"];
+  view: McpAppViewElement;
+  appIdentity?: McpAppIdentity;
 };
 
 export type McpAppPanelRetirement = (retire: () => void) => () => void;

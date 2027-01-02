@@ -247,9 +247,24 @@ export function createChatPaneMcpApps(options: {
     if (!owner) {
       return;
     }
-    if ("present" in detail) {
+    if ("mode" in detail) {
       event.preventDefault();
-      detail.present(owner);
+      const { state, openAppPanel } = owner;
+      const { mode, view, appIdentity } = detail;
+      if (mode === "fullscreen") {
+        state.handleOpenSidebar({
+          kind: "mcp-app-preview",
+          title: appIdentity?.label ?? (view.title || t("mcpApp.title")),
+          view,
+          appIdentity,
+        });
+        openAppPanel?.("detail");
+      } else if (
+        state.sidebarContent?.kind === "mcp-app-preview" &&
+        state.sidebarContent.view === view
+      ) {
+        state.handleCloseSidebar("detail");
+      }
     } else if (detail.owner === owner.context.gateway.snapshot.client) {
       event.preventDefault();
       openLaunch(owner, detail, `:${detail.filePath ?? ""}`);
