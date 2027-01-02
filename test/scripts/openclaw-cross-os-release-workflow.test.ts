@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -9,6 +9,7 @@ import {
   resolveRunnerMatrix,
 } from "../../scripts/lib/cross-os-release-checks/config.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.ts";
+import { runWorkflowShellScript, writeExecutable } from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function expectContains(text: string | undefined, fragments: string[]) {
@@ -310,6 +311,98 @@ describe("cross-OS release checks workflow", () => {
     expect(result.status, result.stdout + result.stderr).toBe(127);
     expect(readFileSync(join(outputDir, "attempt"), "utf8")).toBe("first\n");
   });
+
+  it("passes captured baselines to the bounded cross-OS upgrade step", () => {
+    const caller = job(release, "cross_os_release_checks");
+    expect(caller.with).toMatchObject({
+      previous_version: "${{ needs.prepare_release_package.outputs.upgrade_baseline }}",
+      qualification_baselines_json: "${{ inputs.qualification_baselines_json }}",
+    });
+    const resolver = step(prepare, "Resolve baseline package spec");
+    expect(resolver.if).toBe("${{ inputs.mode != 'fresh' }}");
+    expect(resolver).toMatchObject({
+      "timeout-minutes": 5,
+      env: {
+        QUALIFICATION_BASELINES_JSON: "${{ inputs.qualification_baselines_json }}",
+        WORKFLOW_CONTEXT_REF: "${{ github.workflow_ref }}",
+        INPUT_PREVIOUS_VERSION: "${{ inputs.previous_version }}",
+      },
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "uses captured package baselines without looking up npm versions again",
+    () => {
+      const resolver = step(prepare, "Resolve baseline package spec");
+      const cwd = tempDirs.make("cross-os-baseline-");
+      const lib = join(cwd, "workflow/scripts/lib");
+      mkdirSync(lib, { recursive: true });
+      for (const file of [
+        "canonical-json.mjs",
+        "release-version.mjs",
+        "release-upgrade-baseline.mjs",
+      ]) {
+        cpSync(join("scripts/lib", file), join(lib, file));
+      }
+      const candidate = join(cwd, "candidate.json");
+      writeFileSync(candidate, JSON.stringify({ candidateVersion: "2026.10.16" }));
+      const output = join(cwd, "output");
+      const calls = join(cwd, "views");
+      writeExecutable(join(cwd, "npm"), [
+        "#!/bin/sh",
+        'echo "$1" >> "$VIEWS"',
+        "echo '[\"2026.10.13\"]'",
+      ]);
+      const repository = "openclaw/openclaw";
+      const captured = JSON.stringify({
+        upgradeBaseline: "openclaw@2026.10.14",
+        upgradeSurvivorBaselines: ["openclaw@2026.10.14"],
+      });
+      const workflowRef = `${repository}/.github/workflows/openclaw-release-checks.yml@refs/heads/main`;
+      const resolve = (
+        previous: string,
+        baselines: string,
+        context = "main",
+        callerRef = workflowRef,
+      ) => {
+        writeFileSync(output, "");
+        writeFileSync(calls, "");
+        const result = runWorkflowShellScript(resolver.run!, {
+          cwd,
+          env: {
+            PATH: `${cwd}${delimiter}${process.env.PATH ?? ""}`,
+            VIEWS: calls,
+            OPENCLAW_REPOSITORY: repository,
+            WORKFLOW_CONTEXT_REF: callerRef,
+            CANDIDATE_JSON: candidate,
+            GITHUB_OUTPUT: output,
+            INPUT_TARGET_CONTEXT_REF: context,
+            INPUT_PREVIOUS_VERSION: previous,
+            QUALIFICATION_BASELINES_JSON: baselines,
+          },
+        });
+        return [
+          result.status,
+          readFileSync(calls, "utf8").trim(),
+          readFileSync(output, "utf8").trim(),
+        ];
+      };
+      expect(resolve("2026.10.14", captured)).toEqual([0, "", "value=openclaw@2026.10.14"]);
+      expect(
+        resolve(
+          "2026.10.14",
+          captured,
+          "main",
+          "other/repo/.github/workflows/openclaw-release-checks.yml@main",
+        ),
+      ).toEqual([1, "", ""]);
+      expect(resolve("2026.10.14", "{}")).toEqual([1, "", ""]);
+      expect(resolve("2026.10.13", captured)).toEqual([1, "", ""]);
+      expect(resolve("2026.10.14", captured, "extended-stable/2026.10.33")).toEqual([1, "", ""]);
+      expect(resolve("2026.10.14", "")).toEqual([1, "view", ""]);
+      expect(resolve("", "")).toEqual([0, "view", "value=openclaw@2026.10.13"]);
+    },
+  );
 
   it("bounds npm baseline packing and suppresses lifecycle scripts", () => {
     expect(readFileSync(WORKFLOW_PATH, "utf8")).toContain(

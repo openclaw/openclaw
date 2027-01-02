@@ -1619,6 +1619,7 @@ jobs:
       ref: ${{ needs.resolve_target.outputs.revision }}
       target_context_ref: ${{ inputs.target_context_ref }}
       previous_version: ${{ needs.prepare_release_package.outputs.upgrade_baseline }}
+      qualification_baselines_json: ${{ inputs.qualification_baselines_json }}
       provider: ${{ needs.resolve_target.outputs.provider }}
       mode: ${{ needs.resolve_target.outputs.mode }}
       suite_filter: ${{ needs.resolve_target.outputs.cross_os_suite_filter }}

@@ -150,6 +150,11 @@ on:
         required: false
         default: ""
         type: string
+      qualification_baselines_json:
+        description: Captured exact upgrade and survivor baselines from the qualification request
+        required: false
+        default: ""
+        type: string
       ubuntu_runner:
         description: Optional Linux runner label override
         required: false
@@ -667,7 +672,10 @@ jobs:
       - name: Resolve baseline package spec
         if: ${{ inputs.mode != 'fresh' }}
         id: baseline
+        timeout-minutes: 5
         env:
+          QUALIFICATION_BASELINES_JSON: ${{ inputs.qualification_baselines_json }}
+          WORKFLOW_CONTEXT_REF: ${{ github.workflow_ref }}
           INPUT_PREVIOUS_VERSION: ${{ inputs.previous_version }}
           INPUT_TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
           CANDIDATE_JSON: ${{ runner.temp }}/openclaw-cross-os-release-checks/prepare/candidate.json
@@ -677,12 +685,24 @@ jobs:
             --candidate-version "$(jq -er '.candidateVersion' "$CANDIDATE_JSON")"
             --target-context-ref "$INPUT_TARGET_CONTEXT_REF"
           )
-          if [[ -n "$INPUT_PREVIOUS_VERSION" ]]; then
-            resolver_args+=(--previous-version "$INPUT_PREVIOUS_VERSION")
+          if [[ -n "$QUALIFICATION_BASELINES_JSON" ]]; then
+            if [[ "$WORKFLOW_CONTEXT_REF" != "$OPENCLAW_REPOSITORY/.github/workflows/openclaw-release-checks.yml@"* ]]; then
+              echo "Only OpenClaw Release Checks can pass captured qualification baselines." >&2
+              exit 1
+            fi
+            captured="$(node workflow/scripts/lib/release-upgrade-baseline.mjs "${resolver_args[@]}" \
+              --qualification-baselines-json "$QUALIFICATION_BASELINES_JSON")"
+            BASELINE_SPEC="$(jq -er .upgradeBaseline <<< "$captured")"
+            if [[ "$BASELINE_SPEC" != "openclaw@$INPUT_PREVIOUS_VERSION" ]]; then
+              echo "The captured upgrade baseline differs from the prepared release package baseline." >&2
+              exit 1
+            fi
+          else
+            if [[ -n "$INPUT_PREVIOUS_VERSION" ]]; then
+              resolver_args+=(--previous-version "$INPUT_PREVIOUS_VERSION")
+            fi
+            BASELINE_SPEC="$(node workflow/scripts/lib/release-upgrade-baseline.mjs "${resolver_args[@]}")"
           fi
-          BASELINE_SPEC="$(
-            node workflow/scripts/lib/release-upgrade-baseline.mjs "${resolver_args[@]}"
-          )"
           echo "value=${BASELINE_SPEC}" >> "$GITHUB_OUTPUT"
 
       - name: Pack baseline artifact
