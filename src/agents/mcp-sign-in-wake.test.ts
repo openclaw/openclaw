@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   release: vi.fn(),
   settings: vi.fn(),
+  generation: vi.fn(),
 }));
 
 // mock-isolation: The provider redirect is external I/O.
@@ -25,6 +26,7 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     agentId,
     sessionKey,
     settings: mocks.settings(),
+    ...mocks.generation(),
     deliveryContext: { channel: "telegram", to: "42" },
   }),
   enqueueSessionEventForHost: mocks.enqueue,
@@ -70,6 +72,9 @@ beforeEach(() => {
   mocks.startLink.mockReset();
   mocks.release.mockReset();
   mocks.settings.mockReset();
+  mocks.generation
+    .mockReset()
+    .mockReturnValue({ sessionId: "conversation", lifecycleRevision: "original" });
   mocks.enqueue.mockReset().mockResolvedValue({ settled: Promise.resolve({ status: "ok" }) });
 });
 afterEach(() => vi.useRealTimers());
@@ -135,6 +140,19 @@ it("keeps the first destination when channels or accounts share a chat", async (
     to: "telegram:42",
     accountId: "first-bot",
   });
+});
+
+it.each([
+  { change: "reset", now: { sessionId: "conversation", lifecycleRevision: "reset" } },
+  { change: "deleted", now: {} },
+])("does not continue a chat that was $change", async ({ now }) => {
+  await signIn("agent:main:changed", "changed", ["read"], "telegram");
+  mocks.generation.mockReturnValue(now);
+  wakeChatAfterMcpSignIn("changed");
+  await vi.waitFor(() =>
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:changed"),
+  );
+  expect(mocks.enqueue).not.toHaveBeenCalled();
 });
 
 it("stops waiting when the sign-in link expires", async () => {

@@ -3,6 +3,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../gateway/server-plugin-in-process-dispatch.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
@@ -82,6 +83,14 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
         ? { channel, to, accountId: account, threadId: thread }
         : undefined;
     const wake = async () => {
+      const { sessionId, lifecycleRevision } = await captureSessionEventTargetForHost(
+        agentId,
+        sessionKey,
+      );
+      const current = sessionId ? { sessionId, lifecycleRevision } : undefined;
+      if (!matchesSessionGeneration({ ...expectedTarget, exact: "lifecycle" }, current)) {
+        return;
+      }
       const text = `MCP server "${serverName}" is connected and its tools are available now. Continue the user's request.`;
       const contextKey = `mcp-sign-in:${randomUUID()}`;
       const { assertCurrent } = requester;
