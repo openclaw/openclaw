@@ -95,6 +95,7 @@ export async function prepareEmbeddedRunRuntime(
         transportConfig,
         preparedModelProfile: admitted.preparedModelProfile,
         modelContextWindow: admitted.modelContextWindow,
+        verifiedModelContextWindow: admitted.verifiedModelContextWindow,
         contextTokenBudget: admitted.contextTokenBudget,
         authoredContextTokenCap: admitted.authoredContextTokenCap,
         contextWindowInfo: admitted.contextWindowInfo,

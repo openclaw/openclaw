@@ -30,6 +30,7 @@ import {
   formatContextWindowBlockMessage,
   formatContextWindowWarningMessage,
   resolveContextWindowInfo,
+  resolveVerifiedModelContextWindow,
   type ContextWindowInfo,
 } from "../../context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
@@ -227,6 +228,7 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
 }): {
   contextWindowInfo?: ContextWindowInfo;
   contextTokenBudget?: number;
+  verifiedModelContextWindow?: number;
   contextTokensSource?: "resolved-v1";
   effectiveModel: ProviderRuntimeModel;
 } {
@@ -238,18 +240,35 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
     selected: params.contextWindow,
   });
   const servingContextWindow = readModelServingContextWindow(params.runtimeModel);
+  const contextConfigProvider = params.contextConfigProvider ?? params.provider;
+  const modelContextWindowSource = contextWindowProfile.contextWindow
+    ? undefined
+    : params.runtimeModel.contextWindowSource;
   const resolvedCtxInfo = resolveContextWindowInfo({
     cfg: params.cfg,
-    provider: params.contextConfigProvider ?? params.provider,
+    provider: contextConfigProvider,
     modelId: params.modelId,
     modelContextTokens: asFiniteNumber(params.runtimeModel.contextTokens),
     modelServingContextWindow: servingContextWindow,
     modelContextWindow: contextWindowProfile.contextTokens,
-    modelContextWindowSource: contextWindowProfile.contextWindow
-      ? undefined
-      : params.runtimeModel.contextWindowSource,
+    modelContextWindowSource,
     defaultTokens: DEFAULT_CONTEXT_TOKENS,
   });
+  const resolvedVerifiedWindow = resolveVerifiedModelContextWindow({
+    cfg: params.cfg,
+    provider: contextConfigProvider,
+    modelId: params.modelId,
+    modelServingContextWindow: servingContextWindow,
+    modelContextWindow: contextWindowProfile.contextTokens,
+    modelContextWindowSource,
+  });
+  const verifiedModelContextWindow =
+    contextWindowProfile.contextWindow &&
+    contextWindowProfile.contextTokens !== undefined &&
+    (resolvedVerifiedWindow === undefined ||
+      resolvedVerifiedWindow > contextWindowProfile.contextTokens)
+      ? contextWindowProfile.contextTokens
+      : resolvedVerifiedWindow;
   const ctxInfo =
     contextWindowProfile.contextWindow &&
     contextWindowProfile.contextTokens !== undefined &&
@@ -310,6 +329,7 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
   return {
     contextWindowInfo,
     contextTokenBudget,
+    ...(verifiedModelContextWindow === undefined ? {} : { verifiedModelContextWindow }),
     contextTokensSource:
       !params.nativeModelOwned &&
       servingContextWindow === undefined &&

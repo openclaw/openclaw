@@ -31,17 +31,19 @@ export function resolveNativeOwnedRuntimeModel(
   // A native-owned row bypasses embedded resolution. Reject a declared
   // non-chat route here, before a miss could trigger host materialization.
   assertModelSupportsChat(entry.inference?.chat, { provider, model: modelId });
-  const model = createNativeModelOwnedRuntimeModel({ provider, modelId });
+  const { contextWindowSource: _syntheticWindowSource, ...baseModel } =
+    createNativeModelOwnedRuntimeModel({ provider, modelId });
   return {
-    ...model,
+    ...baseModel,
     [nativeModelCatalogEntry]: entry,
     name: entry.name,
-    reasoning: entry.reasoning ?? model.reasoning,
-    input: entry.input?.filter((kind) => kind === "text" || kind === "image") ?? model.input,
-    contextWindow: entry.contextWindow ?? model.contextWindow,
+    reasoning: entry.reasoning ?? baseModel.reasoning,
+    input: entry.input?.filter((kind) => kind === "text" || kind === "image") ?? baseModel.input,
+    contextWindow: entry.contextWindow ?? baseModel.contextWindow,
+    ...(entry.contextWindow === undefined ? { contextWindowSource: "synthetic" as const } : {}),
     maxTokens: entry.contextWindow
       ? resolveDefaultModelMaxTokens(entry.contextWindow)
-      : model.maxTokens,
+      : baseModel.maxTokens,
     ...(entry.contextTokens !== undefined ? { contextTokens: entry.contextTokens } : {}),
     ...(entry.contextWindows ? { contextWindows: entry.contextWindows } : {}),
     ...(entry.contextWindowDefault ? { contextWindowDefault: entry.contextWindowDefault } : {}),
