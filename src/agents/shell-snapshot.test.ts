@@ -4,8 +4,10 @@ import fsAsync from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Command, Option } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { getCompletionScript } from "../cli/completion-cli.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -95,9 +97,13 @@ describe("exec shell snapshots", () => {
     expect(result.status).toBe(0);
     return result.stdout;
   }
+  function snapshotFiles() {
+    const dir = resolveShellSnapshotDirForTest();
+    return fs.existsSync(dir) ? fs.readdirSync(dir).filter((entry) => entry.endsWith(".sh")) : [];
+  }
   function readSnapshot() {
     const dir = resolveShellSnapshotDirForTest();
-    const files = fs.readdirSync(dir).filter((entry) => entry.endsWith(".sh"));
+    const files = snapshotFiles();
     expect(files).toHaveLength(1);
     return fs.readFileSync(path.join(dir, expectDefined(files[0], "snapshot file")), "utf8");
   }
@@ -529,11 +535,7 @@ describe("exec shell snapshots", () => {
     const { wrapped } = await wrap(command);
 
     expect(wrapped).toBe(command);
-    const snapshotDir = resolveShellSnapshotDirForTest();
-    const files = fs.existsSync(snapshotDir)
-      ? fs.readdirSync(snapshotDir).filter((entry) => entry.endsWith(".sh"))
-      : [];
-    expect(files).toHaveLength(0);
+    expect(snapshotFiles()).toHaveLength(0);
   });
 
   it("captures zsh aliases in sourceable form", async () => {
@@ -573,5 +575,247 @@ describe("exec shell snapshots", () => {
       ".zshrc",
     );
     expect(await run("oc_snap_zdot_alias", { ZDOTDIR: zdotdir })).toBe("zdotdir-ok");
+  });
+
+  it("keeps zsh shell state when generated OpenClaw completion is loaded", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    const program = new Command("openclaw")
+      .option("--password <password>", "Gateway password\n}\nend")
+      .option("--opt-password [value]", "Optional password")
+      .option("-p, --paired-password <word>", "Paired password")
+      .addOption(new Option("--hidden-password <word>", "Hidden password").hideHelp())
+      .addOption(new Option("-x, --hidden-paired-password <word>", "Hidden paired").hideHelp())
+      .addOption(new Option("--choice-password <word>", "Choices").choices(["a)b", "two"]))
+      .option("--flag-password", "Flag without value");
+    program
+      .command("gateway")
+      .command("call")
+      .option("--api-key <key>", "Required API key")
+      .option("--opt-api-key [key]", "Optional API key")
+      .option("-a, --paired-api-key <key>", "Paired API key")
+      .addOption(new Option("--hidden-api-key <key>", "Hidden API key").hideHelp())
+      .addOption(new Option("-y, --hidden-paired-api-key <key>", "Hidden paired key").hideHelp())
+      .addOption(new Option("--choice-api-key <key>", "Key choices").choices(["a)b", "two"]))
+      .option("--flag-api-key", "Flag key without value");
+    fs.writeFileSync(path.join(home, "completion.zsh"), getCompletionScript("zsh", program));
+    writeRc(
+      home,
+      [
+        '_call_program() { if (( ${debug_fd:--1} > 2 )); then print "${${prefix}[1]}"; fi; }',
+        '_git() { print "$(cmd "x")"; }',
+        "_omz() { case $1 in ok) print $'it\\'s ok';; esac; }",
+        'source "$HOME/completion.zsh"',
+        "alias oc_snap_keep_alias='printf alias-ok'",
+        "oc_snap_keep_fn() { printf fn-ok; }",
+        'export PNPM_HOME="$HOME/.pnpm"',
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(
+      await run('oc_snap_keep_alias; printf " "; oc_snap_keep_fn; printf " %s" "$PNPM_HOME"'),
+    ).toBe(`alias-ok fn-ok ${home}/.pnpm`);
+    expect(readSnapshot()).toContain("_openclaw_root_completion");
+  });
+
+  it("keeps zsh aliases when a legacy v2026.10.9 completion script is sourced", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias oc_snap_legacy_alias='printf legacy-alias-ok'",
+        "oc_snap_legacy_fn() { printf legacy-fn-ok; }",
+        "_openclaw_root_completion() {",
+        "  local -a commands",
+        "  local -a options",
+        "  _arguments -C \\",
+        "    \"1: :_values 'command' 'gateway[Gateway]'\" \\",
+        '    "*::arg:->args"',
+        "}",
+        "_openclaw_gateway_diagnostics_export() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:" \\',
+        '    "--opt-password[Optional password]::password:" \\',
+        '    "(-p --paired-password)"{-p,--paired-password}"[Paired]:password:" \\',
+        '    "!--hidden-password[Hidden]:password:" \\',
+        '    "!(-x --hidden-paired)"{-x,--hidden-paired}"[Hidden paired]:password:" \\',
+        '    "--choice-password[Choices]:password:(a\\)b two)" \\',
+        '    "--flag-password[Flag]" \\',
+        '    "--api-key[API key]:apiKey:" \\',
+        '    "--opt-api-key[Optional key]::apiKey:" \\',
+        '    "(-a --paired-api-key)"{-a,--paired-api-key}"[Paired key]:apiKey:" \\',
+        '    "!--hidden-api-key[Hidden key]:apiKey:" \\',
+        '    "!(-y --hidden-paired-key)"{-y,--hidden-paired-key}"[Hidden paired key]:apiKey:" \\',
+        '    "--choice-api-key[Key choices]:apiKey:(a\\)b two)" \\',
+        '    "--flag-api-key[Flag key]"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("oc_snap_legacy_alias; printf ' '; oc_snap_legacy_fn")).toBe(
+      "legacy-alias-ok legacy-fn-ok",
+    );
+    expect(readSnapshot()).toContain("_openclaw_gateway_diagnostics_export");
+  });
+
+  it("preserves zsh shortcuts across completion edge cases and slow DEBUG hooks", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const helperFns = Array.from({ length: 525 }, (_, i) => `_openclaw_cmd_${i}() { :; }`);
+    const cases: Array<{ name: string; lines: string[]; cmd: string; expected: string }> = [
+      {
+        name: "custom root and numbered _openclaw_command_0",
+        lines: [
+          "alias short='echo alias-ok'",
+          "_openclaw_root_completion() { printf root-ok; }",
+          "_openclaw_command_0() { printf sub-ok; }",
+        ],
+        cmd: "short; _openclaw_root_completion; _openclaw_command_0",
+        expected: "alias-ok\nroot-oksub-ok",
+      },
+      {
+        name: "newline-stripping printf wrapper alongside completion",
+        lines: [
+          "alias short='echo alias-ok'",
+          "printf() { builtin printf \"$@\" | tr -d '\\n'; }",
+          '_openclaw_root_completion() { _arguments -C "--password[Gateway password]:password:"; }',
+        ],
+        cmd: "short",
+        expected: "alias-ok\n",
+      },
+      {
+        name: "setopt noclobber alongside completion",
+        lines: [
+          "alias short='echo alias-ok'",
+          "u() { echo fn-ok; }",
+          "setopt noclobber",
+          '_openclaw_root_completion() { _arguments -C "--password[Gateway password]:password:"; }',
+        ],
+        cmd: "short; u",
+        expected: "alias-ok\nfn-ok\n",
+      },
+      {
+        name: "slow TRAPDEBUG hook alongside 525 harmless functions",
+        lines: [
+          "alias short='echo alias-ok'",
+          "_openclaw_root_completion() { :; }",
+          ...helperFns,
+          "zmodload zsh/zselect",
+          "TRAPDEBUG() { zselect -t 2 2>/dev/null || true; }",
+        ],
+        cmd: "short",
+        expected: "alias-ok\n",
+      },
+      {
+        name: "repeated unfinished descriptions, exclusions, and quotes stay linear-time",
+        lines: [
+          "alias short='echo alias-ok'",
+          `fn_incomplete() {`,
+          `  _arguments ${'"--x[desc '.repeat(250)}`,
+          `  _arguments ${'"(--x '.repeat(250)}`,
+          `  _arguments ${'"unclosed '.repeat(250)}`,
+          `}`,
+        ],
+        cmd: "short",
+        expected: "alias-ok\n",
+      },
+    ];
+
+    for (const entry of cases) {
+      const { home, run } = setup(zsh);
+      writeRc(home, [...entry.lines, ""], ".zshrc");
+      expect(await run(entry.cmd), entry.name).toBe(entry.expected);
+    }
+  });
+
+  it("preserves custom completion-like _openclaw_ functions with a :password: label beside completion", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const { home, run } = setup(zsh);
+    writeRc(
+      home,
+      [
+        "alias short='echo alias-ok'",
+        "_arguments() { :; }",
+        "_openclaw_profile() {",
+        "  _arguments -C '1:profile:(dev prod)' \"--password[Profile password]:password:\"",
+        "  echo custom-profile-ok",
+        "}",
+        "_openclaw_root_completion() {",
+        "  _arguments -C \\",
+        '    "--password[Gateway password]:password:"',
+        "}",
+        "",
+      ],
+      ".zshrc",
+    );
+
+    expect(await run("short; _openclaw_profile")).toBe("alias-ok\ncustom-profile-ok\n");
+  });
+
+  it("blocks zsh snapshots when secret-like text appears outside _arguments option labels", async () => {
+    const zsh = resolveZshForTest();
+    if (!zsh) {
+      return;
+    }
+
+    const spec = '_arguments -C "--password=[d]:password:"';
+    const completion = getCompletionScript(
+      "zsh",
+      new Command("openclaw").option("--password <password>", "Gateway password"),
+    );
+    const cases = [
+      `fn_secret() {\n  cat <<EOF\n\t${spec}\nEOF\n}`,
+      `fn_secret() {\n  cat <<'EOF'\n\t${spec}\nEOF\n}`,
+      `fn_secret() {\n  cat <<-EOF\n\t${spec}\n\tEOF\n}`,
+      `fn_secret() { print 'start\n\t${spec}\nend'; }`,
+      `fn_secret() { print "start\n\t_arguments -C '--password=[d]:password:'\nend"; }`,
+      `_before() {\n  cat <<EOF\nplain\nEOF\n}\n${completion}`,
+      `_before() { print "$(cmd "$(other)")"; }\n${completion}`,
+      `fn_secret() { print $items[\n\t${spec}\n]; }`,
+      'fn_secret() { _arguments -C > "--password=[d]:password:"; }',
+      'fn_secret() { echo "--password=hunter2"; }',
+      'fn_secret() { echo "--password=[abc"; }',
+      'fn_secret() { echo "password: x"; }',
+      "fn_secret() { PASSWORD=x; }",
+      'fn_secret() { _arguments "(--x=password=1)--password=[d]:password:"; }',
+      'fn_secret() { _arguments -C "--password=[GITHUB_TOKEN=ghp_1234567890]:password:"; }',
+      'fn_secret() { _arguments -C "--password=[desc]:password:(password=x)"; }',
+      'fn_secret() { _arguments -C "--password=[desc]:password:(ghp_1234567890)"; }',
+      'fn_secret() { _arguments -C "--password=[desc]:password:hunter2"; }',
+      'fn_secret() { _arguments -C "--x[d]:password=x:"; }',
+      'fn_secret() { _arguments -C "--password=[d]:password:"hunter2; }',
+      'fn_secret() { _arguments -C "--sk-1234567890abc[d]:arg:"; }',
+      'fn_secret() { echo "--password=[d]:password:"; }',
+      "alias bad='echo \"--password=[d]:password:\"'",
+      'fn_secret() {\n  cat <<EOF\n"--password=[d]:password:"\nEOF\n}',
+      'fn_secret() { _arguments -C "--x[$prefix"\x27password=hunter2\x27"]:arg:"; }',
+      'fn_secret() {\n  cat <<EOF\n_arguments -C "--x[$prefix"\x27password=hunter2\x27"]:arg:"\nEOF\n}',
+    ];
+    for (const line of cases) {
+      const { home, wrap } = setup(zsh);
+      writeRc(home, ["alias short='echo alias-ok'", line, ""], ".zshrc");
+      expect.soft((await wrap("true")).wrapped, line).toBe("true");
+      expect.soft(snapshotFiles(), line).toHaveLength(0);
+    }
   });
 });
