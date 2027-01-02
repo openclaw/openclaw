@@ -546,10 +546,17 @@ struct ChatMediaImageBoxTests {
 @MainActor
 final class TranscriptImageShareTests: XCTestCase {
     func testReadingLineStaysStillWhenClippedPhotoGrows() async throws {
+        try await self.checkReadingLine(scrolling: false)
+        try await self.checkReadingLine(scrolling: true)
+    }
+
+    private func checkReadingLine(scrolling: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
-        let position = ChatReadingPosition()
+        let follow = ChatScrollFollowState()
+        defer { follow.isUserScrolling = false }
+        let position = follow.readingPosition
         position.setMode(nil)
         let release = AsyncStream<Void>.makeStream()
         defer {
@@ -598,13 +605,19 @@ final class TranscriptImageShareTests: XCTestCase {
         list.setContentOffset(CGPoint(x: 0, y: placeholder.midY), animated: false)
         list.layoutIfNeeded()
         position.readerSettled()
+        follow.isUserScrolling = scrolling
         let before = try row(3).minY - list.contentOffset.y
         XCTAssertGreaterThan(before, 0)
         release.continuation.yield()
-        for _ in 0..<100 where try row(2).height <= placeholder.height + 20 {
+        for _ in 0..<100 where ChatImageViewerSources.view(for: id)?.image == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        XCTAssertNotNil(ChatImageViewerSources.view(for: id)?.image)
+        if scrolling {
+            XCTAssertEqual(try row(2).height, placeholder.height, accuracy: 1)
+        } else {
+            XCTAssertGreaterThan(try row(2).height, placeholder.height + 20)
+        }
         list.layoutIfNeeded()
         XCTAssertEqual(try row(3).minY - list.contentOffset.y, before, accuracy: 1)
     }

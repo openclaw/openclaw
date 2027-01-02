@@ -293,9 +293,11 @@ struct ChatUserImageSource {
 /// so a row laid out at a stale height cannot squeeze it.
 struct ChatImageBox: Layout {
     let size: CGSize
+    private var fittedImage: CGSize?
 
-    init(pixelSize: CGSize?, maxWidth: CGFloat = .infinity) {
-        guard let pixelSize, pixelSize.width > 0, pixelSize.height > 0 else {
+    init(pixelSize: CGSize?, maxWidth: CGFloat = .infinity, keepingPlaceholder: Bool = false) {
+        if keepingPlaceholder { self.fittedImage = pixelSize }
+        guard !keepingPlaceholder, let pixelSize, pixelSize.width > 0, pixelSize.height > 0 else {
             let width = min(400, maxWidth)
             self.size = CGSize(width: width, height: width / 1.5)
             return
@@ -316,8 +318,15 @@ struct ChatImageBox: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var frame = bounds
+        if let image = self.fittedImage, image.width > 0, image.height > 0 {
+            let scale = min(bounds.width / image.width, bounds.height / image.height)
+            frame = bounds.insetBy(
+                dx: (bounds.width - image.width * scale) / 2,
+                dy: (bounds.height - image.height * scale) / 2)
+        }
         for subview in subviews {
-            subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+            subview.place(at: frame.origin, proposal: ProposedViewSize(frame.size))
         }
     }
 }
@@ -358,6 +367,7 @@ struct ChatMediaImageAttachment: View {
 
     /// Keeps the last known size while an evicted image reloads.
     @State private var rememberedSize: CGSize?
+    @State private var heldPlaceholderID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.imageComment) private var imageComment
@@ -421,6 +431,7 @@ struct ChatMediaImageAttachment: View {
     var body: some View {
         #if os(iOS)
         self.boxedImage
+            .onDisappear { self.heldPlaceholderID = nil }
             .task(
                 id: "\(self.artifactId):\(self.resolverReady):\(self.retryGeneration):\(ObjectIdentifier(self.tile))")
             {
@@ -444,7 +455,10 @@ struct ChatMediaImageAttachment: View {
         // (ui/src/styles/chat/message-layout.css:546-553, grouped.css:2089-2097).
         let shape = RoundedRectangle(cornerRadius: ChatImageViewerThumbnail.cornerRadius, style: .continuous)
         let box = self.tileSide.map { ChatImageBox(tile: $0) }
-            ?? ChatImageBox(pixelSize: self.pixelSize, maxWidth: self.maxWidth)
+            ?? ChatImageBox(
+                pixelSize: self.pixelSize,
+                maxWidth: self.maxWidth,
+                keepingPlaceholder: self.heldPlaceholderID == self.artifactId)
         return box {
             ZStack {
                 shape.fill(OpenClawChatTheme.assistantText.opacity(0.07))
@@ -525,7 +539,13 @@ struct ChatMediaImageAttachment: View {
             return
         }
         let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
-        if self.tileSide == nil, self.pixelSize == nil { self.readingPosition?.imageWillResize() }
+        if self.tileSide == nil, self.pixelSize == nil, let readingPosition {
+            if readingPosition.isReaderScrolling {
+                self.heldPlaceholderID = self.artifactId
+            } else {
+                readingPosition.imageWillResize()
+            }
+        }
         ChatMediaImageMemory.storeSize(size, for: self.artifactId)
         self.rememberedSize = size
         self.tile.store(image)
