@@ -2,6 +2,10 @@ import { performance } from "node:perf_hooks";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import {
+  resolveEffectiveReplyRoute,
+  resolveReplyRecoveryRoute,
+} from "../../auto-reply/reply/effective-reply-route.js";
 import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import { prepareCommandTranscriptInput } from "../../config/sessions/command-transcript.js";
 import { deriveSessionGoalStartId } from "../../config/sessions/goals-operation-policy.js";
@@ -39,6 +43,7 @@ import { readGatewayRequestAdmission } from "../operator-admission.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
+  captureOwnerRelaySource,
   isRecoverableChatInput,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
@@ -456,9 +461,16 @@ export async function handleChatSendWithStorage(
       const staged = await withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
         userTurnRecorder.stageApproved?.({
           ...pendingAdmission,
+          recoverQueuedInput: queuedInputAdmission?.recoverQueuedInput,
           replacesIdempotencyKey: replaced?.idempotencyKey,
           recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
-            ? undefined
+            ? systemInputProvenance?.kind === "external_user" &&
+              systemInputProvenance.sourceTool === "sessions_send"
+              ? captureOwnerRelaySource(
+                  admission.operatorAuthority,
+                  client.internal.agentToolCaller,
+                )
+              : undefined
             : captureOrdinaryOperatorRecoverySource(admission.operatorAuthority),
         }),
       );
@@ -507,8 +519,10 @@ export async function handleChatSendWithStorage(
                   sessionKey,
                   entry: recoveryEntry,
                   authority: admission.operatorAuthority,
-                  inputProvenance: systemInputProvenance,
-                  originatingChannel: ctx.OriginatingChannel,
+                  route: resolveReplyRecoveryRoute(
+                    ctx,
+                    resolveEffectiveReplyRoute({ ctx, entry: recoveryEntry }),
+                  ),
                   sourcePolicy: captureSourcePolicy(
                     {
                       settings: {

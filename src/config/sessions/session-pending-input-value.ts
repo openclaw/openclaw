@@ -169,8 +169,17 @@ export function restagePendingInputMessageJson(stored: string, next: string): st
   if (!row || readOwedKind(stored) === undefined) {
     return stored;
   }
-  const { kind, originFacts } = row;
-  return JSON.stringify({ ...JSON.parse(next), kind, ...(originFacts ? { originFacts } : {}) });
+  const { kind } = row;
+  const update = JSON.parse(next);
+  const originFacts = asOptionalRecord(row.originFacts);
+  const sharedRuns = asOptionalRecord(update.originFacts)?.sharedRuns === true;
+  return JSON.stringify({
+    ...update,
+    kind,
+    ...(originFacts
+      ? { originFacts: sharedRuns ? { ...originFacts, sharedRuns } : originFacts }
+      : {}),
+  });
 }
 
 export function consumedPendingInputReceipt(

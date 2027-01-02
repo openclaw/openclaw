@@ -13,6 +13,9 @@ awaits operations, retains owner-published facts, and checks current authority
 before effects. Moving a query to a worker is not enough: reuse those facts and
 batch related work so ordinary requests do not repeat database calls.
 
+For PostgreSQL, check the [write lock inventory](postgresql-write-locks.md)
+before changing queue keys or interpreting writer timings.
+
 Session entry inventories advance by persisted session key. The transcript
 worker checks the row and byte budgets before decoding a page. Lifecycle
 maintenance selects only the metadata needed for discovery. Plugin retirement

@@ -14,6 +14,7 @@ import { acceptCompactionSuccessor } from "../../agents/embedded-agent-runner/co
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { FailoverError } from "../../agents/failover/error.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -33,13 +34,18 @@ import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-statu
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
+import { unadmittedScheduledOccurrence } from "../../cron/scheduled-occurrence.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalText,
+  readOperatorRefusalCause,
+} from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
@@ -219,10 +225,11 @@ it("does not replay a queued webhook after a transcript hook reads and blocks it
 
 it.for([
   ["reminder", { kind: "systemEvent", text: request }, true],
+  ["reminder made in that other chat", { kind: "systemEvent", text: request }, false],
   ["agent turn", { kind: "agentTurn", message: request }, false],
 ] as const)(
   "checks who may use a chat's own workspace after an edit from another chat: %s",
-  ([, payload, runs], { signal, onTestFinished }) =>
+  ([label, payload, runs], { signal, onTestFinished }) =>
     runEventFixture("edited-from-chat", onTestFinished, async (state) => {
       const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
       const scope = { agentId: "main", sessionKey: "agent:main:main" };
@@ -241,6 +248,9 @@ it.for([
       const job: CronStoredJob = {
         ...makeCronJob({ agentId: "main", sessionTarget: "main", delivery: { mode: "none" } }),
         payload,
+        ...(label === "reminder made in that other chat"
+          ? { owner: { agentId: "main", sessionKey: "agent:main:other" } }
+          : {}),
         toolsAllowProvenance: {
           version: 1,
           source: "authenticated-requester",
@@ -1074,25 +1084,7 @@ it.for([
     { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
       const { scope } = await prepareAutomationSession(state, "notice-only");
-      const registry = captureActivePluginRegistrySnapshot();
-      const current = expectDefined(registry.activeRegistry, "active plugin registry");
-      const sendText = vi
-        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
-        .mockResolvedValue({ channel: "telegram", messageId: "notice" });
-      const plugin: ChannelPlugin = {
-        ...createChannelTestPluginBase({ id: "telegram" }),
-        messaging: {
-          normalizeTarget: (raw) => raw,
-          targetResolver: { looksLikeId: (raw) => raw === "-100001" },
-        },
-        outbound: { deliveryMode: "direct", sendText },
-      };
-      const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
-      setActivePluginRegistry({
-        ...current,
-        channels: channels.channels,
-        channelSetups: channels.channelSetups,
-      });
+      const { sendText, restore } = useTelegram();
       model.mockReset().mockImplementation(async (params) => {
         await admitModelTurn(params);
         return { payloads: [{ text: "Workspace conflict" }], meta };
@@ -1106,9 +1098,7 @@ it.for([
         expect(outcome, outcome.error).toMatchObject({ status: "ok" });
         expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(sent);
       } finally {
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
-        restoreActivePluginRegistrySnapshot(registry);
+        await restore();
       }
     },
   ),
@@ -1186,6 +1176,87 @@ it("keeps an announced acknowledgement-only markdown table silent for completion
     },
   );
 });
+
+it.for([
+  { label: "a first try shows a revoked key", stored: true, hidden: undefined, sent: 1 },
+  { label: "a later try shows a revoked key", stored: true, hidden: true as const, sent: 1 },
+  { label: "an automation hides a revoked key", stored: undefined, hidden: true as const, sent: 0 },
+  { label: "a blocked bot", stored: true, hidden: undefined, sent: 1, blocked: true },
+])("$label", ({ stored, hidden, sent, blocked }, { signal }) =>
+  withOpenClawTestState(
+    { label: "result-error-notice", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const route = { channel: "telegram", to: "-100001", accountId: "default" };
+      const { scope } = await prepareAutomationSession(state, "error-notice", {
+        delivery: normalizeSessionDeliveryState({ context: route }),
+      });
+      const { sendText, restore } = useTelegram();
+      if (blocked) {
+        sendText.mockRejectedValue(new Error("Forbidden: bot was blocked by the user"));
+      }
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        throw new FailoverError("401 Incorrect API key provided", {
+          reason: blocked ? "format" : "auth_permanent",
+          provider: "openai",
+          model: "gpt-5.5",
+          authMode: "api-key",
+          status: blocked ? 400 : 401,
+        });
+      });
+      try {
+        const outcome = await enqueueSessionEventForHost("Exec completed: READY", {
+          ...scope,
+          ...(stored
+            ? { source: "exec", execResultStored: true }
+            : { source: "cron_failure_repair", replyExpectation: "optional" }),
+          contextKey: "exec:error-notice",
+          suppressErrorDelivery: hidden,
+          deliveryContext: route,
+          expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+          abortSignal: signal,
+        }).settled;
+        expect(outcome.status).toBe("failed");
+        expect(sendText).toHaveBeenCalledTimes(sent);
+        if (blocked) {
+          expect(outcome.deliveryError).toContain("bot was blocked by the user");
+        } else {
+          expect(outcome.errorReason).toBe("auth_permanent");
+        }
+      } finally {
+        await restore();
+      }
+    },
+  ),
+);
+
+function useTelegram() {
+  const registry = captureActivePluginRegistrySnapshot();
+  const current = expectDefined(registry.activeRegistry, "active plugin registry");
+  const sendText = vi
+    .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+    .mockResolvedValue({ channel: "telegram", messageId: "notice" });
+  const plugin: ChannelPlugin = {
+    ...createChannelTestPluginBase({ id: "telegram" }),
+    messaging: {
+      normalizeTarget: (raw) => raw,
+      targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+    },
+    outbound: { deliveryMode: "direct", sendText },
+  };
+  const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
+  setActivePluginRegistry({
+    ...current,
+    channels: channels.channels,
+    channelSetups: channels.channelSetups,
+  });
+  const restore = async () => {
+    await drainGlobalSingletonLifecycleState("restart");
+    resetSystemEventsForTest();
+    restoreActivePluginRegistrySnapshot(registry);
+  };
+  return { sendText, restore };
+}
 
 async function prepareAutomationSession(
   state: OpenClawTestState,
@@ -1374,35 +1445,48 @@ it.for([
 
 it.for([
   ["restore", "worktree was removed and could not be restored."],
-  ["requester", "requester access ended"],
+  ["requester", operatorRefusalText("requester-access-ended", "run this automation")],
+  ["start", operatorRefusalText("requester-access-ended", "run this automation")],
 ] as const)(
-  "reports a removed session worktree's %s failure",
+  "reports a session automation's %s failure before it starts",
   async ([refusal, error], { signal }) => {
     await withOpenClawTestState(
       { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        const { scope } = await prepareAutomationSession(state, "removed-worktree", {
-          spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
-          worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
-        });
+        const { scope } = await prepareAutomationSession(
+          state,
+          "removed-worktree",
+          refusal === "start"
+            ? {}
+            : {
+                spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+                worktree: {
+                  id: "removed-worktree",
+                  branch: "removed",
+                  repoRoot: state.workspaceDir,
+                },
+              },
+        );
         model.mockReset();
         const startedAt = Date.now();
         const text = "Check the checkout.";
         const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
         try {
-          const outcome = await runScheduledEvent(state, signal, job, text, {
-            ...TEST_SCHEDULED_TURN.occurrence,
-            admitRequester: async () => {
-              if (refusal === "requester") {
-                throw new Error(error);
-              }
-            },
-          });
+          const outcome = await runScheduledEvent(
+            state,
+            signal,
+            job,
+            text,
+            refusal === "restore" ? undefined : unadmittedScheduledOccurrence(error),
+          );
           expect(outcome).toMatchObject({
             status: "error",
             error: expect.stringContaining(error),
             executionStarted: false,
           });
+          expect(readOperatorRefusalCause(outcome.error)).toBe(
+            refusal === "restore" ? undefined : "requester-access-ended",
+          );
           expect(model).not.toHaveBeenCalled();
         } finally {
           await drainGlobalSingletonLifecycleState("restart");

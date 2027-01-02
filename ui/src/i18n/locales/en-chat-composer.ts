@@ -99,6 +99,7 @@ const catalog = {
         cacheExpired: "expired",
         cacheWarmHint: "Prompt cache time left. Replies sent after it runs out cost more.",
         inputShort: "In",
+        runInputExcludingCache: "In (excluding reported cache)",
         outputShort: "Out",
         costShort: "Cost",
         cacheShort: "Cache",
@@ -200,6 +201,8 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      pauseNotSaved:
+        "Couldn’t save the pause in this browser. Reloading this page could send or pause your waiting messages.",
       cleanupFailed:
         "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
       verificationFailed:
@@ -253,6 +256,7 @@ const catalog = {
       steerQueuedMessage: "Steer queued message",
       states: {
         waitingToSend: "Waiting to send",
+        waitingForConfirmation: "Waiting for confirmation",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
       },

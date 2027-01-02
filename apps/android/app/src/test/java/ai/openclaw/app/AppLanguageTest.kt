@@ -8,8 +8,6 @@ import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.node.NodePresenceAliveBeacon
 import ai.openclaw.app.ui.chat.chatThinkingOptionLabel
-import ai.openclaw.app.ui.formatCronWake
-import ai.openclaw.app.ui.formatUsageUpdated
 import ai.openclaw.app.ui.languageName
 import android.content.res.Configuration
 import android.os.Build
@@ -139,8 +137,6 @@ class AppLanguageTest {
         "Impossible de charger les approbations.",
         gatewayExecApprovalTextForDisplay("Could not load approvals."),
       )
-      assertEquals("2 min", formatUsageUpdated(updatedAtMs = 0, nowMs = 120_000))
-      assertEquals("3 h", formatCronWake(timeMs = 10_800_000, nowMs = 0))
     } finally {
       setAppLanguage(previous)
       activity.destroy()

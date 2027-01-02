@@ -949,6 +949,7 @@ class ChatControllerCommandControlsTest {
     runTest {
       val sharedViewer = """"sharingRole":"viewer","visibility":"shared""""
       for ((access, sessionCap, patches) in listOf(
+        Triple(""""sharingRole":"member","invitedAccess":"send"""", null, 0),
         Triple(""""sharingRole":"viewer","visibility":"suggest"""", null, 0),
         Triple(sharedViewer, "view", 0),
         Triple(sharedViewer, "suggest", 0),

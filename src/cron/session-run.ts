@@ -15,11 +15,11 @@ import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { prepareAutomationSystemEvents } from "../infra/system-events.js";
 import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
+import { normalizeAccountId, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
 import { normalizeCronCompletionText } from "./completion-status.js";
-import { resolveScheduledRequester } from "./execution-context.js";
+import { checksCronOwnerAtStart, resolveScheduledRequester } from "./execution-context.js";
 import { isCronExecutionIdle } from "./execution-idle.js";
 import { requiresExternalCronDelivery } from "./isolated-agent/delivery-target.js";
 import {
@@ -108,7 +108,8 @@ export async function runCronSessionTurn(
       assertCurrent,
       ...(guest
         ? { operatorAuthority: guest.authority }
-        : requester.kind === "unknown"
+        : requester.kind === "unknown" ||
+            (requester.kind === "profile" && !checksCronOwnerAtStart(job))
           ? {}
           : { scheduledRequester: requester }),
     });
@@ -174,7 +175,8 @@ export async function runCronSessionTurn(
             route &&
             current.resolvedDelivery.channel === route.channel &&
             current.resolvedDelivery.to === route.to &&
-            current.resolvedDelivery.accountId === route.accountId &&
+            normalizeAccountId(current.resolvedDelivery.accountId) ===
+              normalizeAccountId(route.accountId) &&
             sameDeliveryThread(current.resolvedDelivery, route.threadId);
         if (!current.deliveryRequested || !sameRoute) {
           throw new Error(

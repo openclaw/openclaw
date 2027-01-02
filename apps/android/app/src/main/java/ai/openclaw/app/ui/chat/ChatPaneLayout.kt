@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.recalculateWindowInsets
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -79,6 +80,7 @@ internal fun ChatPaneLayout(
   minimumReaderHeight: Dp,
   touchTarget: Dp,
   modifier: Modifier = Modifier,
+  wrapsContent: Boolean = false,
   header: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
   transcript: @Composable (dockGap: Dp, headerInset: () -> Dp) -> Unit,
   status: @Composable () -> Unit,
@@ -98,6 +100,14 @@ internal fun ChatPaneLayout(
         if (up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) keyboard?.hide()
       }
     }
+  if (wrapsContent) {
+    Column(modifier) {
+      header(false, false)
+      Box(transcriptModifier.weight(1f, fill = false).padding(horizontal = 24.dp)) { transcript(0.dp) { 0.dp } }
+      composer(false, false)
+    }
+    return
+  }
   SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
     val width = constraints.maxWidth
     val height = constraints.maxHeight

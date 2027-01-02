@@ -7,8 +7,12 @@ import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawSheet
 import ai.openclaw.app.ui.design.ClawStatusStrip
+import ai.openclaw.app.ui.design.ClawTheme
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
@@ -21,10 +25,12 @@ internal fun TalkSetupNotice(
   onSetUp: () -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val outline = Modifier.border(1.dp, ClawTheme.colors.hairline, RoundedCornerShape(ClawTheme.radii.card))
   when (check) {
     TalkSetupCheck.Needed -> {
       ClawStatusStrip(
         text = nativeString("Talk needs setup on \$gatewayName", gatewayName),
+        modifier = outline,
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_graphic_eq),
         actionLabel = nativeString("Set up"),
         onAction = onSetUp,
@@ -32,12 +38,13 @@ internal fun TalkSetupNotice(
     }
 
     TalkSetupCheck.Checking -> {
-      ClawStatusStrip(text = nativeString("Checking Talk on \$gatewayName", gatewayName))
+      ClawStatusStrip(text = nativeString("Checking Talk on \$gatewayName", gatewayName), modifier = outline)
     }
 
     TalkSetupCheck.Ready -> {
       ClawStatusStrip(
         text = nativeString("Talk is ready"),
+        modifier = outline,
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_check_circle),
         actionLabel = nativeString("Dismiss"),
         onAction = onDismiss,

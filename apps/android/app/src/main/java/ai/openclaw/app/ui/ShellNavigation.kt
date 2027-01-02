@@ -19,10 +19,14 @@ internal class ShellNavigation(
   dashboardSessionKey: String = "main",
   dashboardPage: DashboardPage? = null,
   dashboardPageFromIndex: Boolean = false,
+  dashboardPagesReturnTab: Tab? = null,
   sessionFilter: SessionFilter = SessionFilter.Recent,
   sessionBoard: Boolean = false,
   childChat: OpenedChild? = null,
   chatInfoOpen: Boolean = false,
+  automationJobId: String? = null,
+  automationGatewayId: String? = null,
+  automationFromList: Boolean = false,
 ) {
   var activeTab by mutableStateOf(activeTab)
     private set
@@ -42,11 +46,20 @@ internal class ShellNavigation(
   /** Chat info covers the Chat tab, so it stays open behind a detail opened from it. */
   var chatInfoOpen by mutableStateOf(chatInfoOpen)
     private set
+  var automationJobId by mutableStateOf(automationJobId)
+    private set
+  private var automationGatewayId by mutableStateOf(automationGatewayId)
+
+  // Back from an automation opened in the list returns to the list, not to the shell origin.
+  private var automationFromList by mutableStateOf(automationFromList)
 
   // Single-slot origin: Back from a cross-tab detail (settings route, Sessions,
   // Providers) returns to the tab that opened it; deeper history intentionally
   // collapses to Overview so the shell never accumulates a navigation stack.
   private var returnTab by mutableStateOf(returnTab)
+
+  /** Where Back leaves [Tab.DashboardPages], kept while a detail opened from a page is visible. */
+  private var dashboardPagesReturnTab by mutableStateOf(dashboardPagesReturnTab)
 
   // Settings pages that led to the visible one, oldest first. Empty for a page opened
   // cross-tab, so Back leaves Settings instead of showing a page the person never opened.
@@ -62,6 +75,7 @@ internal class ShellNavigation(
     childChat = null
     settingsParents = emptyList()
     dashboardPage = null
+    clearAutomation()
     returnTab = null
     chatInfoOpen = false
     activeTab = tab
@@ -77,6 +91,7 @@ internal class ShellNavigation(
 
   /** Opens a settings route from another tab, remembering the origin for Back. */
   fun openSettingsRoute(route: SettingsRoute) {
+    clearAutomation()
     settingsRoute = route
     settingsParents = emptyList()
     openDetailTab(Tab.Settings)
@@ -84,15 +99,45 @@ internal class ShellNavigation(
 
   /** Opens a settings route from the visible Settings page; Back returns to that page. A page already behind this one is returned to. */
   fun openNestedSettingsRoute(route: SettingsRoute) {
+    if (route == settingsRoute && automationJobId == null) return
+    clearAutomation()
     if (route == settingsRoute) return
     val opened = settingsParents.indexOf(route)
     settingsParents = if (opened >= 0) settingsParents.take(opened) else settingsParents + settingsRoute
     settingsRoute = route
   }
 
+  /** Opens one automation from anywhere in the app; Back returns to the origin. */
+  fun openAutomation(
+    jobId: String,
+    gatewayId: String?,
+  ) {
+    if (gatewayId == null) return
+    openSettingsRoute(SettingsRoute.CronJobs)
+    automationGatewayId = gatewayId
+    automationJobId = jobId
+  }
+
+  fun automationMatchesGateway(gatewayId: String?): Boolean = automationJobId == null || automationFromList || (gatewayId != null && automationGatewayId == gatewayId)
+
+  /** Opens one automation from the Automations list; Back returns to the list. */
+  fun openAutomationFromList(jobId: String) {
+    automationJobId = jobId
+    automationFromList = true
+  }
+
+  private fun clearAutomation() {
+    automationGatewayId = null
+    automationJobId = null
+    automationFromList = false
+  }
+
   /** Opens a detail tab (Sessions, Providers) from another tab, remembering the origin for Back. */
   fun openDetailTab(tab: Tab) {
-    if (activeTab != tab) returnTab = activeTab
+    if (activeTab != tab) {
+      if (activeTab == Tab.DashboardPages) dashboardPagesReturnTab = returnTab
+      returnTab = activeTab
+    }
     activeTab = tab
   }
 
@@ -147,6 +192,11 @@ internal class ShellNavigation(
       chatInfoOpen = false
       return
     }
+    if (activeTab == Tab.Settings && automationJobId != null) {
+      val returnToList = automationFromList
+      clearAutomation()
+      if (returnToList) return
+    }
     if (activeTab == Tab.Settings && settingsRoute != SettingsRoute.Home) {
       val parent = settingsParents.lastOrNull()
       settingsRoute = parent ?: SettingsRoute.Home
@@ -161,7 +211,8 @@ internal class ShellNavigation(
     }
     if (activeTab == Tab.Dashboard) dashboardSessionKey = "main"
     activeTab = returnTab ?: Tab.Overview
-    returnTab = null
+    returnTab = dashboardPagesReturnTab.takeIf { activeTab == Tab.DashboardPages }
+    dashboardPagesReturnTab = null
   }
 
   companion object {
@@ -184,11 +235,15 @@ internal class ShellNavigation(
             nav.dashboardPage?.let { "dashboardPage=${it.path}" },
             nav.dashboardPage?.let { "dashboardPageTitle=${it.title}" },
             "dashboardPageFromIndex".takeIf { nav.dashboardPageFromIndex },
+            nav.dashboardPagesReturnTab?.let { "dashboardPagesReturn=${it.name}" },
             "sessions=${nav.sessionFilter.name}".takeIf { nav.sessionFilter != SessionFilter.Recent },
             "board=true".takeIf { nav.sessionBoard },
             nav.childChat?.let { "child=${it.key}" },
             nav.childChat?.gatewayId?.let { "childGateway=$it" },
             "chatInfo=true".takeIf { nav.chatInfoOpen },
+            nav.automationJobId?.let { "automation=$it" },
+            nav.automationGatewayId?.let { "automationGateway=$it" },
+            "automationList=true".takeIf { nav.automationFromList },
           )
         },
         restore = { saved ->
@@ -201,10 +256,14 @@ internal class ShellNavigation(
             dashboardSessionKey = saved.getOrNull(4) ?: "main",
             dashboardPage = saved.named("dashboardPage")?.let { DashboardPage(it, saved.named("dashboardPageTitle").orEmpty()) },
             dashboardPageFromIndex = "dashboardPageFromIndex" in saved.drop(5),
+            dashboardPagesReturnTab = saved.named("dashboardPagesReturn")?.let(::restoreTab),
             sessionFilter = saved.named("sessions")?.let { name -> SessionFilter.entries.firstOrNull { it.name == name } } ?: SessionFilter.Recent,
             sessionBoard = saved.named("board") == "true",
             childChat = saved.named("child")?.let { OpenedChild(saved.named("childGateway"), it) },
             chatInfoOpen = saved.named("chatInfo") == "true",
+            automationJobId = saved.named("automation"),
+            automationGatewayId = saved.named("automationGateway"),
+            automationFromList = "automationList=true" in saved.drop(5),
           )
         },
       )
