@@ -274,7 +274,7 @@ export abstract class CodexTurnProjection {
         { ...message, stopReason: "stop", endTurn: false },
         readMirroredAssistantText(message),
       );
-      if (!steering && preview?.display === false) {
+      if (!steering && preview && Reflect.get(preview, "display") === false) {
         release();
         continue;
       }

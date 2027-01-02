@@ -304,7 +304,7 @@ function prepareMirrorMessage(
           ...prepare({ ...answer, stopReason: "stop", endTurn: false }, sourceText),
           stopReason: answer.stopReason,
           endTurn: answer.endTurn,
-          display: answer.display,
+          display: Reflect.get(answer, "display"),
         }))
       : undefined;
   const withRunOwnership = (candidate: AgentMessage) =>
