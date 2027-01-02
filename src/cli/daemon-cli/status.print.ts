@@ -35,7 +35,7 @@ import {
 } from "../../plugins/plugin-version-drift.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { formatServiceCommand, quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
@@ -536,10 +536,12 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     );
     if (shouldWarn) {
       printWarning("Foreign launchd jobs detected (macOS).");
-      printWarning(formatForeignLaunchdJobs(service.foreignLaunchdJobs));
+      printWarning(formatForeignLaunchdJobs(service.foreignLaunchdJobs, commandEnv));
     } else {
       defaultRuntime.log(infoText("Other OpenClaw launchd jobs (macOS)"));
-      defaultRuntime.log(infoText(formatForeignLaunchdJobs(service.foreignLaunchdJobs)));
+      defaultRuntime.log(
+        infoText(formatForeignLaunchdJobs(service.foreignLaunchdJobs, commandEnv)),
+      );
     }
     const restarts = service.forcedRestartSummary;
     if (shouldWarn && restarts && restarts.count > 0) {
@@ -549,7 +551,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     }
     if (shouldWarn && service.foreignLaunchdJobs.some((job) => job.safeToRemove)) {
       printWarning(
-        `Remove confirmed stray Gateway lifecycle jobs with ${formatCliCommand("openclaw doctor --fix")}.`,
+        `Remove confirmed stray Gateway lifecycle jobs with ${formatRecoveryCommand("openclaw doctor --fix", commandEnv)}.`,
       );
     }
     spacer();
