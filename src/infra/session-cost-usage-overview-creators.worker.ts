@@ -195,6 +195,8 @@ type CreatorsBaseline = {
   rangeKeys: Set<string>;
   aliasedSessionIds: Set<string>;
   historySessionIds: Set<string>;
+  retainedDayBuckets: number;
+  retainedMissingEntries: number;
 };
 
 const MAX_BASELINES_PER_DB = 4;
@@ -749,7 +751,6 @@ function tryUpdateBaselineIncrementally(
 
   const presentWindowIds = new Set<string>();
   const sourcesBySession = new Map<string, WindowSourceRow[]>();
-  const dirtySourceIds: number[] = [];
   for (const row of winRows) {
     presentWindowIds.add(row.session_id);
     if (row.source_id !== null && baseline.keptSourceIds.has(row.source_id)) {
@@ -758,9 +759,6 @@ function tryUpdateBaselineIncrementally(
     const list = sourcesBySession.get(row.session_id) ?? [];
     list.push(row);
     sourcesBySession.set(row.session_id, list);
-    if (row.source_id !== null && row.state < 2) {
-      dirtySourceIds.push(row.source_id);
-    }
   }
   for (const sessionId of dirtySessionIds) {
     if (baseline.windows.has(sessionId) && !presentWindowIds.has(sessionId)) {
@@ -797,6 +795,21 @@ function tryUpdateBaselineIncrementally(
       sessionId: (key) => dirtyNodeEntries.get(key)!.sessionId,
     };
     visibleDirtyKeys = helpers.readVisibleOverviewKeys(db, dirtyOverviewEntries, params.viewer);
+  }
+
+  const dirtySourceIds: number[] = [];
+  for (const [sessionId, rows] of sourcesBySession) {
+    if (params.viewer) {
+      const node = nodeBySessionId.get(sessionId);
+      if (!node || !visibleDirtyKeys?.has(node.key)) {
+        continue;
+      }
+    }
+    for (const row of rows) {
+      if (row.source_id !== null && row.state < 2) {
+        dirtySourceIds.push(row.source_id);
+      }
+    }
   }
 
   const quartersBySource = new Map<number, QuarterRow[]>();
@@ -946,6 +959,30 @@ function tryUpdateBaselineIncrementally(
     }
   }
 
+  let nextWindowCount = baseline.windows.size;
+  let nextDayBuckets = baseline.retainedDayBuckets;
+  let nextMissingEntries = baseline.retainedMissingEntries;
+  for (const [sessionId, next] of nextSessions) {
+    const prev = baseline.windows.get(sessionId);
+    if (prev) {
+      nextWindowCount -= 1;
+      nextDayBuckets -= prev.days.length;
+      nextMissingEntries -= prev.missing.length;
+    }
+    if (next) {
+      nextWindowCount += 1;
+      nextDayBuckets += next.days.length;
+      nextMissingEntries += next.missing.length;
+    }
+  }
+  if (
+    nextWindowCount > MAX_BASELINE_LIVE_SESSIONS ||
+    nextDayBuckets > MAX_BASELINE_DAY_BUCKETS ||
+    nextMissingEntries > MAX_BASELINE_MISSING_ENTRIES
+  ) {
+    return false;
+  }
+
   for (const [sessionId, next] of nextSessions) {
     const prev = baseline.windows.get(sessionId);
     if (prev?.ownerKey && prev.ownerKey !== next?.ownerKey) {
@@ -965,6 +1002,8 @@ function tryUpdateBaselineIncrementally(
       }
     }
   }
+  baseline.retainedDayBuckets = nextDayBuckets;
+  baseline.retainedMissingEntries = nextMissingEntries;
   for (const key of dirtyNodeEntries.keys()) {
     baseline.rangeKeys.add(key);
   }
@@ -1036,6 +1075,9 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
       dbCache.delete(cacheKey);
       dbCache.set(cacheKey, existing);
       return { report: projectBaselineReport(existing, params.creatorKeys) };
+    }
+    if (existing) {
+      dbCache.delete(cacheKey);
     }
   }
 
@@ -1648,6 +1690,13 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
       }
     }
 
+    let retainedDayBuckets = 0;
+    let retainedMissingEntries = 0;
+    for (const row of windows.values()) {
+      retainedDayBuckets += row.days.length;
+      retainedMissingEntries += row.missing.length;
+    }
+
     const baseline: CreatorsBaseline = {
       epoch: params.incremental!.epoch,
       revision: params.incremental!.toRevision,
@@ -1669,14 +1718,10 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
       rangeKeys: new Set(storedFacts.keys()),
       aliasedSessionIds,
       historySessionIds,
+      retainedDayBuckets,
+      retainedMissingEntries,
     };
 
-    let retainedDayBuckets = 0;
-    let retainedMissingEntries = 0;
-    for (const row of windows.values()) {
-      retainedDayBuckets += row.days.length;
-      retainedMissingEntries += row.missing.length;
-    }
     const withinBudget =
       retainedDayBuckets <= MAX_BASELINE_DAY_BUCKETS &&
       retainedMissingEntries <= MAX_BASELINE_MISSING_ENTRIES;
