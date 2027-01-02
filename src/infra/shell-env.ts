@@ -486,7 +486,7 @@ export function resolveExecutableFromUserShellPath(
   if (direct && opts.strategy === "fallback") {
     return { executable: direct };
   }
-  const shellPath = getShellPathFromLoginShell(opts, direct ? "optional" : "required");
+  const shellPath = getShellPathFromLoginShell(opts, "optional");
   if (!shellPath) {
     return direct ? { executable: direct } : undefined;
   }

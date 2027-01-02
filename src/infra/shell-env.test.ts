@@ -584,24 +584,21 @@ describe("shell env fallback", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "keeps the direct executable when an optional login shell is refused",
+    "preserves direct matches and lets callers try other sources after a refused login probe",
     async () => {
       const { GatewayShellError } = await import("../agents/workspace-write-scope.js");
       const env = { SHELL: "/bin/bash", PATH: "/bin" };
       const assertShell = vi.fn(() => {
         throw GatewayShellError.changed();
       });
-      const resolve = (executable: string) =>
-        api.resolveExecutableFromUserShellPath(executable, {
-          env,
-          strategy: "prefer",
-          assertShell,
-        });
-      expect(resolve("sh")).toEqual({ executable: "/bin/sh" });
-      expect(() => resolve("missing-executable")).toThrow(GatewayShellError);
+      const resolve = (executable: string, strategy: "prefer" | "fallback") =>
+        api.resolveExecutableFromUserShellPath(executable, { env, strategy, assertShell });
+      expect(resolve("sh", "prefer")).toEqual({ executable: "/bin/sh" });
+      expect(resolve("missing-executable", "prefer")).toBeUndefined();
+      expect(resolve("missing-executable", "fallback")).toBeUndefined();
       expect(api.getShellPathFromLoginShell({ env, assertShell }, "optional")).toBeNull();
       expect(() => api.getShellPathFromLoginShell({ env, assertShell })).toThrow(GatewayShellError);
-      expect(assertShell).toHaveBeenCalledTimes(4);
+      expect(assertShell).toHaveBeenCalledTimes(5);
       expect(syncExec).not.toHaveBeenCalled();
     },
   );
