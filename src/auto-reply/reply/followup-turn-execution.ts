@@ -502,7 +502,11 @@ export async function executeFollowupTurn(params: {
         !run.scheduledAutomation &&
         !run.inputProvenance &&
         !run.suppressNextUserMessagePersistence
-          ? turn.queued.createPersonalCronEditor?.(turn.runId, turn.queued.operatorAuthority)
+          ? turn.queued.readmitCronAuthority?.(
+              turn.runId,
+              turn.queued.operatorAuthority,
+              turn.session.current(),
+            )
           : undefined);
       progressOpts.cronCreatorAuthorityCapability = capability;
       const runWithInput = () => withCurrentUserTurnInput(recorder, execute);
