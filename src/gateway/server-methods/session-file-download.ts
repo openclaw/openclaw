@@ -4,11 +4,16 @@ import { resolveSessionFileReadTarget } from "./session-file-read.js";
 import { getSessionWorkspaceFile, type LoadedSessionFiles } from "./workspace-files.js";
 import { literalWorkspaceRelativePath, openWorkspaceRoot } from "./workspace-fs.js";
 
-export async function readSessionFileDownloadWindow(
+function sessionFileIdentity(
+  realPath: string,
+  stat: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number },
+): string {
+  return JSON.stringify([realPath, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
+}
+
+async function openSessionFileDownloadHandle(
   params: LoadedSessionFiles & {
     path: string;
-    offset?: number;
-    identity?: string;
     assertCurrent: () => void;
   },
 ) {
@@ -33,24 +38,42 @@ export async function readSessionFileDownloadWindow(
     throw new Error("This workspace host does not support streaming downloads.");
   }
   const opened = await root.open(target.path);
+  try {
+    params.assertCurrent();
+  } catch (error) {
+    await opened.handle.close().catch(() => {});
+    throw error;
+  }
+  return {
+    status: "ok" as const,
+    filename: file.name,
+    size: opened.stat.size,
+    identity: sessionFileIdentity(opened.realPath, opened.stat),
+    opened,
+  };
+}
+
+export async function readSessionFileDownloadWindow(
+  params: LoadedSessionFiles & {
+    path: string;
+    offset?: number;
+    identity?: string;
+    assertCurrent: () => void;
+  },
+) {
+  const result = await openSessionFileDownloadHandle(params);
+  if (result.status !== "ok") {
+    return result;
+  }
+  const { opened, filename, size, identity } = result;
   await using handle = opened.handle;
-  params.assertCurrent();
-  const { stat } = opened;
-  const identity = JSON.stringify([
-    opened.realPath,
-    stat.dev,
-    stat.ino,
-    stat.size,
-    stat.mtimeMs,
-    stat.ctimeMs,
-  ]);
   if (params.identity !== undefined && params.identity !== identity) {
     throw new Error("Session file changed during download; retry the download.");
   }
-  const bytes = Buffer.alloc(
+  const bytes = Buffer.allocUnsafe(
     params.offset === undefined
       ? 0
-      : Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, Math.max(0, stat.size - params.offset)),
+      : Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, Math.max(0, size - params.offset)),
   );
   if (
     params.offset !== undefined &&
@@ -61,9 +84,88 @@ export async function readSessionFileDownloadWindow(
   params.assertCurrent();
   return {
     status: "ok" as const,
-    filename: file.name,
-    size: stat.size,
+    filename,
+    size,
     identity,
     data: bytes.toString("base64"),
   };
+}
+
+export async function readSessionFileDownloadRange(
+  params: LoadedSessionFiles & {
+    path: string;
+    expectedIdentity: string;
+    start: number;
+    end: number;
+    signal?: AbortSignal;
+    assertCurrent: () => void;
+  },
+): Promise<
+  | { status: "ok"; body: Uint8Array<ArrayBuffer> }
+  | { status: "missing"; reason?: string }
+  | { status: "changed" }
+> {
+  params.signal?.throwIfAborted();
+  const result = await openSessionFileDownloadHandle(params);
+  if (result.status !== "ok") {
+    return result;
+  }
+  const { opened, identity } = result;
+  await using handle = opened.handle;
+  if (identity !== params.expectedIdentity) {
+    return { status: "changed" };
+  }
+  const length = Math.max(0, params.end - params.start);
+  const body = new Uint8Array(new ArrayBuffer(length));
+  if (length > 0) {
+    const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+    if ((await readFileWindowFully(handle, view, params.start)) !== length) {
+      throw new Error("Session file changed during download; retry the download.");
+    }
+    const afterStat = await handle.stat();
+    if (sessionFileIdentity(opened.realPath, afterStat) !== identity) {
+      throw new Error("Session file changed during download; retry the download.");
+    }
+  }
+  params.signal?.throwIfAborted();
+  params.assertCurrent();
+  return { status: "ok", body };
+}
+
+export async function* streamLocalSessionFile(
+  params: LoadedSessionFiles & {
+    path: string;
+    identity: string;
+    start: number;
+    end: number;
+    signal: AbortSignal;
+    assertCurrent: () => void;
+  },
+): AsyncGenerator<Uint8Array> {
+  const { identity, start, end, signal, assertCurrent } = params;
+  signal.throwIfAborted();
+  assertCurrent();
+  const result = await openSessionFileDownloadHandle(params);
+  if (result.status !== "ok" || result.identity !== identity) {
+    throw new Error("Session file became unavailable during download.");
+  }
+  const { opened } = result;
+  await using handle = opened.handle;
+  for (let offset = start; offset < end;) {
+    signal.throwIfAborted();
+    assertCurrent();
+    const chunkBytes = Math.min(WORKSPACE_DOWNLOAD_CHUNK_BYTES, end - offset);
+    const bytes = Buffer.allocUnsafe(chunkBytes);
+    if ((await readFileWindowFully(handle, bytes, offset)) !== chunkBytes) {
+      throw new Error("Session file changed during download; retry the download.");
+    }
+    signal.throwIfAborted();
+    assertCurrent();
+    yield bytes;
+    offset += chunkBytes;
+  }
+  const afterStat = await handle.stat();
+  if (sessionFileIdentity(opened.realPath, afterStat) !== identity) {
+    throw new Error("Session file changed during download; retry the download.");
+  }
 }

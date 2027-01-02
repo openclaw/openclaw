@@ -1704,4 +1704,33 @@ describe("sessions.files touched-file folds", () => {
       "file expired (scratch cleaned after 24 h)",
     );
   });
+
+  it("streams multi-chunk local downloads, serves byte ranges, and rejects changed files", async () => {
+    useSqliteSession(hoisted.loadSessionEntry, workspaceRoot, "sess-local-stream");
+    const filePath = "large-local.bin";
+    const payload = Buffer.alloc(600 * 1024);
+    for (let index = 0; index < payload.length; index += 1) {
+      payload[index] = index & 0xff;
+    }
+    fs.writeFileSync(workspacePath(filePath), payload);
+    mockVisibleMessages([assistantToolCall("read", { path: filePath })]);
+    using connection = createSessionFileDownloadClient();
+    const { url } = await files.ok("download", filePath, undefined, { client: connection.client });
+
+    const head = await connection.fetch(url, "HEAD");
+    expect(head.response.statusCode).toBe(200);
+    expect(head.body?.length ?? 0).toBe(0);
+
+    const full = await connection.fetch(url);
+    expect(full.response.statusCode).toBe(200);
+    expect(Buffer.from(full.body ?? []).equals(payload)).toBe(true);
+
+    const partial = await connection.fetch(url, "GET", { range: "bytes=524288-530000" });
+    expect(partial.response.statusCode).toBe(206);
+    expect(Buffer.from(partial.body ?? []).equals(payload.subarray(524288, 530001))).toBe(true);
+
+    fs.writeFileSync(workspacePath(filePath), Buffer.from("replaced"));
+    const stale = await connection.fetch(url);
+    expect(stale.response.statusCode).toBe(404);
+  });
 });
