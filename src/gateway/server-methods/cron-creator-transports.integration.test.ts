@@ -1564,7 +1564,7 @@ it("saves and edits a linked chat owner's automations as that person", async () 
   expect(command.toolsAllowProvenance?.channelRequester).toBeUndefined();
 });
 
-it("records who saved a chat owner's command", async () => {
+it("records who saved a chat owner's command and reminder", async () => {
   ensureGatewayOwnerProfile("Shared owner");
   const turn = await openChatOwner();
   const saved = async (name: string) =>
@@ -1593,7 +1593,7 @@ it("records who saved a chat owner's command", async () => {
     ownerProfileId: GATEWAY_OWNER_PROFILE_ID,
     toolsAllowProvenance: { channelRequester: sender },
   });
-  expect((await saved("Stretch")).toolsAllowProvenance?.channelRequester).toBeUndefined();
+  expect((await saved("Stretch")).toolsAllowProvenance?.channelRequester).toEqual(sender);
   await turn("chat-owner-reschedule", (tools) =>
     tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",

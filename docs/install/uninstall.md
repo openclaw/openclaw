@@ -46,7 +46,7 @@ Non-interactive (automation / npx). Check the preview first:
 
 ```bash
 openclaw uninstall --all --yes --non-interactive
-npx -y openclaw uninstall --all --yes --non-interactive
+npx -y openclaw@latest uninstall --all --yes --non-interactive
 ```
 
 Flags: `--service`, `--state`, `--workspace`, `--app` select individual scopes; `--all` selects all four.

@@ -141,16 +141,11 @@ export async function buildDiscordMessageProcessContext(params: {
   const senderUsername = sender.isPluralKit
     ? (sender.tag ?? sender.name ?? author.username)
     : author.username;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext, toolPolicy } =
+  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext } =
     buildDiscordInboundAccessContext({
-      cfg,
-      accountId,
-      parentId: threadParentId,
       channelConfig,
       guildInfo,
       sender: { id: sender.id, name: sender.name, tag: sender.tag },
-      senderName,
-      senderUsername,
       allowNameMatching: isDangerousNameMatchingEnabled(discordConfig),
       isGuild: isGuildMessage,
       channelTopic: channelInfo?.topic,
@@ -506,7 +501,6 @@ export async function buildDiscordMessageProcessContext(params: {
       historyKind: isGuildMessage ? "recent" : "pending",
     },
     access: {
-      toolPolicy,
       mentions: {
         canDetectMention: ctx.canDetectMention,
         wasMentioned: ctx.effectiveWasMentioned,
@@ -569,7 +563,11 @@ export async function buildDiscordMessageProcessContext(params: {
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,
       GroupChannel: groupChannel,
-      GroupPolicyChannel: threadChannel ? threadParentSlug && `#${threadParentSlug}` : undefined,
+      GroupPolicyChannel: threadChannel
+        ? (threadParentName ?? "")
+        : isGuildMessage
+          ? channelName
+          : undefined,
       ...(isGuildMessage ? { GroupRequireMention: ctx.groupRequireMention } : {}),
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,

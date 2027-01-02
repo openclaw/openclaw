@@ -249,9 +249,14 @@ internal fun WorkBodyText(
 }
 
 @Composable
+internal fun WorkNote(text: String) {
+  WorkNote(text, Modifier.padding(12.dp))
+}
+
+@Composable
 internal fun WorkNote(
   text: String,
-  modifier: Modifier = Modifier.padding(12.dp),
+  modifier: Modifier,
 ) {
   Text(text, modifier, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal), color = ClawTheme.colors.textMuted)
 }

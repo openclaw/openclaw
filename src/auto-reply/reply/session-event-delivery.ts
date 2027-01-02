@@ -66,7 +66,7 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
-  sourceReplyDelivered: () => boolean;
+  shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -89,6 +89,7 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     answerConfirmed?: boolean;
+    answerMayArrive?: boolean;
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
@@ -113,14 +114,15 @@ export function createSessionEventReplyDelivery(params: {
       }
       let route: DeliveryContext | undefined;
       const metadata = getReplyPayloadMetadata(payload);
-      const terminalAnswer =
-        kind === "final" &&
+      const answer =
+        kind !== "tool" &&
         isReplyPayloadTerminalContent(payload) &&
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
+      const terminalAnswer = kind === "final" && answer;
       const saved = params.options.execDelivery;
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
@@ -132,7 +134,7 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           return;
         }
-        if (params.sourceReplyDelivered()) {
+        if (params.shouldSuppressFinal(payload)) {
           params.onDelivered?.();
           return;
         }
@@ -177,7 +179,7 @@ export function createSessionEventReplyDelivery(params: {
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
-        (kind === "final" && params.sourceReplyDelivered())
+        (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
         return;
       }
@@ -232,6 +234,10 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
+      if (answer) {
+        state.answerMayArrive ||=
+          result.delivered || result.ambiguous === true || result.queueCustody === "held";
+      }
       if (terminalAnswer) {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
         state.answerConfirmed = state.answerConfirmed !== false && confirmed;

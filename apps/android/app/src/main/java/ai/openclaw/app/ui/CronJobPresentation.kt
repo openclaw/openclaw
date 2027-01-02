@@ -162,11 +162,6 @@ internal fun cronTaskText(job: GatewayCronJobDetail): AnnotatedString {
   return emphasize(sentence, listOf(watched, task))
 }
 
-internal fun cronCommandName(argv: List<String>): String? {
-  val target = argv.getOrNull(1)?.takeIf { !it.startsWith("-") && it.substringAfterLast('/').contains('.') } ?: argv.firstOrNull()
-  return target?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-}
-
 private fun emphasize(
   text: String,
   parts: List<String>,

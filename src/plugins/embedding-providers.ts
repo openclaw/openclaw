@@ -4,6 +4,7 @@ import type {
   RegisteredEmbeddingProvider,
 } from "./embedding-provider-types.js";
 import { wrapCurrentPluginInstance } from "./plugin-instance-scope.js";
+import type { PluginRegistry } from "./registry-types.js";
 import {
   assertDirectPluginRegistrationReplacement,
   requireActivePluginRegistry,
@@ -75,6 +76,17 @@ export function listRegisteredEmbeddingProviders(): RegisteredEmbeddingProvider[
   }
   return Array.from(merged.values());
 }
+
+export function collectRegisteredEmbeddingProviderIds(
+  registry: Partial<Pick<PluginRegistry, "embeddingProviders">>,
+): Set<string> {
+  const providers = [
+    ...(registry.embeddingProviders ?? []).map((entry) => entry.provider),
+    ...listRegisteredEmbeddingProviders().map((entry) => entry.adapter),
+  ];
+  return new Set(providers.flatMap(({ id, aliases }) => [id].concat(aliases ?? [])));
+}
+
 export function restoreRegisteredEmbeddingProviders(entries: RegisteredEmbeddingProvider[]): void {
   clearEmbeddingProviders();
   for (const entry of entries) {

@@ -5,9 +5,7 @@ import UIKit
 
 @MainActor
 struct ChatTypingIndicatorBubble: View {
-    @Environment(\.openClawAssistantRunContent) private var isRunContent
     private(set) var column = ChatTranscriptIconColumn()
-    let showsAssistantAvatar: Bool
     #if os(iOS)
     let status: String?
     var isAnswering = false
@@ -79,7 +77,6 @@ struct ChatTypingIndicatorBubble: View {
 
     private var row: some View {
         HStack(spacing: 8) {
-            if self.showsAssistantAvatar, !self.isRunContent { ChatAssistantAvatar(size: 28) }
             HStack(spacing: self.column.spacing) {
                 #if os(iOS)
                 ChatWorkingClawView(artworkSize: 18)

@@ -171,7 +171,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 | `poll`      | Read new output and exit status. `timeout` waits up to 30000 ms.       |
 | `log`       | Read all kept output. Supports line-based `offset` and `limit`.        |
 | `write`     | Send stdin (`data`, optional `eof`).                                   |
-| `send-keys` | Send key tokens or bytes to a terminal session.                        |
+| `send-keys` | Send key tokens or bytes; Enter uses CR for terminals, LF for pipes.   |
 | `submit`    | Send Enter: a carriage return to a terminal, or a line feed to a pipe. |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.         |
 | `kill`      | Request termination.                                                   |
@@ -180,7 +180,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 - `process` sees commands from its own session and parent sessions of the same agent. It does not see sibling sessions or other agents. Participants can only list, poll, and read logs.
 - `kill` returns `cancellationRequested: true` before the process has stopped. Use `poll` to confirm. `finalizationFailed: true` means cleanup failed.
 - Use the full session ID, including the suffix after `:`. If you leave the suffix out, `process` does nothing and lists the full IDs of the matching commands you can access.
-- An unknown session ID does not prove that the process stopped.
+- An unknown session ID does not prove that the command stopped or had no side effects. Use `process list` to find the original command. If you can identify it, use its full ID with `poll` or `log`. Check saved output and external state before retrying. Repeat the command only when safe.
 - `waitingForInput` appears when a session accepts input and has been idle for 15 seconds. Read `log` first, then send input.
 - `log` without `offset` and `limit` returns the last 200 lines. With only `offset`, it returns everything from that line.
 - In [Code Mode](/tools/code-mode), failures include an `error` message alongside `status: "failed"`.

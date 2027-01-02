@@ -54,7 +54,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -354,11 +353,9 @@ private fun CronOverviewPage(
         {
           CronActionBar(
             job = job,
-            active = active,
             enabled = !active && !busy && !unsavedChanges,
-            runFailure = notice?.takeIf { it.runNotStarted }?.message?.resolveNativeText(),
             onRun = { viewModel.runCronJob(job.id) },
-            onToggleEnabled = { viewModel.setCronJobEnabled(id = job.id, enabled = !job.enabled, configRevision = job.configRevision) },
+            onToggleEnabled = { viewModel.setCronJobEnabled(id = job.id, enabled = !job.enabled) },
           )
         }
       },
@@ -398,7 +395,7 @@ private fun CronOverviewPage(
         )
       }
     }
-    if (notice != null && notice.kind != GatewayCronNoticeKind.Success && !notice.runNotStarted) item { CronNotice(notice) }
+    if (notice != null) item { CronNotice(notice) }
     item {
       WorkPair(
         first = {
@@ -494,46 +491,19 @@ private fun CronNotice(notice: GatewayCronActionState.Notice) {
 @Composable
 private fun CronActionBar(
   job: GatewayCronJobDetail,
-  active: Boolean,
   enabled: Boolean,
-  runFailure: String?,
   onRun: () -> Unit,
   onToggleEnabled: () -> Unit,
 ) {
-  runFailure?.let {
-    Text(
-      it,
-      Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Assertive },
-      style = ClawTheme.type.label,
-      color = ClawTheme.colors.warning,
-      textAlign = TextAlign.Center,
-    )
-  }
   WorkActionBar {
-    val commandName = job.payloadCommandArgv?.let(::cronCommandName)
-    val runIcon = ImageVector.vectorResource(R.drawable.ic_symbol_play_arrow).takeIf { commandName == null && !active }
-    val runLabel =
-      when {
-        active -> nativeString("Run now")
-        runFailure != null -> nativeString("Retry")
-        commandName != null -> nativeString("Run \${command}", commandName)
-        job.enabled -> nativeString("Run now")
-        else -> nativeString("Run once")
-      }
-    val toggle: @Composable () -> Unit = {
-      if (job.enabled) {
-        ClawTextButton(nativeString("Pause"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_pause))
-      } else {
-        ClawSecondaryButton(nativeString("Resume"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_play_circle))
-      }
-    }
-    if (!job.enabled) toggle()
-    if (active || !job.enabled) {
-      ClawTextButton(runLabel, onRun, enabled = enabled, icon = runIcon)
+    val runIcon = ImageVector.vectorResource(R.drawable.ic_symbol_play_arrow)
+    if (job.enabled) {
+      ClawSecondaryButton(nativeString("Run now"), onRun, enabled = enabled, icon = runIcon)
+      ClawTextButton(nativeString("Pause"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_pause))
     } else {
-      ClawSecondaryButton(runLabel, onRun, enabled = enabled, icon = runIcon)
+      ClawSecondaryButton(nativeString("Resume"), onToggleEnabled, enabled = enabled, icon = ImageVector.vectorResource(R.drawable.ic_symbol_play_circle))
+      ClawTextButton(nativeString("Run once"), onRun, enabled = enabled, icon = runIcon)
     }
-    if (job.enabled) toggle()
   }
 }
 

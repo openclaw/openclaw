@@ -99,14 +99,15 @@ struct ChatStatusStripView: View {
         }
     }
 
-    private enum Recovery { case signIn, changeModel, details }
+    private enum Recovery { case signIn, changeModel, retry, details }
 
     private func recovery(for failure: ChatRunFailure?) -> Recovery {
         guard let failure, self.panels != nil, self.viewModel.healthOK,
               !self.viewModel.hasBlockingRunActivity, !self.viewModel.isSending,
               !self.viewModel.isSubmittingDraft else { return .details }
         if failure.needsSignIn, failure.latest.runID == self.signInRunID { return .signIn }
-        if let reason = failure.latest.reason, reason == "billing" || reason == "rate_limit",
+        if self.viewModel.canRetry(failure) { return .retry }
+        if failure.latest.recoveries.contains("choose_model"),
            !self.viewModel.composerModelChoicesLocked,
            self.viewModel.modelChoices.contains(where: {
                !self.viewModel.isCurrentPickerModel($0) && self.viewModel.canSelectModel($0.selectionID)
@@ -122,6 +123,10 @@ struct ChatStatusStripView: View {
             .init(title: String(localized: "Sign in")) { panels?.openAccounts() }
         case .changeModel:
             .init(title: String(localized: "Change model")) { panels?.toggle(.model, composerFocused: false) }
+        case .retry:
+            .init(title: String(localized: "Try again")) { [weak viewModel] in
+                await viewModel?.retryFailedReply(runID: failure.latest.runID)
+            }
         case .details:
             .init(title: String(localized: "Details")) { details.wrappedValue = true }
         }

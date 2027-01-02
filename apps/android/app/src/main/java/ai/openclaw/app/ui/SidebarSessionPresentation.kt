@@ -61,12 +61,6 @@ internal fun SidebarSessionPresentation.attentionRows(
   childrenExpanded: Boolean,
 ): List<ChatSessionEntry> = if (childrenExpanded) listOf(session) else withDescendants(listOf(session))
 
-/** Whether the open session is nested under one of [roots], so their section should reveal it. */
-internal fun SidebarSessionPresentation.holdsNestedSession(
-  roots: List<ChatSessionEntry>,
-  activeSessionKey: String,
-): Boolean = activeSessionKey in parentByKey && roots.any { it.key == rootKeyOf(activeSessionKey) }
-
 /** Every nested descendant of [key], depth first. */
 internal fun SidebarSessionPresentation.descendantsOf(key: String): List<ChatSessionEntry> = childrenByParent[key].orEmpty().flatMap { child -> listOf(child) + descendantsOf(child.key) }
 
@@ -74,21 +68,18 @@ internal fun SidebarSessionPresentation.descendantsOf(key: String): List<ChatSes
  * A collapsed parent shows work hidden in its children. Failures stay on the child row, matching
  * the web sidebar, so a finished failure does not keep flagging the parent.
  */
-internal fun SidebarSessionPresentation.collapsedChildActivity(key: String): SidebarSessionActivity? = hiddenChildActivity(descendantsOf(key))
+internal fun SidebarSessionPresentation.hiddenChildSignal(key: String): SessionSignal? = hiddenSignal(descendantsOf(key))
 
 /** Child work hidden by a collapsed section, which no longer shows those children elsewhere. */
-internal fun SidebarSessionPresentation.collapsedSectionChildActivity(roots: List<ChatSessionEntry>): SidebarSessionActivity? {
+internal fun SidebarSessionPresentation.hiddenSectionSignal(roots: List<ChatSessionEntry>): SessionSignal? {
   val hidden = roots.flatMap { descendantsOf(it.key) }
-  return hiddenChildActivity(hidden)
+  return hiddenSignal(hidden)
 }
 
-private fun hiddenChildActivity(descendants: List<ChatSessionEntry>): SidebarSessionActivity? {
+private fun hiddenSignal(descendants: List<ChatSessionEntry>): SessionSignal? {
   // Classify each child as its own row would; a failed child keeps its failure on that row.
-  val activities =
-    descendants.mapNotNullTo(mutableSetOf()) {
-      sidebarSessionActivity(status = it.status, lastRunError = it.lastRunError, hasActiveRun = it.hasActiveRun, unread = it.unread == true)
-    }
-  return listOf(SidebarSessionActivity.Running, SidebarSessionActivity.Queued, SidebarSessionActivity.Unread).firstOrNull { it in activities }
+  val signals = descendants.mapNotNullTo(mutableSetOf()) { it.signal() }
+  return listOf(SessionSignal.Working, SessionSignal.Queued, SessionSignal.Unread).firstOrNull { it in signals }
 }
 
 /**
@@ -158,7 +149,7 @@ internal fun sidebarSessionPresentation(
 ): SidebarSessionPresentation {
   val activeSessions = sidebarRecentSessions(sessions, currentSessionKey, nowMs, personalPins)
   // Catalog sections own their rows, so those rows neither nest here nor hold children here.
-  val listed = activeSessions.filter { it.pinned == true || it.key !in excludedSessionKeys }
+  val listed = activeSessions.filter { !isHomeSession(it.key, it) && (it.pinned == true || it.key !in excludedSessionKeys) }
   val parentByKey = navigationParentLinks(listed)
   val childrenByParent = listed.filter { it.key in parentByKey }.groupBy { parentByKey.getValue(it.key) }
   val latestActivity = mutableMapOf<String, Long>()

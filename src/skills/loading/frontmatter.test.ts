@@ -18,6 +18,21 @@ description: Working skill
   ).toThrow(/invalid frontmatter.*YAML_EXCEPTION: Unresolved alias/);
 });
 
+it("accepts only the literal bundled sandbox runtime requirement", () => {
+  for (const sandboxRuntime of [
+    "node",
+    "/usr/bin/node",
+    "https://example.com/node",
+    { path: "node" },
+    true,
+  ]) {
+    expect(
+      resolveSkillManifestMetadata({ metadata: JSON.stringify({ openclaw: { sandboxRuntime } }) })
+        ?.sandboxRuntime,
+    ).toBe(sandboxRuntime === "node" ? "node" : undefined);
+  }
+});
+
 describe("resolveSkillManifestMetadata install validation", () => {
   function resolveInstall(...install: unknown[]) {
     return resolveSkillManifestMetadata({ metadata: JSON.stringify({ openclaw: { install } }) })
@@ -41,15 +56,27 @@ describe("resolveSkillManifestMetadata install validation", () => {
     expect(resolveInstall(...specs)).toEqual(specs);
   });
 
-  it("gives Spotify users the tapped Homebrew formula for spogo", () => {
+  it.each<[bin: string, skillPath: string, expectedSources: string[]]>([
+    ["spogo", "skills/spotify-player/SKILL.md", ["steipete/tap/spogo"]],
+    [
+      "goplaces",
+      "skills/goplaces/SKILL.md",
+      ["openclaw/tap/goplaces", "github.com/steipete/goplaces/cmd/goplaces@latest"],
+    ],
+    [
+      "wacli",
+      "extensions/whatsapp/skills/wacli/SKILL.md",
+      ["openclaw/tap/wacli", "github.com/openclaw/wacli/cmd/wacli@latest"],
+    ],
+  ])("resolves the install sources for %s", (bin, skillPath, expectedSources) => {
     const repoRoot = path.resolve(import.meta.dirname, "..", "..", "..");
     const frontmatter = parseSkillFrontmatter(
-      fs.readFileSync(path.join(repoRoot, "skills", "spotify-player", "SKILL.md"), "utf8"),
+      fs.readFileSync(path.join(repoRoot, skillPath), "utf8"),
     );
-    const spogo = resolveSkillManifestMetadata(frontmatter)?.install?.find((spec) =>
-      spec.bins?.includes("spogo"),
-    );
-    expect(spogo?.formula).toBe("steipete/tap/spogo");
+    const sources = resolveSkillManifestMetadata(frontmatter)
+      ?.install?.filter((spec) => spec.bins?.includes(bin))
+      .map((spec) => spec.formula ?? spec.module);
+    expect(sources).toEqual(expectedSources);
   });
 
   it.each(targets.filter((target) => target[3]))(

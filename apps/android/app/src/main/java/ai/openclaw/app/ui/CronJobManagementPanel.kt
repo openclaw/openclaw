@@ -67,6 +67,7 @@ internal fun CronJobEditPage(
         onDelete()
       },
       onDismiss = { confirmDelete = false },
+      destructive = true,
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(job.name)

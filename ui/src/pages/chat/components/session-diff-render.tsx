@@ -81,12 +81,9 @@ function SessionSplitDiff(props: {
                 </span>
               </div>
             )}
-            {props.presentation.visibility().rowPlaceholders.get(row) && (
-              <DiffFoldPlaceholder
-                fold={props.presentation.visibility().rowPlaceholders.get(row)!}
-                presentation={props.presentation}
-              />
-            )}
+            <Show when={props.presentation.visibility().rowPlaceholders.get(row)}>
+              {(fold) => <DiffFoldPlaceholder fold={fold()} presentation={props.presentation} />}
+            </Show>
           </>
         )}
       </For>
