@@ -5,18 +5,22 @@ import {
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
 import { parseRetryAfterHeadersSeconds as parseRetryAfterSeconds } from "@openclaw/ai/internal/retry-after";
+import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import {
   asFiniteNumberInRange,
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { recordSelectedProviderRequestCredential } from "../../packages/ai/src/utils/provider-failure.js";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
+import { normalizeHostname } from "../infra/net/hostname.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
+import { envProxyDispatch } from "../infra/net/undici-runtime.js";
 import {
   formatModelTransportContext,
   getModelTransportContext,
@@ -298,6 +302,39 @@ export function resolveModelRequestTimeoutMs(
   );
 }
 
+function refusedLoopbackSocket(error: Error, baseUrl: string, origin: string): boolean {
+  const endpoint = URL.parse(baseUrl);
+  if (!endpoint || endpoint.origin !== origin) {
+    return false;
+  }
+  const host = normalizeHostname(endpoint.hostname);
+  if (host !== "localhost" && !isLoopbackIpAddress(host)) {
+    return false;
+  }
+  const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
+  if ("code" in error && error.code !== undefined && error.code !== "ECONNREFUSED") {
+    return false;
+  }
+  if (error.name === "AbortError" || error.name === "TimeoutError") {
+    return false;
+  }
+  const cause = error instanceof TypeError ? error.cause : error;
+  const sockets = cause instanceof AggregateError ? cause.errors : [cause];
+  return (
+    sockets.length > 0 &&
+    sockets.every((value: unknown) => {
+      const socket = asOptionalRecord(value);
+      return (
+        socket?.code === "ECONNREFUSED" &&
+        socket.syscall === "connect" &&
+        socket.port === port &&
+        typeof socket.address === "string" &&
+        (host === "localhost" ? isLoopbackIpAddress(socket.address) : socket.address === host)
+      );
+    })
+  );
+}
+
 export function buildGuardedModelFetch(
   model: Model,
   timeoutMs?: number,
@@ -363,6 +400,9 @@ export function buildGuardedModelFetch(
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
     const onEndpoint = getModelTransportContext()?.onEndpoint;
+    const route = { usedProxy: dispatcherPolicy?.mode === "explicit-proxy" };
+    let dispatches = 0;
+    let dispatchedOrigin = "";
     let requestOrigin: string | undefined;
     if (ownedHeaders && matchesSelectedBearer) {
       const authorization = ownedHeaders.get("authorization");
@@ -377,7 +417,6 @@ export function buildGuardedModelFetch(
         }
       } catch {}
     }
-    let dispatched = false;
     let crossedOrigin = false;
     const guardedFetchOptions = {
       url,
@@ -397,13 +436,12 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: requestOrigin
-        ? (origin: string) => {
-            dispatched = true;
-            crossedOrigin ||= origin !== requestOrigin;
-            return onEndpoint?.(origin);
-          }
-        : onEndpoint,
+      onDispatch: (origin: string) => {
+        dispatches++;
+        dispatchedOrigin = origin;
+        crossedOrigin ||= origin !== requestOrigin;
+        return onEndpoint?.(origin);
+      },
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -447,10 +485,12 @@ export function buildGuardedModelFetch(
       if (wait) {
         await wait;
       }
-      result = await fetchWithProviderHttpGuard(
-        useEnvProxy
-          ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
-          : guardedFetchOptions,
+      result = await envProxyDispatch.run(route, () =>
+        fetchWithProviderHttpGuard(
+          useEnvProxy
+            ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
+            : guardedFetchOptions,
+        ),
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
@@ -469,6 +509,18 @@ export function buildGuardedModelFetch(
         baseSignal,
       );
       localServiceLease?.release();
+      if (
+        dispatches === 1 &&
+        !route.usedProxy &&
+        !localServiceSignal?.aborted &&
+        !headersController.signal.aborted &&
+        remediatedError instanceof Error &&
+        refusedLoopbackSocket(remediatedError, model.baseUrl, dispatchedOrigin)
+      ) {
+        Reflect.defineProperty(remediatedError, Symbol.for("openclaw.loopbackRefused"), {
+          value: true,
+        });
+      }
       throw remediatedError;
     } finally {
       clearTimeout(headersTimer);
@@ -555,7 +607,7 @@ export function buildGuardedModelFetch(
       formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
-    if (dispatched && !crossedOrigin) {
+    if (requestOrigin && dispatches > 0 && !crossedOrigin) {
       recordSelectedProviderRequestCredential(prepared.headers);
     }
     return prepared;

@@ -31,6 +31,10 @@ import { finalizeOpenAICompletionsToolCalls } from "../providers/openai-completi
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import { toOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
+import {
+  appendAssistantMessageDiagnostic,
+  createAssistantMessageDiagnostic,
+} from "../utils/diagnostics.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
   createFirstStreamEventAbortController,
@@ -104,6 +108,22 @@ import {
 import { supportsModelTools } from "./transport-utils.js";
 
 export { buildOpenAICompletionsParams } from "./openai-completions-params.js";
+
+function hasLoopbackRefusalMarker(error: unknown): boolean {
+  try {
+    if (!(error instanceof Error)) {
+      return false;
+    }
+    const marker = Symbol.for("openclaw.loopbackRefused");
+    if (Object.getOwnPropertyDescriptor(error, marker)?.value === true) {
+      return true;
+    }
+    const cause: unknown = Object.getOwnPropertyDescriptor(error, "cause")?.value;
+    return cause instanceof Error && Object.getOwnPropertyDescriptor(cause, marker)?.value === true;
+  } catch {
+    return false;
+  }
+}
 
 function assertOpenAICompletionsPayloadHasConversationTurn(
   params: Record<string, unknown>,
@@ -770,6 +790,16 @@ export function streamOpenAICompletionsRequest(
         signal: options?.signal,
         error,
         cleanup: () => {
+          if (
+            output.stopReason === "error" &&
+            output.errorCode === "ECONNREFUSED" &&
+            hasLoopbackRefusalMarker(error)
+          ) {
+            appendAssistantMessageDiagnostic(
+              output,
+              createAssistantMessageDiagnostic("loopback_refused", "Local connection refused"),
+            );
+          }
           finalizeOpenAICompletionsToolCalls(output, { allowSilentToolCallPromotion: false });
         },
       });

@@ -4,12 +4,13 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { Stream } from "openai/streaming";
 import type { Model } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../packages/ai/src/transports/model-request-body.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import { SsrFBlockedError } from "../infra/net/ssrf.js";
+import { envProxyDispatch } from "../infra/net/undici-runtime.js";
 import { withModelTransportContext } from "../llm/model-transport-context.js";
 import { createProviderRateLimitRequest } from "../llm/provider-rate-limit.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
@@ -123,6 +124,86 @@ function observeResendFloor(apiKey: string, retryAfterMs: number) {
 
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
+
+  it.each([
+    ["::1", "::1", 18000, "ECONNREFUSED", "direct", true],
+    ["localhost", "127.0.0.1", 18000, "ECONNREFUSED", "direct", true],
+    ["localhost.", "127.0.0.1", 18000, "ECONNREFUSED", "direct", true],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "tls", true],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "env-proxy", false],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "explicit-proxy", false],
+    ["example.org", "127.0.0.1", 18000, "ECONNREFUSED", "direct", false],
+    ["127.0.0.1", "127.0.0.1", 18001, "ECONNREFUSED", "direct", false],
+    ["127.0.0.1", "127.0.0.1", 18000, "ETIMEDOUT", "direct", false],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "proxy", false],
+    ["127.0.0.1", "127.0.0.1", 18000, "ECONNREFUSED", "redirect", false],
+  ] as const)(
+    "checks the configured socket for %s %s:%i %s via %s",
+    async (host, address, port, code, route, expected) => {
+      const protocol = route === "tls" ? "https" : "http";
+      const baseUrl = `${protocol}://${host === "::1" ? "[::1]" : host}:18000/v1`;
+      if (route === "tls") {
+        buildProviderRequestDispatcherPolicyMock.mockReturnValue({
+          mode: "direct",
+          connect: { servername: "model.example.org" },
+        });
+      } else if (route === "explicit-proxy") {
+        buildProviderRequestDispatcherPolicyMock.mockReturnValue({
+          mode: route,
+          proxyUrl: "http://proxy.example.org",
+        });
+      } else if (route === "env-proxy") {
+        buildProviderRequestDispatcherPolicyMock.mockReturnValue({ mode: route });
+      }
+      const cause = Object.assign(new Error(), { syscall: "connect", address, port, code });
+      const error = new TypeError("fetch failed", { cause });
+      shouldUseEnvHttpProxyForUrlMock.mockReturnValue(route === "proxy");
+      fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
+        params.onDispatch?.(new URL(baseUrl).origin);
+        if (route === "proxy" || route === "env-proxy") {
+          const dispatch = envProxyDispatch.getStore();
+          assert.isDefined(dispatch);
+          dispatch.usedProxy = true;
+        }
+        if (route === "redirect") {
+          params.onDispatch?.("https://example.org");
+        }
+        throw error;
+      });
+      await expect(request({}, { ...model, api: "openai-completions", baseUrl })).rejects.toBe(
+        error,
+      );
+      expect(Reflect.has(error, Symbol.for("openclaw.loopbackRefused"))).toBe(expected);
+    },
+  );
+
+  it.each(["timeout", "mixed", "bad port"])(
+    "does not tag a %s failure as a local refusal",
+    async (kind) => {
+      const socket = {
+        syscall: "connect",
+        address: "127.0.0.1",
+        port: 18000,
+        code: "ECONNREFUSED",
+      };
+      const cause =
+        kind === "mixed"
+          ? new AggregateError([socket, { ...socket, code: "ETIMEDOUT" }])
+          : kind === "bad port"
+            ? new Error("bad port")
+            : socket;
+      const error = Object.assign(
+        new TypeError("fetch failed", { cause }),
+        kind === "timeout" ? { code: "ETIMEDOUT" } : {},
+      );
+      fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
+        params.onDispatch?.(new URL(localModel.baseUrl).origin);
+        throw error;
+      });
+      await expect(request({}, { ...localModel, api: "openai-completions" })).rejects.toBe(error);
+      expect(Reflect.has(error, Symbol.for("openclaw.loopbackRefused"))).toBe(false);
+    },
+  );
 
   it.each([200, 400])("reports the responding endpoint after a redirect (%i)", async (status) => {
     const finalUrl = "https://answer.example.test/v1/responses";

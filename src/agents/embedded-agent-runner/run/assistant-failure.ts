@@ -443,6 +443,7 @@ export async function handleEmbeddedAssistantFailure(input: {
         ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
         : errorCopy &&
             (errorCopy.modelLoadFailure ||
+              errorCopy.loopbackRefused ||
               isRefusedProviderRoute(assistantFailoverReason, assistantSignal))
           ? { userMessage: errorCopy.text }
           : {}),
