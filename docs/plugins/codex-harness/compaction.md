@@ -25,7 +25,7 @@ Codex decides from token use. Three things can change that:
 
 - **Ultrafast:** compacts at 260,000 total context tokens, or at a lower `model_auto_compact_token_limit`. The normal limit returns when you change speed.
 - **Incognito threads** can't change their limit. If a speed change needs another limit, restore the previous speed or start a new incognito conversation.
-- **Images** can hit the [request size limit](/plugins/codex-harness/troubleshooting#image-heavy-conversations-exceed-the-request-size-limit) before token use triggers compaction.
+- **Images** can hit the [request size limit](/plugins/codex-harness/troubleshooting#image-heavy-conversations-exceed-the-request-size-limit) before token use triggers compaction. OpenClaw leaves older images out of oversized requests, including compaction requests, so that compaction can still run.
 
 To lower the context window, set a model's `contextTokens`. See [Configuration](/plugins/codex-harness/configuration#compaction).
 

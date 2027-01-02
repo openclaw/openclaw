@@ -110,6 +110,8 @@ If you enabled Codex multi-agent v2, use `features.multi_agent_v2.max_concurrent
 
 Retrying, restarting the Gateway, or deleting image files doesn't help: the images are already in the conversation. `maxActiveTranscriptBytes` doesn't limit request size.
 
+To prevent this, OpenClaw leaves the oldest images out of a request once it passes 28 MiB. The model sees a short note instead, with the file path when it is known, and can view the image again. Images in the current turn and the four most recent earlier ones are always sent, and your saved conversation doesn't change. The error can still appear when those images alone are too large, or when the whole request is over 64 MiB.
+
 To continue:
 
 1. Save the text results and checkpoints you need.

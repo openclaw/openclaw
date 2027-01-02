@@ -2,8 +2,15 @@ import { isUtf8 } from "node:buffer";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { promisify } from "node:util";
 import { zstdCompress, zstdDecompress } from "node:zlib";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import type { createCodexInferenceContext } from "./inference-context.js";
+import {
+  CODEX_INFERENCE_IMAGE_BUDGET,
+  fitCodexInferenceImageBudget,
+  isCodexInferenceImageBudgetPath,
+  type CodexInferenceImageBudget,
+} from "./inference-image-budget.js";
 import { readCodexInferenceMetadata, type CodexInferenceMetadata } from "./inference-metadata.js";
 import {
   projectCodexInferenceRequest,
@@ -16,6 +23,7 @@ import {
   createUploadBody,
   createRetryableUploadBody,
   MAX_BODY_BYTES,
+  MAX_INBOUND_BODY_BYTES,
 } from "./inference-upload.js";
 import type {
   NativeModelSourceCapture,
@@ -307,8 +315,10 @@ export function createCodexInferenceDispatch(params: {
   bindModelExecution?: (
     request: CodexInferenceModelRequest,
   ) => Promise<CodexInferenceModelExecution> | CodexInferenceModelExecution;
+  imageBudget?: CodexInferenceImageBudget;
 }) {
   const { context, assertCurrent } = params;
+  const imageBudget = params.imageBudget ?? CODEX_INFERENCE_IMAGE_BUDGET;
   const prepare = async (
     bytes: Buffer,
     path: string,
@@ -393,11 +403,17 @@ export function createCodexInferenceDispatch(params: {
           : prepared && (prepared.body !== value || !validUtf8)
             ? Buffer.from(JSON.stringify(prepared.body))
             : bytes;
+      // A projected body only holds envelope fields. The image budget needs the full
+      // request, so leave this unset and let it decode the bytes when it applies.
+      let fullBody = projected && !materialized ? undefined : (prepared?.body ?? value);
       if (prepared && projected && !materialized && rewritten.length > MAX_BODY_BYTES) {
-        rewritten = Buffer.from(JSON.stringify({ ...readBody(), ...prepared.body }));
+        fullBody = { ...readBody(), ...prepared.body };
+        rewritten = Buffer.from(JSON.stringify(fullBody));
       }
       prepared?.retain?.(projected ? Math.max(bytes.length, rewritten.length) : rewritten.length);
-      if (rewritten.length > MAX_BODY_BYTES) {
+      const outgoing = fitImageBudget(rewritten, fullBody, path, imageBudget);
+      // The relay body limit stays the backstop after any request-local reduction.
+      if (outgoing.length > MAX_BODY_BYTES) {
         throw new CodexInferenceRequestTooLargeError();
       }
       const requestSignal = AbortSignal.any([
@@ -406,7 +422,7 @@ export function createCodexInferenceDispatch(params: {
         ...(execution?.signal ? [execution.signal] : []),
       ]);
       return {
-        bytes: rewritten,
+        bytes: outgoing,
         assertCurrent: assertPrepared,
         signal: requestSignal,
         contextSignal: prepared?.signal,
@@ -414,6 +430,11 @@ export function createCodexInferenceDispatch(params: {
       };
     } catch (error) {
       release();
+      // A body over the relay limit could never be forwarded. Keep the terminal size
+      // refusal it had before the image budget raised the inbound read limit.
+      if (bytes.length > MAX_BODY_BYTES && !signal.aborted) {
+        throw new CodexInferenceRequestTooLargeError();
+      }
       throw error;
     }
   };
@@ -424,9 +445,11 @@ export function createCodexInferenceDispatch(params: {
     release: () => void,
     retryable = false,
   ) => {
+    // Accept bodies above the relay limit so the image budget can reduce them;
+    // prepare() still refuses anything that does not fit MAX_BODY_BYTES afterwards.
     const wire = await readProxyBody(
       req,
-      MAX_BODY_BYTES,
+      MAX_INBOUND_BODY_BYTES,
       () => new CodexInferenceRequestTooLargeError(),
     );
     const encoding = req.headers["content-encoding"];
@@ -435,11 +458,15 @@ export function createCodexInferenceDispatch(params: {
     }
     const decoded =
       encoding === "zstd"
-        ? await decompress(wire, { maxOutputLength: MAX_BODY_BYTES }).catch((error: unknown) => {
-            throw error instanceof Error && "code" in error && error.code === "ERR_BUFFER_TOO_LARGE"
-              ? new CodexInferenceRequestTooLargeError()
-              : error;
-          })
+        ? await decompress(wire, { maxOutputLength: MAX_INBOUND_BODY_BYTES }).catch(
+            (error: unknown) => {
+              throw error instanceof Error &&
+                "code" in error &&
+                error.code === "ERR_BUFFER_TOO_LARGE"
+                ? new CodexInferenceRequestTooLargeError()
+                : error;
+            },
+          )
         : wire;
     signal.throwIfAborted();
     const prepared = await prepare(decoded, path, req.headers, signal, "http");
@@ -469,6 +496,42 @@ export function createCodexInferenceDispatch(params: {
     }
   };
   return { prepare, prepareHttp };
+}
+
+/**
+ * Applies the request-local image budget to a decoded full-history body. Returns the
+ * input bytes unchanged when the body is within budget or cannot be reduced.
+ */
+function fitImageBudget(
+  bytes: Buffer,
+  parsed: JsonObject | undefined,
+  path: string,
+  budget: CodexInferenceImageBudget,
+): Buffer {
+  if (bytes.length <= budget.highWatermarkBytes || !isCodexInferenceImageBudgetPath(path)) {
+    return bytes;
+  }
+  let body = parsed;
+  if (!body) {
+    try {
+      const value: unknown = JSON.parse(bytes.toString("utf8"));
+      body = isJsonObject(value) ? value : undefined;
+    } catch {
+      return bytes;
+    }
+  }
+  const fitted = body && fitCodexInferenceImageBudget(body, bytes.length, budget);
+  if (!fitted) {
+    return bytes;
+  }
+  const reduced = Buffer.from(JSON.stringify(fitted.body));
+  embeddedAgentLog.info("codex inference request reduced to fit the image budget", {
+    path,
+    retiredImages: fitted.retiredImages,
+    decodedBytes: bytes.length,
+    reducedBytes: reduced.length,
+  });
+  return reduced;
 }
 
 export async function readProxyBody(
