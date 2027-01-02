@@ -137,8 +137,18 @@ final class TranscriptForeignSessionProjectionTests: XCTestCase {
             transport: LocalFixtureChatTransport(fixture: .appScreenshots))
         defer { model.detachTransport() }
         let sidebar = OpenClawChatSessionSidebarData()
-        let a = OpenClawChatSessionEntry(key: "agent:main:a", kind: "direct", agentId: "main", sessionId: "a", label: "Open")
-        let b = OpenClawChatSessionEntry(key: "agent:main:b", kind: "direct", agentId: "main", sessionId: "b", label: "Design")
+        let a = OpenClawChatSessionEntry(
+            key: "agent:main:a",
+            kind: "direct",
+            agentId: "main",
+            sessionId: "a",
+            label: "Open")
+        let b = OpenClawChatSessionEntry(
+            key: "agent:main:b",
+            kind: "direct",
+            agentId: "main",
+            sessionId: "b",
+            label: "Design")
         // Seed entry b in entries without placing it in main's roster.
         sidebar.receive([b], read: sidebar.beginRead(), replacingAgent: nil)
         sidebar.receive([a], read: sidebar.beginRead(), replacingAgent: "main")
