@@ -108,19 +108,24 @@ describe("vydra speech provider", () => {
     },
   );
 
-  it("masks the speech key while preserving the provider refusal", async () => {
-    const apiKey = "A1b2C3_native_speech_fixture_D4e5F6";
-    stubFetch(
-      new Response(
+  it.each(["speech synthesis", "audio download"])(
+    "masks the speech key while preserving the %s refusal",
+    async (stage) => {
+      const apiKey = "A1b2C3_native_speech_fixture_D4e5F6";
+      const refusal = new Response(
         JSON.stringify({ message: `Request refused ${apiKey}; check account access.` }),
         { status: 403, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-    await expect(synthesize({ providerConfig: { apiKey } })).rejects.toMatchObject({
-      message:
-        "Vydra speech synthesis failed (HTTP 403): Request refused ***; check account access.",
-    });
-  });
+      );
+      stubFetch(
+        ...(stage === "audio download"
+          ? [jsonResponse({ audioUrl: "https://www.vydra.ai/generated/test.mp3" }), refusal]
+          : [refusal]),
+      );
+      await expect(synthesize({ providerConfig: { apiKey } })).rejects.toMatchObject({
+        message: `Vydra ${stage} failed (HTTP 403): Request refused ***; check account access.`,
+      });
+    },
+  );
 
   it("rejects generated audio downloads that exceed the configured media cap", async () => {
     stubFetch(

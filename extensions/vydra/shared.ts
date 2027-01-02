@@ -198,6 +198,7 @@ export async function downloadVydraAsset(
   );
   try {
     await assertOkOrThrowHttpError(result.response, `Vydra ${params.kind} download failed`, {
+      requestHeaders: headers,
       bodyTimeoutMs: resolveTimeoutMs,
       onBodyTimeout: () => createProviderOperationTimeoutError(deadline),
     });
