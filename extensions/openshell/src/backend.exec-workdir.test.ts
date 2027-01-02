@@ -1093,11 +1093,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         return missing;
       });
       const result = g.publish!({ ...request, destination });
-      if (winner === "identical") {
-        await result;
-      } else {
-        await expect(result).rejects.toThrow();
-      }
+      await expect(result).resolves.toBe(winner === "identical" ? "verified" : "occupied");
       expect((await fs.lstat(target)).isSymbolicLink()).toBe(winner === "linked");
       if (winner === "empty") {
         expect(await fs.readdir(target)).toEqual([]);
@@ -1111,16 +1107,34 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     sdkMocks.runSshSandboxCommand
       .mockImplementationOnce(ssh)
       .mockImplementationOnce((params) =>
-        ssh({ ...params, stdin: "mv() { return 1; }\n" + String(params.stdin) }),
+        ssh({ ...params, stdin: "base64() { return 1; }\n" + String(params.stdin) }),
       );
     await expect(g.publish!(interrupted)).rejects.toThrow();
     await expect(
-      fs.lstat(path.join(guest, "skills", interrupted.destination)),
+      fs.lstat(path.join(guest, "skills", interrupted.destination, "SKILL.md")),
     ).rejects.toMatchObject({
       code: "ENOENT",
     });
+    await expect(g.publish!(interrupted)).resolves.toBe("occupied");
+    const replaced = { ...request, destination: "replaced" };
+    const replaceAfterEntering = [
+      "cd() {",
+      '  command cd "$@"',
+      "  unset -f cd",
+      "  mv ../replaced ../detached",
+      "  mkdir ../replaced",
+      "}",
+      "",
+    ].join("\n");
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({ ...params, stdin: replaceAfterEntering + String(params.stdin) }),
+      );
+    await expect(g.publish!(replaced)).resolves.toBe("occupied");
+    expect(await fs.readdir(path.join(guest, "skills", "replaced"))).toEqual([]);
     await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
-    await expect(g.publish!(request)).rejects.toThrow();
+    await expect(g.publish!(request)).resolves.toBe("occupied");
     expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("locally changed");
     await expect(
       f.publish!({ ...request, destination: "demo-v2", signal: AbortSignal.abort() }),
@@ -1138,7 +1152,10 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       "concurrent-identical",
       "concurrent-linked",
       "demo-v1",
+      "detached",
+      "interrupted",
       "ordinary",
+      "replaced",
     ]);
   },
 );

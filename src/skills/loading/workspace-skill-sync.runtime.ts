@@ -1318,6 +1318,24 @@ export async function syncWorkspaceSkills(params: {
       }
     }
 
+    const writeGeneration = async (
+      destination: string,
+      files: Awaited<ReturnType<typeof readSkillBundleTree>>,
+      revision: string,
+    ) => {
+      const publication = await filesystem({
+        operation: "generation",
+        target,
+        destination,
+        files,
+        revision,
+      });
+      assertCurrent?.();
+      if (!publication || !("generation" in publication)) {
+        throw new Error("Sandbox skill publication returned no result.");
+      }
+      return publication.generation;
+    };
     const survivingPlans: Array<{ destinationPath: string; entry: SkillEntry }> = [];
     for (const [planIndex, plan] of plans.entries()) {
       if (!plan.destinationPath) {
@@ -1342,31 +1360,25 @@ export async function syncWorkspaceSkills(params: {
             generation.destination = await allocateDestination(copy.base, true);
             plan.destinationPath = path.join(targetSkillsDir, generation.destination);
           }
-          const publication = await filesystem({
-            operation: "generation",
-            target,
-            destination: plan.destinationPath,
-            files: copy.files,
-            revision: generation.revision,
-          });
-          assertCurrent?.();
-          if (!publication || !("generation" in publication)) {
-            throw new Error("Sandbox skill publication returned no result.");
-          }
-          if (!publication.generation.ok) {
+          const written = await writeGeneration(
+            plan.destinationPath,
+            copy.files,
+            generation.revision,
+          );
+          if (!written.ok) {
             if (
-              publication.generation.error !== "content-mismatch" &&
+              written.error !== "content-mismatch" &&
               (await retainAvailable(plan, runtimeSource))
             ) {
               skillsLogger.warn("Keeping the verified sandbox skill after publication failed", {
                 skill: entry.skill.name,
-                reason: publication.generation.error,
+                reason: written.error,
               });
               continue;
             }
             runtimePending.set(
               entry.skill.name,
-              publication.generation.error === "write-failed"
+              written.error === "write-failed"
                 ? "Sandbox skill files could not be published. Check available storage and file access, then retry."
                 : "Sandbox skill files did not match their packaged source. Repair this installation and retry.",
             );
@@ -1450,18 +1462,56 @@ export async function syncWorkspaceSkills(params: {
           const folder = path.dirname(usage.readPath);
           const expected = selectedRuntime.get(identity)?.revision ?? usage.sourceRevision;
           try {
-            const bundle = prepareSkillBundle(await readSkillBundleTree(folder));
+            const files = await readSkillBundleTree(folder);
+            const bundle = prepareSkillBundle(files);
             assertCurrent?.();
             if (bundle.revision !== expected) {
               throw new Error("The selected sandbox skill changed before delivery.");
             }
             const { signal } = createSkillRuntimeBudget(params.sandboxRuntime.signal);
-            await publishSelection({
-              destination: path.basename(folder),
-              files: bundle.files,
-              signal,
-            });
-            signal.throwIfAborted();
+            const deliver = async (destination: string) => {
+              const result = await publishSelection({ destination, files: bundle.files, signal });
+              assertCurrent?.();
+              signal.throwIfAborted();
+              if (result !== "verified" && result !== "occupied") {
+                throw new Error("The sandbox did not confirm skill delivery.");
+              }
+              return result === "verified";
+            };
+            if (!(await deliver(path.basename(folder)))) {
+              const previous = selectedRuntime.get(identity);
+              const copy = runtimeCopies.get(identity);
+              const plan = plans.find((candidate) => candidate.identity === identity);
+              if (!previous || !copy || !plan || previous.destination !== path.basename(folder)) {
+                throw new Error("The remote workspace already owns the released skill path.");
+              }
+              const fresh = {
+                ...previous,
+                destination: await allocateDestination(copy.base, true),
+              };
+              const nextPath = path.join(targetSkillsDir, fresh.destination);
+              const written = await writeGeneration(nextPath, files, fresh.revision);
+              if (!written.ok) {
+                throw new Error("Could not allocate a fresh sandbox skill generation.");
+              }
+              const next = await readSyncedSkillGeneration(
+                targetSkillsDir,
+                fresh,
+                plan.entry.skill.filePath,
+              );
+              assertCurrent?.();
+              signal.throwIfAborted();
+              if (!next) {
+                throw new Error("Could not verify the new sandbox skill generation.");
+              }
+              selectedRuntime.set(identity, fresh);
+              plan.destinationPath = nextPath;
+              runtimeSelectionChanged = true;
+              if (!(await deliver(fresh.destination))) {
+                throw new Error("The remote workspace also owns the new skill path.");
+              }
+              retainedUsage.set(identity, next);
+            }
           } catch (error) {
             assertCurrent?.();
             params.sandboxRuntime.signal?.throwIfAborted();

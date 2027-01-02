@@ -871,7 +871,7 @@ class OpenShellSandboxBackendImpl {
     signal,
   }: Parameters<
     NonNullable<NonNullable<OpenShellSandboxBackend["skillRuntimeTransport"]>["publish"]>
-  >[0]) {
+  >[0]): Promise<"verified" | "occupied"> {
     const root = path.posix.join(this.params.remoteWorkspaceDir, "skills");
     const target = path.posix.join(root, destination);
     if (
@@ -895,68 +895,81 @@ class OpenShellSandboxBackendImpl {
       });
       return result.stdout.toString("utf8");
     };
+    if (
+      !files.some((file) => file.path === "SKILL.md") ||
+      files.some(
+        (file) =>
+          file.path.split("/").some((part) => !part || part === "." || part === "..") ||
+          createHash("sha256").update(file.bytes).digest("hex") !== file.sha256,
+      )
+    ) {
+      throw new Error("OpenShell received an invalid skill bundle");
+    }
     const verify = [
       "verify() (",
-      'test ! -L "$1"',
-      'cd "$1"',
-      "invalid=$(find . ! -type d ! -type f -print -quit)",
-      'test -z "$invalid"',
-      `test "$(find . -type f -print | wc -l)" -eq ${files.length}`,
+      'test ! -L "$1" || exit 1',
+      'cd "$1" || exit 1',
+      "invalid=$(find . ! -type d ! -type f -print -quit) || exit 1",
+      'test -z "$invalid" || exit 1',
+      `test "$(find . -type f -print | wc -l)" -eq ${files.length} || exit 1`,
       ...files.flatMap((file) => {
         const name = shellEscape("./" + file.path);
         return [
-          `test -f ${name}`,
-          `test ${file.executable ? "" : "! "}-x ${name}`,
-          `actual=$(sha256sum < ${name})`,
-          `test "\${actual%% *}" = ${shellEscape(file.sha256)}`,
+          `test -f ${name} || exit 1`,
+          `test ${file.executable ? "" : "! "}-x ${name} || exit 1`,
+          `actual=$(sha256sum < ${name}) || exit 1`,
+          `test "\${actual%% *}" = ${shellEscape(file.sha256)} || exit 1`,
         ];
       }),
       ")",
     ];
+    const verifyDestination = 'if verify "$1"; then printf verified; else printf occupied; fi';
     const existing = await run([
       ...verify,
-      'if test -e "$1" || test -L "$1"; then verify "$1"; printf verified; else printf missing; fi',
+      'if test -e "$1" || test -L "$1"; then',
+      verifyDestination,
+      "else printf missing; fi",
     ]);
-    if (existing === "verified") {
-      return;
+    if (existing === "verified" || existing === "occupied") {
+      return existing;
     }
     if (existing !== "missing") {
       throw new Error("OpenShell did not confirm the remote skill state");
     }
+    const directories = new Set<string>();
+    for (const { path: file } of files) {
+      const parts = file.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        directories.add(parts.slice(0, i).join("/"));
+      }
+    }
+    const entrypointLast = files.toSorted(
+      (a, b) => Number(a.path === "SKILL.md") - Number(b.path === "SKILL.md"),
+    );
     const published = await run([
       ...verify,
       "umask 077",
-      "tmp=$(mktemp -d ./.openclaw-skill.XXXXXXXX)",
-      'stage="$tmp/$1"',
-      "reservedDirectory=",
-      "cleanup() {",
-      '  if test -n "$reservedDirectory" && test -d "$stage" && test "$(stat -c %d:%i "$1")" = "$reservedDirectory"; then',
-      '    rmdir "$1" 2>/dev/null || :',
-      "  fi",
-      '  rm -rf -- "$tmp"',
-      "}",
-      "trap 'cleanup \"$1\"' EXIT",
-      "trap 'exit 1' HUP INT TERM",
-      'mkdir "$stage"',
-      ...files.flatMap((file) => {
-        const name = '"$stage"/' + shellEscape(file.path);
+      'if mkdir "$1" 2>/dev/null; then',
+      "(",
+      'test ! -L "$1"',
+      'cd "$1"',
+      "set -C",
+      ...Array.from(directories, (dir) => "mkdir " + shellEscape("./" + dir)),
+      ...entrypointLast.flatMap((file) => {
+        const name = shellEscape("./" + file.path);
         return [
-          'mkdir -p "$stage"/' + shellEscape(path.posix.dirname(file.path)),
           `printf %s '${Buffer.from(file.bytes).toString("base64")}' | base64 -d > ${name}`,
           ...(file.executable ? [`chmod 700 ${name}`] : []),
         ];
       }),
-      'verify "$stage"',
-      'if mkdir "$1" 2>/dev/null; then',
-      '  reservedDirectory=$(stat -c %d:%i "$1")',
-      '  mv "$stage" .',
-      "fi",
-      'verify "$1"',
-      "printf verified",
+      ")",
+      'elif ! test -e "$1" && ! test -L "$1"; then exit 1; fi',
+      verifyDestination,
     ]);
-    if (published !== "verified") {
+    if (published !== "verified" && published !== "occupied") {
       throw new Error("OpenShell did not confirm remote skill publication");
     }
+    return published;
   }
 
   private async prepareRuntimeProbe(lookupPaths: readonly string[], signal?: AbortSignal) {

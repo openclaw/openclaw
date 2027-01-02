@@ -735,7 +735,7 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
   const publish = vi
     .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
-    .mockResolvedValue(undefined);
+    .mockResolvedValue("verified");
   const backend = {
     ...guest("managed-guest"),
     id: "managed",
@@ -780,6 +780,17 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   );
   expect(f.pending).not.toHaveBeenCalled();
   expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+  publish.mockResolvedValueOnce("occupied");
+  const [recovered] = await sync();
+  expect(recovered?.readPath).not.toBe(current!.readPath);
+  expect(recovered?.sourceRevision).toBe(current!.sourceRevision);
+  expect(publish.mock.calls.at(-2)![0].destination).toBe(delivered.destination);
+  const relocated = publish.mock.calls.at(-1)![0];
+  expect(relocated.destination).toBe(path.basename(path.dirname(recovered!.readPath)));
+  expect(relocated.files).toEqual(delivered.files);
+  expect(await fs.readFile(current!.readPath)).toEqual(await fs.readFile(recovered!.readPath));
+  expect(await sync()).toMatchObject([{ readPath: recovered!.readPath }]);
+  expect(f.pending).not.toHaveBeenCalled();
   await fs.access(helper);
   expect(runShellCommand).not.toHaveBeenCalled();
 });

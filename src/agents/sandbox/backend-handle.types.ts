@@ -82,7 +82,7 @@ export type SandboxBackendHandle = {
         executable: boolean;
       }[];
       signal: AbortSignal;
-    }) => Promise<void>;
+    }) => Promise<"verified" | "occupied">;
   };
   buildExecSpec(params: {
     command: string;
