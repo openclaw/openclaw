@@ -113,6 +113,7 @@ for (const [name, result, missingGroup = false] of [
   ["timeout", failure(1, "", true)],
   ["unrelated TDLib failure", failure(1, "Timed out waiting for getMe")],
 ]) {
+  assert.ok(typeof name === "string");
   test(`doctor diagnoses ${name} and releases the credential`, async () => {
     await assert.rejects(
       doctor({

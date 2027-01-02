@@ -125,7 +125,9 @@ test("chats preserves the main order and includes a configured chat only once", 
         return { chat_ids: [42] };
       }
       if (q._ === "getChat") {
-        if (q.chat_id === -900) throw Object.assign(new Error("Chat not found"), { code: 400 });
+        if (q.chat_id === -900) {
+          throw Object.assign(new Error("Chat not found"), { code: 400 });
+        }
         return {
           id: q.chat_id,
           title: "Example",
@@ -978,7 +980,8 @@ function burst(t, fault) {
           assert.equal(init.body.get("disable_notification"), "true");
           assert.equal(await init.body.get("photo").text(), "test bytes");
           if (fault === "network") {
-            throw new Error("failed " + String(url));
+            assert.ok(typeof url === "string");
+            throw new Error("failed " + url);
           }
           for (const [id, unique_id] of [
             [38, "old"],

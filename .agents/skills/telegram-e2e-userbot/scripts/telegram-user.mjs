@@ -107,9 +107,9 @@ export function telegramDoctor(env, probe) {
     // Native loader errors can include private filenames.
   }
   const hasApiId = Number.isSafeInteger(apiId) && apiId > 0;
-  const hasApiHash = typeof apiHash === "string" && !!apiHash;
+  const hasApiHash = typeof apiHash === "string" && Boolean(apiHash);
   const testDc = config.testDc === true;
-  const tdjsonLoads = !!tdjson;
+  const tdjsonLoads = Boolean(tdjson);
   const ok = Boolean(
     tdjsonLoads &&
     hasApiId &&
@@ -127,9 +127,9 @@ export function telegramDoctor(env, probe) {
     tdjsonError: tdjsonLoads ? "" : "TDLib probe failed",
     hasApiId,
     hasApiHash,
-    hasDefaultChat: !!defaultChat,
-    hasSutIdentity: !!sutUsername,
-    hasTesterIdentity: !!config.testerUserId,
+    hasDefaultChat: Boolean(defaultChat),
+    hasSutIdentity: Boolean(sutUsername),
+    hasTesterIdentity: Boolean(config.testerUserId),
     testDc,
     testerUsername: typeof config.testerUsername === "string" ? config.testerUsername : "",
     hasQrencode: hasQrEncoder(env),
