@@ -1705,3 +1705,80 @@ describe("completed reply voice directive on tool audio", () => {
     expect(delivered?.audioAsVoice).toBeFalsy();
   });
 });
+
+describe("voice directive after tool audio dedupe", () => {
+  it("keeps a completed reply's voice note on current tool audio after duplicate tool voice is removed", async () => {
+    const { filterMessagingToolMediaDuplicates } =
+      await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
+    const generated = "/tmp/generated.opus";
+    const recording = "/tmp/recording.opus";
+    const output =
+      mergeAttemptToolMediaPayloads({
+        payloads: [{ text: "Here is the recording.", audioAsVoice: true }],
+        toolMediaUrls: [generated, recording],
+        toolAudioAsVoice: true,
+        toolVoiceMediaUrls: [generated],
+        toolTrustedLocalMedia: true,
+      }) ?? [];
+    const remaining = filterMessagingToolMediaDuplicates({
+      payloads: output,
+      sentMediaUrls: [generated],
+    });
+    const delivered = remaining.filter((payload) => payload.mediaUrls?.includes(recording));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ mediaUrls: [recording], audioAsVoice: true });
+  });
+
+  it("keeps a carried plain recording off voice mode after duplicate tool voice is removed", async () => {
+    const { filterMessagingToolMediaDuplicates } =
+      await import("../../../auto-reply/reply/reply-payloads-dedupe.js");
+    const generated = "/tmp/generated.opus";
+    const recording = "/tmp/recording.opus";
+    const output =
+      pending({
+        toolMediaUrls: [generated, recording],
+        toolAudioAsVoice: true,
+        toolVoiceMediaUrls: [generated],
+        toolTrustedLocalMedia: true,
+      }).merge({ payloads: [{ text: "Here is the recording.", audioAsVoice: true }] }) ?? [];
+    const remaining = filterMessagingToolMediaDuplicates({
+      payloads: output,
+      sentMediaUrls: [generated],
+    });
+    const delivered = remaining.find((payload) => payload.mediaUrls?.includes(recording));
+    expect(delivered?.mediaUrls).toEqual([recording]);
+    expect(delivered?.audioAsVoice).toBeFalsy();
+  });
+});
+
+describe("carried attachment transcript identity after a split", () => {
+  it.each([
+    ["media-only reply", {}],
+    ["reply with text", { text: "Done." }],
+  ] as const)(
+    "keeps the transcript key on the authored attachment when its carried file moves: %s",
+    (_name, fields) => {
+      const authored = "/tmp/front.png";
+      const other = "/tmp/report.png";
+      const identity = {
+        assistantMessageIndex: 7,
+        assistantTranscriptOwned: true,
+        assistantTranscriptIdempotencyKey: "answer-7",
+      };
+      const source = setReplyPayloadMetadata({ ...fields, mediaUrl: authored }, identity);
+      const output =
+        pending({ toolMediaUrls: [authored] }, { toolMediaUrls: [other] }).merge({
+          payloads: [source],
+        }) ?? [];
+      const front = output.filter((payload) => payload.mediaUrls?.includes(authored));
+      const report = output.filter((payload) => payload.mediaUrls?.includes(other));
+      expect(front).toHaveLength(1);
+      expect(report).toHaveLength(1);
+      expect(getReplyPayloadMetadata(front[0]!)).toMatchObject(identity);
+      const carried = getReplyPayloadMetadata(report[0]!);
+      expect(carried?.assistantMessageIndex).toBeUndefined();
+      expect(carried?.assistantTranscriptOwned).toBeUndefined();
+      expect(carried?.assistantTranscriptIdempotencyKey).toBeUndefined();
+    },
+  );
+});

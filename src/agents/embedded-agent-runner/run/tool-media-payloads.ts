@@ -356,6 +356,9 @@ function mergeToolMediaBatches(
       if (voice.length && source?.audioAsVoice && !original?.toolVoiceMediaUrls?.length) {
         const authored = new Set(urlsFor(source));
         voice.push(...urls.filter((url) => authored.has(url)));
+        if (text) {
+          voice.push(...assigned.filter((file) => file.batch === params).map((file) => file.url));
+        }
       }
     }
     const receipts: NonNullable<ReplyPayloadMetadata["carriedMediaSends"]>[number][] = [];
@@ -526,16 +529,17 @@ function mergeToolMediaBatches(
   const retained = (payload: ReplyPayload, index: number) =>
     !eligible.includes(index) || isRenderablePayload(payload);
   const mirrored = new Set<number>();
-  for (const { index, payload } of appended) {
-    const owner = base[index];
+  const carriesAuthoredFile = (index: number, payload: ReplyPayload) => {
     const authored = new Set(
       (payloads[index] ? urlsFor(payloads[index]) : []).map((url) =>
         normalizeMediaReferenceForComparison(url),
       ),
     );
-    const carriesAuthored = urlsFor(payload).some((url) =>
-      authored.has(normalizeMediaReferenceForComparison(url)),
-    );
+    return urlsFor(payload).some((url) => authored.has(normalizeMediaReferenceForComparison(url)));
+  };
+  for (const { index, payload } of appended) {
+    const owner = base[index];
+    const carriesAuthored = carriesAuthoredFile(index, payload);
     const ownerMirror = payloads[index]
       ? getReplyPayloadMetadata(payloads[index])?.sourceReplyTranscriptMirror
       : undefined;
@@ -548,13 +552,10 @@ function mergeToolMediaBatches(
       mirrored.add(index);
       setReplyPayloadMetadata(payload, { sourceReplyTranscriptMirror: ownerMirror });
     }
-    if (
-      owner &&
-      retained(owner, index) &&
-      urlsFor(owner).length &&
-      !carriesAuthored &&
-      getReplyPayloadMetadata(payload)
-    ) {
+    const authoredElsewhere =
+      (owner && retained(owner, index) && urlsFor(owner).length > 0) ||
+      appended.some((other) => other.index === index && carriesAuthoredFile(index, other.payload));
+    if (!carriesAuthored && authoredElsewhere && getReplyPayloadMetadata(payload)) {
       setReplyPayloadMetadata(payload, {
         assistantMessageIndex: undefined,
         assistantTranscriptOwned: undefined,
