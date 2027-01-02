@@ -1,5 +1,5 @@
 import { StatementSync } from "node:sqlite";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { isCrustaceanSlug } from "../../agents/session-slug.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../../auto-reply/heartbeat.js";
@@ -9,6 +9,10 @@ import {
   type ReplyMediaFailure,
 } from "../../auto-reply/reply-payload.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import {
@@ -186,6 +190,22 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       title = sessionTitleRequests.get(scope);
       expect(title).toBeDefined();
     },
+    followUp: async (rawMessage: string) => {
+      const work: Promise<unknown>[] = [];
+      scheduleChatDashboardSessionTitle(
+        {
+          ...scope,
+          admittedSessionId: scope.sessionId,
+          cfg,
+          context,
+          request: { rawMessage, normalizedAttachments: [] },
+          trackTitle: (naming) => work.push(naming),
+        },
+        undefined,
+        inputAnchor,
+      );
+      await Promise.all(work);
+    },
     fail: async () => {
       generation.reject(new Error("utility unavailable"));
       await title;
@@ -213,6 +233,38 @@ async function withTitle(
     }
   });
 }
+
+it("counts the recorded follow-ups towards the title review", async () => {
+  const cfg = {
+    agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } },
+    session: { refineTitles: true },
+  };
+  await withTitle({ cfg }, async ({ scope, append, start, fail, followUp }) => {
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const pending = () => loadSessionEntry(scope)?.$titleReviewPending;
+    await append("Plan the next release");
+    await start("Plan the next release");
+    await fail();
+    expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+
+    generate.mockResolvedValue("Release planning");
+    await append("Include the changelog");
+    await followUp("Include the changelog");
+    expect(loadSessionEntry(scope)?.displayName).toBe("Release planning");
+
+    for (const text of ["Ask the docs team", "/status", "hi", "Check the links", "Add a date"]) {
+      await append(text);
+    }
+    await followUp("Add a date");
+    await followUp("/status");
+    expect(pending()).toBe(true);
+
+    await append("Publish it on Friday");
+    await followUp("Publish it on Friday");
+    expect(pending()).toBeUndefined();
+  });
+});
 
 const titleOutcomes = ["persisted", "failed", "retried", "preview write failed"];
 it.each(titleOutcomes)("publishes pending and %s title settlement", async (outcome) => {

@@ -14,6 +14,7 @@ import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { rememberPreparedSessionTitle } from "../session-title-state.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -132,6 +133,14 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
             operatorAuthority: capturedOperator?.authority,
           });
           assertCurrent();
+          if (title && cfg.session?.refineTitles) {
+            rememberPreparedSessionTitle({
+              connId: client?.connId,
+              agentId: agent.agentId,
+              message: request.message,
+              title,
+            });
+          }
           return [true, { title }];
         } catch (error) {
           const failure =

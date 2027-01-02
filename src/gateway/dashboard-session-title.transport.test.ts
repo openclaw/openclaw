@@ -9,7 +9,9 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { isCrustaceanSlug } from "../agents/session-slug.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import * as labels from "../auto-reply/reply/conversation-label-generator.js";
@@ -29,6 +31,7 @@ import { dashboardTitleRuntimeEntrypoints } from "./dashboard-session-title-runt
 import {
   generateWorktreeSessionTitle,
   maybeGenerateDashboardSessionTitle,
+  maybeRefineSessionTitle,
   prepareDashboardSessionTitle,
 } from "./dashboard-session-title.js";
 import {
@@ -667,6 +670,156 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     ["fullwidth introduction without a title", "建议的会话标题：", null],
     ["fullwidth colon inside a title", "订单：修复导出", "订单：修复导出"],
   ] as const;
+
+  it.each([
+    ["the subject changed", "Plan a team offsite", true, undefined, "Plan a team offsite", 2],
+    ["the title still fits", "Invoice follow-up", true, undefined, "Invoice follow-up", 2],
+    ["the user renamed the chat", "Plan an offsite", true, "My chat", "Invoice follow-up", 1],
+    ["the title model returns nothing", "", true, undefined, "Invoice follow-up", 2],
+    ["the setting is off", "Plan an offsite", false, undefined, "Invoice follow-up", 1],
+  ] as const)(
+    "reviews an automatic title once after six follow-ups: %s",
+    async (_case, secondTitle, refineTitles, label, expected, requestCount) => {
+      const titles = ["Invoice follow-up"];
+      await withTitleProvider(
+        () => titles.shift() ?? secondTitle,
+        async ({ cfg: baseCfg, storePath, requests }) => {
+          const cfg = { ...baseCfg, ...(refineTitles ? { session: { refineTitles } } : {}) };
+          const scope = { agentId: "main", sessionKey: "agent:main:dashboard:refine", storePath };
+          const sessionId = "refine";
+          await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+          const say = (content: string) =>
+            appendProjectionMessages(
+              { ...scope, sessionId },
+              { role: "user", content, timestamp: 1 },
+            );
+          const review = () => maybeRefineSessionTitle({ ...scope, cfg, sessionId });
+          const followUp = async (content: string) => {
+            await say(content);
+            return await review();
+          };
+          await say("Fix invoice");
+          await maybeGenerateDashboardSessionTitle({
+            ...scope,
+            cfg,
+            sessionId,
+            userMessage: "Fix invoice",
+          });
+          expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
+          if (label) {
+            await replaceSessionEntry(scope, { ...loadSessionEntry(scope)!, label });
+          }
+          for (const text of ["Offsite 1", "hi", "/srv/offsite/plan.md needs a date"]) {
+            await expect(followUp(text)).resolves.toBe(false);
+          }
+          await say("Steered 4");
+          await say("/status");
+          await expect(followUp("Offsite 5")).resolves.toBe(false);
+          expect(requests).toHaveLength(1);
+
+          const overlapping = review();
+          const reviewed = await Promise.all([followUp("Offsite 6"), overlapping]);
+          expect(reviewed.includes(true)).toBe(expected !== "Invoice follow-up");
+          expect(requests).toHaveLength(requestCount);
+          await expect(followUp("Offsite 7")).resolves.toBe(false);
+          expect(requests).toHaveLength(requestCount);
+          expect(loadSessionEntry(scope)).toMatchObject({
+            displayName: expected,
+            ...(label ? { label } : {}),
+          });
+          if (requestCount > 1) {
+            const body = JSON.stringify(requests[1]!.body);
+            expect(body).toContain("Current title: Invoice follow-up");
+            expect(body).toContain("Fix invoice");
+            expect(body).toContain("Steered 4");
+            expect(body).toContain("Offsite 6");
+          }
+        },
+      );
+    },
+  );
+
+  it("reviews a title only within the sender's model and access rights", async () => {
+    const access = new AbortController();
+    let onRequest = () => {};
+    await withTitleProvider(
+      () => {
+        onRequest();
+        return "Plan a team offsite";
+      },
+      async ({ cfg: baseCfg, storePath, requests }) => {
+        const cfg = { ...baseCfg, session: { refineTitles: true } };
+        const scope = { agentId: "main", sessionKey: "agent:main:dashboard:limited", storePath };
+        const sessionId = "limited";
+        const expectedOccurrence = { sessionId, lifecycleRevision: "admitted" };
+        const review = async (allow: string[], lifecycleRevision = "admitted") => {
+          await replaceSessionEntry(scope, {
+            sessionId,
+            lifecycleRevision,
+            updatedAt: 1,
+            displayName: "Invoice follow-up",
+            $titleReviewPending: true,
+          });
+          return await maybeRefineSessionTitle({
+            ...scope,
+            cfg,
+            sessionId,
+            expectedOccurrence,
+            operatorAuthority: createTestOperatorAuthority({
+              profileId: "limited",
+              signal: access.signal,
+              scopes: ["operator.write"],
+              modelPolicy: prepareOperatorModelPolicy({
+                cfg,
+                policy: { sourceAgent: "main", allow },
+                manifestPlugins: [],
+              }),
+            }),
+          });
+        };
+        for (let message = 1; message <= 7; message += 1) {
+          await appendProjectionMessages(
+            { ...scope, sessionId },
+            { role: "user", content: `Plan the offsite ${message}`, timestamp: message },
+          );
+        }
+        await expect(review([`${provider}/not-configured-here`])).resolves.toBe(false);
+        expect(requests).toHaveLength(0);
+        expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
+
+        await expect(review([modelRef])).resolves.toBe(true);
+        expect(requests).toHaveLength(1);
+        expect(loadSessionEntry(scope)?.displayName).toBe("Plan a team offsite");
+
+        await expect(review([modelRef], "rewound")).resolves.toBe(false);
+        expect(requests).toHaveLength(1);
+
+        onRequest = () => access.abort(new Error("access removed"));
+        await Promise.allSettled([review([modelRef])]);
+        expect(requests).toHaveLength(2);
+        expect(loadSessionEntry(scope)).toMatchObject({
+          displayName: "Invoice follow-up",
+          $titleReviewPending: true,
+        });
+      },
+    );
+  });
+
+  it("leaves native chat titles alone when the setting is on", async () => {
+    await withTitleProvider("Invoice follow-up", async ({ cfg: baseCfg, storePath, requests }) => {
+      const cfg = { ...baseCfg, session: { refineTitles: true } };
+      const scope = { agentId: "main", sessionKey: "agent:main:ios-refine", storePath };
+      const sessionId = "ios-refine";
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      const userMessage = "Follow up on the invoice";
+      await maybeGenerateDashboardSessionTitle({ ...scope, cfg, sessionId, userMessage });
+      for (let message = 0; message < 8; message += 1) {
+        await expect(maybeRefineSessionTitle({ ...scope, cfg, sessionId })).resolves.toBe(false);
+      }
+      expect(requests).toHaveLength(1);
+      expect(loadSessionEntry(scope)?.displayName).toBe("Invoice follow-up");
+    });
+  });
 
   it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
     await withTitleProvider("", async ({ cfg, storePath }) => {

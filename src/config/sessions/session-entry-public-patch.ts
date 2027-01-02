@@ -19,6 +19,9 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
+    ...(existingEntry.$titleReviewPending
+      ? { $titleReviewPending: existingEntry.$titleReviewPending }
+      : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),
@@ -119,6 +122,10 @@ export function preserveGenerationPrivateFields(
           ? { lifecycleRevision: persistedEntry.lifecycleRevision }
           : {}),
         ...privateFields,
+        ...(Object.hasOwn(publicPatch, "displayName") &&
+        publicPatch.displayName !== persistedEntry.displayName
+          ? { $titleReviewPending: undefined }
+          : {}),
       }
     : clearGenerationPrivateFieldsForRotatedSessionPatch(persistedEntry, publicPatch);
 }

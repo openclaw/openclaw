@@ -41,6 +41,7 @@ export const SessionSchema = z
       .optional(),
     groupScope: z.enum(["main", "per-group"]).optional(),
     notifyOnCreate: z.boolean().optional(),
+    refineTitles: z.boolean().optional(),
     identityLinks: z.record(z.string(), z.array(z.string())).optional(),
     resetTriggers: z.array(z.string()).optional(),
     reset: SessionResetConfigSchema.optional(),

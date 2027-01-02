@@ -42,8 +42,9 @@ import {
   requireNonEmptyString,
   withFixedOwnerSessionStore,
 } from "./server.sessions.create.test-support.js";
-import { sessionTitleRequests } from "./session-title-state.js";
+import { rememberPreparedSessionTitle, sessionTitleRequests } from "./session-title-state.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
+import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import {
   dispatchInboundMessageMock,
   rpcReq,
@@ -255,6 +256,46 @@ test("chat.send names its session before startup or progress", async ({ signal }
     dispatchPending.resolve();
     await released;
     ws.close();
+  }
+});
+
+test("sessions.create schedules a title review only for the draft the Gateway titled", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const owner = ensureProfileForEmail("title-review@example.test");
+  const client: GatewayClient = { ...identifiedClient(owner.id), connId: "title-review" };
+  const draft = { agentId: "main", message: "Plan the release", title: "Prepared title" };
+  const create = async (
+    suffix: string,
+    { connId = "title-review", message = draft.message, displayName = draft.title } = {},
+  ) => {
+    rememberPreparedSessionTitle({ connId: "title-review", ...draft });
+    const key = `agent:main:${suffix}`;
+    const created = await directSessionReq(
+      "sessions.create",
+      { agentId: "main", key, displayName, message },
+      { client: { ...client, connId } },
+    );
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    const entry = loadSessionEntry({ agentId: "main", sessionKey: key, storePath });
+    expect(entry?.displayName).toBe(displayName);
+    return entry;
+  };
+  const review = "$titleReviewPending";
+  try {
+    expect(await create("dashboard:setting-off")).not.toHaveProperty([review]);
+    testState.sessionConfig = { refineTitles: true };
+    await (await getGatewayConfigModule()).writeConfigFile(loadGatewayTestConfig());
+    expect(await create("dashboard:prepared")).toHaveProperty([review], true);
+    for (const [suffix, change] of [
+      ["dashboard:own-title", { displayName: "Caller title" }],
+      ["dashboard:other-draft", { message: "Book the offsite" }],
+      ["dashboard:other-connection", { connId: "title-review-2" }],
+      ["ios-chat", {}],
+    ] as const) {
+      expect(await create(suffix, change), suffix).not.toHaveProperty([review]);
+    }
+  } finally {
+    testState.sessionConfig = undefined;
   }
 });
 

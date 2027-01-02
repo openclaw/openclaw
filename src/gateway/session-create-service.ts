@@ -45,6 +45,7 @@ import {
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
+import { isDashboardSessionKey } from "../sessions/session-key-utils.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
 import {
@@ -836,7 +837,14 @@ async function createGatewaySessionInScope(
         const initializedEntry: InternalSessionEntry = {
           ...patched.entry,
           ...inheritedWorkspace,
-          ...(createdNewEntry && displayName ? { displayName } : {}),
+          ...(createdNewEntry && displayName
+            ? {
+                displayName,
+                ...(params.reviewTitle && !incognito && isDashboardSessionKey(target.canonicalKey)
+                  ? { $titleReviewPending: true as const }
+                  : {}),
+              }
+            : {}),
           ...(createdNewEntry && params.firstRunWelcome
             ? { pendingFirstRunWelcome: params.firstRunWelcome }
             : {}),

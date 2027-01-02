@@ -50,6 +50,7 @@ import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
   resolveSessionCreateAgentId,
 } from "../session-request-agent.js";
+import { takePreparedSessionTitle } from "../session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   sessionWorktreeSetupRequest,
@@ -627,6 +628,14 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       agentId: sessionAgentId,
       label: p.label,
       displayName: preparedDisplayName,
+      reviewTitle:
+        cfg.session?.refineTitles === true &&
+        takePreparedSessionTitle({
+          connId: client?.connId,
+          agentId: sessionAgentId,
+          message: message ?? "",
+          title: preparedDisplayName,
+        }),
       category: p.category,
       ...(catalogTarget
         ? { catalogTarget: catalogTarget.target }

@@ -13,6 +13,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
+import { takePreparedSessionTitle } from "../session-title-state.js";
 import { sessionTitleHandlers } from "./sessions-title.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -158,6 +159,24 @@ describe("sessions.title.prepare", () => {
       message: "unknown catalog",
     });
   });
+
+  it.each([true, false])(
+    "remembers a prepared title for one matching draft only for reviews (%s)",
+    async (refineTitles) => {
+      const text = `Prepared title ${refineTitles}`;
+      mocks.runIsolatedCompletion.mockResolvedValue({ text });
+      const client = connectedClient(ownerId);
+      const params = { agentId: "main", message: "Plan the quarterly invoice export" };
+      expect(await prepare(params, { ...cfg, session: { refineTitles } }, client)).toEqual([
+        [true, { title: text }],
+      ]);
+      const draft = { connId: client.connId, ...params, title: text };
+      expect(takePreparedSessionTitle({ ...draft, message: "Another draft" })).toBe(false);
+      expect(takePreparedSessionTitle({ ...draft, connId: "another-connection" })).toBe(false);
+      expect(takePreparedSessionTitle(draft)).toBe(refineTitles);
+      expect(takePreparedSessionTitle(draft)).toBe(false);
+    },
+  );
 
   it("retains the original title request across profile preparation when params change", async () => {
     const entered = createDeferredCore();

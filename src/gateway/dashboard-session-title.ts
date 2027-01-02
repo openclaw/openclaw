@@ -12,6 +12,7 @@ import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
+import { getStandaloneSlashCommandName } from "../auto-reply/reply/reply-inline.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
@@ -30,11 +31,12 @@ import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-prop
 import { formatErrorMessage } from "../infra/errors.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
-import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import { isDashboardSessionKey, parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import {
   SESSION_TITLE_OPENING_MAX_CHARS,
   SESSION_TITLE_SOURCE_MAX_CHARS,
   resolveSessionTitleSource,
+  resolveTaskTitleSource,
 } from "../sessions/session-title-source.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
@@ -58,6 +60,7 @@ import {
   resolveExplicitSessionName,
   sessionTitleRequests,
 } from "./session-title-state.js";
+import { readRecentSessionConversationTextAsync } from "./session-transcript-readers.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
 import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
@@ -78,6 +81,9 @@ const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
+const SESSION_TITLE_REVIEW_AT_MESSAGE = 7;
+const SESSION_TITLE_REFINE_PROMPT =
+  "Decide whether a chat title still fits. The input has the current title and the user's messages, oldest first. If the title still covers the subject, even broadly, return it unchanged. Otherwise return a new title (3-6 words, max 60 characters) in the language of the messages, in sentence case, without emoji. Return only the title.";
 
 export function sessionTitleModelDeadline(cfg: OpenClawConfig): number | undefined {
   const configured = resolveTimeoutMs("session-title", 0, cfg);
@@ -355,6 +361,7 @@ async function generateDashboardSessionTitle(params: {
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   sourceText: string;
+  prompt?: string;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
   budget: SessionTitleBudget;
@@ -410,7 +417,7 @@ async function generateDashboardSessionTitle(params: {
         deadline: budget.deadline,
         timeoutMs,
         userMessage: sourceText,
-        prompt: DASHBOARD_SESSION_TITLE_PROMPT,
+        prompt: params.prompt ?? DASHBOARD_SESSION_TITLE_PROMPT,
         cfg: params.cfg,
         agentId: params.agentId,
         ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
@@ -596,6 +603,104 @@ export async function maybeGenerateDashboardSessionTitle(
   return await requestSessionTitle({ ...params, retryFailedJoin: true }, replyObserved);
 }
 
+export async function maybeRefineSessionTitle(
+  params: Pick<
+    SessionTitleParams,
+    | "cfg"
+    | "agentId"
+    | "sessionId"
+    | "expectedOccurrence"
+    | "sessionKey"
+    | "storePath"
+    | "onTitleStateChanged"
+    | "operatorAuthority"
+  >,
+): Promise<boolean> {
+  if (!params.cfg.session?.refineTitles || !isDashboardSessionKey(params.sessionKey)) {
+    return false;
+  }
+  const { operatorAuthority, sessionId } = params;
+  const signal = operatorAuthority?.signal;
+  const sessionKey = resolveStoredSessionKeyForAgentStore(params);
+  const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
+  const readPending = async (expected = params.expectedOccurrence) => {
+    const entry = await readSessionEntryReadOnlyInWorker(scope, () => {});
+    return entry?.sessionId === sessionId &&
+      entry.$titleReviewPending &&
+      (!expected || isSameSessionOccurrence(entry, expected))
+      ? entry
+      : undefined;
+  };
+  const admitted = await readPending();
+  if (!admitted) {
+    return false;
+  }
+  const recent = await readRecentSessionConversationTextAsync(
+    { ...scope, sessionId },
+    { role: "user", limit: 20 },
+  );
+  const messages = recent.flatMap(({ text }) =>
+    getStandaloneSlashCommandName(stripInboundMetadata(text))
+      ? []
+      : (resolveTaskTitleSource(text) ?? []),
+  );
+  if (messages.length < SESSION_TITLE_REVIEW_AT_MESSAGE) {
+    return false;
+  }
+  return await sessionTitleRequests.run(
+    { ...scope, sessionId },
+    async () => {
+      const entry = await readPending(admitted);
+      if (!entry) {
+        return false;
+      }
+      const isAutomatic = (current: SessionEntry) =>
+        current.displayName === entry.displayName && !current.label?.trim();
+      const title =
+        entry.displayName && isAutomatic(entry)
+          ? await generateDashboardSessionTitle({
+              cfg: params.cfg,
+              agentId: params.agentId,
+              entry,
+              prompt: SESSION_TITLE_REFINE_PROMPT,
+              utilityOnly: true,
+              operatorAuthority,
+              abortSignal: signal,
+              sourceText: [
+                `Current title: ${entry.displayName}`,
+                ...messages.map((text) => `User: ${truncateUtf16Safe(text, 300)}`),
+              ].join("\n"),
+              budget: new SessionTitleBudget(sessionTitleModelDeadline(params.cfg)),
+            })
+          : undefined;
+      let changed = false;
+      await patchSessionEntryCore(
+        scope,
+        (current) => {
+          if (!isSameSessionOccurrence(current, entry)) {
+            return null;
+          }
+          changed = Boolean(title) && title !== entry.displayName && isAutomatic(current);
+          return {
+            $titleReviewPending: undefined,
+            ...(title && changed ? { displayName: title } : {}),
+          };
+        },
+        {
+          signal,
+          preserveActivity: true,
+          requireWriteSuccess: true,
+          ...sessionEntryCommitGuardOptions(
+            composeSessionSourceAssertion([() => signal?.throwIfAborted()]),
+          ),
+        },
+      );
+      return changed;
+    },
+    params.onTitleStateChanged,
+  );
+}
+
 export async function maybeGenerateSessionTitle(params: SessionTitleParams): Promise<boolean> {
   return await requestSessionTitle(params, observeOpeningReply(params.openingReply));
 }
@@ -687,7 +792,12 @@ async function requestSessionTitle(
             const displayName = timelyTitle ?? (native ? createCrustaceanSlug() : null);
             if (displayName) {
               persisted = "title";
-              return { displayName };
+              return {
+                displayName,
+                ...(timelyTitle && dashboard && params.cfg.session?.refineTitles
+                  ? { $titleReviewPending: true as const }
+                  : {}),
+              };
             }
             if ((modelTitle && !dashboard) || current.titleFallbackReady) {
               return null;

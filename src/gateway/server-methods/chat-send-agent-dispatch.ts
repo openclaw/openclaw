@@ -418,6 +418,7 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
       lifecycleRevision: titleEntry.lifecycleRevision,
     },
     trackTitle: params.trackTitle,
+    operatorAuthority: admission.operatorAuthority,
   };
   const titleInput = userTurn.titleInput;
   if (titleInput) {
