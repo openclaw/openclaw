@@ -388,5 +388,22 @@ it("queues the briefing after a saved keyed user turn restored by prompt submiss
     expect([...firstRun.messages, firstRun.savedUser, ...firstRun.queuedPromptContext]).toEqual(
       reloaded.messages,
     );
+
+    const manager = await SessionManager.openAsync(target, dir);
+    const queued = firstRun.queuedPromptContext[0] as {
+      customType: string;
+      content: string;
+      display: boolean;
+      details: unknown;
+      timestamp: number;
+    };
+    await manager.appendCustomMessageEntryAsync(
+      queued.customType,
+      queued.content,
+      queued.display,
+      queued.details,
+      queued.timestamp,
+    );
+    expect(handoffEntries(manager)).toHaveLength(1);
   });
 });
