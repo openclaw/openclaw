@@ -194,13 +194,14 @@ export function createWebSearchTool(options?: {
         }
         return error.toResult();
       });
-      return webSearchResult(
+      const output = webSearchResult(
         normalizeWebSearchOutput({
           result: result.result,
           provider: result.provider,
           query: typeof toolArgs.query === "string" ? toolArgs.query : "",
         }),
       );
+      return result.retryable ? { ...output, metadata: { retryable: true } } : output;
     },
   };
 }

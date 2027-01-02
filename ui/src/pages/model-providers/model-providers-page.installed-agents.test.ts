@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { within } from "@solidjs/testing-library";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { WizardNextResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -35,6 +35,10 @@ const agent = (id: string, name: string, overrides: Record<string, unknown> = {}
 });
 const inventory = (enabled = true) => ({ agents: [agent("opencode", "OpenCode", { enabled })] });
 const catalogModel = (provider = "acp-opencode") => ({ provider, id: "cedar", name: "Cedar" });
+beforeAll(async () => {
+  await import("./provider-catalog.tsx");
+});
+
 type Request = ReturnType<typeof createHarness>["request"];
 type RequestParams = { answer?: { value?: unknown }; refresh?: boolean };
 
