@@ -402,18 +402,29 @@ it.each([
     const managed = path.join(stateDir, "tmp", "plugin-captures");
     const failure = Object.assign(new Error("Fixture capture allocation refused"), { code });
     const managedPath = (file: fs.PathLike) =>
-      path.toNamespacedPath(String(file)).startsWith(path.toNamespacedPath(managed + path.sep));
+      path.toNamespacedPath(String(file)).startsWith(path.toNamespacedPath(managed) + path.sep);
     const acquire = stagingToken.acquireSqliteStagingToken;
     const realpath = fs.realpathSync.native;
     const mkdir = fs.mkdirSync.bind(fs);
     const mkdtemp = fs.mkdtempSync.bind(fs);
+    let failedCanonicalParent: string | undefined;
     if (stage === "lease") {
       vi.spyOn(stagingToken, "acquireSqliteStagingToken").mockImplementation(
         refusePath(acquire, managedPath, failure),
       );
     } else if (stage === "canonical path") {
       vi.spyOn(fs.realpathSync, "native").mockImplementation(
-        refusePath(realpath, managedPath, failure),
+        refusePath(
+          realpath,
+          (file) => {
+            if (!managedPath(file)) {
+              return false;
+            }
+            failedCanonicalParent = path.dirname(realpath(file));
+            return true;
+          },
+          failure,
+        ),
       );
     } else if (stage === "captures") {
       vi.spyOn(fs, "mkdirSync").mockImplementation(
@@ -433,6 +444,11 @@ it.each([
       () => instance.releaseAsync(),
     ]);
     artifact = stateArtifact(source);
+    if (stage === "canonical path") {
+      expect(failedCanonicalParent && path.toNamespacedPath(failedCanonicalParent)).toBe(
+        path.toNamespacedPath(managed),
+      );
+    }
     const directory = artifact.boundaryRoot;
     expectBytes(artifact.resolve(path.join(source, "index.cjs")), sourceBytes);
     expect(directory.startsWith(stateDir + path.sep)).toBe(false);
