@@ -83,7 +83,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentMessageStart = 0;
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
-  const commentaryMedia: CliMediaDirectives = { mediaUrls: [], audioAsVoice: false };
+  const commentaryMedia: CliMediaDirectives = {
+    mediaUrls: [],
+    audioAsVoice: false,
+    mediaReferences: {},
+  };
   let lastAnswerText: string | undefined;
   let segmentStart = 0;
   let preserveFrom = 0;
@@ -148,6 +152,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       } else {
         const directives = extractCliMediaDirectives(text);
         commentaryMedia.mediaUrls.push(...directives.mediaUrls);
+        Object.assign((commentaryMedia.mediaReferences ??= {}), directives.mediaReferences);
         commentaryMedia.audioAsVoice ||= directives.audioAsVoice;
         if (directives.text) {
           params.onCommentaryText?.(directives.text);
@@ -501,15 +506,21 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         : {
             mediaUrls: [...commentaryMedia.mediaUrls],
             audioAsVoice: commentaryMedia.audioAsVoice,
+            mediaReferences: { ...commentaryMedia.mediaReferences },
           };
       if (!holdCommentaryMedia) {
         commentaryMedia.mediaUrls.length = 0;
         commentaryMedia.audioAsVoice = false;
+        commentaryMedia.mediaReferences = {};
       }
       if (silentResult) {
         for (const url of authoredReply.mediaUrls) {
           if (!commentaryMedia.mediaUrls.includes(url)) {
             commentaryMedia.mediaUrls.push(url);
+          }
+          const reference = authoredReply.mediaReferences?.[url];
+          if (reference) {
+            (commentaryMedia.mediaReferences ??= {})[url] ??= reference;
           }
         }
         commentaryMedia.audioAsVoice ||= authoredReply.audioAsVoice;
@@ -545,6 +556,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : repeatsPreviousAnswer && candidate && candidate === lastAnswerText
             ? previousAnswer
             : streamedKey,
+        {
+          allowRepeat:
+            repeatsPreviousAnswer && pendingMedia.mediaUrls.length > 0 && nextText !== carriedText,
+        },
       );
       if (completedText) {
         lastAnswerText = result.text.trim() || completedText;

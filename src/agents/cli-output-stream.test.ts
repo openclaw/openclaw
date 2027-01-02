@@ -983,6 +983,96 @@ it("round-trips a media reference containing both quote types", () => {
   expect(splitMediaFromOutput(text).mediaUrls).toEqual([url]);
 });
 
+it("keeps every rewritten attachment when the caption repeats three times", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    onCommentaryText: () => undefined,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-rewritten-repeat-file-thrice"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("Reading back.\nMEDIA:/tmp/orders.png"),
+    toolStart("toolu_2", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("Reading back again.\nMEDIA:/tmp/orders.png"),
+    toolStart("toolu_3", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done.", { openclaw_interim_result: true }),
+    ...message("All finished."),
+    messageStop,
+    result("All finished."),
+  );
+  expect(completed).toEqual([
+    "MEDIA:/tmp/orders.png\nDone.",
+    "MEDIA:/tmp/orders.png",
+    "MEDIA:/tmp/orders.png",
+  ]);
+  expect(parser.getOutput()?.textParts).toEqual([
+    "MEDIA:/tmp/orders.png\nDone.",
+    "MEDIA:/tmp/orders.png",
+    "MEDIA:/tmp/orders.png",
+    "All finished.",
+  ]);
+});
+
+it("normalizes an early caption before prepending recovered media", () => {
+  const completed: string[] = [];
+  const parser = createClaudeParser({
+    onCommentaryText: () => undefined,
+    onCompletedReply: (text) => completed.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-early-normalized-caption-media"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("NO_REPLY\nDone."),
+    messageStop,
+    result("NO_REPLY\nDone.", { openclaw_interim_result: true }),
+    ...message("All finished."),
+    messageStop,
+    result("All finished."),
+  );
+  expect(completed).toEqual(["MEDIA:/tmp/orders.png\nDone."]);
+  expect(parser.getOutput()?.textParts).toEqual(["MEDIA:/tmp/orders.png\nDone.", "All finished."]);
+});
+
+it("preserves an exact filename containing apostrophes separated by a space", () => {
+  const url = `/tmp/report' 'final".png`;
+  const parser = createClaudeParser({ onCommentaryText: () => undefined });
+  finishFrames(
+    parser,
+    init("session-apostrophe-space-media"),
+    ...message(`MEDIA:"${url}"`),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done."),
+  );
+  const output = parser.getOutput();
+  assert(output);
+  expect(splitMediaFromOutput(output.text).mediaUrls).toEqual([url]);
+  const prepared = prepareCliRunTerminalReply(
+    buildPreparedCliRunContext({ provider: "claude-cli" }),
+    output,
+  );
+  expect(splitMediaFromOutput(prepared.text).mediaUrls).toEqual([url]);
+});
+
 it("carries media past a silent interim result when streaming is off", () => {
   const completed: string[] = [];
   const parser = createClaudeParser({

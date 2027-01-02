@@ -1,5 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
+import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { splitMediaFromOutput } from "../media/parse.js";
 import type { PluginTextReplacement } from "../plugins/cli-backend.types.js";
 import type { CliOutput } from "./cli-output-contracts.js";
@@ -84,10 +86,13 @@ export function appendCliResultText(
   previous: CliOutput | null,
   nextText: string,
   streamedText = nextText,
+  options?: { allowRepeat?: boolean },
 ) {
   const previousParts = resultTextParts(previous);
   const previousStreamedParts = previous?.streamedTextParts ?? previousParts;
-  const completed = Boolean(nextText) && streamedText !== previousStreamedParts.at(-1);
+  const completed =
+    Boolean(nextText) &&
+    (options?.allowRepeat === true || streamedText !== previousStreamedParts.at(-1));
   const completedText = completed ? nextText : "";
   const textParts = completed ? [...previousParts, nextText] : previousParts;
   const previousText = previous?.text.trim() ?? "";
@@ -100,38 +105,96 @@ export function appendCliResultText(
   };
 }
 
-export type CliMediaDirectives = { mediaUrls: string[]; audioAsVoice: boolean };
+export type CliMediaDirectives = {
+  mediaUrls: string[];
+  audioAsVoice: boolean;
+  mediaReferences?: Record<string, string>;
+};
+
+function mediaDirectiveRoundTrips(reference: string, url: string): boolean {
+  const mediaUrls = splitMediaFromOutput(`MEDIA:${reference}`).mediaUrls ?? [];
+  return mediaUrls.length === 1 && mediaUrls[0] === url;
+}
+
+function captureCliMediaReferences(text: string, mediaUrls: string[]): Record<string, string> {
+  const references: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/u)) {
+    const reference = /^\s*MEDIA:[ \t]*(.+?)[ \t]*$/iu.exec(line)?.[1];
+    if (!reference || reference.length < 2) {
+      continue;
+    }
+    const quote = reference.charAt(0);
+    if (!['"', "'", "`"].includes(quote) || reference.at(-1) !== quote) {
+      continue;
+    }
+    const lineUrls = splitMediaFromOutput(line).mediaUrls ?? [];
+    if (lineUrls.length === 1 && mediaUrls.includes(lineUrls[0]!)) {
+      if (mediaDirectiveRoundTrips(reference, lineUrls[0]!)) {
+        references[lineUrls[0]!] = reference;
+      }
+    }
+  }
+  return references;
+}
 
 export function extractCliMediaDirectives(text: string): CliMediaDirectives & { text: string } {
   const split = splitMediaFromOutput(text);
+  const mediaUrls = split.mediaUrls ?? [];
+  const mediaReferences = captureCliMediaReferences(text, mediaUrls);
   return {
     text: split.text.trim(),
-    mediaUrls: split.mediaUrls ?? [],
+    mediaUrls,
     audioAsVoice: Boolean(split.audioAsVoice),
+    ...(Object.keys(mediaReferences).length ? { mediaReferences } : {}),
   };
 }
 
-function serializeCliMediaDirective(url: string): string {
+function serializeCliMediaDirective(url: string, reference?: string): string {
+  if (reference && mediaDirectiveRoundTrips(reference, url)) {
+    return `MEDIA:${reference}`;
+  }
   const trailing = url.at(-1) ?? "";
   const needsQuote = /[\s"'`]/u.test(url) || [",", "\\", ")", "]", "}", "`"].includes(trailing);
   if (!needsQuote) {
     return `MEDIA:${url}`;
   }
+  const quotes = ['"', "'", "`"].toSorted(
+    (left, right) => Number(url.includes(left)) - Number(url.includes(right)),
+  );
+  for (const quote of quotes) {
+    if (mediaDirectiveRoundTrips(`${quote}${url}${quote}`, url)) {
+      return `MEDIA:${quote}${url}${quote}`;
+    }
+  }
   const quote = ['"', "'"].find((candidate) => !url.includes(candidate)) ?? "'";
   return `MEDIA:${quote}${url}${quote}`;
 }
 
+function normalizeCliCaption(answer: string): string {
+  const tagged = readTaggedReplyControl(answer);
+  if (tagged) {
+    return tagged.text?.trim() ? tagged.text : answer;
+  }
+  const leading = stripMixedSilentReplyTokens(answer);
+  const text = leading ?? answer.replace(/[\r\n]\s*NO_REPLY\s*$/iu, "");
+  return text.trim() ? text : answer;
+}
+
 export function prependCliMediaDirectives(directives: CliMediaDirectives, answer: string): string {
-  const answerMedia = new Set(splitMediaFromOutput(answer).mediaUrls);
+  if (!directives.mediaUrls.length && !directives.audioAsVoice) {
+    return answer;
+  }
+  const caption = normalizeCliCaption(answer);
+  const answerMedia = new Set(splitMediaFromOutput(caption).mediaUrls);
   const mediaUrls = [...new Set(directives.mediaUrls)].filter((url) => !answerMedia.has(url));
   if (!mediaUrls.length && !(directives.audioAsVoice && answerMedia.size)) {
-    return answer;
+    return caption;
   }
   const lines = [
     ...(directives.audioAsVoice ? ["[[audio_as_voice]]"] : []),
-    ...mediaUrls.map(serializeCliMediaDirective),
+    ...mediaUrls.map((url) => serializeCliMediaDirective(url, directives.mediaReferences?.[url])),
   ];
-  return answer ? [...lines, answer].join("\n") : lines.join("\n");
+  return caption ? [...lines, caption].join("\n") : lines.join("\n");
 }
 
 export function omitCliPreToolText(streamedText: string, answer: string): string {
