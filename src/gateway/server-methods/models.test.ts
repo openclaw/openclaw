@@ -651,47 +651,46 @@ describe("models.list", () => {
       await request;
       return order;
     };
-    const afterWarmUp = await list(false).then(() => list(false));
-    expect(afterWarmUp).toEqual(["catalog", "policy", "reply"]);
+    await list(false);
+    expect(await list(false)).toEqual(["catalog", "policy", "reply"]);
     expect(await list(true)).toEqual(["catalog", "request", "policy", "request", "reply"]);
   });
 
-  const entries = [{ ...EXPECTED_DEMO_IDENTITY, id: "new" }];
-  const status = { pendingProviders: ["demo-provider"] };
+  const rows = (id: string) => [{ ...EXPECTED_DEMO_IDENTITY, id }];
   const listed = { models: [{ id: "new" }] };
+  const status = { pendingProviders: ["demo-provider"] };
+  const outcome = { providerOutcomes: [{ provider: "demo-provider", status: "unavailable" }] };
   it.each([
-    { stop: "first", change: "owner", published: {}, reply: listed },
-    { stop: "second", change: "owner", published: {}, reply: listed },
-    { stop: "second", change: "rows", published: { entries }, reply: listed },
-    { stop: "second", change: "status", published: status, reply: status },
-  ])("lists the $change published at the $stop stop and discovers once", async (testCase) => {
+    { stop: 1, change: "owner", next: {}, reply: listed },
+    { stop: 2, change: "owner", next: {}, reply: listed },
+    { stop: 2, change: "rows", next: { entries: rows("new") }, reply: listed },
+    { stop: 2, change: "status", next: status, reply: status },
+    { stop: 2, change: "outcome", next: { entries: rows("old"), ...outcome }, reply: outcome },
+  ])("lists the $change published at stop $stop and discovers once", async (testCase) => {
     let config: OpenClawConfig = {};
-    let published: typeof testCase.published | undefined;
-    const publishAt = (stop: string) =>
+    let published: object | undefined;
+    const publishAt = (stop: number) =>
+      stop === testCase.stop &&
       setImmediate(() => {
-        if (stop === testCase.stop) {
-          config = testCase.change === "owner" ? {} : config;
-          published = testCase.published;
-        }
+        config = testCase.change === "owner" ? {} : config;
+        published = testCase.next;
       });
     const { createModelVisibilityPolicy } = visibilityPolicy;
     using policy = vi.spyOn(visibilityPolicy, "createModelVisibilityPolicy");
     policy.mockImplementationOnce((params) => {
-      publishAt("second");
+      publishAt(2);
       return createModelVisibilityPolicy(params);
     });
-    const discover = vi.fn(() => publishAt("first"));
+    const discover = vi.fn(() => {
+      publishAt(1);
+      return "old";
+    });
     const respond = await listModels({
       view: "all",
       refresh: true,
       getRuntimeConfig: () => config,
       readPublished: () => published,
-      loadGatewayModelCatalog: async (params) => {
-        if (params?.readOnly === false) {
-          discover();
-        }
-        return [{ ...EXPECTED_DEMO_IDENTITY, id: params?.readOnly ? "new" : "old" }];
-      },
+      loadGatewayModelCatalog: async (params) => rows(params?.readOnly ? "new" : discover()),
     });
     expect(respond.mock.calls[0]).toMatchObject([true, testCase.reply, undefined]);
     expect(discover).toHaveBeenCalledOnce();

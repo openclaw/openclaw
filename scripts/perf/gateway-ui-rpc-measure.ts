@@ -101,7 +101,7 @@ if (values.help) {
   --samples 10 --warmup 2           Serial requests; cold first, warmup and measured kept separate.
   --rtt-ms 0|100                    TCP proxy delays each direction by half the RTT.
   --remote-ingress                 Paired token auth through trusted loopback proxy attribution; asserts compression.
-  --probe-ms 10 --config <json>    Time /healthz and health during *.refresh cases; patch the config, except port and token.
+  --probe-ms 10 --config <json>    Wait 10 s for startup work, then time /healthz and health during *.refresh cases; patch the config, except port and token.
   --no-counters                    Count JSON/socket operations only in separate first/counts samples.
   --cron-pages                     Measure 50-job Cron pages across 1,000 seeded jobs; defaults to and requires >=20 samples.
   --cron-publication               Four publication cases; requires 1,000 --cron-announce-last jobs, 20 samples and --no-counters.
@@ -882,7 +882,7 @@ async function probeWaits(peer: Peer, request: Promise<unknown>) {
   const waits = { healthz: 0, health: 0, failed: 0 };
   const probe = async (name: keyof typeof waits, reply: Promise<{ ok: boolean }>) => {
     const sent = performance.now();
-    waits.failed += Number(!(await reply.catch(() => undefined))?.ok);
+    waits.failed = Number(!(await reply.catch(() => undefined))?.ok) + waits.failed;
     waits[name] = Math.max(waits[name], performance.now() - sent);
   };
   const probes: Promise<void>[] = [];
@@ -1229,8 +1229,7 @@ function summaries() {
             : {}),
           failures: rows.filter((row) => !row.ok).length,
           roundTripMs: metric((s) => s.roundTripMs),
-          longestHealthzWaitMs: metric((s) => s.longestWaitsMs?.healthz),
-          longestHealthWaitMs: metric((s) => s.longestWaitsMs?.health),
+          longestWaitMs: metric(({ longestWaitsMs: w }) => w && Math.max(w.healthz, w.health)),
           receiveToResponseMs: rpcMetric("response", "durationMs"),
           handlerMs: rpcMetric("handler", "durationMs"),
           admissionMs: rpcMetric("handler", "admissionMs"),
@@ -1363,6 +1362,7 @@ try {
   const connected = await connectPeer();
   const hello = await connected.peer.request("connect", connected.params, timeoutMs);
   assert(hello.ok, `connect setup failed: ${JSON.stringify(hello.error)}`);
+  await delay(probeMs ? 10_000 : 0);
   if (values["picker-fixture"]) {
     const delayMs = parseNonNegativeInt(values["picker-delay-ms"], 0, "--picker-delay-ms");
     assert(delayMs <= 130000);

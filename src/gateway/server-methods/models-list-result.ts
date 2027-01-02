@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
@@ -193,8 +192,9 @@ export async function prepareModelsListResult({
   if (!snapshot) {
     throw new Error("Model catalog omitted its published snapshot");
   }
-  const facts = (c?: typeof snapshot) => [c?.entries, c?.pendingProviders, c?.refreshFailures];
-  const isPublished = async () => isDeepStrictEqual(facts(await readPublished()), facts(snapshot));
+  const status = (c?: typeof snapshot) => JSON.stringify([c?.pendingProviders, c?.refreshFailures]);
+  const isPublished = async (now = readPublished()) =>
+    (await now)?.entries === snapshot.entries && status(await now) === status(snapshot);
   const sourceOwner = publishedOwner ?? ownerSnapshot;
   const cfg = captureRuntimeConfig(sourceOwner?.config ?? initialConfig);
   const agentId = sourceOwner?.agentId ?? initialAgentId;
