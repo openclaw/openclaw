@@ -336,7 +336,7 @@ async function startModel(execution?: AccountExecution) {
             awaitResults: true,
             code: finishedJob
               ? `return await MCP.${afterCommand.server}.whoami({});`
-              : `return await exec(${JSON.stringify(command)});`,
+              : `return await exec(${JSON.stringify({ ...command, background: true })});`,
           });
         } else if (finishedJob) {
           writeToolCall(response, `${afterCommand.server}__whoami`, {});
