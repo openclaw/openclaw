@@ -11,6 +11,75 @@ import type {
 } from "./runtime-store.contract.js";
 import type { TrajectoryEvent } from "./types.js";
 
+function emptyBatch() {
+  return {
+    events: new Map<SerializedTrajectoryEvent, number>(),
+    bytes: 0,
+    discardPrevious: false,
+  };
+}
+
+export class PendingTrajectoryQueue {
+  private batch = emptyBatch();
+
+  constructor(
+    private readonly maxBytes: number,
+    private readonly onFirstEviction?: (queuedBytes: number) => void,
+  ) {}
+
+  get size() {
+    return this.batch.events.size;
+  }
+
+  get bytes() {
+    return this.batch.bytes;
+  }
+
+  get discardPrevious() {
+    return this.batch.discardPrevious;
+  }
+
+  enqueue(event: SerializedTrajectoryEvent, lineBytes: number) {
+    const bytes = lineBytes + 1;
+    this.batch.events.set(event, bytes);
+    this.batch.bytes += bytes;
+    if (this.batch.bytes > this.maxBytes) {
+      this.trim();
+    }
+  }
+
+  take() {
+    const batch = this.batch;
+    this.batch = emptyBatch();
+    return batch;
+  }
+
+  restore(batch: ReturnType<typeof emptyBatch>) {
+    if (this.batch.discardPrevious) {
+      return;
+    }
+    for (const [event, bytes] of this.batch.events) {
+      batch.events.set(event, bytes);
+    }
+    batch.bytes += this.batch.bytes;
+    this.batch = batch;
+    this.trim();
+  }
+
+  private trim() {
+    const batch = this.batch;
+    if (!batch.discardPrevious && batch.bytes > this.maxBytes && batch.events.size > 1) {
+      this.onFirstEviction?.(batch.bytes);
+    }
+    while (batch.bytes > this.maxBytes && batch.events.size > 1) {
+      const [oldest, bytes] = batch.events.entries().next().value!;
+      batch.events.delete(oldest);
+      batch.bytes -= bytes;
+      batch.discardPrevious = true;
+    }
+  }
+}
+
 export function createMemoryTrajectoryRuntimeSink(
   source: NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>,
   params: {
@@ -73,19 +142,9 @@ export function createMemoryTrajectoryRuntimeSink(
       }
     }
   };
-  let pending = new Map<SerializedTrajectoryEvent, number>();
-  let queuedBytes = 0;
-  let discardPrevious = false;
+  const pending = new PendingTrajectoryQueue(params.maxRuntimeFileBytes);
   let flushing: Promise<void> | undefined;
   let backgroundFailed = false;
-  const trim = () => {
-    while (queuedBytes > params.maxRuntimeFileBytes && pending.size > 1) {
-      const [event, bytes] = pending.entries().next().value!;
-      pending.delete(event);
-      queuedBytes -= bytes;
-      discardPrevious = true;
-    }
-  };
   const flush = (): Promise<void> => {
     if (flushing) {
       return flushing.then(flush);
@@ -93,17 +152,12 @@ export function createMemoryTrajectoryRuntimeSink(
     if (pending.size === 0) {
       return Promise.resolve();
     }
-    const batch = pending;
-    const batchBytes = queuedBytes;
-    const batchDiscard = discardPrevious;
-    pending = new Map();
-    queuedBytes = 0;
-    discardPrevious = false;
+    const batch = pending.take();
     let committed = false;
     flushing = append({
       sessionId: params.sessionId,
-      events: [...batch.keys()],
-      discardPrevious: batchDiscard,
+      events: [...batch.events.keys()],
+      discardPrevious: batch.discardPrevious,
       maxRuntimeBytes: params.maxRuntimeFileBytes,
     })
       .then((result) => {
@@ -111,11 +165,8 @@ export function createMemoryTrajectoryRuntimeSink(
         readSessionActorStorageResult(result);
       })
       .catch((error: unknown) => {
-        if (!committed && !discardPrevious) {
-          pending = new Map([...batch, ...pending]);
-          queuedBytes += batchBytes;
-          discardPrevious = batchDiscard;
-          trim();
+        if (!committed) {
+          pending.restore(batch);
         }
         throw error;
       })
@@ -127,18 +178,15 @@ export function createMemoryTrajectoryRuntimeSink(
   return {
     describeFlushState: () =>
       pending.size || flushing
-        ? `pendingRows=${pending.size} queuedBytes=${queuedBytes} activeOperation=memory-append`
+        ? `pendingRows=${pending.size} queuedBytes=${pending.bytes} activeOperation=memory-append`
         : undefined,
     flush: async () => {
       backgroundFailed = false;
       await flush();
     },
     write(event: TrajectoryEvent, line: string, lineBytes = Buffer.byteLength(line)) {
-      const bytes = lineBytes + 1;
-      pending.set({ runId: event.runId, ts: event.ts, line }, bytes);
-      queuedBytes += bytes;
-      trim();
-      if (!flushing && !backgroundFailed && (pending.size >= 32 || queuedBytes >= 256 * 1024)) {
+      pending.enqueue({ runId: event.runId, ts: event.ts, line }, lineBytes);
+      if (!flushing && !backgroundFailed && (pending.size >= 32 || pending.bytes >= 256 * 1024)) {
         void flush().catch(() => {
           backgroundFailed = true;
         });

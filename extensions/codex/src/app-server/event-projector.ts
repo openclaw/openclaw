@@ -622,13 +622,15 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     if (lastToolItem?.type !== "dynamicToolCall") {
       this.nativeToolLifecycleProjector.clearTerminalPresentationForNativeItem(lastToolItem);
     }
-    for (const [index, item] of turnItems.entries()) {
+    const later = new Set(turnItems.map(({ id }) => id));
+    for (const item of turnItems) {
+      later.delete(item.id);
       if (!this.asyncDeliveryProjection.allows(item)) {
         continue;
       }
       this.diagnostics.warnUnknownItemStatus(item);
       if (!isAnswerItem(item)) {
-        this.saveAnswers(false, new Set(turnItems.slice(index + 1).map(({ id }) => id)));
+        this.saveAnswers(false, later);
       }
       await this.recordCompletedItemContent(item);
       if (this.projectionClosed) {

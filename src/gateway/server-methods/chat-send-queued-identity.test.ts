@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
@@ -107,9 +109,15 @@ function fixture(originatingChannel = "webchat", sessionKey = defaultSessionKey)
     ownedSources.push(registration.entry);
     return registration;
   }
-  function enqueue(runId: string, dropPolicy: "old" | "new" = "old", cap = 10) {
+  function enqueue(
+    runId: string,
+    dropPolicy: "old" | "new" = "old",
+    cap = 10,
+    onStartGrant?: (grant: TurnGrant) => void,
+  ) {
     const { controller, entry: sourceRef } = register(runId);
     const adoption = createChatSendTurnAdoptionLifecycle({
+      onStartGrant,
       accountId: undefined,
       context,
       sourceRef,
@@ -171,6 +179,21 @@ function fixture(originatingChannel = "webchat", sessionKey = defaultSessionKey)
   };
   return { context, register, enqueue, terminals, execution, waitResult };
 }
+
+it.each([
+  { scope: "operator.admin", owner: true },
+  { scope: "operator.write", owner: false },
+] as const)("hands a queued reply the rights its turn starts with: $scope", async (row) => {
+  const onStartGrant = vi.fn();
+  const { run } = fixture().enqueue("queued-rights", "old", 10, onStartGrant);
+  expect(onStartGrant).not.toHaveBeenCalled();
+  await admitFollowupRunLifecycle(
+    Object.assign(run, {
+      operatorAuthority: createTestOperatorAuthority({ profileId: "person", scopes: [row.scope] }),
+    }),
+  );
+  expect(onStartGrant.mock.calls).toEqual([[expect.objectContaining({ owner: row.owner })]]);
+});
 
 it("settles failed progress without retiring its transferred recovery delivery", async () => {
   const { context, enqueue, terminals } = fixture();
