@@ -135,8 +135,10 @@ export class GitHubPublicationCreditChangedError extends GitHubPublicationKnownF
 
 export class GitHubPublicationWorkflowChangesError extends GitHubPublicationKnownFailure {
   constructor() {
-    super(operatorRefusalText("role-denies", "publish these GitHub workflow changes"), {
-      code: "github_rejected",
+    const refusal = operatorRefusalText("role-denies", "publish these GitHub workflow changes");
+    super(refusal, {
+      code: "workflow_changes_forbidden",
+      nextAction: `${refusal} OpenClaw checks workflow publication permissions. Your saved changes are intact. To validate intentional workflow changes, use an authorized contributor workflow in a contributor-owned fork. To publish unrelated changes, exclude the workflow edits after reviewing the accepted diff.`,
     });
   }
 }

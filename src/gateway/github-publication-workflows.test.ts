@@ -244,9 +244,50 @@ it.each([
     } else {
       expect(result).toMatchObject({
         status: "failed",
-        code: "github_rejected",
-        nextAction: expect.stringMatching(/does not allow it/),
+        code: "workflow_changes_forbidden",
+        nextAction: expect.stringMatching(
+          /does not allow it.*saved changes are intact.*contributor-owned fork.*exclude the workflow edits/u,
+        ),
       });
+      if (route === "rpc" && !system) {
+        assert(
+          typeof result === "object" &&
+            result !== null &&
+            "requestId" in result &&
+            typeof result.requestId === "string",
+        );
+        const readiness = vi.fn();
+        await handleGatewayRequest({
+          req: {
+            type: "req",
+            id: `${operation}-readiness`,
+            method: "sessions.github.readiness",
+            params: { sessionKey: SESSION_KEY },
+          },
+          context: {
+            ...context,
+            getClientConnIds: (filter) =>
+              new Set(client.connId && (!filter || filter(client)) ? [client.connId] : []),
+          },
+          client,
+          isWebchatConnect: () => false,
+          respond: readiness,
+        });
+        expect(readiness).toHaveBeenCalledWith(
+          true,
+          expect.objectContaining({
+            request: {
+              kind: "observed",
+              selection: "current",
+              receipt: {
+                requestId: result.requestId,
+                status: "failed",
+                code: "workflow_changes_forbidden",
+              },
+            },
+          }),
+        );
+      }
       expect(workspace.effects).toEqual([]);
       expect(await workspace.git("rev-parse", "HEAD")).toBe(head);
       expect(await fs.readFile(workspace.file(".git/index"))).toEqual(index);
@@ -282,7 +323,7 @@ it.each(["first", "existing"] as const)(
 
     expect(await f.publish("source-owned-workflow")).toMatchObject({
       status: "failed",
-      code: "github_rejected",
+      code: "workflow_changes_forbidden",
       nextAction: expect.stringContaining("OpenClaw did not publish these GitHub workflow changes"),
     });
     expect(f.externalWrites).toHaveLength(writesBefore);
@@ -400,7 +441,7 @@ it("rejects target inheritance with multiple best common ancestors", async () =>
   await workspace.git("reset", "--hard", merged);
   expect(await f.publish("ambiguous")).toMatchObject({
     status: "failed",
-    code: "github_rejected",
+    code: "workflow_changes_forbidden",
     nextAction: expect.stringContaining("Ask a Gateway admin to do it"),
   });
   expect(await workspace.git("rev-parse", "HEAD")).toBe(merged);
@@ -418,7 +459,7 @@ it("checks workflow edits made while the request is prepared", async () => {
   });
   expect(await f.publish("immutable-workflows")).toMatchObject({
     status: "failed",
-    code: "github_rejected",
+    code: "workflow_changes_forbidden",
   });
   expect(await workspace.git("ls-tree", "HEAD", ".github/workflows")).toBe("");
   expect(await fs.readFile(file, "utf8")).toBe(workflow);
@@ -501,9 +542,14 @@ it("cannot reintroduce a workflow after the remote branch is reset during the pu
   expect(
     await f.coordinator.requestForSessionV2(f.request("reset-during-push", f.guest)),
   ).toMatchObject({ status: "failed", code: "push_rejected" });
-  expect(
-    await f.coordinator.requestForSessionV2(f.request("retry-after-reset", f.guest)),
-  ).toMatchObject({ status: "failed", code: "github_rejected" });
+  const retried = await f.coordinator.requestForSessionV2(f.request("retry-after-reset", f.guest));
+  expect(retried).toMatchObject({
+    status: "failed",
+    code: "workflow_changes_forbidden",
+    nextAction: expect.stringMatching(/does not allow it.*saved changes are intact/u),
+  });
+  assert(retried.status === "failed");
+  expect(retried.nextAction).not.toMatch(/nothing was sent to GitHub/iu);
   expect(pushes).toBe(1);
   expect(await workspace.git("--git-dir", remote, "rev-parse", `refs/heads/${BRANCH}`)).toBe(
     original,
