@@ -434,11 +434,10 @@ internal fun canApproveGatewayDevicePairing(
 enum class GatewayDevicePairingAction(
   internal val method: String,
   internal val idKey: String,
-  internal val successNotice: NativeText,
 ) {
-  Approve("device.pair.approve", "requestId", nativeText("Device approved.")),
-  Reject("device.pair.reject", "requestId", nativeText("Pairing request rejected.")),
-  Remove("device.pair.remove", "deviceId", nativeText("Paired device removed.")),
+  Approve("device.pair.approve", "requestId"),
+  Reject("device.pair.reject", "requestId"),
+  Remove("device.pair.remove", "deviceId"),
 }
 
 data class GatewayDevicePairingMutation(
@@ -1350,8 +1349,8 @@ class NodeRuntime internal constructor(
   val nodesDevicesRefreshing: StateFlow<Boolean> = _nodesDevicesRefreshing.asStateFlow()
   private val _nodesDevicesErrorText = MutableStateFlow<NativeText?>(null)
   val nodesDevicesErrorText: StateFlow<String?> = _nodesDevicesErrorText.resolveOptionalNativeText()
-  private val _nodesDevicesNoticeText = MutableStateFlow<NativeText?>(null)
-  val nodesDevicesNoticeText: StateFlow<String?> = _nodesDevicesNoticeText.resolveOptionalNativeText()
+  private val _confirmedDevicePairing = MutableStateFlow<GatewayDevicePairingMutation?>(null)
+  val confirmedDevicePairing: StateFlow<GatewayDevicePairingMutation?> = _confirmedDevicePairing.asStateFlow()
   private val _devicePairingCapabilities = MutableStateFlow(GatewayDevicePairingCapabilities())
   val devicePairingCapabilities: StateFlow<GatewayDevicePairingCapabilities> =
     _devicePairingCapabilities.asStateFlow()
@@ -1935,7 +1934,7 @@ class NodeRuntime internal constructor(
     _nodesDevicesSummary.value = emptyNodesDevicesSummary
     _nodesDevicesRefreshing.value = false
     _nodesDevicesErrorText.value = null
-    _nodesDevicesNoticeText.value = null
+    _confirmedDevicePairing.value = null
     synchronized(devicePairingMutationLock) {
       _devicePairingMutation.value = null
     }
@@ -2885,6 +2884,8 @@ class NodeRuntime internal constructor(
   }
 
   fun refreshNodesDevices() = launchGatewayRefresh { refreshNodesDevicesFromGateway() }
+
+  internal fun selfDeviceId(): String = identityStore.loadOrCreate().deviceId
 
   /** The Gateway files the approval request when the node connects, so a paused node has nothing to approve. */
   fun requestNodeAccess() {
@@ -8461,7 +8462,7 @@ class NodeRuntime internal constructor(
   ) {
     publishGatewayData(gatewayScope) {
       _nodesDevicesErrorText.value = null
-      _nodesDevicesNoticeText.value = null
+      _confirmedDevicePairing.value = null
     }
     try {
       // A missing item alone is ambiguous: another operator may have resolved it.
@@ -8541,7 +8542,7 @@ class NodeRuntime internal constructor(
         } else if (!verified) {
           _nodesDevicesErrorText.value = nativeText("Could not verify the device pairing change. Refresh and try again.")
         } else {
-          _nodesDevicesNoticeText.value = mutation.action.successNotice
+          _confirmedDevicePairing.value = mutation
         }
       }
     } finally {
@@ -8563,7 +8564,7 @@ class NodeRuntime internal constructor(
       nodeApprovalRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
         _nodesDevicesRefreshing.value = true
         _nodesDevicesErrorText.value = null
-        _nodesDevicesNoticeText.value = null
+        _confirmedDevicePairing.value = null
         _nodesDevicesSummary.value = _nodesDevicesSummary.value.withoutExactApprovalRequestIds()
         val pendingFallback = _nodeCapabilityApproval.value.withoutExactRequestId()
         if (pendingFallback != null) {
@@ -9528,6 +9529,8 @@ class NodeRuntime internal constructor(
           scopes = parseGatewayStringArray(obj["scopes"] as? JsonArray),
           tokenCount = tokenRevocations.size,
           activeTokenCount = tokenRevocations.count { revoked -> !revoked },
+          platform = obj.nonBlankString("platform"),
+          deviceFamily = obj.nonBlankString("deviceFamily"),
         )
       }
 
@@ -9890,6 +9893,8 @@ data class GatewayPairedDeviceSummary(
   val scopes: List<String>,
   val tokenCount: Int,
   val activeTokenCount: Int,
+  val platform: String? = null,
+  val deviceFamily: String? = null,
 )
 
 data class GatewayChannelsSummary(

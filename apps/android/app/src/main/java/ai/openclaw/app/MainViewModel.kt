@@ -653,7 +653,7 @@ class MainViewModel internal constructor(
     runtimeState(initial = GatewayNodesDevicesSummary(nodes = emptyList(), pendingDevices = emptyList(), pairedDevices = emptyList())) { it.nodesDevicesSummary }
   val nodesDevicesRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.nodesDevicesRefreshing }
   val nodesDevicesErrorText: StateFlow<String?> = runtimeState(initial = null) { it.nodesDevicesErrorText }
-  val nodesDevicesNoticeText: StateFlow<String?> = runtimeState(initial = null) { it.nodesDevicesNoticeText }
+  val confirmedDevicePairing: StateFlow<GatewayDevicePairingMutation?> = runtimeState(initial = null) { it.confirmedDevicePairing }
   val devicePairingCapabilities: StateFlow<GatewayDevicePairingCapabilities> =
     runtimeState(initial = GatewayDevicePairingCapabilities()) { it.devicePairingCapabilities }
   val operatorScopes: StateFlow<List<String>> = runtimeState(initial = emptyList()) { it.operatorScopes }
@@ -1883,6 +1883,8 @@ class MainViewModel internal constructor(
   fun clearClawHubSkillMessage(): Unit = ensureRuntime().clearClawHubSkillMessage()
 
   fun refreshNodesDevices(): Unit = ensureRuntime().refreshNodesDevices()
+
+  internal fun selfDeviceId(): String = ensureRuntime().selfDeviceId()
 
   fun requestNodeAccess(): Unit = ensureRuntime().requestNodeAccess()
 
