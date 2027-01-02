@@ -12,9 +12,13 @@ import {
   joinClawHubPluginCatalog,
   joinClawHubPluginDetail,
   joinLocalPluginDetail,
+  projectClawHubPluginInspection,
   resolvePluginDiscoveryIdentity,
 } from "./catalog-discovery.js";
-import { createRemotePluginCatalogFixture } from "./catalog-discovery.test-support.js";
+import {
+  createRemotePluginCatalogFixture,
+  createRetiredQqBotDetailFixture,
+} from "./catalog-discovery.test-support.js";
 
 const remote = createRemotePluginCatalogFixture();
 
@@ -69,6 +73,7 @@ describe("plugin discovery identity and local join", () => {
       expect(
         joinClawHubPluginDetail({
           local,
+          allowRetiredReplacement: true,
           remote: {
             ...retired,
             registry: "https://clawhub.ai",
@@ -86,6 +91,24 @@ describe("plugin discovery identity and local join", () => {
       ).toMatchObject({ plugin: replacement, detail: { packageName, origin: "local" } });
     },
   );
+
+  it("keeps an explicit remote inspection on the selected QQ Bot release", () => {
+    const retired = createRetiredQqBotDetailFixture();
+    expect(
+      projectClawHubPluginInspection({ remote: retired, local: catalogState([]), config: {} }),
+    ).toMatchObject({
+      plugin: { origin: "clawhub", version: "2026.7.1" },
+      source: { kind: "clawhub", packageName: "@openclaw/qqbot" },
+      catalog: {
+        plugin: { catalog: { packageName: "@openclaw/qqbot" } },
+        detail: {
+          origin: "clawhub",
+          packageName: "@openclaw/qqbot",
+          selectedRelease: { version: "2026.7.1" },
+        },
+      },
+    });
+  });
 
   it.each([
     {

@@ -354,6 +354,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       }
       const query = params.query?.trim();
       const intent = params.intent ?? "all";
+      const registry = resolveClawHubBaseUrl();
       const includeBundledOnly = intent === "bundled" || intent === "official" || intent === "all";
       const capabilities = parsePluginCapabilities(params.capabilities);
       const config = context.getRuntimeConfig();
@@ -382,6 +383,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       ]);
       const catalogOptions = {
         local,
+        registry,
         includeBundledOnly,
         capabilityFilter: metadata
           ? { slugs: capabilities, manifests: metadata.byPluginId }
@@ -487,7 +489,11 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           }
           const remote = remoteResult.value;
           registerClawHubCatalogIconUrls([remote.iconUrl, remote.owner?.imageUrl]);
-          respond(true, joinClawHubPluginDetail({ remote, local }), undefined);
+          respond(
+            true,
+            joinClawHubPluginDetail({ remote, local, allowRetiredReplacement: !params.version }),
+            undefined,
+          );
           return;
         } catch (error) {
           if (!localPlugin) {

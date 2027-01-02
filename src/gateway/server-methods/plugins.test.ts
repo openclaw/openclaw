@@ -5,8 +5,11 @@ import {
   PluginsCatalogBrowseResultSchema,
   PluginsListResultSchema,
 } from "../../../packages/gateway-protocol/src/schema/plugins.js";
-import { pluginCatalogId } from "../../plugins/catalog-discovery.js";
-import { createRemotePluginCatalogFixture } from "../../plugins/catalog-discovery.test-support.js";
+import { encodePluginDiscoveryId, pluginCatalogId } from "../../plugins/catalog-discovery.js";
+import {
+  createRemotePluginCatalogFixture,
+  createRetiredQqBotDetailFixture,
+} from "../../plugins/catalog-discovery.test-support.js";
 import { resolveClawHubCatalogIconUrl } from "../../plugins/catalog-icon-registry.js";
 import { emptyInstalledPluginComponents } from "../../plugins/installed-plugin-components.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -602,6 +605,57 @@ describe("plugin management Gateway handlers", () => {
         packageName: "memory-plus",
         topics: ["retrieval"],
         versions: [{ version: "1.0.0" }],
+      },
+    });
+  });
+
+  it.each(["OPENCLAW_CLAWHUB_URL", "CLAWHUB_URL"])(
+    "preserves QQ Bot discovery from the registry selected by %s",
+    async (envKey) => {
+      const registry = "https://registry.example.test";
+      vi.stubEnv("OPENCLAW_CLAWHUB_URL", undefined);
+      vi.stubEnv("CLAWHUB_URL", undefined);
+      vi.stubEnv(envKey, registry);
+      try {
+        inventory([]);
+        const retired = createRetiredQqBotDetailFixture(registry);
+        const id = encodePluginDiscoveryId(retired.packageName);
+        catalogMocks.browse.mockResolvedValue({ items: [retired] });
+        catalogMocks.detail.mockResolvedValue(retired);
+        const row = {
+          id,
+          catalog: { packageName: retired.packageName },
+          local: { present: false, action: "install" },
+        };
+        expect(
+          (await callHandler("plugins.catalog.browse", { query: "qqbot" })).response,
+        ).toMatchObject({ items: [row] });
+        expect((await callHandler("plugins.catalog.get", { id })).response).toMatchObject({
+          plugin: row,
+          detail: { origin: "clawhub", registry, packageName: retired.packageName },
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("keeps an explicit QQ Bot release read on ClawHub", async () => {
+    inventory([]);
+    const retired = createRetiredQqBotDetailFixture();
+    catalogMocks.detail.mockResolvedValue(retired);
+    const id = encodePluginDiscoveryId(retired.packageName);
+    const result = await callHandler("plugins.catalog.get", { id, version: "2026.7.1" });
+    expect(catalogMocks.detail).toHaveBeenCalledWith({
+      packageName: "@openclaw/qqbot",
+      version: "2026.7.1",
+    });
+    expect(result.response).toMatchObject({
+      plugin: { id, catalog: { packageName: "@openclaw/qqbot" } },
+      detail: {
+        origin: "clawhub",
+        packageName: "@openclaw/qqbot",
+        selectedRelease: { version: "2026.7.1" },
       },
     });
   });
