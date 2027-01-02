@@ -420,9 +420,8 @@ describe("runMemoryFlushIfNeeded", () => {
       const storePath = path.join(rootDir, "sessions.json");
       const sessionEntry = createFlushSessionEntry({ memoryFlush, compactionCount: cycle });
       await writeTestSessionStore(storePath, "main", sessionEntry);
-      const latest = SessionManager.open(sessionScope(), rootDir).appendMessage(
-        makeUserMessage("More work", 1),
-      );
+      const transcript = await SessionManager.openAsync(sessionScope(), rootDir);
+      const latest = await transcript.appendMessageAsync(makeUserMessage("More work", 1));
 
       const result = await runDefaultMemoryFlush(loadMainSessionEntry(storePath), {
         storePath,

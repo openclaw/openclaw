@@ -89,10 +89,10 @@ describe("agentCommand embedded maintenance", () => {
       { sessionKey, storePath: requireStorePath() },
       { sessionId, updatedAt: Date.now(), chatType: "direct" },
     );
-    SessionManager.open(
+    const transcript = await SessionManager.openAsync(
       { agentId: "main", sessionId, sessionKey, storePath: requireStorePath() },
       path.dirname(requireStorePath()),
-    ).appendMessage({ role: "user", content: "Earlier work", timestamp: 1 });
+    );
     const registry = createEmptyPluginRegistry();
     registry.memoryCapabilities.push({
       pluginId: "knowledge",
@@ -129,6 +129,14 @@ describe("agentCommand embedded maintenance", () => {
         authProfileIdSource: "auto" as const,
         contextTokenBudget: 64_000,
       };
+      await transcript.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "page",
+        toolName: "read",
+        content: [{ type: "text", text: "More work" }],
+        isError: false,
+        timestamp: 1,
+      });
       outcomes.push(await params.beforeRecoveryCompaction?.(recovery));
       outcomes.push(await params.beforeRecoveryCompaction?.(recovery));
       return makeResult({ sessionId, text: "answer", runner: "embedded" });

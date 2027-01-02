@@ -13,6 +13,7 @@ import { waitForSessionMaintenance } from "../../agents/session-maintenance/coor
 import * as owedNotes from "../../agents/session-maintenance/owed-notes.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../../agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../../agents/sessions/compaction/checkpoint.test-support.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { writeTempPlugin } from "../../agents/test-helpers/temp-plugin-extension-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -63,6 +64,7 @@ async function withLedgerChat(
     storePath: string;
     sent: Sent[];
     compactions: () => number;
+    replaced: () => Promise<number[]>;
     respondWith: (hook: (sent: Sent, signal: AbortSignal) => Promise<Response | undefined>) => void;
     finishAfter: (count: number) => void;
     send: (abortSignal?: AbortSignal) => Promise<unknown>;
@@ -139,6 +141,27 @@ async function withLedgerChat(
       } finally {
         database.close();
       }
+    };
+    const replaced = async () => {
+      const branch = (
+        await SessionManager.openAsync({
+          agentId: "main",
+          sessionId: entry().sessionId,
+          sessionKey,
+          storePath,
+        })
+      ).getBranch();
+      const cut = branch.findLast((item) => item.type === "compaction")?.firstKeptEntryId;
+      return branch
+        .slice(
+          0,
+          branch.findIndex(({ id }) => id === cut),
+        )
+        .flatMap((item) =>
+          Array.from(JSON.stringify(item).matchAll(/RECORD-(\d+)-START/g), (match) =>
+            Number(match[1]),
+          ),
+        );
     };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
       const request = new Request(url, options);
@@ -218,6 +241,7 @@ async function withLedgerChat(
         storePath,
         sent,
         compactions,
+        replaced,
         entry,
         maintained,
         respondWith: (next) => {
@@ -280,6 +304,17 @@ function recordsNeverOfferedToNotes(sent: readonly Sent[]): number[][] {
     kind === "summary" ? [[...records].filter((id) => !offered.has(id))] : [],
   );
 }
+
+const contextOverflow = () =>
+  Response.json(
+    {
+      error: {
+        message: "This model's maximum context length is 64000 tokens.",
+        code: "context_length_exceeded",
+      },
+    },
+    { status: 400 },
+  );
 
 const untilAborted = (signal: AbortSignal) =>
   new Promise<never>((_resolve, reject) => {
@@ -372,7 +407,7 @@ it(
 );
 
 it(
-  "saves notes once in a turn that repeats a failed compaction, then again in the next turn",
+  "saves notes once in a turn that repeats a failed compaction, and not again for what it read",
   { timeout: 180_000 },
   () =>
     withLedgerChat("flush-repeated-compaction", async (chat) => {
@@ -386,15 +421,7 @@ it(
         }
         if (kind === "ordinary" && records.size === overflowAt) {
           overflowAt = undefined;
-          return Response.json(
-            {
-              error: {
-                message: "This model's maximum context length is 64000 tokens.",
-                code: "context_length_exceeded",
-              },
-            },
-            { status: 400 },
-          );
+          return contextOverflow();
         }
         return undefined;
       });
@@ -410,22 +437,30 @@ it(
       expect(await compactionSteps()).toEqual(["summary", "flush", "summary", "summary"]);
       expect(compactions()).toBe(0);
       rejectSummaries = false;
-      expect(await compactionSteps()).toEqual(["summary", "flush"]);
+      expect(await compactionSteps()).toEqual(["summary"]);
       expect(compactions()).toBe(1);
-      expect(recordsNeverOfferedToNotes(sent).at(-1)).toEqual([]);
+      const offered = sent.flatMap(({ kind, records }) => (kind === "flush" ? [...records] : []));
+      expect(offered).toEqual(expect.arrayContaining(await chat.replaced()));
     }),
 );
 
-it(
-  "offers the records read after an after-reply flush once a later turn compacts",
+it.each([
+  { flushedAt: 12, replaced: "records read after the flush", flushes: 1 },
+  { flushedAt: 22, replaced: "only records the flush read", flushes: 0 },
+  { flushedAt: 20, replaced: "the same records after an overflow", flushes: 0, overflow: true },
+])(
+  "saves notes $flushes time(s) when a turn after an after-reply flush replaces $replaced",
   { timeout: 180_000 },
-  () =>
+  ({ flushedAt, flushes, overflow }) =>
     withLedgerChat("flush-before-compacting-turn", async (chat) => {
       const { state, config, storePath, sent, compactions, entry } = chat;
       let turn = 1;
       chat.respondWith(async ({ kind, records }) => {
         if (kind === "ordinary") {
-          chat.finishAfter(turn === 1 && records.size >= 20 ? 0 : 1);
+          chat.finishAfter(turn === 1 && records.size >= flushedAt ? 0 : 1);
+        }
+        if (turn === 2 && compactions() === 0 && overflow) {
+          return kind === "ordinary" ? contextOverflow() : undefined;
         }
         return undefined;
       });
@@ -436,7 +471,7 @@ it(
           ...config,
           agents: {
             ...config.agents,
-            defaults: { ...defaults, compaction: { memoryFlush: { softThresholdTokens: 16_000 } } },
+            defaults: { ...defaults, compaction: { memoryFlush: { softThresholdTokens: 30_000 } } },
           },
         },
         defaultModel: `${provider}/${model}`,
@@ -451,11 +486,18 @@ it(
       expect(compactions()).toBe(0);
 
       turn = 2;
+      const start = sent.length;
       await chat.send();
       await chat.maintained();
       expect(compactions()).toBe(1);
-      expect(sent.find(({ kind }) => kind === "summary")?.records.size).toBeGreaterThan(20);
-      expect(recordsNeverOfferedToNotes(sent)).toEqual([[]]);
+      const replaced = await chat.replaced();
+      const offered = sent.flatMap(({ kind, records }) => (kind === "flush" ? [...records] : []));
+      expect(replaced.length).toBeGreaterThan(0);
+      expect(Math.max(...replaced) > flushedAt).toBe(flushes > 0);
+      expect(offered).toEqual(expect.arrayContaining(replaced));
+      const kinds = sent.slice(start).map(({ kind }) => kind);
+      expect(kinds.includes("flush")).toBe(flushes > 0);
+      expect(entry().idleSummary).toBeUndefined();
     }),
 );
 

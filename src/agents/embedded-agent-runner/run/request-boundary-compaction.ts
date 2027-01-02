@@ -445,6 +445,31 @@ export function createRequestBoundaryCompaction(params: {
       }
       return anchor;
     };
+    const ignoreFailedRead = (error: unknown): undefined => {
+      assertActive();
+      log.warn(`Compacting without a lookup for memory notes: ${formatErrorMessage(error)}`);
+    };
+    const readSavedNotes = async (
+      source: NonNullable<Awaited<ReturnType<typeof readLastReplyAnchor>>>,
+    ) => {
+      const { readCycleMemoryFlush, replacesUnsavedMessages } =
+        await import("../../../auto-reply/reply/memory-flush-cycle.js");
+      const flush = await readCycleMemoryFlush({
+        ...source,
+        abortSignal: requestOptions.signal,
+      }).catch(ignoreFailedRead);
+      const through = flush?.through;
+      return {
+        settled: flush !== undefined && through === undefined,
+        cover: ({ firstKeptEntryId }: PromptCacheIdleCompaction["result"]) =>
+          through !== undefined &&
+          !replacesUnsavedMessages(
+            params.session.sessionManager[sessionManagerReadTranscriptBranch](),
+            through,
+            firstKeptEntryId,
+          ),
+      };
+    };
     const readOwedNotes = async (
       idle: PromptCacheIdleCompaction | undefined,
       replaced: Awaited<ReturnType<typeof readLastReplyAnchor>>,
@@ -452,27 +477,18 @@ export function createRequestBoundaryCompaction(params: {
       if (idle ? !idle.notesDue : !replaced && !params.beforeBoundaryCompaction) {
         return undefined;
       }
-      const ignoreFailedRead = (error: unknown): undefined => {
-        assertActive();
-        log.warn(`Compacting without a lookup for memory notes: ${formatErrorMessage(error)}`);
-      };
       const source =
         params.savesNotesAfterTurn === false
           ? undefined
           : (idle?.source ?? replaced ?? (await readLastReplyAnchor().catch(ignoreFailedRead)));
       if (!source) {
-        await runBoundaryMemoryCheckpoint();
+        if (!idle || !(await readSavedNotes(idle.source)).cover(idle.result)) {
+          await runBoundaryMemoryCheckpoint();
+        }
         return undefined;
       }
-      const { areMemoryNotesSettled } =
-        await import("../../../auto-reply/reply/memory-flush-cycle.js");
-      const branch = params.session.sessionManager[sessionManagerReadTranscriptBranch]();
-      const position = (entryId: string) => branch.findIndex(({ id }) => id === entryId);
-      const settled = await areMemoryNotesSettled(
-        { ...source, abortSignal: requestOptions.signal },
-        (through) => position(source.entryId) <= position(through),
-      ).catch(ignoreFailedRead);
-      if (settled) {
+      const saved = await readSavedNotes(source);
+      if (saved.settled) {
         return undefined;
       }
       const endedAt = Date.now();
@@ -486,8 +502,14 @@ export function createRequestBoundaryCompaction(params: {
               retention: requestOptions.cacheRetention,
               promptCacheTtl: undefined,
             });
-      return (result: PromptCacheIdleCompaction["result"]) =>
-        appliedIdleSummary({
+      return (result: PromptCacheIdleCompaction["result"]) => {
+        if (saved.cover(result)) {
+          if (idle) {
+            delete idle.notesDue;
+          }
+          return undefined;
+        }
+        return appliedIdleSummary({
           route: { provider: model.provider, model: model.id },
           expiresAt: endedAt + (lifetimeMs ?? 0),
           endedAt,
@@ -496,6 +518,7 @@ export function createRequestBoundaryCompaction(params: {
           result,
           notesDue: true,
         });
+      };
     };
     let startAnnounced = false;
     const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
@@ -532,8 +555,9 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       const { replaced, ...checkpointSource } = source;
-      const owedNotes = await readOwedNotes(idle, replaced);
+      const readMarker = await readOwedNotes(idle, replaced);
       assertActive();
+      let owesNotes = false;
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
@@ -548,8 +572,12 @@ export function createRequestBoundaryCompaction(params: {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
         ...checkpointSource,
-        owedNotes,
-        lastingFacts: owedNotes !== undefined && params.savesNotes?.() === true,
+        owedNotes: (result) => {
+          const marker = readMarker?.(result);
+          owesNotes = marker !== undefined;
+          return marker;
+        },
+        lastingFacts: readMarker !== undefined && params.savesNotes?.() === true,
       });
       assertActive();
       if (!compacted) {
@@ -559,7 +587,7 @@ export function createRequestBoundaryCompaction(params: {
         compacted,
         idle,
         !idle || source.tokensBefore !== undefined,
-        owedNotes !== undefined,
+        owesNotes,
       );
       return undefined;
     };
@@ -763,6 +791,7 @@ export function createRequestBoundaryCompaction(params: {
           if (
             idle.notesDue &&
             previousRoute &&
+            !(await readSavedNotes(idle.source)).cover(idle.result) &&
             (await runBoundaryMemoryCheckpoint(
               params.modelSwitch?.previousAvailable ? previousRoute : undefined,
             ))

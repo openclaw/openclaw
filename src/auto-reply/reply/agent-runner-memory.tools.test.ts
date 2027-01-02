@@ -183,10 +183,11 @@ describe("provider-owned memory flush", () => {
       ...entryOverrides,
     };
     await writeTestSessionStore(storePath, sessionKey, entry);
-    SessionManager.open(
+    const transcript = await SessionManager.openAsync(
       { agentId: "main", sessionId: entry.sessionId, sessionKey, storePath },
       rootDir,
-    ).appendMessage({ role: "user", content: "Earlier work", timestamp: 1 });
+    );
+    await transcript.appendMessageAsync({ role: "user", content: "Earlier work", timestamp: 1 });
     const followupRun = createTestFollowupRun({
       sessionId: entry.sessionId,
       sessionKey,
@@ -468,13 +469,21 @@ describe("provider-owned memory flush", () => {
 
   it("saves once per compaction cycle in a turn and lets a later turn save again", async () => {
     const { entry, overrides } = await createToolsFlushFixture();
-    const transcript = SessionManager.open(
+    const transcript = await SessionManager.openAsync(
       { ...overrides, agentId: "main", sessionId: entry.sessionId },
       rootDir,
     );
-    const compact = (timestamp: number) => {
-      const kept = transcript.appendMessage({ role: "user", content: "More work", timestamp });
-      transcript.appendCompaction("Summary", kept, 120);
+    const work = (timestamp: number) =>
+      transcript.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "page",
+        toolName: "read",
+        content: [{ type: "text", text: "More work" }],
+        isError: false,
+        timestamp,
+      });
+    const compact = async (timestamp: number) => {
+      await transcript.appendCompactionAsync("Summary", await work(timestamp), 120);
     };
     runEmbeddedAgentMock.mockImplementation(persist);
     let sessionEntry = entry;
@@ -491,11 +500,14 @@ describe("provider-owned memory flush", () => {
       return result.outcome;
     };
 
-    compact(1);
+    await compact(1);
     expect(await checkpoint("long-turn")).toBe("completed");
     expect(await checkpoint("long-turn")).toBe("skipped");
-    compact(2);
+    await compact(2);
     expect(await checkpoint("long-turn")).toBe("completed");
+    checkpointedCycle = undefined;
+    expect(await checkpoint("later-turn")).toBe("skipped");
+    await work(3);
     checkpointedCycle = undefined;
     expect(await checkpoint("later-turn")).toBe("completed");
 
@@ -550,6 +562,20 @@ describe("provider-owned memory flush", () => {
     runEmbeddedAgentMock.mockImplementation(persist);
     const afterReply = await runDefaultMemoryFlush(entry, overrides);
     expect(afterReply.outcome).toBe("completed");
+    const transcript = await SessionManager.openAsync(
+      { ...overrides, agentId: "main", sessionId: entry.sessionId },
+      rootDir,
+    );
+    const work = (timestamp: number) =>
+      transcript.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "page",
+        toolName: "read",
+        content: [{ type: "text", text: "More work" }],
+        isError: false,
+        timestamp,
+      });
+    await work(2);
     const checkpoint = {
       ...overrides,
       recoveryContextTokenBudget: 8_192,
@@ -562,6 +588,7 @@ describe("provider-owned memory flush", () => {
     runEmbeddedAgentMock.mockImplementation(persist);
     const retried = await runDefaultMemoryFlush(afterReply.sessionEntry!, checkpoint);
     expect(retried.outcome).toBe("completed");
+    await work(3);
     const laterCheckpoint = { ...checkpoint, checkpointTurnId: "later-turn" };
     expect((await runDefaultMemoryFlush(retried.sessionEntry!, laterCheckpoint)).outcome).toBe(
       "completed",
