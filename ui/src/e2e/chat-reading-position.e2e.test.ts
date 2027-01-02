@@ -83,7 +83,13 @@ async function requestOlder(
   await thread.evaluate((element) => {
     element.scrollTop = 0;
   });
-  await scrollUp(page, thread, engine, 240);
+  if (engine === "webkit") {
+    // At the top the WebKit frame loop has no distance to scroll. Signal reader intent.
+    await waitForTranscriptScrollIdle(thread);
+    await thread.press("Home");
+  } else {
+    await scrollUp(page, thread, engine, 240);
+  }
   await gateway.waitForRequest("chat.history", { match: { cursor: "older-notes" } });
 }
 
