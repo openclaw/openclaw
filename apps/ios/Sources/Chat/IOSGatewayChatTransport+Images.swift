@@ -4,6 +4,11 @@ import OpenClawKit
 import OpenClawProtocol
 
 extension IOSGatewayChatTransport: OpenClawChatImageTransport {
+    @MainActor
+    func imageScope(sessionKey: String) -> OpenClawChatImageScope? {
+        self.imageScopeProvider?(self.sessionTarget(for: sessionKey))
+    }
+
     func displayImage(
         sessionKey: String,
         artifactID: String,

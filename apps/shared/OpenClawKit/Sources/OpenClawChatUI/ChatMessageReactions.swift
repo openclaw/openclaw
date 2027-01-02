@@ -259,11 +259,12 @@ struct ChatReactionChoices: View {
     let viewModel: OpenClawChatViewModel
     let message: OpenClawChatMessage
     var compact = false
+    var choices = OpenClawChatReactionEmoji.quick
     let apply: (String) -> Void
 
     var body: some View {
         let reactions = self.viewModel.messageReactions(for: self.message)
-        ForEach(OpenClawChatReactionEmoji.quick, id: \.self) { emoji in
+        ForEach(self.choices, id: \.self) { emoji in
             let selected = reactions.contains { reaction in
                 reaction.emoji == emoji && reaction.identities.contains { $0.id == self.viewModel.viewerReactionUserID }
             }
@@ -316,7 +317,6 @@ struct ChatMessageReactionAction: View {
 
 struct ChatReactionPickerRequest: Identifiable {
     let message: OpenClawChatMessage
-    var custom = false
     var id: UUID {
         self.message.id
     }
@@ -327,52 +327,48 @@ struct ChatMessageReactionPicker: View {
     let viewModel: OpenClawChatViewModel
     let message: OpenClawChatMessage
     @Environment(\.dismiss) private var dismiss
-    @State var showsCustom: Bool
-    @State private var emoji = ""
     @State private var invalid = false
+    #if os(iOS)
+    @State private var emojiMode = UITextInputMode.activeInputModes.first { $0.primaryLanguage == "emoji" }
+    @State private var didChoose = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #else
+    @State private var showsCustom = false
+    @State private var emoji = ""
     @FocusState private var customFocused: Bool
+    #endif
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                #if os(iOS)
-                if !self.current.isEmpty {
-                    self.currentReactions
-                }
-                #endif
-                HStack(spacing: 6) {
-                    ChatReactionChoices(viewModel: self.viewModel, message: self.message, apply: self.apply)
-                }
-                if self.showsCustom {
-                    self.customInput
-                } else {
-                    Button {
-                        self.showsCustom = true
-                        self.customFocused = true
-                    } label: {
-                        Text("More…").font(OpenClawChatTypography.body)
+            self.choices
+                .navigationTitle("Add Reaction")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { self.dismiss() } label: {
+                            Text("Cancel").font(OpenClawChatTypography.body)
+                        }
                     }
-                    .accessibilityIdentifier("chat-reaction-more")
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(20)
-            .navigationTitle("Add Reaction")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { self.dismiss() } label: {
-                        Text("Cancel").font(OpenClawChatTypography.body)
+                    #if os(iOS)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if self.emojiMode != nil {
+                            Button { self.emojiMode = nil } label: {
+                                Image(systemName: "square.grid.3x3")
+                            }
+                            .accessibilityLabel(Text("More…"))
+                            .accessibilityIdentifier("chat-reaction-grid")
+                        } else {
+                            PasteButton(payloadType: String.self) { values in
+                                self.applyCustom(values.count == 1 ? values[0] : "")
+                            }
+                            .labelStyle(.iconOnly)
+                        }
                     }
+                    #endif
                 }
-            }
-            .disabled(!self.viewModel.canReact(to: self.message))
+                .disabled(!self.viewModel.canReact(to: self.message))
         }
-        .presentationDetents([.height((self.showsCustom ? 300 : 220) + self.currentReactionsHeight)])
+        .presentationDetents([self.detent])
         .accessibilityIdentifier("chat-reaction-picker")
-        .onAppear { self.customFocused = self.showsCustom }
         .onChange(of: self.viewModel.reactionContextID) { _, _ in self.dismiss() }
         .onChange(of: self.viewModel.sessionKey) { _, _ in self.dismiss() }
         .onChange(of: self.viewModel.sessionId) { _, _ in self.dismiss() }
@@ -381,19 +377,82 @@ struct ChatMessageReactionPicker: View {
         }
     }
 
-    private var current: [OpenClawChatReactionSummary] {
-        self.viewModel.messageReactions(for: self.message)
+    @ViewBuilder private var choices: some View {
+        #if os(iOS)
+        self.iosChoices
+            .navigationBarTitleDisplayMode(.inline)
+            .alert(String(localized: "Enter one emoji."), isPresented: self.$invalid) {}
+        #else
+        VStack(spacing: 20) {
+            HStack(spacing: 6) {
+                ChatReactionChoices(viewModel: self.viewModel, message: self.message, apply: self.apply)
+            }
+            if self.showsCustom {
+                self.customInput
+            } else {
+                Button {
+                    self.showsCustom = true
+                    self.customFocused = true
+                } label: {
+                    Text("More…").font(OpenClawChatTypography.body)
+                }
+                .accessibilityIdentifier("chat-reaction-more")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        #endif
     }
 
-    private var currentReactionsHeight: CGFloat {
+    private var detent: PresentationDetent {
         #if os(iOS)
-        self.current.isEmpty ? 0 : 56
+        guard self.emojiMode != nil else { return .medium }
+        return .height((self.typeSize.isAccessibilitySize ? 205 : 124) + (self.current.isEmpty ? 0 : 52))
         #else
-        0
+        return .height(self.showsCustom ? 300 : 220)
         #endif
     }
 
     #if os(iOS)
+    private static let fallback = OpenClawChatReactionEmoji.quick + (
+        "🔥👏🥹🙏💯✨😍😅🥳🫶🤔🙌🤣🫡😎💪🤝👌✅❌💡🎯🏆⚡️🦞💎☕️🍿🎁🎈🌈🌻💛💚💙💜🖤🤍🩷💕💔❤️‍🔥" +
+            "😀😃😁😆😊😇🙂🙃😉🥰😘😋😜🤪🤓🤩🥲😏😌😔😢😭😮🥺😤😡🤯😱😳🫣🤫🤭🫠😴🤗🤌✌️🤞🤟🤙👋👊🤘✍️🫵👎👍🏽" +
+            "🧠🫀⭐️☀️🌙🌊🌱🌹🐶🐱🦊🐼🦄🐝🦋🦀🐙🍀🍕🍻🎂🎊🥇🎨🎵🎬🛠️👩🏽‍💻📌⏳⚠️❓‼️🔄💤💥🪩🛸🏁").map(String.init)
+
+    private var current: [OpenClawChatReactionSummary] {
+        self.viewModel.messageReactions(for: self.message)
+    }
+
+    private var iosChoices: some View {
+        let columns = self.emojiMode == nil
+            ? [GridItem(.adaptive(minimum: self.typeSize.isAccessibilitySize ? 72 : 44))]
+            : Array(repeating: GridItem(.flexible()), count: self.typeSize.isAccessibilitySize ? 3 : 6)
+        return ScrollView {
+            VStack(spacing: 8) {
+                if !self.current.isEmpty { self.currentReactions }
+                LazyVGrid(columns: columns) {
+                    ChatReactionChoices(
+                        viewModel: self.viewModel,
+                        message: self.message,
+                        compact: true,
+                        choices: self.emojiMode == nil ? Self.fallback : OpenClawChatReactionEmoji.quick,
+                        apply: self.apply)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background {
+            if let emojiMode {
+                ReactionKeyboard(mode: emojiMode, choose: self.apply)
+                    .frame(width: 0, height: 0)
+                    .clipped()
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
     /// The message's reactions with their counts, as on the web picker. Tapping one adds or removes
     /// yours; VoiceOver reads who reacted.
     private var currentReactions: some View {
@@ -429,8 +488,14 @@ struct ChatMessageReactionPicker: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "Current reactions"))
     }
-    #endif
 
+    private func isSelected(_ emoji: String) -> Bool {
+        self.viewModel.messageReactions(for: self.message).contains { reaction in
+            reaction.emoji == emoji && reaction.identities.contains { $0.id == self.viewModel.viewerReactionUserID }
+        }
+    }
+
+    #else
     private var customInput: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -442,9 +507,9 @@ struct ChatMessageReactionPicker: View {
                 .focused(self.$customFocused)
                 .accessibilityLabel(Text("Emoji"))
                 .accessibilityIdentifier("chat-reaction-emoji-input")
-                .onSubmit { self.applyCustom() }
+                .onSubmit { self.applyCustom(self.emoji) }
                 .onChange(of: self.emoji) { _, _ in self.invalid = false }
-                Button { self.applyCustom() } label: {
+                Button { self.applyCustom(self.emoji) } label: {
                     Text("React").font(OpenClawChatTypography.body)
                 }
                 .disabled(self.viewModel.isReactionPending(
@@ -458,14 +523,10 @@ struct ChatMessageReactionPicker: View {
         }
     }
 
-    private func isSelected(_ emoji: String) -> Bool {
-        self.viewModel.messageReactions(for: self.message).contains { reaction in
-            reaction.emoji == emoji && reaction.identities.contains { $0.id == self.viewModel.viewerReactionUserID }
-        }
-    }
+    #endif
 
-    private func applyCustom() {
-        let value = self.emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func applyCustom(_ input: String) {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard OpenClawChatReactionEmoji.isValid(value) else {
             self.invalid = true
             return
@@ -475,7 +536,50 @@ struct ChatMessageReactionPicker: View {
 
     private func apply(_ emoji: String) {
         guard self.viewModel.canReact(to: self.message) else { return }
+        #if os(iOS)
+        guard !self.didChoose, OpenClawChatReactionEmoji.isValid(emoji),
+              !self.viewModel.isReactionPending(for: self.message, emoji: emoji) else { return }
+        self.didChoose = true
+        #endif
         Task { await self.viewModel.toggleMessageReaction(message: self.message, emoji: emoji) }
         self.dismiss()
     }
 }
+
+#if os(iOS)
+private struct ReactionKeyboard: UIViewRepresentable {
+    let mode: UITextInputMode
+    let choose: (String) -> Void
+
+    func makeUIView(context: Context) -> Field {
+        let field = Field()
+        field.mode = self.mode
+        field.tintColor = .clear
+        field.addTarget(field, action: #selector(Field.changed), for: .editingChanged)
+        return field
+    }
+
+    func updateUIView(_ field: Field, context: Context) {
+        field.choose = self.choose
+    }
+
+    final class Field: UITextField {
+        var mode: UITextInputMode?
+        var choose: ((String) -> Void)?
+        override var textInputMode: UITextInputMode? {
+            self.mode
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if self.window != nil { self.becomeFirstResponder() }
+        }
+
+        @objc func changed() {
+            guard self.markedTextRange == nil, let value = self.text else { return }
+            self.text = nil
+            self.choose?(value)
+        }
+    }
+}
+#endif

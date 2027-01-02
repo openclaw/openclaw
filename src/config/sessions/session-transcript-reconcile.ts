@@ -356,6 +356,7 @@ async function reconcilePreparedTranscriptIndexesPass(
                 databaseOptions,
                 message.plan,
                 publication,
+                task.noteProgress,
               );
               worker.postMessage({ accepted: active !== undefined, type: "continue" }, []);
               recordWorkerMessage("admission", "to_worker");
@@ -600,6 +601,18 @@ export async function waitForSessionTranscriptProjection(
     databaseOptions,
     abortSignal,
   );
+}
+
+export async function catchUpSessionTranscriptIndexes(
+  input: OpenClawAgentDatabaseOptions,
+  sessionIds: readonly string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const params = prepareReconcileParams(input);
+  for (const sessionId of sessionIds) {
+    startSessionTranscriptIndexReconcile({ ...params, preferredSessionId: sessionId });
+    await waitForPreparedSessionTranscriptProjection(sessionId, params, signal);
+  }
 }
 
 export async function waitForPreparedSessionTranscriptProjection(

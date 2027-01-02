@@ -114,6 +114,25 @@ describe("formatMessageCliText displayLimit", () => {
     expect(output).not.toContain("reaction-50");
   });
 
+  it.each([
+    { messages: [], truncated: true },
+    { messages: [msg("match", "1", "Fixture", "needle")], truncated: true },
+    { results: { messages: [], truncated: true } },
+  ])("discloses a bounded search without promising another cursor (%j)", (payload) => {
+    const output = render({ ...searchResultPayload(payload), channel: "msteams" });
+    expect(output).toContain("Results may be incomplete; this response was limited.");
+    expect(output).not.toContain("Use --limit");
+    expect(output).not.toContain("raw cursor");
+  });
+
+  it.each([false, undefined])(
+    "keeps an exhausted search unchanged (truncated: %s)",
+    (truncated) => {
+      const result = searchResultPayload({ messages: [], truncated });
+      expect(formatMessageCliText(result)).toEqual(["Search results", "No results."]);
+    },
+  );
+
   it("renders an explicit empty search outcome despite an approximate positive total", () => {
     const result = searchResultPayload({ results: { messages: [], total_results: 1 } });
     expect(formatMessageCliText(result)).toEqual(["Search results", "No results."]);

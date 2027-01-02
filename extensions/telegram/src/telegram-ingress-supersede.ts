@@ -9,6 +9,7 @@ import {
 import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import { asOptionalObjectRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramCommandText } from "./ingress.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import type { TelegramSpooledUpdatePayload } from "./telegram-ingress-spool.payload.js";
 import {
   isTelegramAmbientSpooledUpdate,
@@ -48,6 +49,22 @@ function extractUpdateText(
     }
   }
   return readStringField(asOptionalObjectRecord(root?.callback_query), "data") ?? "";
+}
+
+export function isTelegramStopUpdate(
+  update: unknown,
+  options: { botUsername?: string; nativeCommandNames?: ReadonlyMap<string, string> },
+): update is object {
+  const callback = asOptionalObjectRecord(asOptionalObjectRecord(update)?.callback_query);
+  if (callback) {
+    return callback.data === TELEGRAM_STOP_CALLBACK_DATA;
+  }
+  return isAbortRequestText(
+    extractUpdateText(update, options),
+    options.botUsername
+      ? { botUsername: options.botUsername }
+      : { targetedCommandMode: "pre-identity" },
+  );
 }
 
 export function createShouldSupersedeTelegramSpooledPending(

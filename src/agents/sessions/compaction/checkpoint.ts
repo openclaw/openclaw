@@ -323,11 +323,15 @@ function renderIndex(
   );
 }
 
+const LASTING_FACTS_INSTRUCTION =
+  "Then add one more heading, `## Lasting facts`, the only one you may leave out. Memory notes are written from this checkpoint, so list there at most ten short lines with facts, preferences and decisions from anywhere in the conversation that stay useful beyond it, including ones mentioned only in passing. Use no message references under it.";
+
 function buildCheckpointInstruction(params: {
   index: readonly CheckpointMessage[];
   cited: ReadonlySet<number>;
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
   additional?: string;
+  lastingFacts?: boolean;
   budgetTokens: number;
 }): string {
   const parts = [
@@ -335,6 +339,7 @@ function buildCheckpointInstruction(params: {
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
       CHECKPOINT_HEADINGS,
+      ...(params.lastingFacts ? [LASTING_FACTS_INSTRUCTION] : []),
     ].join("\n"),
     [
       "Rules:",
@@ -713,7 +718,7 @@ export function fitColdHistory(
   shortenRole("toolResult", SHORTENED_TOOL_RESULT_CHARS, historyBudget);
   for (let index = 0; index < history.length && tokens > historyBudget; index += 1) {
     const { id, message } = history[index]!;
-    if (message.role !== "toolResult") {
+    if (message.role !== "toolResult" || keepWhole.has(messages[index]!)) {
       continue;
     }
     const stub: AgentMessage = {
@@ -1204,6 +1209,8 @@ export async function runCheckpointCompaction(params: {
   source: CheckpointSource;
   toolNames: ReadonlySet<string>;
   additionalInstructions?: string;
+  /** Also asks for what the memory notes should keep, because they only see this summary. */
+  lastingFacts?: boolean;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   /** Skips the second cold attempt, for a caller that can go on without a summary. */
@@ -1269,6 +1276,7 @@ export async function runCheckpointCompaction(params: {
     cited: new Set(previousCited),
     previous,
     additional: params.additionalInstructions,
+    lastingFacts: params.lastingFacts,
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
@@ -1289,6 +1297,9 @@ export async function runCheckpointCompaction(params: {
         modifiedFiles,
         ...(preparation.latestUnresolvedUserRequest
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
+          : {}),
+        ...(source.unseenImageMessages?.length
+          ? { unseenImageMessages: source.unseenImageMessages }
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
         ...(source.historyDropped ? { historyDropped: true } : {}),

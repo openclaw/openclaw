@@ -14,6 +14,8 @@ import {
 } from "../../channels/message-access/host-ingress.test-support.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { mergeSessionOrigin } from "../../config/sessions/metadata-projection.js";
+import { deriveSessionOrigin } from "../../config/sessions/metadata.js";
 import {
   readSessionEntryRow,
   writeSessionEntry,
@@ -1369,4 +1371,30 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       });
     }),
   );
+});
+
+it.each([
+  { place: "a channel", groupParentId: undefined, threadId: undefined },
+  { place: "a thread", groupParentId: "246", threadId: "357" },
+])("keeps the displayed and the rule's channel name apart in $place", (row) => {
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:246",
+    text: "Someone came online.",
+    options: {
+      source: "plugin",
+      groupSpace: "145",
+      groupParentId: row.groupParentId,
+      groupChannel: "#caf",
+      groupPolicyChannel: "café",
+    },
+    occurrenceId: "wake",
+    deliveryContext: { channel: "discord", to: "channel:246", threadId: row.threadId },
+    target: { sessionId: "existing", generation: "current" },
+    assertCurrent() {},
+  });
+  expect(ctx.GroupChannel).toBe("#caf");
+  const saved = { provider: "discord", threadId: row.threadId, policyChannel: "caf" };
+  expect(mergeSessionOrigin(saved, deriveSessionOrigin(ctx))?.policyChannel).toBe("café");
 });

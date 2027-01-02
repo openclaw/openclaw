@@ -542,6 +542,60 @@ describe("SessionDiffPanel", () => {
     expect(panel.textContent).toContain("between one");
   });
 
+  it.each(["open", "folded"])(
+    "reveals unchanged lines in a file with %s code regions",
+    async (state) => {
+      const region = (name: string) => [
+        `function ${name}() {`,
+        "  const a = 1;",
+        "  return a;",
+        "}",
+      ];
+      const before = [
+        ...region("first"),
+        ...Array.from({ length: 30 }, (_, index) => `const gap${index} = ${index};`),
+        ...region("second"),
+      ];
+      const after = before.map((line) => line.replace("const a = 1;", "const a = 2;"));
+      const hunk = (start: number) => [
+        `@@ -${start},4 +${start},4 @@`,
+        ` ${before[start - 1]}`,
+        `-${before[start]}`,
+        `+${after[start]}`,
+        ` ${before[start + 1]}`,
+        ` ${before[start + 2]}`,
+      ];
+      const response = fileResult([...hunk(1), ...hunk(35)].join("\n"));
+      const { panel, update } = mountPanel();
+      update({
+        loader: async () => ({
+          ...response,
+          files: [{ ...response.files[0]!, path: "example.ts" }],
+        }),
+        loadFileText: async () => after.join("\n"),
+      });
+      const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      if (state === "folded") {
+        click(".session-diff__code-toggle");
+        await waitForSolid(() =>
+          expect(panel.querySelector(".session-diff__code-placeholder")).not.toBeNull(),
+        );
+      }
+
+      click(".session-diff__gap-count");
+
+      await waitForSolid(() => expect(panel.textContent).toContain("const gap15 = 15;"));
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      click(".session-diff__file-toggle");
+      await waitForSolid(() => expect(panel.querySelector(".session-diff__file-body")).toBeNull());
+    },
+  );
+
   it("refreshes the diff instead of expanding file text from a stale gap snapshot", async () => {
     const loader = vi
       .fn<NonNullable<SessionDiffProps["loader"]>>()
@@ -822,5 +876,79 @@ describe("manual code folding", () => {
     toggles()[0]!.click();
     await waitForSolid(() => expect(toggles()[0]!.getAttribute("aria-expanded")).toBe("false"));
     expect(bravoRowBefore?.isConnected).toBe(true);
+  });
+
+  it("defers syntax analysis for offscreen expanded files until they intersect", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    const observed: Array<{ target: Element; deliver: IntersectionObserverCallback }> = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        private readonly callback: IntersectionObserverCallback;
+        constructor(callback: IntersectionObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          observed.push({ target, deliver: this.callback });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const analyze = vi.spyOn(diffSyntax, "analyzeDiffSyntax");
+    const foldablePatch =
+      "@@ -1,3 +1,3 @@\n function greet() {\n-  return 1;\n+  return 2;\n }\n@@ -6,3 +6,3 @@\n function bye() {\n-  return 3;\n+  return 4;\n }";
+    const data = namedFileResult(["a.ts", "b.ts", "c.ts", "d.ts"]);
+    data.files[3] = { ...data.files[3]!, patch: foldablePatch };
+    const { panel, update } = mountPanel();
+    update({
+      mobile: true,
+      loader: async () => data,
+      loadFileText: async () =>
+        "function greet() {\n  return 2;\n}\nconst a = 1;\nconst b = 2;\nfunction bye() {\n  return 4;\n}\n",
+    });
+    await settlePanel(panel);
+    await waitForSolid(() => expect(analyze).toHaveBeenCalledTimes(2));
+    expect(analyze.mock.calls.map(([, filePath]) => filePath)).toEqual(["a.ts", "b.ts"]);
+    expect(panel.querySelectorAll(".session-diff__file")[2]!.textContent).toContain(
+      "snapshot line",
+    );
+    expect(observed).toHaveLength(2);
+
+    observed[0]!.deliver(
+      [{ target: observed[0]!.target, isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver,
+    );
+    await waitForSolid(() => expect(analyze).toHaveBeenCalledTimes(3));
+    expect(analyze.mock.calls[2]?.[1]).toBe("c.ts");
+
+    panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-menu")[3]!.click();
+    await waitForSolid(() =>
+      expect(panel.querySelector('button[data-value="collapse-functions"]')).not.toBeNull(),
+    );
+    panel.querySelector<HTMLButtonElement>('button[data-value="collapse-functions"]')!.click();
+    await waitForSolid(() =>
+      expect(
+        panel
+          .querySelectorAll(".session-diff__file")[3]!
+          .querySelectorAll(".session-diff__code-placeholder"),
+      ).toHaveLength(2),
+    );
+    expect(analyze).toHaveBeenCalledTimes(4);
+    panel
+      .querySelectorAll(".session-diff__file")[3]!
+      .querySelector<HTMLButtonElement>(".session-diff__gap-count")!
+      .click();
+    await waitForSolid(() =>
+      expect(panel.querySelectorAll(".session-diff__file")[3]!.textContent).toContain(
+        "const a = 1;",
+      ),
+    );
+    expect(
+      panel
+        .querySelectorAll(".session-diff__file")[3]!
+        .querySelectorAll(".session-diff__code-placeholder"),
+    ).toHaveLength(2);
   });
 });

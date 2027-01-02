@@ -109,6 +109,10 @@ function parseDisplayMath(state: StateBlock, startLine: number, endLine: number,
 }
 
 function parseInlineMath(state: StateInline, silent: boolean): boolean {
+  const first = state.src.charCodeAt(state.pos);
+  if (first !== 0x24 && first !== 0x5c) {
+    return false;
+  }
   const source = state.src.slice(state.pos, state.posMax);
   const closer = displayMathCloser(source) ?? (source.startsWith("\\(") ? "\\)" : null);
   if (!closer) {

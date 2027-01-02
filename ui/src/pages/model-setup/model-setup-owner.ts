@@ -42,6 +42,7 @@ export type ModelSetupFirstRunState = {
 };
 
 export type ModelSetupPageProps = {
+  onSetup?: (view: () => import("./view-types.ts").ModelSetupViewProps) => () => void;
   routeData?: ModelSetupRouteData;
   discoveryOpen?: boolean;
   agentLabel?: string;
@@ -206,6 +207,13 @@ export function createModelSetup(
     }
     if (state.wizardState.phase !== "idle") {
       wizardDialog?.setReturnFocusTarget(wizardReturnFocus);
+    } else if (wizardDialog && !wizardDialog.isConnected && !wizardMutationActive) {
+      wizardDialog = undefined;
+      const target = wizardReturnFocus;
+      wizardReturnFocus = null;
+      if (target?.isConnected && target.ownerDocument.activeElement === target.ownerDocument.body) {
+        target.focus({ preventScroll: true });
+      }
     }
     iconLoader.reconcile();
     firstRun.start();
@@ -539,6 +547,20 @@ export function createModelSetup(
     }
   }
 
+  function dismissSuccess() {
+    if (props.onSetup || props.discoveryOpen) {
+      state.activationState = { phase: "idle" };
+      selectManualProvider("");
+      void detect();
+      return;
+    }
+    if (routeData()?.firstRun === true) {
+      state.activationState = { phase: "idle" };
+      void detect();
+    }
+    props.onClose?.();
+  }
+
   const view = () => {
     i18nRevision();
     projection.read();
@@ -553,6 +575,9 @@ export function createModelSetup(
       },
       onWizardDialog: (element: NonNullable<typeof wizardDialog>) => {
         wizardDialog = element;
+        if (wizardReturnFocus) {
+          element.setReturnFocusTarget(wizardReturnFocus);
+        }
       },
       detecting: state.detectionRequest !== null,
       detectionIdentity,
@@ -641,19 +666,28 @@ export function createModelSetup(
       onOpenChat: () =>
         routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
       onOpenSetupAssistant: () => firstRun.continueSetup("utility"),
-      onSuccessClose: () => {
-        if (routeData()?.firstRun === true) {
-          state.activationState = { phase: "idle" };
-          void detect();
-        }
-        props.onClose?.();
-      },
+      onSuccessClose: dismissSuccess,
       onWizardValueChange: (value: unknown) => {
         state.wizardDraft = { ...state.wizardDraft, value };
       },
       onWizardAnswer: (value: unknown, includeValue?: boolean): void =>
         void runWizardMutation(() => wizard.answer(value, includeValue)),
       onWizardCancel: (): void => void cancelWizard(),
+      onWizardBack: (): void => {
+        if (state.wizardState.phase === "starting" || state.wizardState.phase === "step") {
+          const target = observedConnection;
+          void cancelWizard().then(() => {
+            if (target === observedConnection && state.wizardState.phase === "idle") {
+              selectManualProvider("");
+              notify();
+            }
+          });
+        } else {
+          closeWizard();
+          selectManualProvider("");
+          notify();
+        }
+      },
       onWizardClose: closeWizard,
     };
   };

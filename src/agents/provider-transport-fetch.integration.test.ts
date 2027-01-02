@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "acorn";
@@ -18,7 +17,6 @@ import { projectProviderError } from "../../packages/ai/src/utils/provider-error
 import {
   captureApiRejection,
   linkProviderFailure,
-  providerFailureUsesSelectedCredential,
 } from "../../packages/ai/src/utils/provider-failure.js";
 import { verifyBuiltGatewayHead } from "../../test/helpers/gateway-built-fixture.js";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
@@ -39,6 +37,11 @@ import { attachModelProviderRequestTransport } from "./provider-request-config.j
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+
+function providerFailureUsesSelectedCredential(failure: unknown) {
+  const receipt = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
+  return typeof failure === "object" && failure !== null && Reflect.get(failure, receipt) === true;
+}
 
 it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
   "shares provider failure evidence between the packaged transport and Gateway",
@@ -61,7 +64,6 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
     const [candidate] = candidates;
     assert(candidate);
     const { entry: promptPath, source: promptSource } = candidate;
-    const resolve = createRequire(promptPath).resolve;
     const promptProgram = parse(promptSource, { ecmaVersion: "latest", sourceType: "module" });
     const bindings = ["projectProviderError", "captureApiRejection"].map((local) => {
       for (const statement of promptProgram.body) {
@@ -73,7 +75,7 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
         );
         if (imported?.type === "ImportSpecifier") {
           return {
-            url: pathToFileURL(resolve(statement.source.value)).href,
+            specifier: statement.source.value,
             name:
               imported.imported.type === "Identifier"
                 ? imported.imported.name
@@ -118,14 +120,19 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
       `
         import assert from "node:assert/strict";
         import { createServer } from "node:http";
+        import { createRequire } from "node:module";
+        import { pathToFileURL } from "node:url";
         import { getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
         import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
         import { APIError } from "openai";
         import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
 
         const [projectionBinding, captureBinding] = ${JSON.stringify(bindings)};
-        const project = (await import(projectionBinding.url))[projectionBinding.name];
-        const capture = (await import(captureBinding.url))[captureBinding.name];
+        const { resolve } = createRequire(${JSON.stringify(promptPath)});
+        const readGateway = async ({ specifier, name }) =>
+          (await import(pathToFileURL(resolve(specifier)).href))[name];
+        const project = await readGateway(projectionBinding);
+        const capture = await readGateway(captureBinding);
         const selected = Symbol.for("openclaw.ai.selectedProviderFailure");
         const receipt = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
 
@@ -356,6 +363,13 @@ it("preserves only the managed sender's credential evidence through Responses fa
       expect(failures.map(providerFailureUsesSelectedCredential), scenario.id).toEqual(
         Array.from({ length: failures.length }, () => scenario.matched),
       );
+      for (const forged of [
+        new Proxy(sdkError, {}),
+        Object.create(sdkError, Object.getOwnPropertyDescriptors(sdkError)),
+      ]) {
+        const failure = captureApiRejection(sdkError.message, forged);
+        expect(providerFailureUsesSelectedCredential(failure)).toBe(false);
+      }
       for (const failure of failures) {
         const json = JSON.stringify(failure);
         const decoded: unknown = JSON.parse(json);

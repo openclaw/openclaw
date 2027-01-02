@@ -305,7 +305,11 @@ describe("registerCopilotActiveRun", () => {
       }
       await expect(delivery).resolves.toEqual(
         failed && waitForTranscriptCommit
-          ? { transcriptCommit: "unconfirmed", errorMessage: "journal failed" }
+          ? {
+              transcriptCommit: "unconfirmed",
+              errorMessage: "journal failed",
+              cause: new Error("journal failed"),
+            }
           : undefined,
       );
       expect(onQueueAccepted).toHaveBeenCalledOnce();

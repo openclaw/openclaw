@@ -6,6 +6,7 @@ import {
   getActiveRuntimePluginRegistry,
   listLoadedRuntimePluginIds,
 } from "../plugins/active-runtime-registry.js";
+import { collectRegisteredEmbeddingProviderIds } from "../plugins/embedding-providers.js";
 import {
   dedupeChannelPluginFailures,
   dedupePluginDiagnostics,
@@ -198,10 +199,8 @@ async function resolveUnregisteredMemoryEmbeddingProviders(params: {
     return undefined;
   }
   try {
-    const {
-      collectRegisteredEmbeddingProviderIds,
-      collectUnregisteredConfiguredMemoryEmbeddingProviders,
-    } = await import("../plugins/gateway-startup-plugin-ids.js");
+    const { collectUnregisteredConfiguredMemoryEmbeddingProviders } =
+      await import("../plugins/gateway-startup-plugin-ids.js");
     const unregistered = collectUnregisteredConfiguredMemoryEmbeddingProviders({
       config: params.config,
       registeredProviderIds: collectRegisteredEmbeddingProviderIds(params.registry),

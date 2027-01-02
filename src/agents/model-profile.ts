@@ -70,10 +70,13 @@ const workspaceContextSchema = z
   })
   .readonly() satisfies z.ZodType<ModelProfileWorkspaceContext>;
 
-const ownerChatDefaultsSchema = z.strictObject({
-  tools: ownerToolsSchema,
-  workspaceContext: workspaceContextSchema.optional(),
-});
+const ownerChatDefaultsSchema = z
+  .strictObject({
+    tools: ownerToolsSchema.optional(),
+    editor: z.enum(["apply_patch", "edit_write"]).optional(),
+    workspaceContext: workspaceContextSchema.optional(),
+  })
+  .refine(({ tools, editor }) => tools !== undefined || editor !== undefined);
 const ownerSettingsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   embedded: z.strictObject({
@@ -128,11 +131,13 @@ export function prepareOpenClawModelProfiles(
   options: {
     fallbackProfileId: string;
     baseProfileIds?: readonly string[];
+    explicitProfileIds?: readonly string[];
     packIdentities?: Readonly<Record<string, string>>;
   },
 ) {
   const { fallbackProfileId, packIdentities } = options;
   const baseProfileIds = options.baseProfileIds && [...options.baseProfileIds];
+  const explicitProfileIds = options.explicitProfileIds && new Set(options.explicitProfileIds);
   const prepared = prepareAgentProfileRegistryV2(registry, { packIdentities });
   const ownerDefaults = new Map<string, z.infer<typeof ownerChatDefaultsSchema>>();
   for (const [profileId, profile] of Object.entries(prepared.data.profiles)) {
@@ -143,7 +148,7 @@ export function prepareOpenClawModelProfiles(
     const settings = ownerSettingsSchema.safeParse(section);
     if (
       !settings.success ||
-      (settings.data.embedded.chat.defaults.tools.compactToolSearch &&
+      (settings.data.embedded.chat.defaults.tools?.compactToolSearch &&
         profileId !== fallbackProfileId)
     ) {
       throw new Error(
@@ -156,6 +161,9 @@ export function prepareOpenClawModelProfiles(
   function resolveSelection(context: ModelProfileContext, selection?: ProfileSelection) {
     const resolution = { fallbackProfileId, baseProfileIds };
     const explicit = resolveExplicitProfile(selection?.agent, selection?.defaults);
+    if (explicit && explicitProfileIds && !explicitProfileIds.has(explicit.profileId)) {
+      throw new AgentProfilesError("Unknown profile: " + explicit.profileId);
+    }
     try {
       return resolveAgentProfileV2(prepared, context, { ...resolution, explicit });
     } catch (error) {
@@ -227,12 +235,13 @@ export function prepareOpenClawModelProfiles(
 
     const toolSearch = projectToolDefaults<ModelProfileToolSearchDefaults>(
       resolved.ownerSections,
-      (id) => ownerDefaults.get(id)?.tools.toolSearch,
+      (id) => ownerDefaults.get(id)?.tools?.toolSearch,
     );
     const codeMode = projectToolDefaults<CodeModeConfig>(
       resolved.ownerSections,
-      (id) => ownerDefaults.get(id)?.tools.codeMode,
+      (id) => ownerDefaults.get(id)?.tools?.codeMode,
     );
+    let editor: PreparedModelProfile["editor"];
     let toolCatalog: PreparedModelProfile["toolCatalog"];
     let workspaceContext: PreparedModelProfile["workspaceContext"];
     for (const owner of resolved.ownerSections) {
@@ -241,8 +250,11 @@ export function prepareOpenClawModelProfiles(
       }
       // Unlike per-field tool limits, a workspace budget is a single coupled preset.
       const defaults = ownerDefaults.get(owner.profileId);
-      if (defaults?.tools.catalog) {
+      if (defaults?.tools?.catalog) {
         toolCatalog = Object.freeze({ mode: defaults.tools.catalog, origin: owner.origin });
+      }
+      if (defaults?.editor) {
+        editor = Object.freeze({ preference: defaults.editor, origin: owner.origin });
       }
       if (defaults?.workspaceContext) {
         workspaceContext = Object.freeze({
@@ -255,6 +267,7 @@ export function prepareOpenClawModelProfiles(
       resolved,
       toolSearch,
       codeMode,
+      ...(editor ? { editor } : {}),
       ...(toolCatalog ? { toolCatalog } : {}),
       ...(workspaceContext ? { workspaceContext } : {}),
     });
@@ -282,5 +295,5 @@ export function prepareOpenClawModelProfiles(
     }
   }
 
-  return resolveOpenClawModelProfile;
+  return Object.assign(resolveOpenClawModelProfile, { prepared });
 }

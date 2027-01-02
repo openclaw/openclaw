@@ -11,6 +11,17 @@ enum ChatSideChat {
         return "\(prefix) · \(title)"
     }
 
+    /// Archiving stops a chat's work, so one that is still working waits, as it does in the other chat menus.
+    /// Closing the side chat discards its unsent voice note, so that waits too.
+    static func canArchive(
+        _ chat: OpenClawChatSessionEntry,
+        isReplying: Bool = false,
+        holdsVoiceNote: Bool = false) -> Bool
+    {
+        !chat.isArchived && !isReplying && !holdsVoiceNote &&
+            ChatSessionSidebarModel.canArchiveSession(chat, mainSessionKey: chat.parentSessionKey ?? "main")
+    }
+
     static func canCreate(scopes: Set<String>) -> Bool {
         !scopes.isDisjoint(with: ["operator.admin", "operator.write", "operator.sessions.write"])
     }
@@ -98,6 +109,12 @@ enum ChatSideChat {
         return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: timeoutMs)
     }
 
+    static func moveToTopLevelRequest(_ session: OpenClawChatSessionEntry) -> OpenClawChatGatewayRequest {
+        var params = ["key": AnyCodable(session.key), "sidebarRoot": AnyCodable(true)]
+        if let sessionID = session.sessionId { params["expectedSessionId"] = AnyCodable(sessionID) }
+        return OpenClawChatGatewayRequest(method: "sessions.patch", params: params, timeoutMs: 15000)
+    }
+
     /// Whether `key` names a session the person can read (`sessions.describe` answers null for a missing one).
     static func sessionExists(
         _ key: String,
@@ -113,6 +130,26 @@ enum ChatSideChat {
                 timeoutMs: 10000),
             ifCurrentRoute: route)
         return try JSONDecoder().decode(Description.self, from: data).session != nil
+    }
+
+    /// Asks the Gateway for a chat's side chats, for ones too old to be in the loaded session list.
+    static func existingRequest(parentKey: String) -> OpenClawChatGatewayRequest {
+        OpenClawChatGatewayRequests.sessionsList(
+            limit: 200,
+            search: nil,
+            archived: false,
+            includeGlobal: false,
+            spawnedBy: parentKey)
+    }
+
+    static func findExisting(
+        parentKey: String,
+        on gateway: GatewayNodeSession,
+        route: GatewayNodeSessionRoute) async throws -> [OpenClawChatSessionEntry]
+    {
+        let data = try await gateway.request(self.existingRequest(parentKey: parentKey), ifCurrentRoute: route)
+        let list = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: data)
+        return self.existing(in: list.sessions, parentKey: parentKey)
     }
 
     /// The run the first message started in the side chat created under `key`.
@@ -140,19 +177,80 @@ enum ChatSideChat {
 struct ChatSideChatOwner: Equatable {
     let gateway: String
     let profileID: String?
+    var login: GatewayConnectConfig.ControlUIInputs?
 }
 
-/// An unsent side chat. A reconnect to the same Gateway and person closes its sheet but keeps it, so reopening
-/// Side chat on the same chat brings back the text, attachments and any create that may have reached the Gateway.
+extension ChatSideChatOwner {
+    @MainActor
+    init?(_ appModel: NodeAppModel) {
+        guard let gateway = appModel.chatTranscriptCacheGatewayID else { return nil }
+        self.init(
+            gateway: appModel.chatViewModelOwnerID(for: gateway),
+            profileID: appModel.sidebarProfileID,
+            login: appModel.sidebarProfileID == nil ? appModel.activeGatewayConnectConfig?.controlUIInputs : nil)
+    }
+
+    @MainActor
+    static func current(_ appModel: NodeAppModel, continuing visits: [ChatSideChatVisit]) -> ChatSideChatOwner? {
+        guard let current = ChatSideChatOwner(appModel), current.profileID == nil else {
+            return ChatSideChatOwner(appModel)
+        }
+        return visits.first { $0.login == current.login && $0.owner?.gateway == current.gateway }?.owner ?? current
+    }
+}
+
+struct ChatSideChatLookup {
+    let id = UUID()
+    let owner: ChatSideChatOwner
+    private(set) var chats: [OpenClawChatSessionEntry]
+
+    static func makeSessionEventSubscription(gateway: GatewayNodeSession) async -> GatewayServerEventSubscription {
+        await gateway.makeServerEventSubscription(matching: { $0.event == "sessions.changed" })
+    }
+
+    /// The loaded session list does not hold these rows, so an archive or delete has to reach them here.
+    @discardableResult
+    mutating func apply(_ frame: EventFrame) -> Bool {
+        guard frame.event == "sessions.changed",
+              case let .sessionsChanged(change) = OpenClawChatGatewayPayloadCodec.event(from: frame),
+              change.reason == "delete" || change.session?.archived == true,
+              let key = change.session?.key ?? change.sessionKey else { return false }
+        let before = self.chats.count
+        self.remove(key)
+        return self.chats.count != before
+    }
+
+    mutating func remove(_ key: String) {
+        self.chats.removeAll { $0.key == key }
+    }
+
+    mutating func restore(_ chat: OpenClawChatSessionEntry) {
+        self.remove(chat.key)
+        self.chats.append(chat)
+    }
+
+    /// Rows belong to the Gateway and person that returned them.
+    func rows(for owner: ChatSideChatOwner?) -> [OpenClawChatSessionEntry] {
+        self.owner == owner ? self.chats : []
+    }
+}
+
+/// An unsent side chat, with its text, attachments and any create that may have reached the Gateway.
 @MainActor
 struct ChatSideChatDraft {
     let visit: ChatSideChatVisit
     let opening: ChatSideChatOpening
     let parent: OpenClawChatSessionTarget
     let owner: ChatSideChatOwner
+    /// The person switched to another side chat. New brings this draft back; opening Side chat shows the latest chat.
+    var isSetAside = false
 
     func resumes(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner?) -> Bool {
         self.parent == parent && self.owner == owner && self.visit.model.isAwaitingSessionOpen
+    }
+
+    func opensBeforeLatest(parent: OpenClawChatSessionTarget, owner: ChatSideChatOwner?) -> Bool {
+        !self.isSetAside && self.resumes(parent: parent, owner: owner)
     }
 }
 
@@ -252,8 +350,12 @@ final class ChatSideChatOpening {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
+    let owner: ChatSideChatOwner?
+    let login: GatewayConnectConfig.ControlUIInputs?
 
-    init(key: String, appModel: NodeAppModel, incognito: Bool) {
+    init(key: String, appModel: NodeAppModel, incognito: Bool, owner: ChatSideChatOwner? = nil) {
+        self.owner = owner ?? ChatSideChatOwner(appModel)
+        self.login = appModel.activeGatewayConnectConfig?.controlUIInputs
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
@@ -273,6 +375,49 @@ struct ChatSideChatVisit: Identifiable {
     }
 }
 
+/// The main chat's side chats, for the sheet's title menu and its New button.
+@MainActor
+struct ChatSideChatSwitcher {
+    let chats: [OpenClawChatSessionEntry]
+    let parent: OpenClawChatSessionEntry?
+    let holdsVoiceNote: Bool
+    let select: (String) -> Void
+    let startNew: () -> Void
+    let moveToTopLevel: (OpenClawChatSessionEntry) -> Void
+    let archive: (OpenClawChatSessionEntry) -> Void
+}
+
+extension ChatSideChat {
+    /// A chat's side chats, most recently used first.
+    static func existing(
+        in sessions: [OpenClawChatSessionEntry],
+        parentKey: String,
+        except archiving: Set<String> = []) -> [OpenClawChatSessionEntry]
+    {
+        sessions
+            .filter {
+                $0.createdSurface == "side-chat" && $0.archived != true && $0.parentSessionKey == parentKey &&
+                    !archiving.contains($0.key)
+            }
+            .sorted { self.lastUsed($0) > self.lastUsed($1) }
+    }
+
+    static func lastUsed(_ session: OpenClawChatSessionEntry) -> Double {
+        session.lastInteractionAt ?? session.createdAt ?? 0
+    }
+
+    /// The main chat was used after this side chat last was, so its copied context is out of date.
+    static func isBehind(_ session: OpenClawChatSessionEntry?, parent: OpenClawChatSessionEntry?) -> Bool {
+        guard let session, session.createdSurface == "side-chat", session.hasActiveRun != true else { return false }
+        return (parent?.lastInteractionAt ?? 0) > self.lastUsed(session)
+    }
+
+    static func shortTitle(_ session: OpenClawChatSessionEntry?) -> String {
+        session.flatMap { SessionPresentation.title($0, includesRoutingFallback: false) }
+            ?? String(localized: "Side chat")
+    }
+}
+
 struct ChatSideChatSheet: View {
     let visit: ChatSideChatVisit
     let assistantName: String
@@ -281,8 +426,9 @@ struct ChatSideChatSheet: View {
     /// The app's dictation and voice-note capture; each composer receives what it starts.
     let dictationControl: OpenClawChatDictationControl?
     let voiceNoteControl: OpenClawChatVoiceNoteControl?
-    /// The presenter decides whether a closed sheet's chat ends or is kept for a reconnect.
+    /// The presenter decides whether a closed sheet's chat ends or is set aside.
     let onClose: () -> Void
+    var switcher: ChatSideChatSwitcher?
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
@@ -298,7 +444,6 @@ struct ChatSideChatSheet: View {
                 userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -307,22 +452,100 @@ struct ChatSideChatSheet: View {
                 .environment(
                     \.openClawChatComposerAccessory,
                     AnyView(
-                        ChatSessionApproval(
-                            sessionKey: self.visit.model.sessionKey,
-                            agentID: self.visit.model.currentSessionTarget.agentID,
-                            agentName: self.assistantName)
-                            .id(self.visit.model.sessionKey)))
+                        VStack(spacing: 0) {
+                            ChatSessionApproval(
+                                sessionKey: self.visit.model.sessionKey,
+                                agentID: self.visit.model.currentSessionTarget.agentID,
+                                agentName: self.assistantName)
+                                .id(self.visit.model.sessionKey)
+                            self.behindNotice
+                        }))
                 .openClawChatComposerPanels(viewModel: self.visit.model)
                 .environment(\.openClawChatArtifactStage, nil)
+                .environment(\.openClawChatPanelStage, nil)
+                .environment(\.openClawChatPane, nil)
                 .navigationTitle(Text(verbatim: self.title))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     OpenClawSheetCloseItem(identifier: "chat-side-chat-close") { self.dismiss() }
+                    if let switcher, !switcher.chats.isEmpty {
+                        ToolbarItem(placement: .principal) { self.titleMenu(switcher) }
+                        if !self.visit.model.isAwaitingSessionOpen {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("New side chat", systemImage: "square.and.pencil", action: switcher.startNew)
+                                    .accessibilityIdentifier("chat-side-chat-new")
+                            }
+                        }
+                    }
                 }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-side-chat-sheet")
         .onDisappear(perform: self.onClose)
+    }
+
+    private func titleMenu(_ switcher: ChatSideChatSwitcher) -> some View {
+        let isNew = self.visit.model.isAwaitingSessionOpen
+        let current = self.visit.model.sessionKey
+        return Menu {
+            Picker("Side chats", selection: Binding(get: { current }, set: { switcher.select($0) })) {
+                ForEach(switcher.chats, id: \.key) { chat in
+                    Text(verbatim: ChatSideChat.shortTitle(chat)).tag(chat.key)
+                }
+            }
+            if !isNew, let chat = switcher.chats.first(where: { $0.key == current }) {
+                Section {
+                    Button("Archive this side chat", systemImage: "archivebox") { switcher.archive(chat) }
+                        .disabled(!ChatSideChat.canArchive(
+                            self.visit.model.activeSessionEntry() ?? chat,
+                            isReplying: ChatSideChat.parentIsReplying(self.visit.model),
+                            holdsVoiceNote: switcher.holdsVoiceNote))
+                        .accessibilityIdentifier("chat-side-chat-archive")
+                    Button("Move to top level", systemImage: "arrow.up.right") { switcher.moveToTopLevel(chat) }
+                        .disabled(switcher.holdsVoiceNote)
+                        .accessibilityIdentifier("chat-side-chat-move")
+                }
+            }
+        } label: {
+            VStack(spacing: 0) {
+                if !isNew {
+                    Text("Side chat")
+                        .font(OpenClawType.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 4) {
+                    Text(verbatim: isNew
+                        ? String(localized: "New side chat")
+                        : ChatSideChat.shortTitle(self.visit.model.activeSessionEntry()))
+                        .font(OpenClawType.subheadSemiBold)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(OpenClawType.caption2SemiBold)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 210)
+        }
+        .menuOrder(.fixed)
+        .tint(.primary)
+        .accessibilityIdentifier("chat-side-chat-switcher")
+    }
+
+    @ViewBuilder
+    private var behindNotice: some View {
+        if let switcher, ChatSideChat.isBehind(self.visit.model.activeSessionEntry(), parent: switcher.parent) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("The main chat has moved on.")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("Start new", action: switcher.startNew)
+                    .font(OpenClawType.footnoteSemiBold)
+                    .accessibilityIdentifier("chat-side-chat-start-new")
+            }
+            .font(OpenClawType.footnote)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+        }
     }
 }

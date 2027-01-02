@@ -127,6 +127,7 @@
 ["workboard.detailLastSeen","Last seen {time}","Senast observerad {time}","2026-10-20T00:47:11.175Z"]
 ["workboard.detailNoNotes","No operator notes yet.","Inga operatörsanteckningar ännu.","2026-10-20T00:47:23.314Z"]
 ["workboard.detailNoSessionYet","No session yet","Ingen session ännu","2026-10-20T00:47:11.175Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Anteckningen har inte bekräftats. Kontrollera Aktivitet innan du publicerar igen.","2027-01-01T04:35:37.807Z"]
 ["workboard.detailNotifications","Notifications","Aviseringar","2026-10-20T00:47:11.175Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} förekomster","2026-10-20T00:47:11.175Z"]
 ["workboard.detailOpenManually","Open a session manually","Öppna en session manuellt","2026-10-20T00:47:11.175Z"]

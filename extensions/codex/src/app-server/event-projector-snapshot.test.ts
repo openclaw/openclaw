@@ -1,5 +1,4 @@
-import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createNativeCommandItem } from "./event-projector-command.test-support.js";
 import { finalMessage as finalItem } from "./event-projector.compact.test-support.js";
 import * as fixture from "./event-projector.compact.test-support.js";
@@ -8,22 +7,11 @@ import {
   createParams,
   createProjector,
   registerCodexEventProjectorTestLifecycle,
+  saveAnswersForSteer,
 } from "./event-projector.test-harness.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 registerCodexEventProjectorTestLifecycle();
-
-function commitSteeringPrefix(
-  projector: Awaited<ReturnType<typeof createProjector>>,
-  messages: AgentMessage[],
-) {
-  for (const message of messages) {
-    const identity = readMirrorIdentity(message);
-    if (identity) {
-      projector.markSteeringTranscriptMessagePersisted(identity);
-    }
-  }
-}
 
 describe("buildCodexMessagesSnapshot", () => {
   it("marks every current memory-maintenance message as hidden for durable replay", async () => {
@@ -71,9 +59,9 @@ describe("buildCodexMessagesSnapshot", () => {
           ? ["First preview", "Second preview"]
           : ["Authoritative answer"];
       expect(
-        projector
-          .buildSteeringTranscriptPrefix()
-          .map((message) => (message.role === "assistant" ? message.content : message.role)),
+        saveAnswersForSteer(projector).map((message) =>
+          message.role === "assistant" ? message.content : message.role,
+        ),
       ).toEqual(expected.map((text) => fixture.text(text)));
     },
   );
@@ -88,14 +76,12 @@ describe("buildCodexMessagesSnapshot", () => {
     await fixture.start(projector, tool);
     await fixture.complete(projector, tool);
     await fixture.delta(projector, "Visible tail", "early-start");
-    const prefix = projector.buildSteeringTranscriptPrefix();
-    expect(prefix.at(-1)).toMatchObject({
-      role: "assistant",
-      content: fixture.text("Visible tail"),
-    });
-    expect(prefix.slice(0, -1)).toContainEqual(
-      expect.objectContaining({ role: "toolResult", toolCallId: "earlier-tool" }),
-    );
+    saveAnswersForSteer(projector);
+    const messages = fixture.result(projector).messagesSnapshot;
+    expect(messages.slice(-2)).toMatchObject([
+      { role: "toolResult", toolCallId: "earlier-tool" },
+      { role: "assistant", content: fixture.text("Visible tail") },
+    ]);
   });
 
   it.each(["final_answer", "partial_answer"])(
@@ -106,8 +92,7 @@ describe("buildCodexMessagesSnapshot", () => {
         projector,
         fixture.message("earlier-answer", "Earlier answer.", phase),
       );
-      const prefix = projector.buildSteeringTranscriptPrefix();
-      commitSteeringPrefix(projector, prefix);
+      const prefix = saveAnswersForSteer(projector);
 
       const result = projector.buildResult({
         ...buildEmptyToolTelemetry(),
@@ -137,7 +122,7 @@ describe("buildCodexMessagesSnapshot", () => {
       const started = finalItem("split-answer", "");
       await fixture.start(projector, started);
       await fixture.delta(projector, "Before steer.", started.id);
-      commitSteeringPrefix(projector, projector.buildSteeringTranscriptPrefix());
+      saveAnswersForSteer(projector);
       const completed = { ...started, text: "Before steer. Split answer tail." };
       if (completedBeforeTool) {
         await fixture.complete(projector, completed);
@@ -155,6 +140,21 @@ describe("buildCodexMessagesSnapshot", () => {
     },
   );
 
+  it("saves a refused draft again in full under a new identity", async () => {
+    const projector = await createProjector();
+    await fixture.start(projector, finalItem("draft", ""));
+    await fixture.delta(projector, "Half", "draft");
+    const enqueue = vi.spyOn(projector.transcriptCheckpoint, "enqueue");
+    projector.saveAnswers(true);
+    expect(enqueue.mock.calls[0]?.[0].refused?.()).toBe(true);
+    enqueue.mockRestore();
+    await fixture.delta(projector, " and more", "draft");
+
+    const [saved] = saveAnswersForSteer(projector);
+    expect(saved).toMatchObject({ content: fixture.text("Half and more") });
+    expect(saved && readMirrorIdentity(saved)).toBe("turn-1:assistant:draft:segment:1");
+  });
+
   it("retains distinct completed item identities across steers without replaying the terminal answer", async () => {
     const projector = await createProjector();
     for (const id of ["answer-a", "answer-b"]) {
@@ -166,27 +166,26 @@ describe("buildCodexMessagesSnapshot", () => {
     await fixture.start(projector, pending);
     await fixture.delta(projector, "Still writing.", pending.id);
 
-    const prefix = projector.buildSteeringTranscriptPrefix();
-    expect(prefix.map(readMirrorIdentity)).toEqual([
-      "turn-1:assistant:answer-a",
-      "turn-1:assistant:answer-b",
+    expect(saveAnswersForSteer(projector).map(readMirrorIdentity)).toEqual([
       "turn-1:assistant:pending:segment:0",
     ]);
-    commitSteeringPrefix(projector, prefix);
-    expect(projector.buildSteeringTranscriptPrefix()).toEqual(prefix.slice(0, 2));
+    expect(saveAnswersForSteer(projector)).toEqual([]);
 
     await fixture.complete(projector, sleep);
     const completed = { ...pending, text: "Still writing. More after steer." };
     await fixture.complete(projector, completed);
-    const continuedPrefix = projector.buildSteeringTranscriptPrefix();
-    expect(continuedPrefix.map(readMirrorIdentity)).toEqual([
-      "turn-1:assistant:answer-a",
-      "turn-1:assistant:answer-b",
+    expect(saveAnswersForSteer(projector).map(readMirrorIdentity)).toEqual([
       "turn-1:assistant:pending:segment:1",
     ]);
-    commitSteeringPrefix(projector, continuedPrefix);
     await fixture.finish(projector, [completed]);
-    expect(fixture.result(projector).assistantTexts).toEqual([]);
+    const result = fixture.result(projector);
+    expect(result.assistantTexts).toEqual([]);
+    expect(result.messagesSnapshot.slice(1).map(readMirrorIdentity)).toEqual([
+      "turn-1:assistant:answer-a",
+      "turn-1:assistant:answer-b",
+      "turn-1:assistant:pending:segment:0",
+      "turn-1:assistant:pending:segment:1",
+    ]);
   });
 
   it.each(["same", "replacement", "independent", "handoff", "async", "raw"] as const)(
@@ -198,11 +197,10 @@ describe("buildCodexMessagesSnapshot", () => {
       const tail = identity === "raw" ? " After steer." : "continued and done";
       await fixture.start(projector, started);
       await fixture.delta(projector, beforeSteer, started.id);
-      const prefix = projector.buildSteeringTranscriptPrefix();
-      expect(prefix).toMatchObject([{ role: "assistant", content: fixture.text(beforeSteer) }]);
-      if (identity === "raw") {
-        commitSteeringPrefix(projector, prefix);
-      } else {
+      expect(saveAnswersForSteer(projector)).toMatchObject([
+        { role: "assistant", content: fixture.text(beforeSteer) },
+      ]);
+      if (identity !== "raw") {
         await fixture.delta(projector, "continued", started.id);
       }
       const completed = {
@@ -235,7 +233,6 @@ describe("buildCodexMessagesSnapshot", () => {
         });
       } else {
         await fixture.complete(projector, completed);
-        commitSteeringPrefix(projector, prefix);
       }
       await fixture.finish(projector, [completed]);
       expect(fixture.result(projector).assistantTexts).toEqual([
