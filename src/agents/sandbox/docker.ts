@@ -303,7 +303,6 @@ async function ensureSandboxContainerLifecycle<T>(
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
     if (
-      !hashMismatch &&
       params.temporarySkills &&
       (await compareSandboxMountPlan({
         engine,
@@ -312,12 +311,22 @@ async function ensureSandboxContainerLifecycle<T>(
         mounts: state.mounts,
       })) !== "match"
     ) {
+      if (params.temporarySkills.reusableSource === "inaccessible") {
+        throw new Error(
+          `Sandbox mounts changed for ${containerName}. The reusable skills directory is inaccessible and a private copy cannot replace its bind. Inspect the retained container and restore write access to the original source before retrying.`,
+        );
+      }
       handleHotSandboxConfigMismatch({
         containerName,
         scope: params.cfg.scope,
         sessionKey: params.scopeKey,
         mountsChanged: true,
       });
+    }
+    if (running && params.temporarySkills?.reusableSource === "created") {
+      throw new Error(
+        `Sandbox mounts changed for ${containerName}. The running container still has a deleted skills directory mounted. Verify the container, save temporary files, then stop it when idle and retry without removing it.`,
+      );
     }
     if (hashMismatch) {
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;
@@ -340,14 +349,15 @@ async function ensureSandboxContainerLifecycle<T>(
           (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
       if (isHot) {
         phases.mark("attempt.setup.sandbox.backend.mount_compare");
-        const mounts = params.requireCurrentConfig
-          ? "match"
-          : await compareSandboxMountPlan({
-              engine,
-              containerName: containerId,
-              plan: mountPlan,
-              mounts: state.mounts,
-            });
+        const mounts =
+          params.requireCurrentConfig || params.temporarySkills
+            ? "match"
+            : await compareSandboxMountPlan({
+                engine,
+                containerName: containerId,
+                plan: mountPlan,
+                mounts: state.mounts,
+              });
         if (
           mounts === "protected-mounts-added" &&
           !preserveForNetworkPolicy &&

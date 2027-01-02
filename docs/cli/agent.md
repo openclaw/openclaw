@@ -244,23 +244,24 @@ With a writable agent or shared sandbox, temporary runs can reuse a local Docker
 
 This requires a known local daemon and no sandbox browser. If your workspace or a writable bind exposes the generated directory under the operator's state root, the run uses its own temporary copy. For repeated runs in that layout, choose a separate `--state-dir` outside the writable mounts. This also retains session state.
 
-If an upgrade reports `Sandbox mounts changed`, an older container may still point at a deleted temporary directory. Its temporary registry may also be gone, so `openclaw sandbox recreate` can miss it.
+#### Recover a retained container
 
-1. On the same Docker daemon, set `container_name` to the name in the error and inspect that container.
+If you see `Sandbox mounts changed`, inspect the container on the same Docker daemon. The temporary registry may already be gone, so `openclaw sandbox recreate` can miss it. Set `container_name` to the name in the error.
 
-   ```bash
-   docker inspect --type container --format '{{.Id}} {{index .Config.Labels "openclaw.sandbox"}} {{json .Mounts}}' "$container_name"
-   ```
+```bash
+docker inspect --type container --format '{{.Id}} {{index .Config.Labels "openclaw.sandbox"}} {{json .Mounts}}' "$container_name"
+```
 
-2. Confirm the sandbox label is `1`, the workspace source is yours, and the read-only mount at `<workdir>/.openclaw/sandbox-skills/skills` points to a missing temporary source on the Docker host. The default workdir is `/workspace`. If any check fails, leave the container in place.
-3. Confirm no job uses it and save any files you need from the container. Removal discards its writable layer. Set `verified_id` to the full ID from the inspection.
+Confirm the sandbox label is `1`, the workspace source is yours, and the mount at `<workdir>/.openclaw/sandbox-skills/skills` is read-only. The default workdir is `/workspace`. Check its **source** on the Docker host. If you cannot verify the container and its mounts, leave it in place.
 
-   ```bash
-   docker stop "$verified_id"
-   docker rm "$verified_id"
-   ```
+- **Existing source without write access.** Keep the container running. Restore the CLI user's read, write, and search access to the original directory and its lock-file parent. For example, if you own the generated `skills` directory and only its owner write bit was lost, set `skills_source` to that verified path and run `chmod u+w "$skills_source"`. Leave the Docker mount read-only. Retry the original command.
+- **Deleted reusable source.** A running container can still see the deleted directory even if the path exists again. Once idle, save any files on temporary mounts such as `/tmp`. Set `verified_id` to the full inspected ID, run `docker stop "$verified_id"`, and retry the same command with unchanged settings. Docker rebinds the source on start and keeps the container's writable layer.
+- **Deleted legacy temporary source or access cannot be restored.** If the container is idle, copy out and verify any files you need from its writable layer and temporary mounts before stopping it. Removal discards the writable layer. Only if you can discard that container, set `verified_id` to its full inspected ID and run the commands below. Retry the original command. If the reusable directory remains inaccessible, use a separate writable `--state-dir` outside writable mounts for repeated runs.
 
-4. Run the original `openclaw agent exec` command again.
+  ```bash
+  docker stop "$verified_id"
+  docker rm "$verified_id"
+  ```
 
 ## JSON follow-up payloads
 

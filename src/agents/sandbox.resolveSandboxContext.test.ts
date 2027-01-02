@@ -851,7 +851,9 @@ describe("resolveSandboxContext", () => {
         if (operation === "lock creation" || operation === "skill writes") {
           await using previous = new AsyncDisposableStack();
           pinRuntimePaths(env, { stateDir, lifetime: previous });
-          const root = (await prepareTemporaryLayout(workspaceDir)).skillsWorkspaceDir;
+          const prepared = await prepareTemporaryLayout(workspaceDir);
+          await prepared.temporarySkills!.sync();
+          const root = prepared.skillsWorkspaceDir;
           restricted = operation === "skill writes" ? path.join(root, "skills") : root;
         } else {
           await fs.mkdir(restricted);
@@ -859,6 +861,7 @@ describe("resolveSandboxContext", () => {
         await fs.chmod(restricted, operation === "lookup" ? 0o444 : 0o555);
         pinRuntimePaths(env, { stateDir, lifetime });
         const layout = await prepareTemporaryLayout(workspaceDir);
+        expect(layout.temporarySkills?.reusableSource).toBe("inaccessible");
         expect(layout.skillsWorkspaceDir).toContain(scratch);
         expect(layout.temporarySkills?.mountPlan.binds).toContainEqual(
           expect.stringContaining(
@@ -880,6 +883,30 @@ describe("resolveSandboxContext", () => {
     },
     15_000,
   );
+
+  it("keeps a missing live source detectable across retries until Docker can rebind it", async () => {
+    const workspaceDir = await createSandboxFixtureDir("exec-workspace");
+    const stateDir = await createSandboxFixtureDir("exec-state");
+    try {
+      for (const run of ["first", "retry"]) {
+        await using lifetime = new AsyncDisposableStack();
+        pinRuntimePaths(
+          { ...process.env, OPENCLAW_STATE_DIR: path.join(stateDir, run) },
+          { stateDir, lifetime },
+        );
+        const layout = await prepareTemporaryLayout(workspaceDir);
+        expect(layout.temporarySkills?.reusableSource).toBe("created");
+        await lifetime.disposeAsync();
+        await expect(fs.stat(path.join(layout.skillsWorkspaceDir, "skills"))).rejects.toMatchObject(
+          {
+            code: "ENOENT",
+          },
+        );
+      }
+    } finally {
+      pinRuntimePaths();
+    }
+  });
 
   it("holds temporary skills through execution and releases the empty mount for retry", async () => {
     const containerName = "test-authoritative-name";
@@ -925,6 +952,7 @@ describe("resolveSandboxContext", () => {
       const marker = path.join(directory, "marker");
       await fs.writeFile(marker, "first");
       const reopened = await prepare();
+      expect(reopened.temporarySkills?.reusableSource).toBeUndefined();
       syncSkillsToWorkspaceMock.mockClear();
       await reopened.temporarySkills!.sync();
       expect(syncSkillsToWorkspaceMock).toHaveBeenCalledOnce();

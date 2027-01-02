@@ -54,6 +54,7 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 export type PreparedTemporarySkills = {
   containerName: string;
   mountPlan: SandboxMountPlan;
+  reusableSource?: "created" | "inaccessible";
   sync: () => Promise<void>;
 };
 
@@ -217,11 +218,13 @@ export async function ensureSandboxWorkspaceLayout(
     prepareSandboxMountSources(mountSources(skillsDir), assertCurrent, guard?.stateOwnerPath);
   const namespace = params.dockerNamespace;
   let mountPlan: SandboxMountPlan | undefined;
+  let reusableSource: PreparedTemporarySkills["reusableSource"];
   if (temporarySkills) {
     const prepareProtectedPlan = async (skillsDir: string) => {
       const directory = path.join(skillsDir, "skills");
+      let created: string[];
       try {
-        await prepareSources(skillsDir);
+        created = await prepareSources(skillsDir);
         if (reusableSkills) {
           await fs.access(directory, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
         }
@@ -229,6 +232,7 @@ export async function ensureSandboxWorkspaceLayout(
         const cause =
           error instanceof Error && hasErrnoCode(error, "path-alias") ? error.cause : error;
         if (reusableSkills && isStoragePermissionError(cause)) {
+          reusableSource = "inaccessible";
           assertCurrent?.();
           return undefined;
         }
@@ -251,10 +255,14 @@ export async function ensureSandboxWorkspaceLayout(
       if (reusableSkills) {
         const lock = await acquireTemporarySkillsLock(directory);
         if (!lock) {
+          reusableSource = "inaccessible";
           assertCurrent?.();
           return undefined;
         }
         reusableSkills.defer(lock.release);
+        if (created.includes(directory)) {
+          reusableSource = "created";
+        }
       }
       return plan;
     };
@@ -464,10 +472,20 @@ export async function ensureSandboxWorkspaceLayout(
   if (mountPlan && temporarySkills) {
     const owner = reusableSkills;
     const directory = path.join(skillsWorkspaceDir, "skills");
+    let admitted = false;
+    if (owner && reusableSource === "created") {
+      owner.defer(async () => {
+        if (!admitted) {
+          await fs.rmdir(directory);
+        }
+      });
+    }
     result.temporarySkills = {
       containerName: temporarySkills.containerName,
       mountPlan,
+      reusableSource,
       sync: async () => {
+        admitted = true;
         if (owner) {
           const { prepareTemporarySkillsMount } =
             await import("../../skills/loading/workspace-skill-sync-files.js");

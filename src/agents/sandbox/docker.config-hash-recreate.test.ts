@@ -746,6 +746,47 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expectNoMutation();
   });
 
+  it("requires a stopped container to rebind a recreated skills directory at the same path", async () => {
+    prepareCreation(true);
+    const sync = vi.fn(async () => {});
+    const temporarySkills = {
+      ...(await prepareTemporarySkills(sync)),
+      reusableSource: "created" as const,
+    };
+    const first = await ensure({ temporarySkills });
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    spawnState.calls.length = 0;
+    sync.mockClear();
+
+    await expect(ensure({ temporarySkills })).rejects.toThrow(
+      /Sandbox mounts changed.*stop.*retry/,
+    );
+    expect(sync).not.toHaveBeenCalled();
+    expectNoMutation();
+
+    spawnState.inspectRunning = false;
+    const restarted = await ensure({ temporarySkills });
+    expect(restarted.containerId).toBe(first.containerId);
+    expect(calls("start")).toHaveLength(1);
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("create")).toHaveLength(0);
+    expect(sync).toHaveBeenCalledOnce();
+  });
+
+  it("explains a private fallback without replacing a retained sandbox", async () => {
+    const sync = vi.fn(async () => {});
+    const temporarySkills = {
+      ...(await prepareTemporarySkills(sync)),
+      reusableSource: "inaccessible" as const,
+    };
+    spawnState.mounts = JSON.stringify([mount("/previous", "/workspace")]);
+    await expect(ensure({ temporarySkills })).rejects.toThrow(
+      /Sandbox mounts changed.*restore write access/,
+    );
+    expect(sync).not.toHaveBeenCalled();
+    expectNoMutation();
+  });
+
   it("refreshes temporary skills only after accepting the actual Docker mounts", async () => {
     const syncSkills = vi.fn(async () => {});
     prepareCreation(true);
