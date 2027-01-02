@@ -10,12 +10,13 @@ export function createTelegramStatusPublisher(
   mode: "polling" | "webhook",
   setStatus?: TelegramStatusSink,
 ) {
-  const disconnected = { mode, connected: false };
+  const resetPoll = mode === "polling" ? { activeTransportRequest: undefined } : {};
+  const disconnected = { mode, connected: false, ...resetPoll };
   let lastDisconnect: { at: number; error?: string } | undefined;
-  const disconnectPatch = (error?: string) => {
+  const disconnectPatch = (error?: string, at = Date.now()) => {
     lastDisconnect = {
       ...lastDisconnect,
-      at: lastDisconnect?.at ?? Date.now(),
+      at: lastDisconnect?.at ?? at,
       ...(error !== undefined ? { error } : {}),
     };
     return { ...disconnected, lastDisconnect };
@@ -30,11 +31,22 @@ export function createTelegramStatusPublisher(
         lastTransportActivityAt: null,
       });
     },
+    notePollRequest(activeTransportRequest: ChannelAccountSnapshot["activeTransportRequest"]) {
+      if (mode === "polling") {
+        setStatus?.({ activeTransportRequest });
+      }
+    },
+    noteFloodWait(startedAt: number, deadlineAt: number) {
+      setStatus?.({
+        activeTransportRequest: lastDisconnect ? { startedAt, deadlineAt } : undefined,
+      });
+    },
     noteReady(at = Date.now()) {
       lastDisconnect = undefined;
       setStatus?.(
         channelReadyPatch({
           lastConnectedAt: at,
+          ...resetPoll,
           lastEventAt: at,
           lastDisconnect: null,
           ...(mode === "polling" ? createTransportActivityStatusPatch(at) : {}),
@@ -45,8 +57,8 @@ export function createTelegramStatusPublisher(
     noteActivity(at = Date.now()) {
       setStatus?.({ lastEventAt: at });
     },
-    noteRecovery() {
-      setStatus?.({ ...disconnectPatch(), lifecycle: "recovering" });
+    noteRecovery(at?: number) {
+      setStatus?.({ ...disconnectPatch(undefined, at), lifecycle: "recovering" });
     },
     noteError(error: string, lifecycle?: "recovering" | "blocked") {
       setStatus?.({

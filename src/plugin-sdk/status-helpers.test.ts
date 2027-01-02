@@ -120,6 +120,7 @@ describe("buildRuntimeAccountStatusSnapshot", () => {
     lastDisconnect: { at: 12, error: "boom" },
     lastEventAt: 13,
     lastTransportActivityAt: 14,
+    activeTransportRequest: { startedAt: 15, deadlineAt: 17 },
     healthState: "reconnecting",
     lifecycle: "recovering" as const,
     ingressUnavailable: true as const,

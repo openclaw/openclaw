@@ -24,6 +24,7 @@ function createRuntime(
   options: {
     stopAfterPollSuccesses?: number;
     timeoutSeconds?: number;
+    timeouts?: Record<string, number>;
     acknowledge?: () => Promise<number>;
     rejectAdmission?: string;
     initialUpdateId?: number;
@@ -98,7 +99,8 @@ function createRuntime(
       accountId: "acct",
       initialUpdateId: options.initialUpdateId ?? null,
       apiRoot: "https://api.telegram.test",
-      timeoutSeconds: options.timeoutSeconds ?? 1,
+      timeoutSeconds: options.timeoutSeconds,
+      timeoutConfig: { timeouts: options.timeouts },
     },
     port,
   });
@@ -144,6 +146,27 @@ it("keeps short polling until a getUpdates request succeeds", async () => {
     expect(body.allowed_updates).not.toContain("stopped_message_generation");
   }
 });
+
+it.each([
+  { request: 80_000, poll: 62_000, explicit: undefined, expected: 62 },
+  { request: 12_000, poll: 30_000, explicit: undefined, expected: 7 },
+  { request: 2_000, poll: 30_000, explicit: undefined, expected: 0 },
+  { request: 45_000, poll: 32_000, explicit: 2, expected: 2 },
+])(
+  "uses the $expected-second confirmed poll within a $request-ms request",
+  async ({ request, poll, explicit, expected }) => {
+    const runtime = createRuntime([emptyPoll(), emptyPoll()], {
+      stopAfterPollSuccesses: 2,
+      timeoutSeconds: explicit,
+      timeouts: {
+        "plugin.telegram.long-poll": poll,
+        "plugin.telegram.get-updates-request": request,
+      },
+    });
+    await runtime.done;
+    expect(runtime.pollBodies.map((body) => body.timeout)).toEqual([0, expected]);
+  },
+);
 
 function fetchFailure(code: string): TypeError {
   return new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
@@ -206,7 +229,7 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   ];
   const { messages, pollBodies, calls, done } = createRuntime(
     [jsonResponse(200, { ok: true, result: updates }), emptyPoll()],
-    { stopAfterPollSuccesses: 2, acknowledge: () => spoolGate.promise },
+    { stopAfterPollSuccesses: 2, timeoutSeconds: 1, acknowledge: () => spoolGate.promise },
   );
 
   await flushRuntime();

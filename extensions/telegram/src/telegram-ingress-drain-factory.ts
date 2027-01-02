@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramBotInfo } from "./bot-info.js";
@@ -25,6 +26,7 @@ type TelegramSpooledBot = {
 };
 
 type CreateTelegramTransportIngressMonitorParams = {
+  cfg?: OpenClawConfig;
   stateDir?: string;
   bot: TelegramSpooledBot;
   accountId: string;
@@ -42,6 +44,7 @@ export function createTelegramTransportIngressMonitor(
   const queue = openTelegramIngressQueue(params);
   const adoptionStallTimeoutMs = resolveTelegramAdoptionStallTimeoutMs({
     configured: params.adoptionStallTimeoutMs,
+    cfg: params.cfg,
     env: process.env,
   });
   const dispatch = async (update: unknown) => {

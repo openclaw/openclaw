@@ -3,7 +3,7 @@ import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { makeProxyFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { resolveTelegramApiBase, resolveTelegramFetch, resolveTelegramTransport } from "./fetch.js";
-import { resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
+import { resolveTelegramRequestTimeoutMs, type TelegramTimeoutConfig } from "./request-timeouts.js";
 
 const TELEGRAM_BOT_API_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -14,11 +14,12 @@ type TelegramGetChatResponse = {
 
 export function resolveTelegramChatLookupFetch(params?: {
   proxyUrl?: string;
+  cfg?: TelegramTimeoutConfig;
   network?: TelegramNetworkConfig;
 }): typeof fetch {
   const proxyUrl = params?.proxyUrl?.trim();
   const proxyFetch = proxyUrl ? makeProxyFetch(proxyUrl) : undefined;
-  return resolveTelegramFetch(proxyFetch, { network: params?.network });
+  return resolveTelegramFetch(proxyFetch, { network: params?.network, cfg: params?.cfg });
 }
 
 export async function lookupTelegramChatId(params: {
@@ -27,12 +28,16 @@ export async function lookupTelegramChatId(params: {
   signal?: AbortSignal;
   apiRoot?: string;
   proxyUrl?: string;
+  cfg?: TelegramTimeoutConfig;
   network?: TelegramNetworkConfig;
   timeoutSeconds?: unknown;
 }): Promise<string | null> {
   const proxyUrl = params.proxyUrl?.trim();
   const proxyFetch = proxyUrl ? makeProxyFetch(proxyUrl) : undefined;
-  const transport = resolveTelegramTransport(proxyFetch, { network: params.network });
+  const transport = resolveTelegramTransport(proxyFetch, {
+    network: params.network,
+    cfg: params.cfg,
+  });
   try {
     return await fetchTelegramChatId({
       ...params,
@@ -48,6 +53,7 @@ export async function fetchTelegramChatId(params: {
   chatId: string;
   signal?: AbortSignal;
   apiRoot?: string;
+  cfg?: TelegramTimeoutConfig;
   fetchImpl?: typeof fetch;
   timeoutSeconds?: unknown;
 }): Promise<string | null> {
@@ -60,7 +66,12 @@ export async function fetchTelegramChatId(params: {
     : requestAbortController.signal;
   const timeout = buildTimeoutAbortSignal({
     signal: requestSignal,
-    timeoutMs: resolveTelegramRequestTimeoutMs("getchat", params.timeoutSeconds),
+    timeoutMs: resolveTelegramRequestTimeoutMs(
+      "getchat",
+      params.timeoutSeconds,
+      undefined,
+      params.cfg,
+    ),
     operation: "telegram-getchat-lookup",
     url,
   });

@@ -147,6 +147,48 @@ it("keeps op-7 resume degraded-ready, bounds failed resumes, and rejects fatal a
   }
 });
 
+it.each([
+  [80_000, 110_000],
+  [110_000, 122_000],
+] as const)(
+  "keeps Telegram degraded-ready after disconnect at %i and retry at %i",
+  async (disconnectAt, retryAt) => {
+    const start = 1_000_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    const account: ChannelAccountSnapshot = {
+      accountId: "default",
+      mode: "polling",
+      running: true,
+      connected: false,
+      lifecycle: "starting",
+      lastConnectedAt: null,
+      lastStartAt: start,
+    };
+    await withChannelProbe(
+      "telegram",
+      () => account,
+      async (probe) => {
+        expect((await probe(200, { ready: true, failing: [] })).degraded).toBeUndefined();
+
+        vi.setSystemTime(start + disconnectAt);
+        account.lifecycle = "recovering";
+        account.lastDisconnect = { at: Date.now(), error: "connection reset" };
+        vi.setSystemTime(start + retryAt);
+        account.activeTransportRequest = { startedAt: Date.now(), deadlineAt: start + 240_000 };
+
+        vi.setSystemTime(start + 130_000);
+        const degraded = { ready: true, coreReady: true, failing: [], degraded: ["telegram"] };
+        await probe(200, degraded);
+        vi.setSystemTime(start + 230_000);
+        await probe(200, degraded);
+        vi.setSystemTime(start + 240_000);
+        await probe(503, { ready: false, coreReady: true, failing: ["telegram"] });
+      },
+    );
+  },
+);
+
 it("keeps an X stream reconnect degraded-ready and fails a continuous outage after the bound", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);

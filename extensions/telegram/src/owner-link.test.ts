@@ -7,9 +7,11 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import { withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { telegramSetupPlugin } from "./channel.setup.js";
-import { probeTelegram } from "./probe.js";
+import { linkTelegramOwner } from "./owner-link.js";
+import * as probeRuntime from "./probe.js";
 
 vi.mock(import("./probe.js"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -25,7 +27,7 @@ type Sent = { text: string; id: number; chat?: string };
 
 let close: (() => Promise<void>) | undefined;
 
-async function runSetup(params: {
+type SetupInputs = {
   messages: (code: string) => Sent[];
   accept?: boolean;
   skipAfter?: number;
@@ -37,15 +39,18 @@ async function runSetup(params: {
   groupPolicy?: "allowlist";
   groupAllowFrom?: string[];
   accounts?: Record<string, object>;
-}) {
+  timeouts?: OpenClawConfig["timeouts"];
+};
+
+async function runSetup(params: SetupInputs) {
   let code = "";
   let polls = 0;
-  const offsets: unknown[] = [];
+  const requests: { offset?: number; timeout: number }[] = [];
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
     request.on("end", () => {
-      offsets.push(JSON.parse(body).offset);
+      requests.push(JSON.parse(body));
       const result =
         ++polls > (params.failures ?? 0)
           ? params.messages(code).map(({ text, id, chat = "private" }, index) => ({
@@ -69,7 +74,24 @@ async function runSetup(params: {
       server.close(() => resolve());
     });
   const apiRoot = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  vi.mocked(probeTelegram).mockResolvedValue({
+  const wizard = await configureOwnerWizard(
+    params,
+    apiRoot,
+    (value) => {
+      code = value;
+    },
+    () => params.skipAfter !== undefined && polls >= params.skipAfter,
+  );
+  return { ...wizard, offsets: requests.map((request) => request.offset), requests };
+}
+
+async function configureOwnerWizard(
+  params: Omit<SetupInputs, "messages">,
+  apiRoot: string,
+  setCode: (code: string) => void,
+  skipPoll: () => boolean,
+) {
+  vi.mocked(probeRuntime.probeTelegram).mockResolvedValue({
     ok: true,
     elapsedMs: 1,
     bot: { username: "my_bot" },
@@ -79,6 +101,7 @@ async function runSetup(params: {
   const { cfg } = await runSetupWizardConfigure({
     configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
     cfg: {
+      timeouts: params.timeouts,
       channels: {
         telegram: {
           apiRoot,
@@ -94,13 +117,13 @@ async function runSetup(params: {
     prompter: {
       ...prompter,
       openUrl: async (url: string) => {
-        code = new URL(url).searchParams.get("start") ?? code;
+        setCode(new URL(url).searchParams.get("start") ?? "");
       },
       select: (async ({ message, initialValue }) => {
         if (!message.startsWith("Open @my_bot")) {
           return initialValue;
         }
-        return params.skipAfter !== undefined && polls >= params.skipAfter ? "skip" : "tapped";
+        return skipPoll() ? "skip" : "tapped";
       }) as typeof prompter.select,
       confirm: async ({ message }: { message: string }) => {
         questions.push(message);
@@ -110,14 +133,18 @@ async function runSetup(params: {
     options: { secretInputMode: "plaintext" as const },
     accountOverrides: { telegram: "default" },
   });
-  return { telegram: cfg.channels?.telegram, questions, offsets, prompter };
+  return {
+    telegram: cfg.channels?.telegram,
+    questions,
+    prompter,
+  };
 }
 
 describe("connecting your own Telegram account during setup", () => {
   afterEach(async () => {
     await close?.();
     close = undefined;
-    vi.mocked(probeTelegram).mockReset();
+    vi.mocked(probeRuntime.probeTelegram).mockReset();
   });
 
   it("allows only the account that sent the one-time code privately", async () => {
@@ -137,6 +164,48 @@ describe("connecting your own Telegram account during setup", () => {
     expect(offsets).toEqual([undefined]);
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Telegram DM access warning");
   });
+
+  it.each(["before setup", "during the poll"] as const)(
+    "stops linking without offering a retry when cancelled %s",
+    async (phase) => {
+      const caller = new AbortController();
+      const reason = new Error("Setup cancelled");
+      const wizard = createQueuedWizardPrompter({
+        selectValues: ["tapped", "skip"],
+        confirmValues: [true],
+      });
+      const request = vi.fn(async () => {
+        caller.abort(reason);
+        throw reason;
+      });
+      const fetcher = withFetchPreconnect(request);
+      const transport = vi.spyOn(probeRuntime, "resolveProbeTransport").mockReturnValue({
+        fetch: fetcher,
+        sourceFetch: fetcher,
+        close: async () => {},
+      });
+      try {
+        const started = phase === "during the poll";
+        if (!started) {
+          caller.abort(reason);
+        }
+        await expect(
+          linkTelegramOwner({
+            token: "test-bot",
+            botUsername: "my_bot",
+            connection: { abortSignal: caller.signal },
+            prompter: { ...wizard.prompter, openUrl: vi.fn() },
+          }),
+        ).rejects.toBe(reason);
+        expect(request).toHaveBeenCalledTimes(started ? 1 : 0);
+        expect(wizard.select).toHaveBeenCalledTimes(started ? 1 : 0);
+        expect(wizard.confirm).toHaveBeenCalledTimes(started ? 1 : 0);
+        expect(wizard.note).not.toHaveBeenCalled();
+      } finally {
+        transport.mockRestore();
+      }
+    },
+  );
 
   it("changes no access when the person says it was not them", async () => {
     const { telegram } = await runSetup({
@@ -213,18 +282,162 @@ describe("connecting your own Telegram account during setup", () => {
     );
   });
 
-  it("keeps pairing and leaves unrelated messages for the bot when skipped", async () => {
-    const { telegram, offsets, prompter } = await runSetup({
-      messages: () => [{ text: "hello", id: 7 }],
-      skipAfter: 1,
-    });
-    expect(telegram?.allowFrom).toBeUndefined();
-    expect(offsets).toEqual([undefined]);
-    expect(prompter.note).toHaveBeenCalledWith(
-      expect.stringContaining("hasn't received your Start message"),
-      "Connect your Telegram account",
-    );
-  });
+  it.each<{ name: string; timeouts?: OpenClawConfig["timeouts"]; pollSeconds: number }>([
+    { name: "default", pollSeconds: 5 },
+    {
+      name: "short request",
+      timeouts: { "plugin.telegram.owner-link-request": 4_000 },
+      pollSeconds: 0,
+    },
+    {
+      name: "request-limited long poll",
+      timeouts: {
+        "plugin.telegram.owner-link-request": 12_500,
+        "plugin.telegram.owner-link-long-poll": 15_000,
+      },
+      pollSeconds: 7,
+    },
+    {
+      name: "longer owner-link poll independent of ingress",
+      timeouts: {
+        "plugin.telegram.owner-link-request": 40_000,
+        "plugin.telegram.owner-link-long-poll": 27_000,
+        "plugin.telegram.get-updates-request": 1_000,
+        "plugin.telegram.long-poll": 1_000,
+      },
+      pollSeconds: 27,
+    },
+  ])(
+    "keeps pairing and leaves unrelated messages queued after a $name poll",
+    async ({ timeouts, pollSeconds }) => {
+      const { telegram, requests, prompter } = await runSetup({
+        messages: () => [{ text: "hello", id: 7 }],
+        skipAfter: 1,
+        timeouts,
+      });
+      expect(telegram?.allowFrom).toBeUndefined();
+      expect(requests).toEqual([{ timeout: pollSeconds, limit: 100 }]);
+      expect(prompter.note).toHaveBeenCalledWith(
+        expect.stringContaining("hasn't received your Start message"),
+        "Connect your Telegram account",
+      );
+    },
+  );
+
+  it.each([
+    ["default", undefined, 19_000, 19_999, true, false],
+    ["fresh default body window", undefined, 19_000, 20_001, true, false],
+    ["explicit twenty seconds", 20_000, 19_000, 20_001, false, false],
+    ["default expired headers", undefined, 20_000, 20_000, false, true],
+    ["default expired body", undefined, 19_000, 39_000, false, true],
+    ["short", 4_000, 3_500, 4_500, false, false],
+    ["longer", 40_000, 29_000, 30_000, true, false],
+    ["longer expired", 40_000, 39_000, 40_001, false, false],
+    ["at expiry", 4_000, 3_500, 4_000, false, true],
+    ["past expiry", 4_000, 3_500, 4_001, false, true],
+    ["expired headers", 4_000, 4_000, 4_000, false, true],
+  ] as const)(
+    "only confirms an on-time owner-link reply: %s",
+    async (_name, budget, headersAt, bodyAt, allowed, lateTimer) => {
+      vi.useFakeTimers();
+      const started = Promise.withResolvers<void>();
+      const headers = Promise.withResolvers<Response>();
+      let signal: AbortSignal | null | undefined;
+      const request = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        signal = init?.signal;
+        started.resolve();
+        return headers.promise;
+      });
+      const fetcher = withFetchPreconnect(request);
+      vi.spyOn(probeRuntime, "resolveProbeTransport").mockReturnValue({
+        fetch: fetcher,
+        sourceFetch: fetcher,
+        close: async () => {},
+      });
+      try {
+        let code = "";
+        const wizard = configureOwnerWizard(
+          {
+            timeouts:
+              budget === undefined ? undefined : { "plugin.telegram.owner-link-request": budget },
+          },
+          "https://telegram.example.test",
+          (value) => {
+            code = value;
+          },
+          () => request.mock.calls.length > 0,
+        );
+        await started.promise;
+        const now = performance.now();
+        const setTime = async (elapsed: number) => {
+          if (lateTimer) {
+            vi.spyOn(performance, "now").mockReturnValue(now + elapsed);
+          } else {
+            await vi.advanceTimersByTimeAsync(now + elapsed - performance.now());
+          }
+        };
+        await setTime(headersAt);
+        const cancel = vi.fn();
+        let writer!: ReadableStreamDefaultController<Uint8Array>;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            writer = controller;
+          },
+          cancel,
+        });
+        const getReader = vi.spyOn(stream, "getReader");
+        const response = new Response(stream);
+        headers.resolve(response);
+        await vi.advanceTimersByTimeAsync(0);
+        if (!allowed && !lateTimer) {
+          const cutoff = budget ?? 20_000;
+          await setTime(cutoff - 1);
+          expect(signal?.aborted).toBe(false);
+          await setTime(cutoff);
+          expect(signal?.aborted).toBe(true);
+          expect(cancel).toHaveBeenCalledOnce();
+        }
+        await setTime(bodyAt);
+        if (cancel.mock.calls.length === 0) {
+          writer.enqueue(
+            Buffer.from(
+              JSON.stringify({
+                ok: true,
+                result: [
+                  {
+                    message: {
+                      text: `/start ${code}`,
+                      chat: { type: "private" },
+                      from: { id: 42 },
+                    },
+                  },
+                ],
+              }),
+            ),
+          );
+          writer.close();
+        }
+        const { telegram, questions, prompter } = await wizard;
+        expect(telegram?.allowFrom).toEqual(allowed ? ["42"] : undefined);
+        expect(questions.some((message) => message.startsWith("That was"))).toBe(allowed);
+        if (!allowed) {
+          expect(prompter.note).toHaveBeenCalledWith(
+            expect.stringContaining("No valid reply"),
+            "Connect your Telegram account",
+          );
+          expect(signal?.aborted).toBe(true);
+        }
+        if (headersAt === bodyAt) {
+          expect(cancel).toHaveBeenCalledOnce();
+          expect(getReader).not.toHaveBeenCalled();
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each<{ name: string } & Omit<Parameters<typeof runSetup>[0], "messages">>([
     { name: "an account that was already set up", previousToken: "old-token" },
