@@ -9,6 +9,7 @@ import {
   mountMenu,
   menuPanel,
   openSubmenu,
+  selectMenuValue,
   settleSessionMenu,
 } from "../test-helpers/session-menu.ts";
 import { createSessionOwnerMenuHarness } from "../test-helpers/session-owner-menu.ts";
@@ -83,10 +84,21 @@ it("updates registered menu props and retires its keyboard owner when unmounted"
 });
 
 it("preserves focus and owner search with the Solid application provider", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date(2026, 8, 29, 23, 55, 0));
   const { context } = createSessionOwnerMenuHarness();
+  const actions: SessionMenuAction[] = [];
   const { container } = mountSolid(
     () => (
-      <SessionMenu session={{ ...EMPTY_SESSION_MENU_DATA, label: "First title" }} archiveAllowed />
+      <SessionMenu
+        session={{ ...EMPTY_SESSION_MENU_DATA, label: "First title" }}
+        archiveAllowed
+        snoozeAllowed
+        onAction={(action) => actions.push(action)}
+      />
     ),
     { wrapper: createSolidApplicationContextProvider(context).wrapper },
   );
@@ -109,6 +121,8 @@ it("preserves focus and owner search with the Solid application provider", async
   search.value = "Research";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   await waitForSolid(() => expect(menuItemLabels(owner)).toEqual(["Research"]));
+  const ownerAvatar = ownerPanel.querySelector(".session-menu__avatar");
+  expect(ownerAvatar).not.toBeNull();
   search.focus();
   host.session = { ...host.session, unread: true };
   await settleSessionMenu(host);
@@ -117,8 +131,25 @@ it("preserves focus and owner search with the Solid application provider", async
   expect(owner.getAttribute("aria-expanded")).toBe("true");
   expect(menuPanel(owner)).toBe(ownerPanel);
   expect(ownerPanel.querySelector('input[type="search"]')).toBe(search);
+  expect(ownerPanel.querySelector(".session-menu__avatar")).toBe(ownerAvatar);
   expect(document.activeElement).toBe(search);
   expect(search).toMatchObject({ value: "Research" });
+
+  const snoozePanel = await openSubmenu(host, "Snooze");
+  const inOneHour = snoozePanel.querySelector<HTMLButtonElement>('[data-value="snooze:hour"]')!;
+  inOneHour.focus();
+  expect(document.activeElement).toBe(inOneHour);
+  vi.setSystemTime(new Date(2026, 8, 29, 23, 55, 5));
+  host.session = { ...host.session, label: "Updated title" };
+  await settleSessionMenu(host);
+  expect(snoozePanel.querySelector('[data-value="snooze:hour"]')).toBe(inOneHour);
+  expect(document.activeElement).toBe(inOneHour);
+
+  vi.setSystemTime(new Date(2026, 8, 30, 0, 5, 0));
+  await selectMenuValue(host, "snooze:tomorrow");
+  expect(actions).toEqual([
+    { kind: "snooze", snoozedUntil: new Date(2026, 8, 30, 9, 0, 0).getTime() },
+  ]);
 });
 
 it("ignores a stale native toggle after reopening the same session", async () => {
