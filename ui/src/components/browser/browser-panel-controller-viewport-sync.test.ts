@@ -105,9 +105,13 @@ it("re-syncs a revisited tab after its document changed size elsewhere", async (
   expect(resizes.filter((body) => body?.targetId === targetId)).toHaveLength(2);
 });
 
-it.each([true, false])(
-  "bounds retries after a lost viewport resize (recovers=%s)",
-  async (recovers) => {
+it.each([
+  [true, false],
+  [false, false],
+  [true, true],
+])(
+  "bounds retries after a lost viewport resize (recovers=%s, newer error=%s)",
+  async (recovers, newerError) => {
     let attempts = 0;
     const { controller, actions } = scenario(
       {
@@ -127,7 +131,18 @@ it.each([true, false])(
     controller.handleViewportResize(640, 800);
     await vi.advanceTimersByTimeAsync(600);
     expect(actions("resize")).toHaveLength(1);
+    expect(controller.errorText).toContain("Resize failed");
+    if (newerError) {
+      await controller.runAction(async () => {
+        throw new Error("Navigation failed");
+      });
+    }
     await vi.advanceTimersByTimeAsync(15000);
+    if (newerError || !recovers) {
+      expect(controller.errorText).toContain(newerError ? "Navigation failed" : "Resize failed");
+    } else {
+      expect(controller.errorText).toBeNull();
+    }
     expect(actions("resize")).toHaveLength(recovers ? 2 : 3);
     expect(controller.view?.metrics?.cssHeight).toBe(recovers ? 800 : 600);
     controller.suspendView();

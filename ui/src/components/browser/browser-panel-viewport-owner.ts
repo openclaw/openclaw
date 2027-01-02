@@ -124,8 +124,6 @@ export class BrowserPanelViewportOwner {
         previous.remoteWidth === remoteWidth &&
         previous.remoteHeight === remoteHeight
       ) {
-        // A failed resize may leave the stream at the old size indefinitely.
-        // Allow late frames to acknowledge it, but bound retries for a fixed-size browser.
         const backoff = RESIZE_RETRY_DELAYS_MS[previous.retries];
         if (!previous.failedAt || backoff === undefined) {
           return;
