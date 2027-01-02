@@ -48,7 +48,7 @@ suite.define(() => {
         await page.getByRole("searchbox", { name: "Search skills", exact: true }).isEnabled(),
       ).toBe(true);
       const retry = alert.getByRole("button", {
-        name: "Retry loading installed skills",
+        name: "Try again to load installed skills",
         exact: true,
       });
       await expect.poll(() => retry.isVisible()).toBe(true);
