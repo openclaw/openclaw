@@ -400,7 +400,10 @@ paths. The installation record needs the Go language version and the
 The checker looks for a completed hook in the configured store, the platform
 default and the private OpenClaw caches, in that order. It asks the selected
 prek runner to validate the checkout without fetching. If validation rejects a
-store, the checker skips it for the rest of that scan. If the npm runner or hook
+store, the checker skips it for the rest of that scan. Before starting a cold
+prek install, the checker looks for an installed pre-commit runner with a
+completed, verified hook in its configured or private store. A writable checkout
+without a finished installation does not take priority. If the npm runner or hook
 is missing, the checker prefers an installed pre-commit runner over a download.
 If you uninstall Go, the checker can still use the hook offline when
 other users cannot recreate the toolchain directory.
@@ -461,7 +464,9 @@ Each dependency list needs its own checkout, even when the hook is skipped.
 For example, an extra Python hook with `alias: actionlint` uses its own Python
 environment. The checker verifies that installation and lets pre-commit
 run the hook's own entry point. Only the pinned scanner needs an actionlint
-executable.
+executable. Node companions can reuse the nodeenv launcher and npm executables.
+The checker accepts relative bin links that point directly to protected files
+inside the same environment, including nested npm dependencies.
 The checker uses each hook's effective language version, including versions
 inherited from the manifest or the top-level `default_language_version`. A
 local Python alias restricted to `pre-push` leaves the shared store usable

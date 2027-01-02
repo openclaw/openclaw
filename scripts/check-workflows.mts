@@ -695,32 +695,47 @@ function runHookRunner(
   selected: string[],
   env: NodeJS.ProcessEnv,
   installed: PreCommitRunner | undefined,
-  temporaryPrek?: ReturnType<typeof installedPrek>,
+  {
+    temporaryPrek,
+    completedOnly,
+  }: { temporaryPrek?: ReturnType<typeof installedPrek>; completedOnly?: boolean } = {},
 ) {
   const { tool, configText } = plan;
   const preCommit = (command: string) => ({
     hooks: plan.caches,
+    completedOnly,
     defaultPython: () => defaultPreCommitPython(command, env),
     check: plan.kind === "stock" && tool === "actionlint" ? hasPinnedActionlint : undefined,
   });
-  const invoke = (runner: PreCommitRunner) => {
-    return withConfiguredHook(configText, preCommit(runner.command), ({ home, file }) => {
-      env.PRE_COMMIT_HOME = home;
-      const args = [...runner.args, "run", "--config", file, tool, "--files"];
-      if (plan.kind === "stock") {
-        const failure = runHookBatches("pre-commit", runner.command, args, [selected], env);
-        if (failure) {
-          throw new WorkflowFailure(failure);
-        }
-        return;
-      }
-      run(runner.command, [...args, ...selected], env);
-    });
-  };
   const cached =
-    temporaryPrek && cachedPreCommitHome(configText, preCommit(installed?.command ?? "python3"));
+    temporaryPrek || completedOnly
+      ? cachedPreCommitHome(configText, preCommit(installed?.command ?? "python3"))
+      : undefined;
+  if (completedOnly && !cached) {
+    return;
+  }
+  const invoke = (runner: PreCommitRunner) => {
+    return withConfiguredHook(
+      configText,
+      preCommit(runner.command),
+      ({ home, file }) => {
+        env.PRE_COMMIT_HOME = home;
+        const args = [...runner.args, "run", "--config", file, tool, "--files"];
+        if (plan.kind === "stock") {
+          const failure = runHookBatches("pre-commit", runner.command, args, [selected], env);
+          if (failure) {
+            throw new WorkflowFailure(failure);
+          }
+          return;
+        }
+        run(runner.command, [...args, ...selected], env);
+      },
+      cached,
+    );
+  };
   if (installed && (!temporaryPrek || cached)) {
-    return invoke(installed);
+    invoke(installed);
+    return true as const;
   }
   const local = plan.kind === "stock" && tool === "actionlint" ? temporaryPrek : installedPrek(env);
   if (!local || cached) {
@@ -758,13 +773,15 @@ function runInstalledHook(
   plan: WorkflowPlan,
   files: string[],
   env: NodeJS.ProcessEnv,
-): true | undefined {
+  completedOnly = false,
+) {
   const runner = installedPreCommit(env);
   if (!runner) {
     return undefined;
   }
-  runHookRunner(plan, files, env, runner);
-  return true;
+  return runHookRunner(plan, files, env, runner, { completedOnly }) === true
+    ? (true as const)
+    : undefined;
 }
 
 function runStockBuild(
@@ -801,7 +818,11 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const prepare = () => preparePrekConfig(configText, plan.cache, rejected);
   const warm = packaged ? cached() : undefined;
   const scan = (runner: typeof local) => {
-    let config = (runner ? cached(runner) : warm) ?? prepare();
+    let config = runner ? cached(runner) : warm;
+    if (runner && !config && runInstalledHook(plan, selected, env, true)) {
+      return;
+    }
+    config ??= prepare();
     if (config && !runner && !warm) {
       if (!acquireNpmPrek({ ...env, PREK_HOME: config.home })) {
         console.warn("[check-workflows] pnpm could not acquire prek. Trying the pinned hook.");
@@ -811,7 +832,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     }
     if (!config) {
       console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
-      return runHookRunner(plan, selected, env, installedPreCommit(env), runner);
+      return runHookRunner(plan, selected, env, installedPreCommit(env), { temporaryPrek: runner });
     }
     const args = ["run", "--config", config.file, tool, "--files0-from", "-"];
     runPrek(runner, args, { ...env, PREK_HOME: config.home }, selected, tool);

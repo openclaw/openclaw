@@ -84,6 +84,30 @@ function writeCommand(binDir: string, name: string, lines: string[]) {
   writeFileSync(path.join(binDir, name), ["#!/bin/sh", ...lines, ""].join("\n"), { mode: 0o755 });
 }
 
+function installNodeCompanion(prefix: string, dependencies: string[]) {
+  const root = path.join(prefix, "node_env-system");
+  const bin = path.join(root, "bin");
+  const modules = path.join(root, "lib/node_modules");
+  const cli = path.join(modules, "companion");
+  const nested = path.join(cli, "node_modules/.bin");
+  const command = path.join(bin, "companion");
+  const script = path.join(cli, "cli.js");
+  for (const folder of [bin, nested, path.join(cli, "node_modules/nested")]) {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+  }
+  writeCommand(bin, "node", ["exit 1"]);
+  symlinkSync("node", path.join(bin, "nodejs"));
+  writeCommand(cli, "cli.js", ["exit 1"]);
+  symlinkSync(path.relative(bin, script), command);
+  writeCommand(path.join(cli, "node_modules/nested"), "tool.js", ["exit 1"]);
+  symlinkSync("../nested/tool.js", path.join(nested, "tool"));
+  writeFileSync(
+    path.join(root, ".install_state_v1"),
+    JSON.stringify({ additional_dependencies: dependencies }),
+  );
+  return { root, bin, command, script };
+}
+
 function workflowFixture() {
   const temp = tempDirs.make("check-workflows-");
   const workflowDir = path.join(temp, ".github/workflows");
@@ -162,6 +186,18 @@ describe("check-workflows", () => {
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
     { store: "installed-default", expected: ["probe", "checkout", "offline"], status: 7 },
     { store: "installed-rejected", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "installed-private-ready", expected: ["probe", "checkout", "offline"], status: 7 },
+    {
+      store: "installed-private-rejected",
+      expected: ["probe", "checkout", "retained"],
+      status: 13,
+    },
+    {
+      store: "installed-private-partial-rejected",
+      expected: ["probe", "checkout", "offline"],
+      status: 7,
+    },
+    { store: "installed-private-empty", expected: ["probe", "retained"], status: 13 },
     { store: "installed-misplaced", expected: ["probe", "checkout", "offline"], status: 7 },
     {
       store: "npm-acquired-rejected",
@@ -258,9 +294,42 @@ describe("check-workflows", () => {
       mkdirSync(bin);
       mkdirSync(tools, { recursive: true });
       writeCommand(bin, "node", ["exit 0"]);
+      let retained: string | undefined;
+      if (store.startsWith("installed-private-")) {
+        const repos = (parse(config) as { repos: { repo: string }[] }).repos.filter(
+          (item) => item.repo === repo,
+        );
+        vi.stubEnv("XDG_CACHE_HOME", path.join(base, ".cache"));
+        try {
+          retained = withConfiguredHook(JSON.stringify({ repos }), undefined, ({ home }) => home);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        const checkout = path.join(retained, "repo-private");
+        const dir = path.join(checkout, "golangenv-system");
+        mkdirSync(path.join(checkout, ".git"), { recursive: true });
+        writeFileSync(path.join(checkout, ".git/HEAD"), rev + "\n");
+        writeFileSync(path.join(checkout, ".pre-commit-hooks.yaml"), "- id: actionlint\n");
+        writeCommand(bin, "git", ['/bin/cat "$4/.git/HEAD"']);
+        mkdirSync(path.join(dir, "bin"), { recursive: true });
+        writeCommand(path.join(dir, "bin"), "actionlint", [
+          "echo v1.7.13-0.20260419144658-011a6d15e749",
+        ]);
+        if (!store.includes("partial")) {
+          writeFileSync(path.join(dir, ".install_state_v2"), "");
+        }
+        const index = new DatabaseSync(path.join(retained, "db.db"));
+        try {
+          index.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
+          index.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo, rev, checkout);
+        } finally {
+          index.close();
+        }
+      }
       if (!acquire) {
         writeCommand(bin, "pre-commit", [
           'if [ "$1" = "--version" ]; then exit 0; fi',
+          'if [ -n "$RETAINED" ] && [ "$PRE_COMMIT_HOME" = "$RETAINED" ]; then echo retained >> calls; exit 13; fi',
           "echo fallback >> calls",
         ]);
       }
@@ -323,7 +392,7 @@ describe("check-workflows", () => {
           toolchain: path.join(bin, "go"),
         }),
       );
-      if (store !== "missing-hook") {
+      if (store !== "missing-hook" && store !== "installed-private-empty") {
         writeCommand(tools, "actionlint", ["exit 33"]);
       }
       if (store === "shared") {
@@ -373,6 +442,7 @@ describe("check-workflows", () => {
           PATH: bin,
           HOME: base,
           PROBED_STORE: home,
+          RETAINED: retained,
           EXPECTED_STORE: rejected
             ? fallback
             : store.startsWith("installed-secondary-")
@@ -1975,6 +2045,27 @@ describe("check-workflows", () => {
             warmed,
           );
           chmodSync(script, 0o700);
+          const nodeHook = { language: "node", language_version: "system" };
+          const node = installNodeCompanion(installation, extraDeps);
+          expect(overrides(nodeHook)).toBe(warmed);
+          chmodSync(node.script, 0o770);
+          expect(overrides(nodeHook)).toMatch(/^private /u);
+          chmodSync(node.script, 0o700);
+          rmSync(node.command);
+          for (const target of [
+            node.script,
+            "nodejs",
+            "../lib/node_modules/absent",
+            path.relative(node.bin, script),
+            "../lib/../lib/node_modules/companion/cli.js",
+          ]) {
+            symlinkSync(target, node.command);
+            expect(overrides(nodeHook)).toMatch(/^private /u);
+            rmSync(node.command);
+          }
+          symlinkSync("bin/node", path.join(node.root, "unexpected"));
+          expect(overrides(nodeHook)).toMatch(/^private /u);
+          rmSync(node.root, { recursive: true });
           const stale = path.join(installation, "py_env-python3.13", "bin");
           mkdirSync(stale, { recursive: true, mode: 0o700 });
           symlinkSync(path.join(caller, "removed"), path.join(stale, "python"));
@@ -2043,6 +2134,9 @@ describe("check-workflows", () => {
           writeFileSync(path.join(env, ".install_state_v2"), "");
           const version = { language_version: "python3.14" };
           expect(select(version)).toBe(retained);
+          const node = installNodeCompanion(prefix, []);
+          expect(select({ language: "node", language_version: "system" })).toBe(retained);
+          rmSync(node.root, { recursive: true });
           chmodSync(env, 0o770);
           expect(select(version)).toMatch(/^private /u);
           expect(select({ ...version, files: "^never$" })).toMatch(/^private /u);

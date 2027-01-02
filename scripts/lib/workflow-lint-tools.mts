@@ -21,7 +21,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+  win32,
+} from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { stripVTControlCharacters, types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
@@ -1042,6 +1052,45 @@ export function isWindowsVenvLauncherLink(file: string) {
   );
 }
 
+function protectedNodeBinLink(checkout: string, file: string) {
+  const [name] = relative(checkout, file).split(sep);
+  if (!name?.startsWith("node_env-")) {
+    return false;
+  }
+  const env = join(checkout, name);
+  const bin = dirname(file);
+  const link = readlinkSync(file);
+  const target = resolve(bin, link);
+  if (link !== relative(bin, target)) {
+    return false;
+  }
+  const windows = process.platform === "win32";
+  const launcher = bin === join(env, windows ? "Scripts" : "bin");
+  const alias =
+    launcher &&
+    basename(file) === (windows ? "nodejs.exe" : "nodejs") &&
+    link === (windows ? "node.exe" : "node");
+  if (!alias) {
+    const modules = join(env, "lib", "node_modules");
+    if (windows || !target.startsWith(modules + sep)) {
+      return false;
+    }
+    if (
+      !launcher &&
+      (basename(bin) !== ".bin" ||
+        basename(dirname(bin)) !== "node_modules" ||
+        !target.startsWith(dirname(bin) + sep))
+    ) {
+      return false;
+    }
+  }
+  if (!cachePathAllowed(target, env)) {
+    return false;
+  }
+  const stat = lstatSync(target);
+  return stat.isFile() && (windows || (stat.mode & 0o111) !== 0);
+}
+
 function protectedVenvLink(checkout: string, file: string) {
   const bin = dirname(file);
   const env = dirname(bin);
@@ -1105,7 +1154,11 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
   while (pending.length > 0) {
     const file = pending.pop()!;
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (environment && stat?.isSymbolicLink() && protectedVenvLink(dir, file)) {
+    if (
+      environment &&
+      stat?.isSymbolicLink() &&
+      (protectedVenvLink(dir, file) || (environment === "all" && protectedNodeBinLink(dir, file)))
+    ) {
       continue;
     }
     if (!stat || !cacheEntryAllowed(file, stat, "execute")) {
@@ -1615,6 +1668,7 @@ type PreCommitPlan = {
   hooks: readonly ConfiguredHook[];
   defaultPython: () => string | undefined;
   check?: CheckHook;
+  completedOnly?: boolean;
 };
 
 function privateHookHome() {
@@ -1642,9 +1696,9 @@ export function withConfiguredHook<T>(
   contents: string,
   preCommit: PreCommitPlan | undefined,
   run: (location: { home: string; file: string }) => T,
+  warmed = preCommit && cachedPreCommitHome(contents, preCommit),
 ) {
   const bytes = Buffer.from(contents);
-  const warmed = preCommit && cachedPreCommitHome(contents, preCommit);
   const usableConfig = (file: string) =>
     preCommit && process.platform === "win32"
       ? windowsPreCommitConfigFits(process.cwd(), file)
@@ -2022,7 +2076,7 @@ function hasHookInstallation(dir: string) {
 }
 
 function configuredPreCommitHome(
-  { hooks, defaultPython, check }: PreCommitPlan,
+  { hooks, defaultPython, check, completedOnly }: PreCommitPlan,
   home?: string,
   mode: "cached" | "allow-install" = "cached",
 ) {
@@ -2084,7 +2138,7 @@ function configuredPreCommitHome(
       const hook: HookCache = { ...request, dependencies, languageVersion: version };
       const row =
         local || hook.dependencies?.length ? hookCheckout(db, root, hook, "execute") : base;
-      if (!row || (!local && mode === "cached" && row === "uncloned")) {
+      if (!row || ((completedOnly || (!local && mode === "cached")) && row === "uncloned")) {
         return undefined;
       }
       if (row === "uncloned") {
@@ -2129,6 +2183,9 @@ function configuredPreCommitHome(
           return undefined;
         }
         installed = true;
+      }
+      if (!installed && completedOnly) {
+        return undefined;
       }
       if (!installed && mode === "cached") {
         accessSync(row.checkout, constants.W_OK);
