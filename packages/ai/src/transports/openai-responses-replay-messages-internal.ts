@@ -33,12 +33,13 @@ import {
   type ProviderModel,
   type ProviderStreamOptions,
 } from "../provider-types.js";
+import { projectOpenAITools } from "../providers/openai-tool-projection.js";
 import {
   describeToolResultMediaPlaceholder,
   extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
-import { replayName } from "../tool-arguments-replay.js";
+import { isStandardToolName, replayName } from "../tool-arguments-replay.js";
 import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -228,8 +229,12 @@ export function bindResponsesInputMessage(
     Reflect.get(input, responsesInputSource) === identity;
 }
 
-function isMediaBlock(block: { type: string }) {
-  return block.type === "image" || block.type === "audio";
+function isUncacheableBlock(block: { type: string; name?: unknown }) {
+  return (
+    block.type === "image" ||
+    block.type === "audio" ||
+    (block.type === "toolCall" && !isStandardToolName(block.name))
+  );
 }
 
 function appendResponsesUserContent(
@@ -444,10 +449,12 @@ function convertResponsesMessagesWithStyle(
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
   const appendAssistant = createResponsesInputReplay(replayContext);
   const completed = options?.completedReplies;
+  let toolNames: string[] | undefined;
+  const acceptedNames = () =>
+    (toolNames ??= projectOpenAITools(context.tools ?? []).tools.map((tool) => tool.name));
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
-    names?: string[],
   ): ResponseInput => {
     const replayItemIds = shouldReplayResponsesItemIds && !recoveryAnchor;
     const converted: ResponseInput = [];
@@ -489,7 +496,7 @@ function convertResponsesMessagesWithStyle(
       let seenReplayableReasoning = false;
       const isDifferentModel =
         msg.model !== model.id && msg.provider === model.provider && msg.api === model.api;
-      for (const [index, block] of msg.content.entries()) {
+      for (const block of msg.content) {
         if (block.type === "thinking") {
           if (recoveryAnchor) {
             continue;
@@ -588,7 +595,7 @@ function convertResponsesMessagesWithStyle(
             providerStyle,
             msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
           );
-          const name = names?.[index] ?? replayName(block.name, context.tools);
+          const name = replayName(block.name, acceptedNames);
           output.push({
             type: "function_call",
             ...(itemId && !args.rewritten && name === block.name ? { id: itemId } : {}),
@@ -698,17 +705,13 @@ function convertResponsesMessagesWithStyle(
       !preparedRequestSuffix.has(context) &&
       (projections ||
         (immutable.isDeeplyFrozenPlainData(msg) &&
-          (typeof msg.content === "string" || !msg.content.some(isMediaBlock))));
-    const names =
-      reusable && msg.role === "assistant"
-        ? msg.content.map((block) =>
-            block.type === "toolCall" ? replayName(block.name, context.tools) : "",
-          )
-        : undefined;
-    const key = `${projectionKey}:${msgIndex}:${recoveryAnchor ?? ""}:${JSON.stringify(names)}`;
+          (typeof msg.content === "string" || !msg.content.some(isUncacheableBlock))));
+    const key = recoveryAnchor
+      ? `${projectionKey}:${msgIndex}:${recoveryAnchor}`
+      : `${projectionKey}:${msgIndex}`;
     let output = reusable ? projections?.get(key) : undefined;
     if (!output) {
-      output = convertMessage(msg, msgIndex, names);
+      output = convertMessage(msg, msgIndex);
       if (reusable) {
         publishResponsesProjection(msg, key, output, immutable);
       }

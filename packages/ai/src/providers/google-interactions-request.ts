@@ -8,7 +8,6 @@ import {
   type ProviderModel,
   type ProviderStreamOptions,
 } from "../provider-types.js";
-import { replayName } from "../tool-arguments-replay.js";
 import type { Model, ModelRequestHeaders } from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -109,7 +108,6 @@ export type GoogleInteractionsRequestBody = {
 function convertMessages<T extends GoogleApiType>(
   model: ProviderModel<T>,
   context: ProviderContext,
-  tools: GoogleInteractionsRequestBody["tools"],
   videoSlots?: GoogleVideoSlots,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
@@ -154,7 +152,7 @@ function convertMessages<T extends GoogleApiType>(
       steps.push({
         type: "function_result",
         call_id: message.toolCallId,
-        name: replayName(message.toolName || "tool", tools),
+        name: message.toolName || "tool",
         result: message.content.map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
@@ -220,7 +218,7 @@ function convertMessages<T extends GoogleApiType>(
       steps.push({
         type: "function_call",
         id: block.id,
-        name: replayName(block.name || "tool", tools),
+        name: block.name,
         arguments: mapGoogleToolArguments(context.tools, block.name, block.arguments, "encode"),
       });
     }
@@ -308,7 +306,6 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
   const input = convertMessages(
     { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
     context,
-    tools,
     videoSlots,
   );
   const prompt = context.systemPrompt

@@ -350,21 +350,30 @@ describe("convertResponsesMessages", () => {
         convert(target, context, testAllowedToolCallProviders, options);
       const first = build();
       expect(JSON.stringify(first)).toBe(golden);
-      const malformed = freezeJsonSnapshot([
-        assistant([toolCall("bad", "git status", {})], { stopReason: "toolUse" }),
+      const tool = { name: "git status", description: "", parameters: { type: "object" } };
+      const messages = freezeJsonSnapshot([
+        assistant([toolCall("bad", tool.name, {})], { stopReason: "toolUse" }),
       ]);
-      const tools = [
-        {
-          get name(): never {
-            throw new Error("unreadable tool name");
-          },
-          description: "",
-          parameters: {},
+      const unreadable = {
+        ...tool,
+        get parameters(): never {
+          throw new Error("unreadable parameters");
         },
-      ];
-      expect(
-        convert(model, { messages: malformed, tools }, testAllowedToolCallProviders)[0],
-      ).toMatchObject({ name: "git_status" });
+      };
+      const badName = {
+        ...tool,
+        get name(): never {
+          throw new Error("unreadable name");
+        },
+      };
+      for (const descriptor of [unreadable, tool, unreadable]) {
+        const input = convert(
+          model,
+          { messages, tools: [badName, descriptor] },
+          testAllowedToolCallProviders,
+        );
+        expect(input[0]).toMatchObject({ name: descriptor === tool ? tool.name : "git_status" });
+      }
       for (const [target, options] of [
         [model, { ...reasoningReplayIdentity, sessionId: "other" }],
         [{ ...model, baseUrl: "https://other.invalid/v1" }, reasoningReplayIdentity],

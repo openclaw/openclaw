@@ -257,7 +257,7 @@ export async function buildAnthropicRequest(
       isOAuthToken ? toClaudeCodeToolName(name) : name,
     );
   }
-  const toolNames = toolProjection?.tools.map((tool) => tool.originalName);
+  const toolNames = toolProjection?.tools.map((tool) => tool.originalName) ?? [];
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
@@ -434,7 +434,7 @@ export async function buildAnthropicRequest(
             blocks.push({ type: "text", text: formatReplayToolCall(block) });
             continue;
           }
-          const name = replayName(block.name, toolNames);
+          const name = replayName(block.name, () => toolNames);
           blocks.push({
             type: "tool_use",
             id: block.id,

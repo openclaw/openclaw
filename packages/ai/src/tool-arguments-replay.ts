@@ -1,16 +1,13 @@
 import type { ToolCall } from "./types.js";
 
-export function replayName(name: unknown, tools?: Iterable<string | { name: string }>): string {
+export function isStandardToolName(name: unknown): boolean {
+  return typeof name === "string" && /^[\w:.-]{1,64}$/.test(name);
+}
+
+export function replayName(name: unknown, acceptedNames: () => readonly string[]): string {
   const label = typeof name === "string" ? name : "";
-  if (/^[\w:.-]{1,64}$/.test(label)) {
+  if (isStandardToolName(label) || acceptedNames().includes(label)) {
     return label;
-  }
-  for (const tool of tools ?? []) {
-    try {
-      if ((typeof tool === "string" ? tool : tool.name) === label) {
-        return label;
-      }
-    } catch {}
   }
   const short = label.trim().slice(0, 64) || "unknown";
   return short.replace(/^[^a-z_]|[^\w-]/gi, "_");

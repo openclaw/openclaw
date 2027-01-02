@@ -27,7 +27,6 @@ import {
   type ProviderModel,
   type ProviderStreamOptions,
 } from "../provider-types.js";
-import { replayName } from "../tool-arguments-replay.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import {
   awaitProviderLifecycleCallback,
@@ -147,7 +146,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           transformedMessages,
           requestModel.input.includes("image"),
           requestModel.input.includes("audio"),
-          requestContext.tools,
         ),
       };
       let convertedToolNames: Set<string> | undefined;
@@ -659,7 +657,6 @@ function toChatMessages(
   messages: readonly (Message | ProviderMessage)[],
   supportsImages: boolean,
   supportsAudio: boolean,
-  tools: ProviderContext["tools"],
 ): ChatCompletionStreamRequestMessage[] {
   const result: ChatCompletionStreamRequestMessage[] = [];
 
@@ -715,11 +712,10 @@ function toChatMessages(
           }
           continue;
         }
-        const name = replayName(block.name, tools);
         toolCalls.push({
           id: block.id,
           type: "function",
-          function: { name, arguments: JSON.stringify(block.arguments || {}) },
+          function: { name: block.name, arguments: JSON.stringify(block.arguments || {}) },
         });
       }
 
@@ -770,7 +766,7 @@ function toChatMessages(
     result.push({
       role: "tool",
       toolCallId: msg.toolCallId,
-      name: msg.toolName === undefined ? undefined : replayName(msg.toolName, tools),
+      name: msg.toolName,
       content: toolContent,
     });
   }

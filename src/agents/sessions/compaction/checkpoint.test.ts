@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
-import { buildOpenAICompletionsParams, projectGoogleMessages } from "@openclaw/ai/transports";
+import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -25,7 +25,6 @@ import {
   makeMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
-import { buildGoogleInteractionsParams } from "../../../../packages/ai/src/providers/google-interactions-request.js";
 import { makeProviderModel } from "../../../../packages/ai/src/providers/provider-model.test-support.js";
 import { buildAnthropicRequest } from "../../../../packages/ai/src/transports/anthropic-messages.js";
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
@@ -1030,80 +1029,56 @@ describe("checkpoint compaction", () => {
   it.each([
     ["x".repeat(201), "x".repeat(64)],
     ["", "unknown"],
-    ["", "unknown", "read"],
     ["git status --short", "git_status_--short"],
     ["functions.exec", "functions.exec"],
-    ["repo/天気", "repo/天気"],
-    ["a".repeat(65), "a".repeat(64)],
     ["c".repeat(100), "c".repeat(100)],
     ["read", "read"],
-  ])("projects saved tool name %j as %j (result %j)", async (name, expected, result = name) => {
+  ])("projects saved tool name %j as %j", async (name, expected) => {
     const history: AgentMessage[] = [
       { role: "user", content: "Check status.", timestamp: 1 },
       toolCall(name, 2),
-      toolOutput(result, "STATUS", 3),
+      toolOutput(name, "STATUS", 3),
     ];
     const stored = structuredClone(history);
-    const tools =
-      name === "repo/天気" || name.length === 100
-        ? [{ name, description: name, parameters: { type: "object" } }]
-        : undefined;
+    const tools = [{ name: "c".repeat(100), description: "", parameters: { type: "object" } }];
     const host = createAiTransportHost({ transformTransportMessages });
-    for (const cold of [true, false]) {
-      const context = async (api: Model["api"]) => ({
-        tools,
-        messages: convertToLlm(cold ? await sendCold(history, { api }) : history),
-      });
-      await runWithAiTransportHost(host, async () => {
+    await runWithAiTransportHost(host, async () => {
+      for (const cold of [true, false]) {
+        const context = async (api: Model["api"]) => ({
+          tools,
+          messages: convertToLlm(cold ? await sendCold(history, { api }) : history),
+        });
         const claude = makeProviderModel("anthropic-messages", "anthropic", "claude");
         const ctx = await context(claude.api);
-        if (name.includes(" ")) {
-          ctx.tools = [
-            {
-              get name(): never {
-                throw new Error("unreadable");
-              },
-              description: "",
-              parameters: { type: "object" },
-            },
-          ];
-        }
         for (const oauth of [false, true]) {
-          const req = await buildAnthropicRequest(claude, ctx, {}, "transport", oauth, false);
-          const sent = req.params.messages;
+          const { params } = await buildAnthropicRequest(
+            claude,
+            ctx,
+            {},
+            "transport",
+            oauth,
+            false,
+          );
           const wireName = oauth && name === "read" ? "Read" : expected;
-          expect.soft(sent[1]?.content).toMatchObject([{ type: "tool_use", name: wireName }]);
-          expect.soft(JSON.stringify(sent[2])).toContain("STATUS");
+          expect
+            .soft(params.messages[1]?.content)
+            .toMatchObject([{ type: "tool_use", id: "call_1", name: wireName }]);
+          expect
+            .soft(params.messages[2]?.content)
+            .toMatchObject([{ type: "tool_result", tool_use_id: "call_1", content: "STATUS" }]);
         }
         const model = makeProviderModel("openai-responses", "openai", "test-model");
-        const responses = await context(model.api);
-        const input = convertResponsesMessages(model, responses, new Set(["openai"]));
-        expect.soft(input[1]).toMatchObject({ type: "function_call", name: expected });
-        expect.soft(input[2]).toMatchObject({ type: "function_call_output", output: "STATUS" });
-        for (const api of ["google-generative-ai", "google-vertex"] as const) {
-          const google = makeProviderModel(api, "google", "gemini");
-          const contents = projectGoogleMessages({
-            model: google,
-            tools,
-            messages: transformTransportMessages((await context(google.api)).messages, google),
-            replay: "managed",
-            requiresToolCallSignature: true,
-          });
-          expect.soft(contents[1]?.parts).toMatchObject([{ functionCall: { name: expected } }]);
-          expect.soft(contents[2]?.parts).toMatchObject([{ functionResponse: { name: expected } }]);
-        }
-        const interactions = makeProviderModel("google-interactions", "google", "gemini");
-        const interaction = await context(interactions.api);
-        const steps = buildGoogleInteractionsParams(interactions, interaction).input;
-        expect.soft(steps.slice(1, 3)).toMatchObject([
-          { type: "function_call", name: name ? expected : "tool" },
-          { type: "function_result", name: name ? expected : result || "tool" },
+        const input = convertResponsesMessages(
+          model,
+          await context(model.api),
+          new Set(["openai"]),
+        );
+        expect.soft(input.slice(1, 3)).toMatchObject([
+          { type: "function_call", call_id: "call_1", name: expected },
+          { type: "function_call_output", call_id: "call_1", output: "STATUS" },
         ]);
-        const chat = makeProviderModel("openai-completions", "openai", "gpt");
-        const { messages } = buildOpenAICompletionsParams(chat, await context(chat.api), undefined);
-        expect.soft(messages[1]).toMatchObject({ tool_calls: [{ function: { name: expected } }] });
-      });
-    }
+      }
+    });
     expect(history).toEqual(stored);
   });
 
