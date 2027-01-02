@@ -207,8 +207,8 @@ async function readOwnerPassword(input, terminal, signal) {
     if (!input.isRaw) {
       throw new Error("Unable to disable terminal echo for password entry");
     }
-    const answer = new Promise((resolve, reject) => {
-      prompt.once("line", resolve);
+    const answer = new Promise((acceptLine, reject) => {
+      prompt.once("line", acceptLine);
       prompt.once("error", () => reject(new Error("Password input failed")));
       prompt.once("close", () => reject(new Error("Password entry cancelled")));
     });

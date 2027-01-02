@@ -413,10 +413,10 @@ test(
       input.isTTY = true;
       const state = [];
       const controller = new AbortController();
-      input.setRawMode = (on) => {
-        state.push(on);
-        input.isRaw = on;
-        if (on) {
+      input.setRawMode = (enabled) => {
+        state.push(enabled);
+        input.isRaw = enabled;
+        if (enabled) {
           setImmediate().then(() => {
             if (cancel) {
               controller.abort(new Error("owner cancelled"));
