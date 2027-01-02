@@ -92,7 +92,7 @@ esac`,
 
 const historical = { allowLegacyRuntime: true };
 
-test("only an entirely absent runtime can use the historical opt-in", (t) => {
+await test("only an entirely absent runtime can use the historical opt-in", (t) => {
   const { dir, collect } = fixture(t);
   assert.throws(() => collect(), /Missing required bundled runtime/);
   const report = collect(historical);
@@ -105,7 +105,7 @@ test("only an entirely absent runtime can use the historical opt-in", (t) => {
   assert.throws(() => collect(historical), /invalid runtime manifest/);
 });
 
-test("GCC 12.1 ceilings include numeric requirements but exclude definitions", (t) => {
+await test("GCC 12.1 ceilings include numeric requirements but exclude definitions", (t) => {
   const names = [
     "GLIBC_2.9",
     "GLIBC_2.35",
@@ -134,7 +134,7 @@ test("GCC 12.1 ceilings include numeric requirements but exclude definitions", (
 });
 
 for (const name of ["GLIBC_2.36", "GLIBCXX_3.4.31", "CXXABI_1.3.14", "GCC_13.0.0"]) {
-  test(`refuses ${name} above the ABI ceiling`, (t) => {
+  await test(`refuses ${name} above the ABI ceiling`, (t) => {
     const { root, collect } = fixture(t, elf([name]));
     const report = collect(historical);
     assert.throws(
@@ -144,7 +144,7 @@ for (const name of ["GLIBC_2.36", "GLIBCXX_3.4.31", "CXXABI_1.3.14", "GCC_13.0.0
   });
 }
 
-test("CXXABI target variants are sorted and count only on x86_64", (t) => {
+await test("CXXABI target variants are sorted and count only on x86_64", (t) => {
   const names = ["CXXABI_TM_1", "CXXABI_FLOAT128", "CXXABI_1.3.13"];
   const { root, collect } = fixture(t, elf(names));
   const report = collect(historical);
@@ -159,7 +159,7 @@ test("CXXABI target variants are sorted and count only on x86_64", (t) => {
   }
 });
 
-test("rejects unrecognized versions in every ABI family", () => {
+await test("rejects unrecognized versions in every ABI family", () => {
   for (const name of [
     "GLIBC_ABI_DT_RELR",
     "GLIBCXX_DEBUG_MESSAGE_LENGTH",
@@ -174,7 +174,7 @@ test("rejects unrecognized versions in every ABI family", () => {
   }
 });
 
-test("matches architecture aliases and rejects mismatched or unknown hosts and ELF machines", (t) => {
+await test("matches architecture aliases and rejects mismatched or unknown hosts and ELF machines", (t) => {
   const { image, collect } = fixture(t);
   for (const [host, expected, machine] of [
     ["AMD64", "x86_64", amd64],
@@ -196,7 +196,7 @@ test("matches architecture aliases and rejects mismatched or unknown hosts and E
   assert.throws(() => collect(historical), /not a regular ELF/);
 });
 
-test("writes deterministic relative-path ABI evidence before rejection, including the outer ELF", (t) => {
+await test("writes deterministic relative-path ABI evidence before rejection, including the outer ELF", (t) => {
   const { root, appdir, collect } = fixture(t, elf(["GLIBC_2.36"]));
   write(join(appdir, "usr/lib/libz.so"), elf(["GLIBC_2.17", "GLIBC_2.35"]));
   write(join(appdir, "bin/app"), elf(["GLIBCXX_3.4.29"]));
@@ -220,7 +220,7 @@ test("writes deterministic relative-path ABI evidence before rejection, includin
   assert.equal(read(file), first);
 });
 
-test("readelf errors identify the manifest resource instead of the temporary decoded name", (t) => {
+await test("readelf errors identify the manifest resource instead of the temporary decoded name", (t) => {
   const { readelf, collect, bundle } = fixture(t);
   bundle();
   tool(
@@ -234,7 +234,7 @@ test("readelf errors identify the manifest resource instead of the temporary dec
 });
 
 for (const version of ["current", "historical"]) {
-  test(`checks ${version} JIT bundles at their original path, including the prefix and decoded digest`, (t) => {
+  await test(`checks ${version} JIT bundles at their original path, including the prefix and decoded digest`, (t) => {
     const { root, dir, bundle, collect } = fixture(t, elf(["GLIBC_2.17"]));
     const path = bundle({ "bin/bun": elf(["GLIBC_2.36", "GLIBCXX_3.4.30"]) });
     if (version === "historical") {
@@ -258,7 +258,7 @@ for (const version of ["current", "historical"]) {
   });
 }
 
-test("requires an explicitly declared ELF executable for the host architecture", (t) => {
+await test("requires an explicitly declared ELF executable for the host architecture", (t) => {
   const { bundle, collect } = fixture(t);
   bundle(undefined, null);
   assert.throws(() => collect(historical), /invalid runtime manifest/);
@@ -270,7 +270,7 @@ test("requires an explicitly declared ELF executable for the host architecture",
   assert.throws(() => collect(), /architecture does not match/);
 });
 
-test("includes AOT binaries and native sidecars, verifies non-ELF resources without scanning them", (t) => {
+await test("includes AOT binaries and native sidecars, verifies non-ELF resources without scanning them", (t) => {
   const { root, dir, bundle, collect } = fixture(t);
   const description = { flavor: "aot", executable: "standalone/openclaw" };
   const contents = "x".repeat(1024 * 1024 + 17);
@@ -297,7 +297,7 @@ test("includes AOT binaries and native sidecars, verifies non-ELF resources with
   assert.throws(() => collect(), /runtime checksum mismatch/);
 });
 
-test("reports foreign npm prebuilds and verifies their digest without enforcing their ABI", (t) => {
+await test("reports foreign npm prebuilds and verifies their digest without enforcing their ABI", (t) => {
   const { root, dir, bundle, collect } = fixture(t);
   const name = "package/node_modules/example/prebuilds/linux-arm64/addon.node";
   bundle({ "bin/bun": elf(), [name]: elf(["GLIBC_99.0"], "AArch64") });
@@ -310,7 +310,7 @@ test("reports foreign npm prebuilds and verifies their digest without enforcing 
   assert.throws(() => collect(), /runtime checksum mismatch/);
 });
 
-test("rejects absent and redirected resources, including redirected parents", (t) => {
+await test("rejects absent and redirected resources, including redirected parents", (t) => {
   const { root, dir, bundle, collect } = fixture(t);
   bundle();
   const bin = join(dir, "bin/bun");
@@ -324,7 +324,7 @@ test("rejects absent and redirected resources, including redirected parents", (t
   assert.throws(() => collect(), /redirected runtime resource/);
 });
 
-test("manifest identities cannot escape the bundle or alias an existing file", (t) => {
+await test("manifest identities cannot escape the bundle or alias an existing file", (t) => {
   const { bundle, collect } = fixture(t);
   const path = bundle();
   const manifest = json(path);
@@ -344,7 +344,7 @@ test("manifest identities cannot escape the bundle or alias an existing file", (
   }
 });
 
-test("the Linux launcher passes a single URI to the desktop companion", () => {
+await test("the Linux launcher passes a single URI to the desktop companion", () => {
   const source = join(import.meta.dirname, "../src-tauri");
   const { desktopTemplate } = json(join(source, "tauri.conf.json")).bundle.linux.deb;
   const desktop = read(join(source, desktopTemplate));
@@ -353,7 +353,7 @@ test("the Linux launcher passes a single URI to the desktop companion", () => {
   assert.deepEqual(entry?.match(/^MimeType=.*$/gmu), ["MimeType={{mime_type}};"]);
 });
 
-test("AT-SPI sockets get a short temporary path that is cleaned on success and failure", (t) => {
+await test("AT-SPI sockets get a short temporary path that is cleaned on success and failure", (t) => {
   const home = join(scratch(t), "deep-ci-workspace-".repeat(8));
   const env = isolatedEnvironment(home);
   assert.equal(env.HOME, home);
@@ -379,7 +379,7 @@ test("AT-SPI sockets get a short temporary path that is cleaned on success and f
   assert.equal(env.TMPDIR, join(home, "tmp"));
 });
 
-test("selects explicit GStreamer tools over an incompatible PATH and uses packaged plugins", (t) => {
+await test("selects explicit GStreamer tools over an incompatible PATH and uses packaged plugins", (t) => {
   const root = scratch(t);
   const appdir = join(root, "AppDir");
   const host = join(root, "host tools");
@@ -387,7 +387,9 @@ test("selects explicit GStreamer tools over an incompatible PATH and uses packag
   const log = join(root, "invocations");
   const sample = write(join(root, "sample file.wav"), "");
   write(join(appdir, "apprun-hooks/linuxdeploy-plugin-gstreamer.sh"), "export HOOK=loaded\n");
-  for (const name of ["gst-inspect-1.0", "gst-launch-1.0"]) tool(join(host, name), "exit 42");
+  for (const name of ["gst-inspect-1.0", "gst-launch-1.0"]) {
+    tool(join(host, name), "exit 42");
+  }
   tool(join(host, "timeout"), 'test "$1" = 30s\nshift\nexec "$@"');
   tool(
     join(matching, "gst-inspect-1.0"),
@@ -421,7 +423,7 @@ echo "playback" >> "$LOG"`,
   );
 });
 
-test("a selected GStreamer directory must supply both executables", (t) => {
+await test("a selected GStreamer directory must supply both executables", (t) => {
   const root = scratch(t);
   for (const name of ["gst-inspect-1.0", "gst-launch-1.0"]) {
     assert.throws(
@@ -437,7 +439,7 @@ test("a selected GStreamer directory must supply both executables", (t) => {
   }
 });
 
-test("an early launcher exit still terminates children in its private process group", async (t) => {
+await test("an early launcher exit still terminates children in its private process group", async (t) => {
   const cwd = scratch(t);
   const env = isolatedEnvironment(join(cwd, "home"));
   const command = tool(
@@ -454,7 +456,7 @@ exit 31`,
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
-test(
+await test(
   "live probe records its process tree and reaps the executable",
   { skip: process.platform !== "linux" },
   async (t) => {
@@ -473,7 +475,7 @@ test(
   },
 );
 
-test("interruption reaps the private group before the probe reports failure", (t) => {
+await test("interruption reaps the private group before the probe reports failure", (t) => {
   const cwd = scratch(t);
   const command = tool(
     join(cwd, "interrupt"),

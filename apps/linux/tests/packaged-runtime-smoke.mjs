@@ -82,16 +82,27 @@ function withFile(path, flags, action) {
 function* walk(dir, skip) {
   for (const item of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, item.name);
-    if (path === skip) continue;
-    if (item.isDirectory()) yield* walk(path, skip);
-    else if (item.isFile() || item.isSymbolicLink()) yield path;
+    if (path === skip) {
+      continue;
+    }
+    if (item.isDirectory()) {
+      yield* walk(path, skip);
+    } else if (item.isFile() || item.isSymbolicLink()) {
+      yield path;
+    }
   }
 }
 
 function exitStatus(child) {
-  if (child.error) throw child.error;
-  if (child.signal) return -osConstants.signals[child.signal];
-  if (typeof child.status !== "number") throw new Error("Command did not report an exit status");
+  if (child.error) {
+    throw child.error;
+  }
+  if (child.signal) {
+    return -osConstants.signals[child.signal];
+  }
+  if (typeof child.status !== "number") {
+    throw new Error("Command did not report an exit status");
+  }
   return child.status;
 }
 
@@ -102,8 +113,9 @@ function inspect(file, source, readelf, option) {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  if (child.error?.code === "ENOENT")
+  if (child.error?.code === "ENOENT") {
     throw new Error("readelf is required for AppImage ABI inspection");
+  }
   const code = exitStatus(child);
   if (code) {
     const detail = (child.stdout + child.stderr).trim().replaceAll(file, () => source);
@@ -115,9 +127,15 @@ function inspect(file, source, readelf, option) {
 function elfArchitecture(file, source, readelf) {
   const header = inspect(file, source, readelf, "--file-header");
   const name = /^[ \t]*Machine:[ \t]*(.+)$/mu.exec(header)?.[1].trim();
-  if (!name) throw new Error(`readelf did not report an ELF machine for ${source}`);
-  if (name === "Advanced Micro Devices X86-64") return "x86_64";
-  if (name === "AArch64") return "aarch64";
+  if (!name) {
+    throw new Error(`readelf did not report an ELF machine for ${source}`);
+  }
+  if (name === "Advanced Micro Devices X86-64") {
+    return "x86_64";
+  }
+  if (name === "AArch64") {
+    return "aarch64";
+  }
   throw new Error(`${source} uses unsupported ELF machine ${name}`);
 }
 
@@ -138,10 +156,13 @@ function compareVersions(a, b, pad = false) {
   const left = a.split("."),
     right = b.split(".");
   for (let i = 0; i < Math.max(left.length, right.length); i++) {
-    if (!pad && (left[i] === undefined || right[i] === undefined))
+    if (!pad && (left[i] === undefined || right[i] === undefined)) {
       return left.length - right.length;
+    }
     const delta = BigInt(left[i] ?? 0) - BigInt(right[i] ?? 0);
-    if (delta) return delta < 0n ? -1 : 1;
+    if (delta) {
+      return delta < 0n ? -1 : 1;
+    }
   }
   return 0;
 }
@@ -149,7 +170,9 @@ function compareVersions(a, b, pad = false) {
 function requirementOrder(a, b) {
   const first = numeric.test(a),
     second = numeric.test(b);
-  if (first !== second) return first ? -1 : 1;
+  if (first !== second) {
+    return first ? -1 : 1;
+  }
   return first ? compareVersions(a, b) : lexical(a, b);
 }
 
@@ -162,12 +185,18 @@ export function parseVersionNeeds(output, source, architecture) {
       needs = line.startsWith("Version needs section ");
       continue;
     }
-    if (!needs) continue;
+    if (!needs) {
+      continue;
+    }
     const match = /\bName:\s*(\S+)/u.exec(line);
-    if (!match) continue;
+    if (!match) {
+      continue;
+    }
     const name = match[1];
     const family = name.split("_", 1)[0];
-    if (!Object.hasOwn(required, family) || !name.startsWith(family + "_")) continue;
+    if (!Object.hasOwn(required, family) || !name.startsWith(family + "_")) {
+      continue;
+    }
     const version = name.slice(family.length + 1);
     if (
       !numeric.test(version) &&
@@ -178,12 +207,14 @@ export function parseVersionNeeds(output, source, architecture) {
     required[family].add(version);
   }
   return Object.fromEntries(
-    families.map((family) => [family, [...required[family]].sort(requirementOrder)]),
+    families.map((family) => [family, [...required[family]].toSorted(requirementOrder)]),
   );
 }
 
 function isElf(file) {
-  if (!pathInfo(file)?.isFile()) return false;
+  if (!pathInfo(file)?.isFile()) {
+    return false;
+  }
   const header = Buffer.alloc(4);
   return withFile(file, "r", (fd) => readSync(fd, header) === 4 && header.equals(elf));
 }
@@ -194,7 +225,9 @@ function digestFile(fd, buffer, output) {
   while ((size = readSync(fd, buffer)) > 0) {
     const bytes = buffer.subarray(0, size);
     hash.update(bytes);
-    if (output !== undefined) writeFileSync(output, bytes);
+    if (output !== undefined) {
+      writeFileSync(output, bytes);
+    }
   }
   return hash.digest("hex");
 }
@@ -210,7 +243,9 @@ function decode(file, source, expected, decoded, buffer) {
     const hash = binary
       ? withFile(decoded, "w", (out) => digestFile(fd, buffer, out))
       : digestFile(fd, buffer);
-    if (hash !== expected) throw new Error(`${source} runtime checksum mismatch`);
+    if (hash !== expected) {
+      throw new Error(`${source} runtime checksum mismatch`);
+    }
     return binary;
   });
 }
@@ -249,7 +284,7 @@ function inspectRuntime(dir, architecture, readelf, record) {
   try {
     const decoded = join(temp, "resource");
     const buffer = Buffer.allocUnsafe(1024 * 1024);
-    for (const [name, expected] of Object.entries(files).sort(([a], [b]) => lexical(a, b))) {
+    for (const [name, expected] of Object.entries(files).toSorted(([a], [b]) => lexical(a, b))) {
       const parts = name.split("/");
       if (
         /[\\:\0]/u.test(name) ||
@@ -263,20 +298,27 @@ function inspectRuntime(dir, architecture, readelf, record) {
       const source = runtimePath + "/" + name;
       for (const part of parts) {
         file = join(file, part);
-        if (pathInfo(file)?.isSymbolicLink())
+        if (pathInfo(file)?.isSymbolicLink()) {
           throw new Error(`${source} has a redirected runtime resource`);
+        }
       }
-      if (!isFile(file)) throw new Error(`${source} runtime resource is missing`);
+      if (!isFile(file)) {
+        throw new Error(`${source} runtime resource is missing`);
+      }
       if (!decode(file, source, expected, decoded, buffer)) {
-        if (name === executable)
+        if (name === executable) {
           throw new Error("Bundled runtime executable does not contain an ELF runtime");
+        }
         continue;
       }
       const target = elfArchitecture(decoded, source, readelf);
-      if (target === architecture) record(decoded, source, "appdir");
-      else if (name === executable)
+      if (target === architecture) {
+        record(decoded, source, "appdir");
+      } else if (name === executable) {
         throw new Error(`${source} architecture does not match the AppImage`);
-      else foreign.push({ path: source, architecture: target });
+      } else {
+        foreign.push({ path: source, architecture: target });
+      }
     }
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -289,14 +331,16 @@ export function collectAbiReport(
   appdir,
   { readelf = "readelf", host = machine(), allowLegacyRuntime = false } = {},
 ) {
-  if (!isElf(appimage))
+  if (!isElf(appimage)) {
     throw new Error(`${basename(appimage)} is not a regular ELF AppImage runtime`);
+  }
   const architecture = elfArchitecture(appimage, "appimage-runtime", readelf);
   const expected = hostArchitecture(host);
-  if (architecture !== expected)
+  if (architecture !== expected) {
     throw new Error(
       `AppImage architecture mismatch: artifact is ${architecture}, host is ${expected}`,
     );
+  }
   const files = [];
   const maximumRequired = Object.fromEntries(families.map((k) => [k, null]));
   function record(file, path, source) {
@@ -310,18 +354,23 @@ export function collectAbiReport(
       if (
         value &&
         (!maximumRequired[family] || compareVersions(value, maximumRequired[family]) > 0)
-      )
+      ) {
         maximumRequired[family] = value;
+      }
     }
     files.push({ path, source, requires });
   }
   const dir = join(appdir, runtimePath);
-  if (!pathInfo(dir) && !allowLegacyRuntime)
+  if (!pathInfo(dir) && !allowLegacyRuntime) {
     throw new Error(`Missing required bundled runtime: ${runtimePath}`);
+  }
   const runtime = pathInfo(dir) ? inspectRuntime(dir, architecture, readelf, record) : null;
   record(appimage, basename(appimage), "appimage-runtime");
-  for (const path of walk(appdir, dir))
-    if (isElf(path)) record(path, relative(appdir, path), "appdir");
+  for (const path of walk(appdir, dir)) {
+    if (isElf(path)) {
+      record(path, relative(appdir, path), "appdir");
+    }
+  }
   files.sort((a, b) => lexical(a.path, b.path) || lexical(a.source, b.source));
   return { architecture, runtime, files, limits, maximumRequired };
 }
@@ -331,13 +380,13 @@ export function checkAbi(output, report) {
     value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(
           Object.keys(value)
-            .sort()
+            .toSorted()
             .map((k) => [k, value[k]]),
         )
       : value;
   writeFileSync(join(output, "abi.json"), JSON.stringify(report, sorted, 2) + "\n");
   const violations = [];
-  for (const file of report.files)
+  for (const file of report.files) {
     for (const [family, limit] of Object.entries(limits)) {
       for (const version of file.requires[family]) {
         if (numeric.test(version) && compareVersions(version, limit, true) > 0) {
@@ -345,7 +394,10 @@ export function checkAbi(output, report) {
         }
       }
     }
-  if (violations.length) throw new Error("AppImage ABI floor exceeded: " + violations.join("; "));
+  }
+  if (violations.length) {
+    throw new Error("AppImage ABI floor exceeded: " + violations.join("; "));
+  }
 }
 
 function run(output, filename, command, options = {}) {
@@ -377,7 +429,9 @@ export function isolatedEnvironment(home) {
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
   ]) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
+    if (process.env[key] !== undefined) {
+      env[key] = process.env[key];
+    }
   }
   for (const [key, name] of Object.entries({
     XDG_CONFIG_HOME: ".config",
@@ -403,16 +457,24 @@ export function withUiEnvironment(env, runUi) {
 
 function childPids(pid) {
   const list = spawnSync("ps", ["-e", "-o", "pid=,ppid="], { encoding: "utf8" });
-  if (exitStatus(list)) throw new Error("Failed to enumerate AppImage processes");
+  if (exitStatus(list)) {
+    throw new Error("Failed to enumerate AppImage processes");
+  }
   const children = new Map();
   for (const line of list.stdout.trim().split("\n")) {
     const [child, parent] = line.trim().split(/\s+/u).map(Number);
-    if (!children.has(parent)) children.set(parent, []);
+    if (!children.has(parent)) {
+      children.set(parent, []);
+    }
     children.get(parent).push(child);
   }
   const pids = new Set([pid]);
-  for (const parent of pids) for (const child of children.get(parent) ?? []) pids.add(child);
-  return [...pids].sort((a, b) => a - b);
+  for (const parent of pids) {
+    for (const child of children.get(parent) ?? []) {
+      pids.add(child);
+    }
+  }
+  return [...pids].toSorted((a, b) => a - b);
 }
 
 function groupSignal(pid, signal) {
@@ -420,18 +482,24 @@ function groupSignal(pid, signal) {
     process.kill(-pid, signal);
     return true;
   } catch (error) {
-    if (error.code === "ESRCH") return false;
+    if (error.code === "ESRCH") {
+      return false;
+    }
     throw error;
   }
 }
 
 async function stopGroup(pid) {
   for (const signal of ["SIGTERM", "SIGKILL"]) {
-    if (!groupSignal(pid, signal)) return;
+    if (!groupSignal(pid, signal)) {
+      return;
+    }
     const end = performance.now() + 5000;
     do {
       await delay(30);
-      if (!groupSignal(pid, 0)) return;
+      if (!groupSignal(pid, 0)) {
+        return;
+      }
     } while (performance.now() < end);
   }
   throw new Error("AppImage process group did not terminate");
@@ -455,7 +523,9 @@ function captureProbe(leader, output, label) {
         const maps = text(`/proc/${pid}/maps`);
         writeFileSync(fd, `== pid ${pid} ==\n${maps}`);
       } catch (error) {
-        if (!["ENOENT", "ESRCH"].includes(error.code)) throw error;
+        if (!["ENOENT", "ESRCH"].includes(error.code)) {
+          throw error;
+        }
       }
     }
   });
@@ -474,14 +544,16 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
   const { promise, resolve: finish, reject } = Promise.withResolvers();
   app.once("error", reject);
   app.once("exit", (code, signal) => finish(signal ? -osConstants.signals[signal] : code));
-  const timer = setTimeout(finish, duration, null);
+  const timer = setTimeout(() => finish(null), duration);
   let interrupted;
   const interrupt = (signal) => {
     interrupted ??= new Error(`${label} interrupted by ${signal}`);
     reject(interrupted);
   };
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"];
-  for (const signal of signals) process.on(signal, interrupt);
+  for (const signal of signals) {
+    process.on(signal, interrupt);
+  }
   let status;
   try {
     const exitCode = await promise;
@@ -492,12 +564,18 @@ export async function launchProbe(command, output, label, { cwd, env, duration =
   } finally {
     clearTimeout(timer);
     try {
-      if (app.pid) await stopGroup(app.pid);
+      if (app.pid) {
+        await stopGroup(app.pid);
+      }
     } finally {
-      for (const signal of signals) process.off(signal, interrupt);
+      for (const signal of signals) {
+        process.off(signal, interrupt);
+      }
     }
   }
-  if (interrupted) throw interrupted;
+  if (interrupted instanceof Error) {
+    throw interrupted;
+  }
   return status;
 }
 
@@ -506,7 +584,9 @@ function probeShells(output, appdir, env, image) {
   const failed = [];
   for (const shell of ["sh", "bash"]) {
     const bin = "/bin/" + shell;
-    if (!image && !isFile(bin)) continue;
+    if (!image && !isFile(bin)) {
+      continue;
+    }
     const command = image
       ? [
           "docker",
@@ -525,11 +605,14 @@ function probeShells(output, appdir, env, image) {
     const name = image ? "container-" + shell + ".txt" : shell + "-probe.txt";
     const probe = result(output, name, command, image ? {} : { cwd: appdir, env });
     results[image ? shell : bin] = probe;
-    if (probe.exitCode) failed.push(shell);
+    if (probe.exitCode) {
+      failed.push(shell);
+    }
   }
   if (failed.length) {
-    if (image)
+    if (image) {
       throw new Error(`${image} packaged-library shell probe failed: ${failed.join(", ")}`);
+    }
     throw new Error(`/bin/${failed[0]} failed under the packaged library path`);
   }
   return results;
@@ -572,14 +655,17 @@ export function resolveGStreamerTools(directory) {
     for (const dir of paths) {
       const file = join(dir, name);
       if (!isFile(file)) {
-        if (directory) throw new Error(`GStreamer tool ${name} is missing: ${file}`);
+        if (directory) {
+          throw new Error(`GStreamer tool ${name} is missing: ${file}`);
+        }
         continue;
       }
       try {
         accessSync(file, constants.X_OK);
       } catch (error) {
-        if (directory)
+        if (directory) {
           throw new Error(`GStreamer tool ${name} is not executable: ${file}`, { cause: error });
+        }
         continue;
       }
       return realpathSync(file);
@@ -590,7 +676,9 @@ export function resolveGStreamerTools(directory) {
 
 export function probeGStreamer(appdir, output, env, samples, [inspectTool, launchTool]) {
   const hook = "apprun-hooks/linuxdeploy-plugin-gstreamer.sh";
-  if (!isFile(join(appdir, hook))) throw new Error("Missing packaged GStreamer AppRun hook");
+  if (!isFile(join(appdir, hook))) {
+    throw new Error("Missing packaged GStreamer AppRun hook");
+  }
   const common = `set -euo pipefail
 export APPDIR=$1
 source "$APPDIR/${hook}"
@@ -618,7 +706,9 @@ done`,
     ],
     options,
   );
-  if (listing.exitCode) throw new Error("Packaged GStreamer element probe failed");
+  if (listing.exitCode) {
+    throw new Error("Packaged GStreamer element probe failed");
+  }
   const playback = {};
   for (const path of samples) {
     const extension = extname(path).slice(1);
@@ -639,15 +729,18 @@ exec timeout 30s "$4" -q playbin "uri=file://$3" audio-sink=fakesink video-sink=
       ],
       options,
     );
-    if (playback[extension].exitCode)
+    if (playback[extension].exitCode) {
       throw new Error(`Packaged playback failed for ${basename(path)}`);
+    }
   }
   return { elements: listing.output.split(/\r?\n/u), playback };
 }
 
 function collectHost(output, appimage) {
   run(output, "uname.txt", ["uname", "-a"]);
-  if (isFile("/etc/os-release")) copyFileSync("/etc/os-release", join(output, "os-release.txt"));
+  if (isFile("/etc/os-release")) {
+    copyFileSync("/etc/os-release", join(output, "os-release.txt"));
+  }
   const variables = ["DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "GDK_BACKEND"];
   writeFileSync(
     join(output, "display-environment.txt"),
@@ -660,8 +753,9 @@ function collectHost(output, appimage) {
     ["egl", "eglinfo", "-B"],
     ["pci", "lspci", "-nnk"],
     ["gstreamer", "gst-inspect-1.0", "--version"],
-  ])
+  ]) {
     run(output, name + ".txt", command);
+  }
 }
 
 function inspectLibraries(output, appdir, apprun, binary) {
@@ -670,24 +764,32 @@ function inspectLibraries(output, appdir, apprun, binary) {
   const forbidden = [];
   for (const path of walk(dir)) {
     const name = relative(appdir, path);
-    if (/^libwayland-(?:client|cursor|egl|server)\.so/u.test(basename(path))) forbidden.push(name);
-    if (isFile(path)) libraries.push(name);
+    if (/^libwayland-(?:client|cursor|egl|server)\.so/u.test(basename(path))) {
+      forbidden.push(name);
+    }
+    if (isFile(path)) {
+      libraries.push(name);
+    }
   }
-  if (forbidden.length)
-    throw new Error("AppImage bundles host Wayland libraries: " + forbidden.sort().join(", "));
+  if (forbidden.length) {
+    throw new Error("AppImage bundles host Wayland libraries: " + forbidden.toSorted().join(", "));
+  }
   copyFileSync(apprun, join(output, "AppRun.txt"));
   const hooks = join(appdir, "apprun-hooks");
   if (pathInfo(hooks)?.isDirectory()) {
     for (const name of readdirSync(hooks)) {
       const file = join(hooks, name);
-      if (isFile(file)) copyFileSync(file, join(output, name));
+      if (isFile(file)) {
+        copyFileSync(file, join(output, name));
+      }
     }
   }
   run(output, "binary-dynamic.txt", ["readelf", "-dW", binary]);
   const ldd = result(output, "binary-ldd.txt", ["ldd", binary]);
-  if (ldd.exitCode || ldd.output.includes("not found"))
+  if (ldd.exitCode || ldd.output.includes("not found")) {
     throw new Error("Packaged desktop binary has unresolved dynamic libraries");
-  writeFileSync(join(output, "libraries.txt"), libraries.sort().join("\n") + "\n");
+  }
+  writeFileSync(join(output, "libraries.txt"), libraries.toSorted().join("\n") + "\n");
   return [dir, join(dir, "x86_64-linux-gnu"), join(dir, "aarch64-linux-gnu")]
     .filter((p) => statSync(p, { throwIfNoEntry: false })?.isDirectory())
     .join(":");
@@ -696,15 +798,20 @@ function inspectLibraries(output, appdir, apprun, binary) {
 async function qualify(appimage, output, root, options) {
   const env = isolatedEnvironment(join(root, "home"));
   const fuse = await launchProbe([appimage], output, "fuse-launch", { cwd: root, env });
-  if (options["require-fuse"] && !fuse.alive)
+  if (options["require-fuse"] && !fuse.alive) {
     throw new Error(`FUSE launch exited with ${fuse.exitCode}`);
+  }
   const extraction = run(output, "extract.log", [appimage, "--appimage-extract"], { cwd: root });
-  if (extraction) throw new Error(`AppImage extraction exited with ${extraction}`);
+  if (extraction) {
+    throw new Error(`AppImage extraction exited with ${extraction}`);
+  }
   const appdir = join(root, "squashfs-root");
   const apprun = join(appdir, "AppRun");
   const binary = join(appdir, "usr/bin/openclaw-desktop");
   for (const path of [apprun, binary]) {
-    if (!isFile(path)) throw new Error("Missing packaged runtime file: " + relative(appdir, path));
+    if (!isFile(path)) {
+      throw new Error("Missing packaged runtime file: " + relative(appdir, path));
+    }
   }
   const legacyRuntimeAllowed = Boolean(options["allow-legacy-runtime"]);
   const abi = collectAbiReport(appimage, appdir, { allowLegacyRuntime: legacyRuntimeAllowed });
@@ -721,7 +828,9 @@ async function qualify(appimage, output, root, options) {
   const containerShells = image ? probeShells(output, appdir, shell, image) : null;
   const gstreamer = probeGStreamer(appdir, output, shell, generateMedia(root, output), tools);
   const extracted = await launchProbe([apprun], output, "extract-launch", { cwd: appdir, env });
-  if (!extracted.alive) throw new Error(`Extracted AppRun exited with ${extracted.exitCode}`);
+  if (!extracted.alive) {
+    throw new Error(`Extracted AppRun exited with ${extracted.exitCode}`);
+  }
   let uiExitCode = null;
   if (!options["skip-ui"]) {
     uiExitCode = withUiEnvironment(env, (uiEnv) =>
@@ -732,7 +841,9 @@ async function qualify(appimage, output, root, options) {
         { cwd: appdir, env: uiEnv },
       ),
     );
-    if (uiExitCode) throw new Error("Packaged first-run AT-SPI smoke failed");
+    if (uiExitCode) {
+      throw new Error("Packaged first-run AT-SPI smoke failed");
+    }
   }
   return { runtime: abi.runtime, fuse, extracted, shells, containerShells, gstreamer, uiExitCode };
 }
@@ -757,19 +868,24 @@ async function main() {
     console.log(usage);
     return;
   }
-  if (positionals.length !== 1 || !values.output) throw new Error(usage);
-  if (process.platform !== "linux" || process.geteuid() === 0)
+  if (positionals.length !== 1 || !values.output) {
+    throw new Error(usage);
+  }
+  if (process.platform !== "linux" || process.geteuid() === 0) {
     throw new Error("Run on Linux as a non-root user");
-  if (!process.env.DISPLAY || !process.env.DBUS_SESSION_BUS_ADDRESS)
+  }
+  if (!process.env.DISPLAY || !process.env.DBUS_SESSION_BUS_ADDRESS) {
     throw new Error("Run inside xvfb-run and dbus-run-session");
+  }
   const appimage = realpathSync(positionals[0]);
   const output = resolve(values.output);
   mkdirSync(output, { recursive: true });
   const artifact = basename(appimage);
   const sha256 = withFile(appimage, "r", (fd) => digestFile(fd, Buffer.allocUnsafe(1024 * 1024)));
   writeFileSync(join(output, "sha256.txt"), `${sha256}  ${artifact}\n`);
-  if (values["expected-sha256"] && sha256 !== values["expected-sha256"].toLowerCase())
+  if (values["expected-sha256"] && sha256 !== values["expected-sha256"].toLowerCase()) {
     throw new Error(`SHA-256 mismatch: got ${sha256}`);
+  }
   collectHost(output, appimage);
   const root = mkdtempSync(join(tmpdir(), "openclaw-packaged-smoke-"));
   let report;
