@@ -25,6 +25,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/skill-library-limits.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationConfigCapability } from "../../app/config.ts";
+import { guardControlUiEdits } from "../../app/document-reload-guard.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
@@ -34,6 +35,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
+import { showToast } from "../../lib/toast.ts";
 import { assertUploadsEnabled, uploadsEnabled } from "../../lib/uploads.ts";
 
 registerSkillLibraryEnglish();
@@ -155,6 +157,11 @@ export function createSkillLibrary(
       return !original || !sameLibraryFile(file, original);
     });
   }
+  onSettled(() =>
+    guardControlUiEdits(isDirty, () =>
+      showToast({ severity: "error", message: t("skillLibrary.reloadBlocked") }),
+    ),
+  );
   const [local, setLocal] = createStore({ importOpen: false, newFilePath: "", query: "" });
   let lifetime = Promise.withResolvers<void>();
   const connectionScope = createMemo(
@@ -382,6 +389,7 @@ export function createSkillLibrary(
     },
     canCreate,
     canEdit,
+    connected: () => gateway.snapshot?.phase === "connected",
     entries: () => presentation().entries,
     entry: () => presentation().entry(),
     saving: () => presentation().saving(),

@@ -151,7 +151,9 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
         </SettingsDisclosure>
       </Show>
       <Show when={!props.library.canEdit()}>
-        <p role="status">{t("skillLibrary.readOnly")}</p>
+        <p role="status">
+          {t(props.library.connected() ? "skillLibrary.readOnly" : "skillLibrary.disconnected")}
+        </p>
       </Show>
       <label class="field">
         <span>{t("skillLibrary.slug")}</span>
@@ -162,7 +164,8 @@ export function LibraryEditor(props: { library: SkillLibraryModel; feedback: JSX
           required
           pattern="[a-z0-9][a-z0-9\-]{0,62}"
           maxlength={63}
-          disabled={disabled()}
+          disabled={props.library.connected() && disabled()}
+          readonly={!props.library.connected()}
           value={draft().slug}
           onInput={(event) =>
             props.library.edit((state) => {

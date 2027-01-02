@@ -536,6 +536,7 @@ export function createAgentsPageState(
         onLoadMore: cron.onLoadMore,
         onRunNow: cron.onRunNow,
       },
+      fileDrafts: selectionDrafts.fileDrafts,
       agentFiles: files.forAgent(selectedAgentId),
       agentIdentityById: agentIdentityById(),
       overview: {

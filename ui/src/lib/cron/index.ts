@@ -830,7 +830,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 
-function savedCronForm(state: CronState, job: CronJob) {
+export function savedCronForm(state: CronState, job: CronJob) {
   const form = jobToForm(job, state.cronForm);
   const editsDisplayName =
     !isReadOnlyCronPayload(job.payload) &&

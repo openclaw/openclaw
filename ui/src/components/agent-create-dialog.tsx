@@ -1,5 +1,6 @@
 import {
   action,
+  onSettled,
   createMemo,
   createOptimistic,
   createSignal,
@@ -10,6 +11,7 @@ import {
 import type { AgentsAvatarGenerateResult } from "../../../packages/gateway-protocol/src/index.js";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { guardControlUiEdits } from "../app/document-reload-guard.ts";
 import { LobsterSvg } from "../components/lobster-pet-artwork.tsx";
 import { canonicalLobsterLook } from "../components/lobster-pet-identity.ts";
 import { LOBSTER_PALETTE_WEIGHTS } from "../components/lobster-pet-palettes.ts";
@@ -20,6 +22,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { showToast } from "../lib/toast.ts";
 import { fileToAvatarDataUrl, type AvatarDataUrlResult } from "../pages/agents/avatar-image.ts";
 import {
   AvatarPicker,
@@ -107,6 +110,13 @@ export function AgentCreateDialog(props: {
   });
 
   let nameInput: HTMLInputElement | null = null;
+  onSettled(() =>
+    guardControlUiEdits(
+      () => Boolean(name().trim() || avatar()),
+      () => showToast({ severity: "error", message: t("agentChip.reloadBlocked") }),
+      true,
+    ),
+  );
   let submitted = false;
   function submit() {
     if (needsGeneration()) {

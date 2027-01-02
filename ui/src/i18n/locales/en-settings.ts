@@ -258,6 +258,7 @@ const enSettings = {
       coreFilesTitle: "Core files",
       coreFilesSubtitle: "Instructions for this agent’s behavior, identity, and tools.",
       workspace: "Workspace",
+      reloadBlocked: "Save or copy your unsaved agent file edits before reloading.",
       loadHint: "Load the agent workspace files to edit core instructions.",
       empty: "No files yet.",
       missing: "Missing",

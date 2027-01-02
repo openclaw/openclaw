@@ -232,7 +232,11 @@ drafts.
 
 Unsaved work blocks automatic reloads:
 
-- **Unsaved file edits**: save or discard each file. If the editor is
+- **Open automation, new agent, agent file or skill edits**: save or cancel your
+  edits before reloading. If the Gateway requires a newer web build, copy your
+  unsaved text first. Reloading discards it. An incompatible Gateway protocol
+  can still close the editors before you can copy your text.
+- **Unsaved chat file edits**: save or discard each file. If the editor is
   unavailable after an update, choose **Review file drafts** to copy or download
   them, or **Keep drafts** to stay protected.
 - **Open queued-message edit**: choose **Review edit**, save or cancel, then

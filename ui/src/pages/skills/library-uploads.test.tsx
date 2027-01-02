@@ -8,6 +8,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/skill-library.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { createApplicationConfigCapability } from "../../app/config.ts";
+import { canReloadControlUiDocument } from "../../app/document-reload-guard.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
@@ -569,4 +570,38 @@ it.each([
   }
   expect(request).not.toHaveBeenCalled();
   expect(library.state.error).toBe(uploadsDisabledMessage());
+});
+
+it("asks before a page replacement would discard a skill edit", async () => {
+  const { draft, read } = await openSkill();
+  const mayLeave = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(mayLeave()).toBe(true);
+  draft.content += " changed";
+  expect(canReloadControlUiDocument()).toBe(false);
+  expect(mayLeave()).toBe(false);
+  draft.content = read.content;
+  expect(mayLeave()).toBe(true);
+  expect(canReloadControlUiDocument()).toBe(true);
+});
+
+it("keeps a failed save and explains why the old page cannot save after an update", async () => {
+  onTestFinished(installDialogPolyfill());
+  const { library, connection, request, draft } = await openSkill();
+  const view = mountLibrary(library, true);
+  draft.content += " changes";
+  const pending = nextRequest<SkillsLibraryReceipt>(request);
+  const saving = library.save();
+  expect(canReloadControlUiDocument()).toBe(false);
+  pending.reject(new Error("Save failed"));
+  await saving;
+  expect(library.state.error).toContain("Save failed");
+  connection.publish({ ...connection.gateway.snapshot, phase: "reload-required" });
+  flush();
+  expect(canReloadControlUiDocument()).toBe(false);
+  const name = view.container.querySelector<HTMLInputElement>('[name="library-slug"]');
+  expect(name?.disabled).toBe(false);
+  expect(name?.readOnly).toBe(true);
+  expect(view.container.textContent).toContain("Copy your changes before reloading");
+  expect(view.container.textContent).not.toContain("only its owner");
+  expect(view.container.querySelector("textarea")?.value).toBe(draft.content);
 });

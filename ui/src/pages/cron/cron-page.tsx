@@ -5,14 +5,16 @@ import { isNativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { AgentScopeControl } from "../../components/agent-scope-control.tsx";
 import { AutomationsFilter } from "../../components/app-sidebar-automations-filter.tsx";
 import { createCronInventory } from "../../components/app-sidebar-automations.tsx";
+import { ReloadDrafts } from "../../components/reload-drafts.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { profileDirectory } from "../../lib/profile-directory.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
-import { i18nRevision } from "../../lib/reactive/i18n.ts";
+import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { rememberSectionLocation, sectionLocation } from "../../lib/section-navigation.ts";
 import { createCronPage } from "./cron-page-state.ts";
 import { resolveCronRouteData } from "./route-model.ts";
+import { cronDraftLabels } from "./view-fields.tsx";
 import { buildCronViewProps } from "./view-props.ts";
 import { CronView } from "./view.tsx";
 
@@ -77,6 +79,21 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
   );
   return (
     <>
+      <ReloadDrafts
+        dirty={props.page.hasDraft}
+        title={t("cron.reloadBlocked")}
+        fields={() => {
+          const base: Record<string, unknown> = props.page.draftBase() ?? {};
+          return Object.entries(viewProps().form).flatMap(([key, value]) => {
+            const label = cronDraftLabels.get(key);
+            return label &&
+              typeof value === "string" &&
+              (key === "name" || key === "payloadText" || value !== base[key])
+              ? [[t(label), value]]
+              : [];
+          });
+        }}
+      />
       <Show when={listsJobs}>
         <HubPageHeader
           active="cron"
