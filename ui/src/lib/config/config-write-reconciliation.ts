@@ -117,7 +117,7 @@ export function createConfigWriteReconciliation({
     }
     const config = resolveEditableSnapshotConfig(snapshot);
     const revision = snapshot.configRevisionHash ?? snapshot.hash;
-    const currentForm = configFormForSubmit(state);
+    const currentForm = submitted ? configFormForSubmit(state) : null;
     const snapshotRaw =
       submitted?.form && submitted.raw === state.configRawOriginal
         ? comparableSnapshotRaw(snapshot)

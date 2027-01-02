@@ -386,8 +386,11 @@ it("does not send an unconfirmed draft again as another person on the same Gatew
   try {
     page.publish(true, otherPerson);
     await waitForSolid(() => expect(retry()).toBeDefined(), { timeout: 5_000 });
-    expect(page.request.mock.calls.filter(([method]) => method === "config.set")).toHaveLength(1);
+    const saves = () => page.request.mock.calls.filter(([method]) => method === "config.set");
+    expect(saves()).toHaveLength(1);
     expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+    retry()?.click();
+    await waitForSolid(() => expect(saves()).toHaveLength(2));
   } finally {
     await page.dispose();
   }
