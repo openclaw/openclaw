@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { normalizeAgentIdSelectorStrict } from "@openclaw/normalization-core/agent-id";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   normalizeOptionalString,
@@ -13,6 +14,7 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { listAgentIds } from "../../agents/agent-roster.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -44,6 +46,18 @@ const HEIC_MODEL_RUN_MIMES = new Set([
   "image/heif",
   "image/heif-sequence",
 ]);
+
+async function resolveRemoteOnlyAgentId(cfg: OpenClawConfig, agent: string | undefined) {
+  if (!agent) {
+    return undefined;
+  }
+  const selector = normalizeAgentIdSelectorStrict(agent.trim());
+  if (!selector.ok || listAgentIds(cfg).includes(selector.value)) {
+    return undefined;
+  }
+  const { isImplicitLocalGatewayTarget } = await import("../../gateway/call.js");
+  return (await isImplicitLocalGatewayTarget({ config: cfg })) ? undefined : selector.value;
+}
 
 async function loadModelCatalogForInspection(cfg: OpenClawConfig, rawAgentId?: string) {
   const { resolveCapabilityProviderAgentId } = await import("./shared.js");
@@ -215,16 +229,21 @@ export function registerModelCapabilityCommands(capability: Command): void {
                 ...(localGatewayAbsent ? { localGatewayAbsent } : {}),
               })
             : await captureRuntimeConfigAsyncReader()();
-          const agentId = resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
+          const remoteOnlyAgentId =
+            transport === "gateway" ? await resolveRemoteOnlyAgentId(cfg, agent) : undefined;
+          const agentId =
+            remoteOnlyAgentId ?? resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
           const requestedModelRef = await expandConfiguredModelAlias(requestedModel, cfg, agentId);
           const explicitModelOverride = requireProviderModelOverride(requestedModelRef);
-          const modelRef = await canonicalizeCaseOnlyCatalogModelRef({
-            raw: requestedModelRef,
-            cfg,
-            defaultProvider: DEFAULT_PROVIDER,
-            loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
-            preserveAuthProfile: !gateway,
-          });
+          const modelRef = remoteOnlyAgentId
+            ? requestedModelRef
+            : await canonicalizeCaseOnlyCatalogModelRef({
+                raw: requestedModelRef,
+                cfg,
+                defaultProvider: DEFAULT_PROVIDER,
+                loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
+                preserveAuthProfile: !gateway,
+              });
           const hasExplicitProviderModelOverride = Boolean(explicitModelOverride);
           const imageFiles = await Promise.all(
             (files ?? []).map(async (filePath) => {
