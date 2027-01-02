@@ -181,8 +181,8 @@ export function isDeliveredMessageToolOnlySourceReplyResult(params: {
     return false;
   }
   const sourceRouteReplyAction =
-    (params.allowExplicitSourceRoute === true || confirmedCurrentSourceRoute) &&
-    isMessageToolSourceReplyActionName(args.action);
+    confirmedCurrentSourceRoute ||
+    (params.allowExplicitSourceRoute === true && isMessageToolSourceReplyActionName(args.action));
   if (
     deliveryFact?.sourceReplyDelivered !== true &&
     !isMessageToolSendActionName(args.action) &&
@@ -231,6 +231,7 @@ export function endsTurnWithFinalSend(
         args?.dryRun !== true &&
         args?.remove !== true &&
         (isMessageToolSourceReplyActionName(args?.action) ||
+          args?.action === "dice" ||
           (args?.final === true && args.emoji !== "")) &&
         resolveMessageToolSourceReplyFinal(args, true, {
           assistantMessage: assistant,

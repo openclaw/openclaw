@@ -103,11 +103,12 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
     | `deleteMessage` (`delete`)         | `chatId`, `messageId`                                                               |
     | `editMessage` (`edit`)             | `chatId`, `messageId`, plus `content`, `caption`, or a button `presentation`        |
     | `createForumTopic` (`topic-create`) | `chatId`, `name`, optional `iconColor`, `iconCustomEmojiId`                        |
+    | `sendDice` (`dice`)                | `to`, optional `diceEmoji`, `replyToMessageId`, `messageThreadId`                   |
     | `sticker`, `sticker-search`        | See [Stickers](#stickers)                                                           |
 
     To keep buttons when editing text, send the new `content` with the complete `presentation`.
 
-    Set a gate under `channels.telegram.actions` to `false` to disable it: `sendMessage` (also disables polls), `poll`, `deleteMessage`, `reactions` (covers `react` and `emoji-list`), `editMessage`, `createForumTopic`, and `editForumTopic`. `sticker` is off by default; set it to `true` to enable it.
+    Set a gate under `channels.telegram.actions` to `false` to disable it: `sendMessage` (also disables polls and dice), `poll`, `deleteMessage`, `reactions` (covers `react` and `emoji-list`), `editMessage`, `createForumTopic`, and `editForumTopic`. `sticker` is off by default; set it to `true` to enable it.
 
     `emoji-list` returns the reactions allowed in the current chat; pass an entry's `identifier` to `react`. `limit` defaults to and cannot exceed 100. Agents cannot inspect another chat; direct operators may provide a different `chatId`. For removal, see [/tools/reactions](/tools/reactions).
 
@@ -134,6 +135,30 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
     | `--pin` or `--delivery '{"pin":true}'`          | Pin the sent message when the bot can pin                                                   |
     | `--force-document`                              | Send images, GIFs, and videos as documents                                                  |
     | `effectId` (alias `effect`), message tool only  | Numeric Bot API `message_effect_id`, applied to the first message in private chats          |
+
+  </Accordion>
+
+  <Accordion title="Dice rolls">
+    Telegram's `sendDice` plays an animated roll and picks the outcome server-side. The value cannot be requested, which is the point: neither the agent nor the operator can influence it, so a roll shown in chat is verifiable by everyone who sees the animation.
+
+    It rides the same gate as ordinary sending, so no separate switch is needed: wherever the
+    bot may post, it may roll. Call the message tool with `action: "dice"`:
+
+```json
+{
+  "action": "dice",
+  "target": "-1001234567890",
+  "threadId": "42",
+  "replyTo": "1234",
+  "diceEmoji": "🎲"
+}
+```
+
+    Only `action` is required. Without `target` the roll goes to the current conversation, `threadId` selects a forum topic, and `replyTo` attaches the roll to a message.
+
+    By default, a confirmed roll in the conversation that started the turn completes the reply and ends the turn. Pass `final: false` when the agent should continue, for example to comment on the value or roll again.
+
+    `diceEmoji` accepts 🎲 🎯 🏀 ⚽ 🎳 🎰 and defaults to 🎲; it carries its own name so the dice group does not retitle the `emoji` parameter reactions use. A trailing emoji presentation selector (⚽️) is accepted and normalized; any other value is rejected before the request is sent. Each emoji has its own value range (1-6 for 🎲 🎯 🎳, 1-5 for 🏀 ⚽, 1-64 for 🎰). The result carries `messageId`, `chatId`, `emoji`, and the rolled `value`, so the caller learns the outcome immediately without re-reading the chat.
 
   </Accordion>
 

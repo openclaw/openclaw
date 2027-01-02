@@ -667,6 +667,7 @@ const enChatToolOperations = {
           search: searchLabels("messages"),
           sticker: sendLabels("sticker"),
           "sticker-search": searchLabels("stickers"),
+          dice: sendLabels("dice roll"),
           "member-info": readLabels("member information"),
           "role-info": readLabels("role information"),
           "emoji-list": listLabels("emoji"),

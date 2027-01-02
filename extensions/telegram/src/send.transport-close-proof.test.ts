@@ -12,6 +12,7 @@ import {
   deleteMessageTelegram,
   editMessageTelegram,
   resetTelegramClientOptionsCacheForTests,
+  sendDiceTelegram,
   sendMessageTelegram,
 } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
@@ -84,21 +85,23 @@ describe("Telegram request contracts through real clients", () => {
   );
 
   it.each([
-    { queued: false, writer: "replaced", expectedSends: 1 },
-    { queued: false, writer: "current", expectedSends: 2 },
-    { queued: true, writer: "current", expectedSends: 1 },
-    { queued: true, writer: "replaced", expectedSends: 0 },
+    { method: "sendMessage", queued: false, writer: "replaced", expectedSends: 1 },
+    { method: "sendMessage", queued: false, writer: "current", expectedSends: 2 },
+    { method: "sendMessage", queued: true, writer: "current", expectedSends: 1 },
+    { method: "sendMessage", queued: true, writer: "replaced", expectedSends: 0 },
+    { method: "sendDice", queued: true, writer: "current", expectedSends: 1 },
+    { method: "sendDice", queued: true, writer: "replaced", expectedSends: 0 },
   ])(
-    "rechecks $writer writer after flood wait (queued topic: $queued)",
-    async ({ queued, writer, expectedSends }) => {
+    "rechecks $writer writer of $method after flood wait (queued topic: $queued)",
+    async ({ method, queued, writer, expectedSends }) => {
       const bot = limitedClient();
       const entered = createDeferred<void>();
       if (queued) {
-        bot.api.config.use((prev, method, payload, signal) => {
+        bot.api.config.use((prev, apiMethod, payload, signal) => {
           if ((payload as { message_thread_id?: unknown }).message_thread_id === 2) {
             entered.resolve();
           }
-          return prev(method, payload, signal);
+          return prev(apiMethod, payload, signal);
         });
       }
       const startedAt = Date.now();
@@ -118,20 +121,23 @@ describe("Telegram request contracts through real clients", () => {
           throw new Error(errorMessage);
         }
       };
-      const send = (topic: number | undefined, authorized: boolean) =>
-        sendMessageTelegram(
-          queued ? "-1001" : "123",
-          queued ? `Topic ${topic} final` : "Final after flood",
-          {
-            cfg: fixture.cfg,
-            api: bot.api,
-            messageThreadId: topic,
-            assertPlatformSendAuthorized: authorized ? assertCurrent : undefined,
-          },
-        ).then(
+      const send = (topic: number | undefined, authorized: boolean) => {
+        const to = queued ? "-1001" : "123";
+        const opts = {
+          cfg: fixture.cfg,
+          api: bot.api,
+          messageThreadId: topic,
+          assertPlatformSendAuthorized: authorized ? assertCurrent : undefined,
+        };
+        const sending: Promise<{ messageId: string }> =
+          authorized && method === "sendDice"
+            ? sendDiceTelegram(to, undefined, opts)
+            : sendMessageTelegram(to, queued ? `Topic ${topic} final` : "Final after flood", opts);
+        return sending.then(
           (result) => ({ result }),
           (error: unknown) => ({ error }),
         );
+      };
       const blocker = queued ? send(1, false) : undefined;
       if (queued) {
         await held.arrived.promise;
@@ -158,7 +164,9 @@ describe("Telegram request contracts through real clients", () => {
       const requests = queued
         ? fixture.requests.filter(({ fields }) => fields.message_thread_id === 2)
         : fixture.requests;
-      expect(requests).toHaveLength(expectedSends);
+      expect(requests.map((request) => request.method)).toEqual(
+        Array.from({ length: expectedSends }, () => method),
+      );
       if (writer === "replaced") {
         expect("error" in settled && String(settled.error)).toContain(errorMessage);
       } else {

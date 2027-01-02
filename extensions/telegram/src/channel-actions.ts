@@ -124,7 +124,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     const reactionsEnabled = discovery.isEnabled("reactions");
     const actions: ChannelMessageActionName[] = [
       "read",
-      ...(sendEnabled ? ["send" as const] : []),
+      ...(sendEnabled ? (["send", "dice"] as const) : []),
       ...(discovery.pollEnabled ? ["poll" as const] : []),
       ...(reactionsEnabled ? (["react", "emoji-list"] as const) : []),
       ...(discovery.isEnabled("deleteMessage") ? ["delete" as const] : []),
@@ -173,6 +173,18 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       });
     }
     if (sendEnabled) {
+      schema.push({
+        properties: {
+          diceEmoji: Type.Optional(
+            Type.String({
+              description:
+                "Dice face: \u{1F3B2} \u{1F3AF} \u{1F3C0} \u{26BD} \u{1F3B3} \u{1F3B0} (default \u{1F3B2}). Telegram rolls the outcome and returns it; it cannot be requested.",
+            }),
+          ),
+        },
+        actions: ["dice"],
+        visibility: "all-configured",
+      });
       schema.push({
         properties: {
           asVideoNote: optionalBoolean(

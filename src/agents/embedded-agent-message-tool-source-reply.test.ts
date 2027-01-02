@@ -5,6 +5,7 @@ import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { projectEmbeddedMessageDeliveryFact } from "./embedded-agent-message-delivery.js";
 import {
+  endsTurnWithFinalSend,
   isDeliveredMessageToolOnlySourceReplyResult,
   isDeliveredMessagingToolResult,
   readMessageToolSourceReplyText,
@@ -56,6 +57,7 @@ describe("messaging delivery action classification", () => {
     ["conversations_send", {}, true, true, true],
     ["conversations_turn", {}, true, true, true],
     ["message", { action: "poll" }, false, true, true],
+    ["message", { action: "dice" }, false, true, true],
     ["message", { action: "threadCreate" }, false, true, true],
     ["message", { action: "edit" }, false, false, true],
     ["message", { action: "read" }, false, false, false],
@@ -311,6 +313,22 @@ describe("isDeliveredMessagingToolResult", () => {
   });
 });
 
+it.each([
+  ["dice", true],
+  ["react", false],
+] as const)("reads a delivered %s as the end of its turn: %s", (action, ended) => {
+  const call = { type: "toolCall", id: "call-1", name: "message", arguments: { action } };
+  const result = {
+    role: "toolResult" as const,
+    toolCallId: "call-1",
+    toolName: "message",
+    content: [{ type: "text" as const, text: "sent" }],
+    isError: false,
+    timestamp: 1,
+  };
+  expect(endsTurnWithFinalSend({ content: [call] }, [result])).toBe(ended);
+});
+
 describe("isDeliveredMessageToolOnlySourceReplyResult", () => {
   const send = { action: "send", message: "reply" };
   const explicit = {
@@ -320,6 +338,7 @@ describe("isDeliveredMessageToolOnlySourceReplyResult", () => {
     message: "reply",
   };
   const poll = { action: "poll", pollQuestion: "Preferred default?", pollOption: ["a", "b"] };
+  const dice = { action: "dice", to: "direct:user-1", diceEmoji: "\u{1F3B2}" };
   const receipt = { ok: true, messageId: "imessage-853" };
   const sent = { deliveryStatus: "sent" };
   const confirmed = (fields: Record<string, unknown>) => ({
@@ -330,6 +349,8 @@ describe("isDeliveredMessageToolOnlySourceReplyResult", () => {
   it.each<Case>([
     ["confirmed poll", poll, confirmed({ ok: true, pollId: "poll-1" }), true],
     ["unconfirmed poll", poll, { details: { ok: true, pollId: "poll-1" } }, false],
+    ["confirmed dice", dice, confirmed({ ok: true }), true],
+    ["unconfirmed dice", { ...dice, to: "direct:someone-else" }, { details: { ok: true } }, false],
     ["implicit send", send, sent, true, { deliveryConfirmed: true }],
     [
       "unverified target",

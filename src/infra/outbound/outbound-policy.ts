@@ -12,6 +12,7 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
+import { resolveDeliveryConversations } from "./delivery-conversations.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -22,6 +23,15 @@ export type CrossContextDecoration = {
   suffix: string;
   presentationBuilder?: (message: string) => MessagePresentation;
 };
+
+const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
+  "send",
+  "upload-file",
+  "poll",
+  "sticker",
+  "dice",
+  "thread-reply",
+]);
 
 function normalizeTarget(channel: ChannelId, raw: string): string | undefined {
   return normalizeTargetForProvider(channel, raw) ?? raw.trim();
@@ -178,17 +188,24 @@ export function enforceCrossContextPolicy(params: {
       break;
     }
   }
+  const plugin = getChannelPlugin(params.channel);
+  const deliversToThread = THREAD_DELIVERY_ACTIONS.has(params.action);
+  const conversations = deliversToThread
+    ? resolveDeliveryConversations({
+        plugin,
+        to: target ?? currentTarget,
+        args: params.args,
+        toolContext: params.toolContext,
+      })
+    : undefined;
   const threadId = normalizeOptionalString(params.args.threadId);
-  const threading = getChannelPlugin(params.channel)?.threading;
+  const threading = plugin?.threading;
   if (
     threadId &&
-    (params.action === "send" ||
-      params.action === "upload-file" ||
-      params.action === "poll" ||
-      params.action === "thread-reply" ||
-      // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
-      // side-band topic channels resolve sticker topics from provider-specific params.
-      (params.action === "sticker" && Boolean(threading?.isThreadAddressedByTarget)))
+    deliversToThread &&
+    // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
+    // side-band topic channels resolve sticker topics from provider-specific params.
+    (params.action !== "sticker" || Boolean(threading?.isThreadAddressedByTarget))
   ) {
     target =
       threading?.resolveCurrentChannelId?.({
@@ -199,25 +216,33 @@ export function enforceCrossContextPolicy(params: {
   // A plugin's native destination alias names the chat its handler acts on even next to
   // a target (Telegram topic chatId), so it must pass the same check on its own.
   const { target: _target, to: _to, ...aliasArgs } = params.args;
-  const aliasSpec = getChannelPlugin(params.channel)?.actions?.messageActionTargetAliases?.[
-    params.action
-  ];
+  const aliasSpec = plugin?.actions?.messageActionTargetAliases?.[params.action];
   const aliasTarget = aliasSpec
     ? resolveActionDeliveryTargetAlias(params.action, aliasArgs, {
         channel: params.channel,
         aliasSpec,
       })
     : undefined;
-  const deniedTarget = [target, aliasTarget].find(
-    (candidate): candidate is string =>
-      candidate !== undefined &&
-      isCrossContextTarget({
-        channel: params.channel,
-        target: candidate,
-        toolContext: params.toolContext,
-      }),
-  );
+  const leavesSource =
+    conversations !== undefined && !conversations.sources.includes(conversations.destination);
+  const deniedTarget = leavesSource
+    ? conversations.destination
+    : [conversations ? undefined : target, aliasTarget].find(
+        (candidate): candidate is string =>
+          candidate !== undefined &&
+          isCrossContextTarget({
+            channel: params.channel,
+            target: candidate,
+            toolContext: params.toolContext,
+          }),
+      );
   if (!deniedTarget) {
+    if (typeof conversations?.threadId === "string") {
+      if (params.args.threadId === null) {
+        params.args.topLevel = true;
+      }
+      params.args.threadId = conversations.threadId;
+    }
     return;
   }
 

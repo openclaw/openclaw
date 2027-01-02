@@ -688,6 +688,7 @@ async function invokeGatewayToolWithSignal(
               resolveToolSource(tool) === "core" &&
               (isMessageToolSendActionName(executedAction) ||
                 executedAction === "poll" ||
+                executedAction === "dice" ||
                 executedAction === "broadcast")
                 ? readEmbeddedMessageDeliveryFact(
                     asOptionalRecord(asOptionalRecord(result)?.details)?.messageDelivery,

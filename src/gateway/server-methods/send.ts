@@ -214,7 +214,7 @@ export const sendHandlers: GatewayRequestHandlers = {
               if (sourceReplyOwner && !sourceReplyOwner.ok) {
                 return { ok: false, error: sourceReplyOwner.error, meta: { channel } };
               }
-              if (request.action === "send") {
+              if (request.action === "send" || request.action === "dice") {
                 const agentAccessError = authorizeMessageActionSendAgent({
                   cfg,
                   client,

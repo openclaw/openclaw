@@ -50,6 +50,7 @@ describe("runMessageAction plugin dispatch", () => {
     ["send", undefined],
     ["poll", undefined],
     ["sticker", undefined],
+    ["dice", undefined],
   ] as const)(
     "refuses a foreign Telegram sender for %s (explicit: %s)",
     async (action, accountId) => {
@@ -65,7 +66,7 @@ describe("runMessageAction plugin dispatch", () => {
             },
           }),
           actions: {
-            describeMessageTool: () => ({ actions: ["send", "poll", "sticker"] }),
+            describeMessageTool: () => ({ actions: ["send", "poll", "sticker", "dice"] }),
             handleAction,
           },
         },

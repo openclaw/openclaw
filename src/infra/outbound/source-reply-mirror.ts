@@ -24,6 +24,7 @@ import { readAssistantDisplayContent } from "../../shared/assistant-display-cont
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
+import { resolveDeliveryConversations } from "./delivery-conversations.js";
 import { resolveImplicitMessageActionTarget } from "./message-action-normalization.js";
 import { createOutboundPayloadPlan, projectOutboundPayloadPlanForMirror } from "./payloads.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -207,15 +208,12 @@ function matchesCurrentSourceTarget(
     targetMode !== "reply"
       ? readTrimmedStringAlias(params.actionParams, ["threadId", "messageThreadId"])
       : undefined;
+  const plugin = getChannelPlugin(params.channel as ChannelId);
   const threadedTarget = threadId
     ? (normalizeOptionalString(
-        getChannelPlugin(params.channel as ChannelId)?.threading?.resolveCurrentChannelId?.({
-          to: requestedTarget,
-          threadId,
-        }),
+        plugin?.threading?.resolveCurrentChannelId?.({ to: requestedTarget, threadId }),
       ) ?? requestedTarget)
     : requestedTarget;
-  const plugin = getChannelPlugin(params.channel as ChannelId);
   if (targetMode === "direct-quote" && !plugin?.threading?.directReplyToPreservesRecipient) {
     return false;
   }
@@ -284,6 +282,21 @@ function matchesDeliveredSourceTargets(
   );
 }
 
+function reachesSourceThread(params: SourceReplyTranscriptMirrorParams): boolean {
+  const to = resolveSourceReplyTarget(params.actionParams);
+  const threadId = normalizeOptionalString(resolveDeliveryReceipt(params)?.threadId);
+  const conversations =
+    to && threadId
+      ? resolveDeliveryConversations({
+          plugin: getChannelPlugin(params.channel as ChannelId),
+          to,
+          args: { threadId },
+          toolContext: params.toolContext,
+        })
+      : undefined;
+  return conversations?.sources.includes(conversations.destination) === true;
+}
+
 function isCurrentSourceConversation(
   params: SourceReplyTranscriptMirrorParams,
   requireExactThread = false,
@@ -297,7 +310,8 @@ function isCurrentSourceConversation(
   );
   return (
     (!requireExactThread || threadPlacement === "match") &&
-    matchesCurrentSourceTarget(params, threadPlacement)
+    (matchesCurrentSourceTarget(params, threadPlacement) ||
+      (threadPlacement === "match" && reachesSourceThread(params)))
   );
 }
 
@@ -391,7 +405,9 @@ function resolveDeliveredCurrentSourceReply(
       return resolveDeliveredThreadPlacementSourceReply(params, allowAsync);
     default:
       return (
-        (isMessageToolSendActionName(params.action) || params.action === "poll") &&
+        (isMessageToolSendActionName(params.action) ||
+          params.action === "poll" ||
+          params.action === "dice") &&
         isCurrentSourceConversation({ ...params, action: "send" }, true)
       );
   }

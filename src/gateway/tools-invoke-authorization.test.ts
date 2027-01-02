@@ -689,9 +689,14 @@ describe.each(["HTTP", "WebSocket"] as const)(
   },
 );
 
-it.each([false, true])(
-  "keeps the settled send result boundary (revoked=%s)",
-  async (revokeCaller) => {
+it.each([
+  ["send", false],
+  ["send", true],
+  ["dice", false],
+  ["dice", true],
+] as const)(
+  "keeps the settled %s action result boundary (revoked=%s)",
+  async (action, revokeCaller) => {
     const expectedStatus = revokeCaller ? 500 : 200;
     await withToolsInvokeTestState({ label: "standalone-tool-creation" }, async () => {
       const sessionKey = "agent:main:outbound-first-contact";
@@ -711,6 +716,17 @@ it.each([false, true])(
               },
             );
             callerCurrent = !revokeCaller;
+            runtime.cfg = {
+              ...runtime.cfg,
+              gateway: {
+                roles: {
+                  default: "guest",
+                  definitions: {
+                    guest: { sessions: { others: "none" }, agents: [], scopes: ["operator.write"] },
+                  },
+                },
+              },
+            };
             return {
               content: [{ type: "text", text: "private tool result" }],
               details: {
@@ -724,7 +740,7 @@ it.each([false, true])(
           },
         } satisfies AnyAgentTool,
       ]);
-      const input = { name: "message", sessionKey, args: { action: "send" } };
+      const input = { name: "message", sessionKey, args: { action } };
       if (revokeCaller) {
         const outcome = await invokeGatewayTool({
           cfg: runtime.cfg,

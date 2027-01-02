@@ -548,6 +548,7 @@ describe("Telegram conversation bindings", () => {
     expect(mayPost(original, "-100123:topic:88")).toBe(false);
     expect(mayPost(current, "-100123:topic:88")).toBe(true);
     expect(mayPost(current, "-100456")).toBe(false);
+    expect(mayPost(current, "@forumname:topic:77")).toBe(false);
     expect(mayPost(current, "-100500:topic:5")).toBe(true);
     expect(mayPost(current, "-100500")).toBe(false);
     expect(mayPost(current, "-100500:topic:1")).toBe(false);

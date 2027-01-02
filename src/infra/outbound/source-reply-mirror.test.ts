@@ -6,6 +6,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   isDeliveredCurrentSourceReply,
   mirrorDeliveredSourceReplyToTranscript,
+  shouldMirrorDeliveredSourceReplyToTranscript,
 } from "./source-reply-mirror.js";
 
 const channelPluginMocks = vi.hoisted(() => ({
@@ -335,6 +336,30 @@ it("keeps a non-send action outside transcript ownership", async () => {
     deliveredPayload: { ok: true },
   });
   expect(isDeliveredCurrentSourceReply(params)).toBe(false);
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
+  expect(transcriptMocks.append).not.toHaveBeenCalled();
+});
+
+it("saves the text a current-source poll delivered with its question", async () => {
+  const params = source("testchat", "direct:user-1", {
+    action: "poll",
+    actionParams: { to: "direct:user-1", message: "Vote before noon" },
+    deliveredPayload: { ok: true, messageId: "poll-1" },
+  });
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(true);
+  expect(transcriptMocks.append).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "Vote before noon" }),
+  );
+});
+
+it("keeps a dice delivery out of the transcript while it carries ignored send text", async () => {
+  const params = source("testchat", "direct:user-1", {
+    action: "dice",
+    actionParams: { to: "direct:user-1", message: "You rolled a six" },
+    deliveredPayload: { ok: true, messageId: "dice-1" },
+  });
+  expect(isDeliveredCurrentSourceReply(params)).toBe(true);
+  expect(shouldMirrorDeliveredSourceReplyToTranscript(params)).toBe(false);
   await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
   expect(transcriptMocks.append).not.toHaveBeenCalled();
 });
