@@ -889,7 +889,8 @@ export function createChangedCheckPlan(
         file === "config/model-profiles-lint-baseline.txt" ||
         file === "scripts/check-model-profiles-lint.mts" ||
         file === "scripts/lib/model-profile-scope.mjs" ||
-        /model-profiles\/|profile.*\.generated\.ts$/u.test(file),
+        /model-profiles\/|profile.*\.(?:generated|test)\.ts$/u.test(file) ||
+        ((!options.lintOnly || options.staged || options.base) && /\.[cm]?[jt]s$/u.test(file)),
     )
   ) {
     addLint("model profile lint", profileGuardArgs);

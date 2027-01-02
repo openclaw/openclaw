@@ -103,6 +103,13 @@ describe("Grok catalog profile ownership", () => {
     const profile = parseAgentProfileV2Yaml(
       readFileSync(path.join(pluginRoot, "model-profiles/grok-4-3.yml"), "utf8"),
     );
+    const alias = prepareCandidateModelProfile({ ...route, wireModelId: "grok-4.3-latest" });
+    expect(alias.modelProfile.resolved.profileId).toBe(
+      `${profile.metadata.namespace}/${profile.metadata.name}`,
+    );
+    expect(select({ preparedModelProfile: alias, level: "off" })).toStrictEqual(
+      expectedThinking("off", "off", true),
+    );
     expect(profile.metadata.namespace).toBe("openclaw");
     expect(profile.metadata.name).toBe("xai-grok-4-3");
     expect(profile.extends).toBe("openclaw/base");
