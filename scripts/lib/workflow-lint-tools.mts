@@ -968,10 +968,10 @@ function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
       line?.startsWith("'") && line.endsWith("'")
         ? line.slice(1, -1).replaceAll(`'"'"'`, "'")
         : line;
-    if (path && win32.isAbsolute(path) && /^python[\d.]*t?\.exe$/iu.test(win32.basename(path))) {
-      return path;
+    if (!path || !win32.isAbsolute(path)) {
+      return undefined;
     }
-    return undefined;
+    return /^(?:python|pypy)[\d.]*t?\.exe$/iu.test(win32.basename(path)) ? path : undefined;
   });
 }
 
@@ -987,7 +987,7 @@ function installProbeTimeoutMs(env: NodeJS.ProcessEnv, fallbackMs: number) {
   return Math.round(seconds * 1000);
 }
 
-export function probePythonMinor(executable: string, env: NodeJS.ProcessEnv) {
+export function probePythonRuntime(executable: string, env: NodeJS.ProcessEnv) {
   const version = spawnSync(executable, ["-I", "-S", "--version"], {
     encoding: "utf8",
     env,
@@ -996,40 +996,70 @@ export function probePythonMinor(executable: string, env: NodeJS.ProcessEnv) {
     killSignal: "SIGKILL",
     maxBuffer: 4096,
   });
-  return version.status === 0 && !version.error
-    ? /^Python (\d+\.\d+)\.\d+(?:(?:a|b|rc)\d+)?\+?$/u.exec(version.stdout.trim())?.[1]
-    : undefined;
+  if (version.status !== 0 || version.error) {
+    return undefined;
+  }
+  const banner = version.stdout.trim();
+  const minor = /^Python (\d+\.\d+)\.\d+(?:(?:a|b|rc)\d+)?\+?$/u.exec(banner)?.[1];
+  if (minor) {
+    return { prefix: "python", minor };
+  }
+  const pypy = /^Python (\d+\.\d+)\.\d+ [^\r\n]+\r?\n\[PyPy [^\r\n]+\]$/u.exec(banner);
+  return pypy ? { prefix: "pypy", minor: pypy[1]! } : undefined;
 }
 
 export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
   const executable = windowsPreCommitInterpreter(command, env);
-  if (!executable) {
-    return undefined;
-  }
-  const minor = probePythonMinor(executable, env);
-  if (!minor) {
-    return undefined;
-  }
-  const path = env[resolvePathEnvKey(env)];
-  const locate = (name: string) => findExecutableOnPath(name, path, "win32", env, process.cwd());
-  const preferred = "python" + minor;
-  const selected = [preferred, "python" + minor.split(".")[0]].find(locate);
-  if (selected) {
-    return selected;
-  }
-  if (win32.isAbsolute(executable)) {
-    let resolved: string;
+  return executable ? preCommitPythonVersion(executable, env, "win32") : undefined;
+}
+
+const pythonLauncher = /^(?:python|pypy)(?:\d+(?:\.\d+)?)?t?$/u;
+
+export function preCommitPythonVersion(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  platform = process.platform,
+) {
+  const windows = platform === "win32";
+  const absolute = windows ? win32.isAbsolute(executable) : isAbsolute(executable);
+  const stem = (file: string) =>
+    (windows ? win32.basename(file) : basename(file)).toLowerCase().split(".exe", 1)[0]!;
+  const launcherName = stem(executable);
+  let resolved = launcherName;
+  if (absolute) {
     try {
-      resolved = realpathSync.native(executable);
+      resolved = stem(realpathSync.native(executable));
     } catch {
-      resolved = executable;
-    }
-    for (const file of new Set([executable, resolved])) {
-      const name = win32.basename(file).toLowerCase().split(".exe", 1)[0]!;
-      if (name !== "python" && name !== "pythonw" && locate(name)) {
-        return name;
+      if (!windows) {
+        return undefined;
       }
     }
+  }
+  if (!windows && (!pythonLauncher.test(launcherName) || !pythonLauncher.test(resolved))) {
+    return undefined;
+  }
+
+  // Match pre-commit's implementation-specific lookup before trying the launcher
+  // names. A versioned POSIX target already identifies both without a subprocess.
+  const named = !windows && /^(python|pypy)(\d+\.\d+)t?$/u.exec(resolved);
+  const runtime = named
+    ? { prefix: named[1]!, minor: named[2]! }
+    : probePythonRuntime(executable, env);
+  if (!runtime) {
+    return undefined;
+  }
+  const { prefix, minor } = runtime;
+  const path = env[resolvePathEnvKey(env)];
+  const locate = (name: string) => findExecutableOnPath(name, path, platform, env, process.cwd());
+  const candidates = [prefix + minor, prefix + minor.split(".")[0]];
+  if (absolute) {
+    candidates.push(launcherName, resolved);
+  }
+  const selected = candidates.find(
+    (name) => name !== "python" && name !== "pythonw" && locate(name),
+  );
+  if (selected || !windows) {
+    return selected ?? "default";
   }
   const launcher = locate("py");
   if (!launcher) {
@@ -1039,10 +1069,8 @@ export function windowsPreCommitPython(command: string, env: NodeJS.ProcessEnv) 
     encoding: "utf8",
     env: { ...env, PYTHONIOENCODING: "UTF-8" },
   });
-  return probe.status === 0 && probe.stdout.trim() ? preferred : "default";
+  return probe.status === 0 && probe.stdout.trim() ? "python" + minor : "default";
 }
-
-const pythonLauncher = /^python(?:\d+(?:\.\d+)?)?t?$/u;
 
 export function isWindowsVenvLauncherLink(file: string) {
   const dir = dirname(file);
@@ -1103,6 +1131,31 @@ function protectedNodeBinLink(checkout: string, file: string, selected?: string)
   return stat.isFile() && (windows || (stat.mode & 0o111) !== 0);
 }
 
+// Portable PyPy virtualenvs link runtime libraries from the same installation
+// as bin/python. A matching basename alone cannot establish their origin.
+function protectedPyPyLibrary(env: string, file: string) {
+  const directory = basename(dirname(file));
+  const name = basename(file);
+  const shared =
+    directory === "bin" && /^libpypy3(?:\.\d+)?-c\.(?:so|dylib)(?:\.debug)?$/u.test(name);
+  const portable =
+    directory === "lib" &&
+    /^(?:lib[\w.+-]+\.(?:so(?:\.\d+)*|dylib)|t(?:cl|k)\d+\.\d+)$/u.test(name);
+  if (!shared && !portable) {
+    return false;
+  }
+  const runtime = realpathSync(join(env, "bin", "python"));
+  const prefix = dirname(dirname(runtime));
+  const source = join(prefix, directory, name);
+  return (
+    /^pypy(?:\d+(?:\.\d+)?)?$/u.test(basename(runtime)) &&
+    basename(dirname(runtime)) === "bin" &&
+    readlinkSync(file) === source &&
+    cachePathAllowed(source, prefix) &&
+    protectedCacheTree(source)
+  );
+}
+
 function protectedVenvLink(checkout: string, file: string, interrupted: boolean) {
   const bin = dirname(file);
   const env = dirname(bin);
@@ -1113,7 +1166,7 @@ function protectedVenvLink(checkout: string, file: string, interrupted: boolean)
     return isWindowsVenvLauncherLink(file);
   }
   if (basename(bin) !== "bin" || !pythonLauncher.test(basename(file))) {
-    return false;
+    return protectedPyPyLibrary(env, file);
   }
   const link = readlinkSync(file);
   if (
@@ -1249,17 +1302,21 @@ function isHookEnvironment(name: string, prefix: string) {
   return name.length > prefix.length && name.startsWith(prefix);
 }
 
-function isInactiveHookSibling(
-  root: string,
-  name: string,
-  selection: ReturnType<typeof hookEnvironment>,
-) {
-  const sameLanguage = isHookEnvironment(name, selection.prefix);
-  if (sameLanguage && (!selection.name || name === selection.name)) {
-    return false;
-  }
-  if (selection.local) {
-    return true;
+type ScriptCheckout = Pick<HookSettings, "dependencies"> & { script: string };
+type HookTree = ReturnType<typeof hookEnvironment> | ScriptCheckout;
+
+function isInactiveHookSibling(root: string, name: string, selection: HookTree) {
+  if ("script" in selection) {
+    if (selection.script.includes(name.normalize().toLowerCase())) {
+      return false;
+    }
+  } else {
+    if (isHookEnvironment(name, selection.prefix) && (!selection.name || name === selection.name)) {
+      return false;
+    }
+    if (selection.local) {
+      return true;
+    }
   }
   const tracked = hookGit(root, [
     "--literal-pathspecs",
@@ -1273,21 +1330,19 @@ function isInactiveHookSibling(
   return tracked.status === 0 && tracked.stdout === "";
 }
 
-function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnvironment> | "all") {
+function protectedCacheTree(dir: string, environment?: HookTree | "all") {
+  const selected =
+    environment && environment !== "all" && !("script" in environment) ? environment : undefined;
   const interruptedBins = new Set<string>();
   const pending = [dir];
   while (pending.length > 0) {
     const file = pending.pop()!;
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (environment && stat?.isSymbolicLink()) {
+    if ((selected || environment === "all") && stat?.isSymbolicLink()) {
       const interrupted = interruptedBins.has(dirname(file));
       if (
         protectedVenvLink(dir, file, interrupted) ||
-        protectedNodeBinLink(
-          dir,
-          file,
-          interrupted && environment !== "all" ? environment.name : undefined,
-        )
+        protectedNodeBinLink(dir, file, interrupted ? selected?.name : undefined)
       ) {
         continue;
       }
@@ -1308,17 +1363,18 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
           if (!cacheEntryAllowed(child, entry, "execute")) {
             return false;
           }
-          if (!entry.isDirectory() && (environment.local || name === environment.name)) {
+          if (!entry.isDirectory() && (selected?.local || name === selected?.name)) {
             return false;
           }
           if (entry.isDirectory() && isInactiveHookSibling(dir, name, environment)) {
-            if (
-              environment.local ||
-              completedHook(child, dir, "execute", environment.dependencies)
-            ) {
+            if (selected?.local || completedHook(child, dir, "execute", environment.dependencies)) {
               continue;
             }
-            if (isHookEnvironment(name, environment.prefix) && !hasHookInstallation(child)) {
+            if (
+              selected &&
+              isHookEnvironment(name, selected.prefix) &&
+              !hasHookInstallation(child)
+            ) {
               interruptedBins.add(join(child, process.platform === "win32" ? "Scripts" : "bin"));
             }
           }
@@ -1799,6 +1855,7 @@ function onCheckoutDrive(path: string) {
 type HookSettings = {
   language: string;
   requirement: "checkout" | "script" | "environment";
+  entry?: string;
   languageVersion?: unknown;
   dependencies?: readonly string[];
 };
@@ -2301,8 +2358,22 @@ function configuredPreCommitHome(
         continue;
       }
       const prefix = preCommitEnvironmentPrefixes.get(language);
+      // Scripts run from the checkout. Keep any named path in scope even when
+      // quotes or escapes split a directory name in the shlex entry.
       const environment =
-        requirement === "script" ? undefined : prefix ? hookEnvironment(hook, prefix) : "all";
+        requirement === "script"
+          ? effective.entry?.trim()
+            ? {
+                script: effective.entry
+                  .replace(/['"\\]/gu, "")
+                  .normalize()
+                  .toLowerCase(),
+                dependencies,
+              }
+            : undefined
+          : prefix
+            ? hookEnvironment(hook, prefix)
+            : "all";
       const tree = JSON.stringify([row.checkout, environment]);
       if (!checkedTrees.has(tree)) {
         if (!protectedCacheTree(row.checkout, environment)) {
@@ -2310,7 +2381,7 @@ function configuredPreCommitHome(
         }
         checkedTrees.add(tree);
       }
-      if (!environment) {
+      if (!environment || (environment !== "all" && "script" in environment)) {
         continue;
       }
       let installed = false;

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
   isAlias,
@@ -41,7 +41,7 @@ import {
   withPreCommitStage,
   withPrekUmask,
   workflowHookEnv,
-  probePythonMinor,
+  preCommitPythonVersion,
   windowsPreCommitPython,
   cachedPrekConfig,
   preparePrekConfig,
@@ -293,6 +293,7 @@ function workflowPlan(
     const skipped = preCommitSkips.has(hook.id) || preCommitSkips.has(hook.alias ?? "");
     return {
       language,
+      entry: typeof hook.entry === "string" ? hook.entry : undefined,
       requirement: hookCacheRequirement(language, selects(hook) && runsAtCommit && !skipped),
       dependencies: hook.additional_dependencies ?? undefined,
       languageVersion:
@@ -600,8 +601,8 @@ function preCommitInterpreter(runner: string, locate: (name: string) => string |
       );
     return literalPath?.[1] ?? literalPath?.[2];
   }
-  const env = /^#![ \t]*\/usr\/bin\/env[ \t]+(python[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
-  return env ? locate(env) : /^#![ \t]*(\/\S*\/python[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
+  const env = /^#![ \t]*\/usr\/bin\/env[ \t]+((?:python|pypy)[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
+  return env ? locate(env) : /^#![ \t]*(\/\S*\/(?:python|pypy)[\d.]*t?)[ \t]*$/u.exec(shebang)?.[1];
 }
 
 function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
@@ -618,28 +619,7 @@ function defaultPreCommitPython(command: string, env: NodeJS.ProcessEnv) {
     return undefined;
   }
   const executable = command === "pre-commit" ? preCommitInterpreter(runner, locate) : runner;
-  if (!executable) {
-    return undefined;
-  }
-  try {
-    const resolved = basename(realpathSync(executable));
-    const launcher = basename(executable);
-    const version = /^python(\d+\.\d+)t?$/u.exec(resolved)?.[1];
-    const copy = /^python(?:\d+)?t?$/u;
-    const minor =
-      version ??
-      (copy.test(launcher) && copy.test(resolved) ? probePythonMinor(executable, env) : undefined);
-    if (!minor) {
-      return undefined;
-    }
-    return (
-      ["python" + minor, "python" + minor.split(".")[0], launcher, resolved].find(
-        (name) => name !== "python" && locate(name),
-      ) ?? "default"
-    );
-  } catch {
-    return undefined;
-  }
+  return executable ? preCommitPythonVersion(executable, env) : undefined;
 }
 
 function bootstrapPreCommit(

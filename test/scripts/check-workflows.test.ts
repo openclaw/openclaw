@@ -31,7 +31,7 @@ import {
   withConfiguredHook,
   preparePrekConfig,
   pinnedActionlintBuild,
-  probePythonMinor,
+  probePythonRuntime,
   stageZizmor,
   workflowCacheAclAllowed,
   workflowHookEnv,
@@ -2091,8 +2091,29 @@ describe("check-workflows", () => {
           expect(overrides(nodeHook)).toBe(warmed);
           companion.hooks.push({ id: "lint-other" });
           expect(run()).toMatch(/^private /u);
+          const companionScript = path.join(installation, "companion");
+          writeCommand(installation, "companion", ["exit 19"]);
+          for (const scriptLanguage of ["script", "unsupported_script"]) {
+            const relativeScript = { language: scriptLanguage, entry: '"./companion" --check' };
+            expect(overrides(relativeScript)).toBe(warmed);
+            for (const pair of [
+              [{ id: "lint-other", ...relativeScript }, { id: "lint-other" }],
+              [{ id: "lint-other" }, { id: "lint-other", ...relativeScript }],
+            ]) {
+              companion.hooks = pair;
+              expect(run()).toMatch(/^private /u);
+            }
+            // Even an untracked, marked installation can contain the script itself.
+            expect(
+              overrides({ ...relativeScript, entry: "'py_env-'python3.14/bin/lint-other" }),
+            ).toMatch(/^private /u);
+            chmodSync(companionScript, 0o770);
+            expect(overrides(relativeScript)).toMatch(/^private /u);
+            chmodSync(companionScript, 0o700);
+          }
           const tracked = path.join(environment, "tracked");
           writeFileSync(tracked, "");
+          expect(overrides({ language: "script", entry: "companion" })).toMatch(/^private /u);
           expect(overrides(nodeHook)).toMatch(/^private /u);
           rmSync(tracked);
           rmSync(companionState);
@@ -2485,6 +2506,55 @@ describe("check-workflows", () => {
           expect(run(dependencies, "default")).toMatch(/^private /u);
           rmSync(probe);
         }
+        const pypy = path.join(temp, "pypy");
+        const runtimeBin = path.join(pypy, "bin");
+        const hostLib = path.join(pypy, "lib");
+        const active = path.join(checkout, "py_env-pypy3.11");
+        renameSync(dir, active);
+        const launchers = path.join(active, "bin");
+        const lib = path.join(active, "lib");
+        for (const location of [runtimeBin, hostLib, lib]) {
+          mkdirSync(location, { recursive: true, mode: 0o700 });
+        }
+        const runtime = path.join(runtimeBin, "pypy3.11");
+        writeCommand(runtimeBin, "pypy3.11", ["shift", saved]);
+        symlinkSync(runtime, path.join(caller, "pypy3.11"));
+        symlinkSync(runtime, path.join(launchers, "pypy"));
+        for (const alias of ["python", "python3.11", "pypy3"]) {
+          symlinkSync("pypy", path.join(launchers, alias));
+        }
+        for (const target of ["bin/libpypy3.11-c.so", "lib/libz.so.1"]) {
+          writeFileSync(path.join(pypy, target), "");
+          symlinkSync(path.join(pypy, target), path.join(active, target));
+        }
+        const tk = path.join(hostLib, "tk8.6");
+        mkdirSync(tk);
+        symlinkSync(tk, path.join(lib, "tk8.6"));
+        const choose = () => run(dependencies, "default");
+        const ready = "warmed " + realpathSync(home);
+        writeFileSync(entry, "#!/usr/bin/env pypy3.11\n" + saved);
+        expect(choose()).toBe(ready);
+        writeFileSync(entry, "#!" + path.join(launchers, "python") + "\n" + saved);
+        expect(choose()).toBe(ready);
+        const child = path.join(tk, "init.tcl");
+        writeFileSync(child, "", { mode: 0o600 });
+        chmodSync(child, 0o660);
+        expect(choose()).toMatch(/^private /u);
+        chmodSync(child, 0o600);
+        const wrong = path.join(active, "lib/libz.so.1");
+        rmSync(wrong);
+        const foreign = path.join(temp, "libz.so.1");
+        writeFileSync(foreign, "");
+        symlinkSync(foreign, wrong);
+        expect(choose()).toMatch(/^private /u);
+        rmSync(wrong);
+        rmSync(path.join(caller, "pypy3.11"));
+        symlinkSync(runtime, path.join(caller, "pypy3"));
+        renameSync(active, path.join(checkout, "py_env-pypy3"));
+        writeFileSync(entry, "#!/usr/bin/env pypy3\n" + saved);
+        expect(choose()).toBe(ready);
+        rmSync(path.join(caller, "pypy3"));
+        renameSync(path.join(checkout, "py_env-pypy3"), dir);
         const pattern = path.join(long, "glob?");
         symlinkSync(literal, pattern);
         launcher(path.join(pattern, "python"));
@@ -2752,6 +2822,14 @@ describe("check-workflows", () => {
       expect(resolve()).toBe("python3");
       writeCommand(dir, "python3.14.exe", ["exit 1"]);
       expect(resolve()).toBe("python3.14");
+      writeCommand(dir, "python3", [
+        "echo 'Python 3.11.17 (build)'",
+        "echo '[PyPy 8.0.1 with GCC]'",
+      ]);
+      writeCommand(dir, "pypy3.exe", ["exit 1"]);
+      expect(resolve()).toBe("pypy3");
+      writeCommand(dir, "pypy3.11.exe", ["exit 1"]);
+      expect(resolve()).toBe("pypy3.11");
     },
   );
 
@@ -3660,10 +3738,10 @@ describe("check-workflows", () => {
         `exec "$NODE" -e 'setTimeout(() => console.log("Python 3.14.4"), 80)'`,
       ]);
       const probe = (seconds?: string) =>
-        probePythonMinor(path.join(bin, "python"), {
+        probePythonRuntime(path.join(bin, "python"), {
           NODE: testNodeExecPath,
           OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: seconds,
-        });
+        })?.minor;
       expect(probe()).toBe("3.14");
       expect(probe("0.01")).toBeUndefined();
       expect(probe("10")).toBe("3.14");

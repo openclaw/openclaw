@@ -490,7 +490,10 @@ Python environment with a missing interpreter leaves the selected Node hook usab
 [Pinned remote hooks also share checkouts](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L171-L201).
 The checker inspects files tracked in the commit or the index. To skip an unused
 installation it also verifies the installation marker against the checkout's
-ordered dependencies. An interrupted installation of a different version may
+ordered dependencies. A `script` or `unsupported_script` hook can use its
+repository script alongside an installed Python hook. The checker still
+inspects any installation named in the script entry and any selected by
+another hook in the run. An interrupted installation of a different version may
 leave a broken Python launcher or npm link. The checker still inspects
 the rest of that tree. Pre-commit can install missing environments in the same
 protected store.
@@ -504,7 +507,10 @@ does not limit scanner execution.
 
 On Unix, the checker reads the pre-commit launcher's interpreter line.
 It also recognizes the [shell launcher pip generates](https://github.com/pypa/pip/blob/2f4d4a836ed00076001376fbb0ce6dc4f22cdae2/src/pip/_vendor/distlib/scripts.py#L147-L164)
-for long paths and paths containing spaces.
+for long paths and paths containing spaces. With PyPy, pre-commit looks for
+`pypy3.11` and then `pypy3` for a 3.11 runner. The checker verifies the
+selected environment, including portable libraries linked from that same
+PyPy installation.
 
 On Windows, the checker asks the installed pre-commit command to write a
 [temporary hook template](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/install_uninstall.py#L90-L106)
