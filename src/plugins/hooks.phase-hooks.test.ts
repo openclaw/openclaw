@@ -5,10 +5,12 @@ import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/
 import { readToolAllowlistIntersection } from "../agents/tool-policy.js";
 import { normalizeTranscriptJsonValue } from "../config/sessions/transcript-json-normalize.js";
 import type { OwnedWait } from "../sessions/session-controller.watchdog-state.js";
+import { createSessionControllerWatchdog } from "../sessions/session-controller.watchdog.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { PluginHookAgentContext } from "./hook-types.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fixtures.js";
+import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { KNOWLEDGE_INDEX_REGISTRATION_ID, ProjectMemoryBudget } from "./project-memory-budget.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
@@ -448,6 +450,50 @@ function dispatch(
 }
 
 describe("prompt hook invocation", () => {
+  it.each(["late after synchronous setup", "removed during reload"] as const)(
+    "does not extend a reply for a handler that is %s",
+    async (outcome) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(0);
+      const watchdog = createSessionControllerWatchdog({
+        startedAtMs: 0,
+        readPhase: () => "active",
+        isCurrent: () => true,
+        requestStop: () => "blocked",
+        expireCleanup: () => "blocked",
+      });
+      const finish = createDeferredCore();
+      const registry = createMockPluginRegistry([
+        {
+          hookName: "before_prompt_build",
+          timeoutMs: 480_000,
+          handler: () => {
+            if (outcome === "removed during reload") {
+              registry.typedHooks.length = 0;
+              throw new PluginInstanceUnavailableError("test-plugin", finish.promise);
+            }
+            vi.setSystemTime(2_000);
+            return finish.promise.then(() => ({ prependContext: "Expired context" }));
+          },
+        },
+      ]);
+      try {
+        const pending = createHookRunner(registry).runBeforePromptBuild(phaseEvent, {}, undefined, {
+          watchdog,
+        });
+        vi.setSystemTime(outcome === "removed during reload" ? 420_000 : 481_000);
+        finish.resolve();
+        const result = await pending;
+        expect(watchdog.decide().reason).toBe("semantic_stall");
+        expect(result).toBeUndefined();
+      } finally {
+        finish.resolve();
+        watchdog.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([
     { phase: "ordinary", outcome: "returned" },
     { phase: "ordinary", outcome: "threw" },
