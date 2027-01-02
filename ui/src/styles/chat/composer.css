@@ -3513,24 +3513,28 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       --oc-overlay-fit flip-inline;
   }
 
-  /* Avoid WebKitGTK layout hangs while resolving the new-chat picker's anchor fallbacks. */
-  html.openclaw-native-desktop[data-native-platform="linux"]
-    .new-session-page
-    .chat-controls__model-picker
-    > .chat-picker-overlay {
-    position-anchor: auto !important;
-    position-area: none;
-    position-try-fallbacks: none;
-    inset: 8px;
-    margin: auto;
-    justify-self: auto;
-    height: fit-content;
-    max-width: calc(100dvw - 16px);
-  }
-
   .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay {
     bottom: auto;
     margin-bottom: 8px;
+  }
+
+  /* Keep the native Linux New Chat picker by its button without using CSS anchors. */
+  .chat-controls__model-picker > .chat-picker-overlay[data-new-chat-picker-side] {
+    position-anchor: auto !important;
+    position-area: none;
+    position-try-fallbacks: none;
+    inset: var(--new-chat-picker-top, auto) auto var(--new-chat-picker-bottom, auto)
+      var(--new-chat-picker-left);
+    width: var(--new-chat-picker-width);
+    max-height: var(--new-chat-picker-max-height);
+    margin: 0;
+  }
+
+  .chat-controls__model-picker
+    > .chat-picker-overlay[data-new-chat-picker-side]
+    > .chat-controls__model-menu {
+    width: 100%;
+    max-height: inherit;
   }
 
   .chat-controls__model-browser {
@@ -3671,6 +3675,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     .chat-controls__model-picker[open] > .chat-picker-overlay:not([data-phase="closing"]) {
       animation: chat-model-picker-in 200ms cubic-bezier(0.22, 0.8, 0.24, 1);
       transform-origin: right bottom;
+
+      &[data-new-chat-picker-side="bottom"] {
+        transform-origin: right top;
+      }
     }
   }
 
