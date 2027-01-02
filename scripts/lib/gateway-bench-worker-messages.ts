@@ -86,6 +86,7 @@ const taskOperations = new Set([
   "transcript-stats",
   "transcript-watermark",
   "transcript-message-presence",
+  "transcript-inactive-identity",
   "transcript-anchors",
   "transcript-raw-delta",
   "transcript-visible-delta",
