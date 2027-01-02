@@ -1,7 +1,12 @@
+import os from "node:os";
 import path from "node:path";
 import { coerceErrorMessage as formatPackageReadFailure } from "@openclaw/normalization-core/error-coercion";
-import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { isValidProfileName } from "../cli/profile-name.js";
+import { resolveProfileStateDir } from "../cli/profile-utils.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
+import { normalizePathForComparison, resolveStateDir } from "../config/paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
@@ -115,6 +120,21 @@ export async function listPluginOpenClawHostLinkIssues(
   };
 }
 
+function resolveHostLinkRepairCommand(params: PluginHostLinkDoctorParams): string {
+  const env = params.env ?? process.env;
+  const selected = getSelectedCliProfile();
+  const envWithSelected = selected ? { ...env, OPENCLAW_PROFILE: selected } : env;
+  if (
+    selected &&
+    isValidProfileName(selected) &&
+    normalizePathForComparison(params.stateDir ?? resolveStateDir(env)) ===
+      normalizePathForComparison(resolveProfileStateDir(selected, env, os.homedir))
+  ) {
+    return formatRecoveryCommand("openclaw doctor --fix", envWithSelected);
+  }
+  return formatCliCommand("openclaw doctor --fix", envWithSelected);
+}
+
 export async function maybeRepairPluginOpenClawHostLinks(
   params: PluginHostLinkDoctorParams,
 ): Promise<boolean> {
@@ -130,10 +150,11 @@ export async function maybeRepairPluginOpenClawHostLinks(
           [
             `${label} need repair:`,
             ...issues.map((issue) => `- ${issue.packageName}: ${issue.reason}`),
-            `Repair with ${formatCliCommand("openclaw doctor --fix")} to relink ${packages} plugin packages.`,
+            `Repair with the following command to relink ${packages} plugin packages:`,
           ].join("\n"),
           "Plugin registry",
         );
+        noteCommandBlock(resolveHostLinkRepairCommand(params));
       }
     };
     reportLinks(audit.peerLinkIssues, "Managed npm OpenClaw host peer links", "managed npm");

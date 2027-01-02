@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { note } from "../../packages/terminal-core/src/note.js";
+import { note, noteCommandBlock } from "../../packages/terminal-core/src/note.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolvePluginNpmGenerationProjectDir } from "../plugins/install-paths.js";
 import * as installRecordsOwner from "../plugins/installed-plugin-index-records.js";
@@ -20,8 +20,16 @@ import {
 } from "./doctor-plugin-registry.js";
 import { hermeticEnv } from "./doctor-plugin-registry.test-support.js";
 
+// mock-isolation: Capture Doctor notes and command blocks without writing to the terminal.
 vi.mock("../../packages/terminal-core/src/note.js", () => ({
   note: vi.fn(),
+  noteCommandBlock: vi.fn(),
+}));
+
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
 }));
 
 const tempDirs = useStateDatabaseTempDirs();
@@ -30,8 +38,10 @@ function writeJson(dir: string, value: unknown, name = "package.json") {
 }
 
 afterEach(() => {
+  cliProfile.selected = undefined;
   vi.restoreAllMocks();
   vi.mocked(note).mockReset();
+  vi.mocked(noteCommandBlock).mockReset();
 });
 
 function makePlugin({
@@ -291,4 +301,60 @@ it("repairs an archive plugin's dangling host link without its original archive"
   expect(fs.readFileSync(path.join(packageDir, "package.json"))).toEqual(packageBytes);
   expect(fs.existsSync(archivePath)).toBe(false);
   expect(fs.existsSync(removedHost)).toBe(false);
+});
+
+it.each([
+  [undefined, undefined, undefined, "openclaw doctor --fix"],
+  [undefined, "default", undefined, "openclaw doctor --fix"],
+  [undefined, "work", undefined, "openclaw --profile work doctor --fix"],
+  ["work", "work", undefined, "openclaw --profile work doctor --fix"],
+  ["work", undefined, undefined, "openclaw --profile work doctor --fix"],
+  ["default", "default", undefined, "openclaw doctor --fix"],
+  ["default", "work", undefined, "openclaw doctor --fix"],
+  [undefined, undefined, "demo", "openclaw --container demo doctor --fix"],
+] as const)(
+  "renders the plugin host links repair command (selected=%s, inherited=%s, container=%s)",
+  async (selected, inherited, container, expectedCommand) => {
+    cliProfile.selected = selected;
+    const { stateDir, packageDir } = makePlugin();
+    await writeInstallRecords(stateDir, {
+      email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+    });
+    const baseParams = doctorParams(stateDir, false);
+    await maybeRepairPluginOpenClawHostLinks({
+      ...baseParams,
+      env: {
+        ...baseParams.env,
+        OPENCLAW_PROFILE: inherited,
+        OPENCLAW_CONTAINER_HINT: container,
+      },
+    });
+    expect(note).toHaveBeenCalledWith(
+      expect.stringContaining("Repair with the following command to relink"),
+      "Plugin registry",
+    );
+    expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(expectedCommand);
+  },
+);
+
+it("keeps the explicit default selector when the inspected state directory is the default profile directory", async () => {
+  const home = tempDirs.make("openclaw-host-links-home-");
+  const stateDir = path.join(home, ".openclaw");
+  const { packageDir } = makePlugin({ stateDir });
+  await writeInstallRecords(stateDir, {
+    email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+  });
+  cliProfile.selected = "default";
+  const baseParams = doctorParams(stateDir, false);
+  await maybeRepairPluginOpenClawHostLinks({
+    ...baseParams,
+    env: {
+      ...baseParams.env,
+      HOME: home,
+      OPENCLAW_PROFILE: "work",
+    },
+  });
+  expect(noteCommandBlock).toHaveBeenCalledExactlyOnceWith(
+    "openclaw --profile default doctor --fix",
+  );
 });
