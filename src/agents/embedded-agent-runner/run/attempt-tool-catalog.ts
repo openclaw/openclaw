@@ -200,6 +200,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         preserveToolNames: localModelLeanPreserveToolNames,
         sessionPermissionPolicy: preparedToolBase.sessionPermissionPolicy,
         sandboxedWorkspace: input.setup.sandbox?.enabled,
+        scheduledExecTarget: attempt.scheduledToolPolicy?.execTarget,
         execOverrides: preparedToolBase.editorExecPolicy ?? attempt.execOverrides,
         requireWorkspaceOnly: attempt.requireWorkspaceOnly,
         pinnedTools:

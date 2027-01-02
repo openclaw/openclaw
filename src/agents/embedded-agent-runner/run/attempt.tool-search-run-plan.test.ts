@@ -47,6 +47,7 @@ async function plan(
     visibleTools?: AnyAgentTool[];
     editorPreference?: "apply_patch" | "edit_write";
     editorExecPolicy?: execDefaults.ExecPolicyOverrides;
+    scheduledToolPolicy?: EmbeddedRunAttemptParams["scheduledToolPolicy"];
     workspaceSession?: boolean;
     checkCatalog?: (
       catalog: Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>,
@@ -122,6 +123,7 @@ async function plan(
         baseUrl: "https://example.test/v1",
       }),
       thinkLevel: "off",
+      scheduledToolPolicy: options.scheduledToolPolicy,
       toolsAllow: options.allow === null ? undefined : (options.allow ?? ["missing_tool"]),
       toolExecutionAllow: options.toolExecutionAllow,
       disableTools: options.disableTools,
@@ -328,33 +330,40 @@ describe("embedded attempt tool catalog", () => {
       }
     },
   );
-  it("keeps remote patch operations when a full Gateway shell targets another workspace", async () => {
-    const memory = createMemoryPatchSandbox({ "draft.txt": "draft\n", "obsolete.txt": "old\n" });
-    await plan({
-      uncompactedTools: [
-        tool("edit"),
-        tool("write"),
-        createApplyPatchTool(memory.options),
-        tool("exec"),
-      ],
-      editorPreference: "edit_write",
-      toolSearch: false,
-      allow: null,
-      clientTools: [],
-      sandboxed: true,
-      config: { tools: { exec: { host: "gateway", mode: "full" } } },
-      checkCatalog: async (catalog) => {
-        const patch = catalog.effectiveTools.find((item) => item.name === "apply_patch");
-        expect(patch).toBeDefined();
-        await patch?.execute("remote", {
-          input:
-            "*** Begin Patch\n*** Delete File: obsolete.txt\n*** Update File: draft.txt\n*** Move to: final.txt\n@@\n-draft\n+final\n*** End Patch",
-        });
-        expect([...memory.files.keys()]).toEqual(["/sandbox/final.txt"]);
-        expect(memory.files.get("/sandbox/final.txt")?.toString()).toBe("final\n");
-      },
-    });
-  });
+  it.each(["remote workspace", "scheduled approval"] as const)(
+    "keeps patch operations when a full Gateway shell needs a fallback: %s",
+    async (reason) => {
+      const memory = createMemoryPatchSandbox({ "draft.txt": "draft\n", "obsolete.txt": "old\n" });
+      await plan({
+        uncompactedTools: [
+          tool("edit"),
+          tool("write"),
+          createApplyPatchTool(memory.options),
+          tool("exec"),
+        ],
+        editorPreference: "edit_write",
+        toolSearch: false,
+        allow: reason === "scheduled approval" ? ["exec", "edit", "write"] : null,
+        clientTools: [],
+        sandboxed: reason === "remote workspace",
+        scheduledToolPolicy:
+          reason === "scheduled approval"
+            ? { version: 1, mode: "trusted", execTarget: { host: "gateway", ask: "always" } }
+            : undefined,
+        config: { tools: { exec: { host: "gateway", mode: "full" } } },
+        checkCatalog: async (catalog) => {
+          const patch = catalog.effectiveTools.find((item) => item.name === "apply_patch");
+          expect(patch).toBeDefined();
+          await patch?.execute("remote", {
+            input:
+              "*** Begin Patch\n*** Delete File: obsolete.txt\n*** Update File: draft.txt\n*** Move to: final.txt\n@@\n-draft\n+final\n*** End Patch",
+          });
+          expect([...memory.files.keys()]).toEqual(["/sandbox/final.txt"]);
+          expect(memory.files.get("/sandbox/final.txt")?.toString()).toBe("final\n");
+        },
+      });
+    },
+  );
   it("restores broader editors when the live Workspace policy clears", async () => {
     const names = ["edit", "write", "apply_patch"];
     await plan({

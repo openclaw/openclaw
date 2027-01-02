@@ -53,6 +53,7 @@ type PreparedToolSurface = Pick<
   > & {
     preserveToolNames: Iterable<string>;
     sandboxedWorkspace?: boolean;
+    scheduledExecTarget?: ScheduledToolPolicyContext["execTarget"];
     execOverrides?: Parameters<typeof projectEffectiveExecPolicy>[0]["overrides"];
     pinnedTools?: readonly { name: string }[];
   };
@@ -280,7 +281,8 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
         overrides: prepared?.execOverrides,
         permissionPolicy: prepared?.sessionPermissionPolicy,
         participationCeiling: pluginExecutionAuthority?.participationCeiling,
-        scheduledExecTarget: params.scheduledToolPolicy?.execTarget,
+        scheduledExecTarget:
+          prepared?.scheduledExecTarget ?? params.scheduledToolPolicy?.execTarget,
         modelExecCeilings: resolveModelExecCeilings({
           ...agent,
           modelProvider: params.modelProvider,
