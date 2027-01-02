@@ -61,6 +61,21 @@ describe("guardedJsonApiRequest", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])(
+    "distinguishes transport failures with dispatched=%s",
+    async (dispatched) => {
+      const failure = new Error("transport failed");
+      fetchWithSsrFGuardMock.mockImplementationOnce(async ({ onDispatch }) => {
+        if (dispatched) {
+          onDispatch("https://api.example.com");
+        }
+        throw failure;
+      });
+      await expect(guardedJsonApiRequest(DEFAULT_REQUEST)).rejects.toBe(failure);
+      expect(isRejectedCarrierRequest(failure)).toBe(!dispatched);
+    },
+  );
+
   it.each([400, 408, 503])(
     "preserves HTTP %i classification despite an interrupted body",
     async (status) => {
