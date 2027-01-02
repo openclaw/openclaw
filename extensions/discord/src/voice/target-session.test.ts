@@ -543,7 +543,7 @@ defineDiscordVoiceTests((h) => {
 
   async function joinAgents(separateAgents = true) {
     h.resolveRealtimeVoiceAgentContextInstructionsMock.mockImplementation(
-      (async (params: { agentId: string }) => `Files of ${params.agentId}.`) as never,
+      async ({ agentId }) => `Files of ${agentId}.`,
     );
     h.resolveConfiguredRealtimeVoiceProviderMock.mockImplementation((params) => ({
       provider: { id: "openai" },
@@ -596,7 +596,7 @@ defineDiscordVoiceTests((h) => {
     {
       name: "another speaker first",
       order: [BOB, ALICE, BOB, ALICE],
-      connections: [targetAgent, ownAgent],
+      connections: [targetAgent, ownAgent, targetAgent],
     },
   ])("uses the files of each realtime speaker's agent with $name", async (row) => {
     const voice = await joinAgents();
@@ -615,12 +615,20 @@ defineDiscordVoiceTests((h) => {
     expect(await voice.hear(ALICE)).toEqual([targetAgent]);
   });
 
+  it("closes the prepared realtime connection when the first speaker can't use it", async () => {
+    const voice = await joinAgents();
+    await voice.hear(BOB);
+    expect(h.realtimeBridgeAt(0).session.close).toHaveBeenCalledOnce();
+  });
+
   it("keeps each realtime speaker's files when the voice changes", async () => {
     const voice = await joinAgents();
     await voice.hear(BOB);
     await voice.hear(ALICE);
     const [selection] = h.registerRealtimeVoiceSelectionMock.mock.calls[0]!;
+    const before = voice.connections().length;
     await selection.changeVoice("cedar", { assertCurrent: () => {} });
+    expect(voice.connections().slice(before)).toEqual([ownAgent, targetAgent]);
     expect(await voice.hear(BOB)).toEqual([ownAgent]);
     expect(await voice.hear(ALICE)).toEqual([targetAgent]);
   });
