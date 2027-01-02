@@ -50,7 +50,7 @@ function options() {
   });
   if (values.help) {
     console.log(usage);
-    return;
+    return null;
   }
   if (!values.root || !values.output || values.trace === "") {
     throw new Error("Provide --root and --output and a path for --trace when enabled");
