@@ -38,6 +38,13 @@ const person = { channelId: "discord", accountId: "default", senderId: "999" };
 const owner: Source = { kind: "channel-owner", sender: person };
 const none: Source = { kind: "unavailable", reason: "no-source" };
 const slackDm = { channel: "slack", to: "channel:D1", accountId: "default" };
+const slackDelivery = (user: string, nativeChannelId: string) => {
+  const context = { channel: "slack", to: `user:${user}`, accountId: "default" };
+  return normalizeSessionDeliveryState({
+    context,
+    origin: { provider: "slack", chatType: "direct", to: context.to, nativeChannelId },
+  });
+};
 const slackOwner: Source = {
   kind: "channel-owner",
   sender: { channelId: "slack", accountId: "default", senderId: "U1" },
@@ -430,6 +437,32 @@ it.for([
     saved: { route: { ...slackDm, replyToId: "100.1" } },
     sentTo: { channel: "slack", to: "user:U1", threadId: undefined },
     notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message whose channel belongs to the requester",
+    sessionKey: MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D1") },
+    saved: { route: { ...slackDm, threadId: "100.1" } },
+    sentTo: { channel: "slack", to: "channel:D1", threadId: "100.1" },
+    notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message saved for another channel",
+    sessionKey: MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U1", "D2") },
+    saved: { route: { ...slackDm, threadId: "100.1" } },
+    sentTo: { channel: "slack", to: "user:U1", threadId: "100.1" },
+    notices: [NOTE],
+  },
+  {
+    name: "a Slack direct message channel that belongs to another person",
+    sessionKey: MAIN,
+    source: slackOwner,
+    entry: { delivery: slackDelivery("U2", "D1") },
+    saved: { route: { ...slackDm, threadId: "100.1" } },
+    notices: [],
   },
   {
     name: "a Slack direct message outside the session's last thread",
