@@ -101,6 +101,7 @@ struct IncrementalSpeechBuffer {
         var inCodeBlock = self.inCodeBlock
         var buffer = ""
         var bufferAtBoundary = ""
+        let readsCode = !self.splitsLongSentences && isFinal && !self.isMostlyCode
 
         while idx < chars.count {
             if idx + 2 < chars.count,
@@ -108,12 +109,18 @@ struct IncrementalSpeechBuffer {
                chars[idx + 1] == "`",
                chars[idx + 2] == "`"
             {
+                if !self.splitsLongSentences, !isFinal { break }
                 inCodeBlock.toggle()
                 idx += 3
+                if inCodeBlock, readsCode,
+                   let end = chars[idx...].firstIndex(where: { $0 == "\n" || $0 == "`" }), chars[end] == "\n"
+                {
+                    idx = end
+                }
                 continue
             }
 
-            if !inCodeBlock {
+            if !inCodeBlock || readsCode {
                 let currentChar = chars[idx]
                 buffer.append(currentChar)
                 if self.isBoundary(at: idx, in: chars, isFinal: isFinal) ||

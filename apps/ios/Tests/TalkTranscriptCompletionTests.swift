@@ -65,7 +65,17 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.proseThenCode)
     }
 
+    func testAShortCommandIsReadAloud() async throws {
+        try await self.checkTranscriptCompletion(.shortCommand)
+    }
+
+    func testTheCodeNoticeKeepsTheVoiceOfItsReply() async throws {
+        try await self.checkTranscriptCompletion(.codeWithVoice)
+    }
+
     private enum Outcome: Sendable {
+        case shortCommand
+        case codeWithVoice
         case correctedWhileSpeaking
         case proseThenCode
         case withdrawnForJSON
@@ -245,6 +255,15 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 try await stream("It is Tuesday. Bring a pen.", state: "final") {
                     manager._test_finishingPushToTalkCaptureId() == nil
                 }
+            case .shortCommand:
+                try await stream("To see where you are, run this:\n```sh\npwd") { player.payloads.count == 1 }
+                try await stream("To see where you are, run this:\n```sh\npwd\n```", state: "final") {
+                    player.payloads.count == 2
+                }
+            case .codeWithVoice:
+                try await stream("{\"voice\":\"nova\",\"once\":true}\n\(Self.codeBlock)", state: "final") {
+                    player.payloads.count == 1
+                }
             case .proseThenCode:
                 try await stream("Here is the fix.\n\(Self.codeBlock)", state: "final") { player.payloads.count == 2 }
             case .corrected:
@@ -313,6 +332,11 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 XCTAssertEqual(player.spokenTexts, ["I've put the detailed response on screen."])
             } else if outcome == .correctedWhileSpeaking {
                 XCTAssertEqual(player.spokenTexts, ["It is Monday.", "It is Tuesday.", "Bring a pen."])
+            } else if outcome == .shortCommand {
+                XCTAssertEqual(player.spokenTexts, ["To see where you are, run this:", "pwd"])
+            } else if outcome == .codeWithVoice {
+                XCTAssertEqual(player.spokenTexts, ["I've put the detailed response on screen."])
+                XCTAssertEqual(synthesizer.voices, ["nova"])
             } else if outcome == .proseThenCode {
                 XCTAssertEqual(player.spokenTexts, ["Here is the fix.", "I've put the detailed response on screen."])
             } else if outcome == .nextPartFails {
@@ -399,12 +423,14 @@ private actor TranscriptRequestCapture {
 @MainActor
 private final class TranscriptSpeechSynthesizer: TalkGatewaySpeechSynthesizing {
     private(set) var texts: [String] = []
+    private(set) var voices: [String?] = []
     var holdsNext = false
     var failsNext = false
     private var held: CheckedContinuation<Void, Never>?
 
     func synthesize(_ request: TalkGatewaySpeechRequest) async throws -> TalkGatewaySpeechAudio {
         self.texts.append(request.text)
+        self.voices.append(request.directive?.voiceId)
         let fails = self.failsNext
         self.failsNext = false
         if self.holdsNext {

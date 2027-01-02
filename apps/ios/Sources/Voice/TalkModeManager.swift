@@ -4027,18 +4027,15 @@ final class TalkModeManager {
               self.isCurrentSpeechGeneration(speechGeneration)
         else { return false }
         self.ingestIncrementalSpeech(text, isFinal: true)
+        if self.runtimeRoute.usesGatewayTalkSpeak, self.incrementalSpeechBuffer.isMostlyCode {
+            self.enqueueIncrementalSpeech(Self.mostlyCodeNotice)
+        }
         await self.finishIncrementalSpeech()
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
         self.commitIncrementalOverride()
-        var unspoken: String?
-        if self.runtimeRoute.usesGatewayTalkSpeak, self.incrementalSpeechBuffer.isMostlyCode {
-            unspoken = Self.mostlyCodeNotice
-        } else if self.incrementalSpeechFirstStart == nil {
+        if self.incrementalSpeechFirstStart == nil {
             // A reply with no incremental segment (for example a single-line JSON reply) is spoken whole.
-            unspoken = text
-        }
-        if let unspoken {
-            let played = await self.playAssistant(text: unspoken, context: gatewayContext)
+            let played = await self.playAssistant(text: text, context: gatewayContext)
             if !played { self.incrementalSpeechIncomplete = true }
         }
         return !Task.isCancelled && !self.incrementalSpeechIncomplete
