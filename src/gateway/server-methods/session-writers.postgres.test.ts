@@ -562,6 +562,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     "cross-store",
     "conversation guard",
     "mixed native source",
+    "opaque source",
   ])("keeps the %s lookup exclusive across chats", async (lookup) => {
     const [a, b] = pair();
     const address = {
@@ -607,6 +608,11 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           source,
           Object.assign(() => {}, { nativeSource: true }),
         ]);
+      }
+      if (lookup === "opaque source") {
+        source = composeSessionSourceAssertion([source], (checkSource) => checkSource(), {
+          hasOpaqueCheck: true,
+        });
       }
       const patch = track(
         applySessionEntryOperation(

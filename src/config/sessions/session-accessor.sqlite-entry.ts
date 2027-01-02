@@ -524,6 +524,8 @@ async function patchSqliteSessionEntrySnapshot(
         if (
           chatKeys &&
           (source.transaction ||
+            source.hasOpaqueCheck ||
+            source.opaqueCommitGuard ||
             (source.checks.length > 0 && locality !== "same-store") ||
             source.checks.some(
               ({ predicate }) =>

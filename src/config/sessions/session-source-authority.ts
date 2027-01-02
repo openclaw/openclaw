@@ -162,7 +162,7 @@ const sessionSourceScopes = new AsyncLocalStorage<
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
 const composedSources = new WeakMap<
   SessionSourceAssertion,
-  readonly (SessionSourceAssertion | undefined)[]
+  readonly (SessionSourceAssertion | undefined)[] | undefined
 >();
 
 export function sessionSourcePredicateKeys(
@@ -603,7 +603,7 @@ export function composeSessionSourceAssertion(
       },
     },
   );
-  composedSources.set(assertion, sources);
+  composedSources.set(assertion, options?.hasOpaqueCheck ? undefined : sources);
   if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
     bindSynchronousSessionSource(assertion);
   }
