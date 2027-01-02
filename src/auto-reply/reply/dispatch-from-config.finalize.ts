@@ -123,6 +123,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   let continuationStatusOutcome:
     | Awaited<ReturnType<typeof state.sendFinalPayload>>["dispatcherOutcome"]
     | undefined;
+  let continuationSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> | undefined;
   const settleContinuation = async (statusDelivered: boolean) => {
     if (!pendingContinuationSettlement || continuationSettlementAttempted) {
       return;
@@ -256,10 +257,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       await settleContinuation(true);
     }
   } finally {
-    if (continuationStatusOutcome) {
-      const outcome = await continuationStatusOutcome;
-      await settleContinuation(outcome === "delivered");
-    } else {
+    try {
+      if (continuationStatusOutcome) {
+        continuationSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
+        const outcome =
+          continuationSettleResult === "settled" ? await continuationStatusOutcome : undefined;
+        await settleContinuation(outcome === "delivered");
+      }
+    } finally {
       await settleContinuation(false);
     }
   }
@@ -427,12 +432,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !sessionWriterDeliveryRevoked &&
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
-  let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
+  let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> =
+    continuationSettleResult ?? "settled";
   if (
-    noVisibleReplyFallbackAllowed() ||
-    turnLedger.hasQueuedTerminal() ||
-    turnLedger.resolveTerminalDelivery() === "pending" ||
-    (explicitSilence && queuedFinal)
+    queuedSettleResult === "settled" &&
+    (noVisibleReplyFallbackAllowed() ||
+      turnLedger.hasQueuedTerminal() ||
+      turnLedger.resolveTerminalDelivery() === "pending" ||
+      (explicitSilence && queuedFinal))
   ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
     throwIfDispatchOperationAborted();

@@ -10,6 +10,7 @@ import {
   setDiscordTestRegistry,
 } from "./dispatch-from-config.shared.test-harness.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import {
@@ -495,5 +496,71 @@ describe("accepted continuation status delivery", () => {
     });
 
     expect(operationDuringSettle).toBe(true);
+  });
+
+  it("releases a stalled continuation status and reply operation when Stop aborts dispatch", async () => {
+    const deliverEntered = createDeferred();
+    const stalled = createDeferred();
+    const abortController = new AbortController();
+    dispatcher = createReplyDispatcher({
+      deliver: async () => {
+        deliverEntered.resolve();
+        await stalled.promise;
+      },
+    });
+    const dispatchPromise = dispatchReplyFromConfig({
+      ctx: createHookCtx(),
+      cfg: emptyConfig,
+      dispatcher,
+      replyOptions: { abortSignal: abortController.signal },
+      replyResolver: statusResolver(settle, statusReply()),
+    });
+    try {
+      await deliverEntered.promise;
+      abortController.abort();
+
+      await dispatchPromise;
+
+      expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+      expect(getSessionControllerOperation("agent:test:session")).toBeUndefined();
+    } finally {
+      stalled.resolve();
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+    expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("releases a stalled continuation status and reply operation when the delivery deadline expires", async () => {
+    vi.useFakeTimers();
+    const deliverEntered = createDeferred();
+    const stalled = createDeferred();
+    dispatcher = createReplyDispatcher({
+      deliver: async () => {
+        deliverEntered.resolve();
+        await stalled.promise;
+      },
+    });
+    const dispatchPromise = dispatchReplyFromConfig({
+      ctx: createHookCtx(),
+      cfg: emptyConfig,
+      dispatcher,
+      replyResolver: statusResolver(settle, statusReply()),
+    });
+    try {
+      await deliverEntered.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await dispatchPromise;
+
+      expect(settle).toHaveBeenCalledExactlyOnceWith(false);
+      expect(getSessionControllerOperation("agent:test:session")).toBeUndefined();
+    } finally {
+      stalled.resolve();
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+      vi.useRealTimers();
+    }
+    expect(settle).toHaveBeenCalledExactlyOnceWith(false);
   });
 });
