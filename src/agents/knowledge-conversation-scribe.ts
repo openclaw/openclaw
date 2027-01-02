@@ -154,29 +154,59 @@ export class ConversationScribeWork {
     }
     const scopeLine =
       /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/;
-    const settingsHeader = /^[ \t]*Settings:[ \t]*$/m.exec(prompt);
-    let settings: RegExpExecArray | null;
-    if (settingsHeader) {
-      settings = null;
-      const block = prompt.slice(settingsHeader.index + settingsHeader[0].length).split("\n");
-      for (const raw of block.slice(1)) {
-        const line = raw.replace(/\r$/, "");
+    const lines = prompt.split("\n").map((line) => line.replace(/\r$/, ""));
+    const fenced = lines.map(() => false);
+    let fence: string | undefined;
+    for (let i = 0; i < lines.length; i++) {
+      const marker = /^[ \t]*(`{3,}|~{3,})/.exec(lines[i]!);
+      if (marker) {
+        fenced[i] = true;
+        if (!fence) {
+          fence = marker[1]![0];
+        } else if (marker[1]![0] === fence) {
+          fence = undefined;
+        }
+        continue;
+      }
+      fenced[i] = fence !== undefined;
+    }
+    let settings: RegExpExecArray | null = null;
+    const headerIndex = lines.findIndex(
+      (line, index) => !fenced[index] && /^[ \t]*Settings:[ \t]*$/.test(line),
+    );
+    if (headerIndex >= 0) {
+      for (let i = headerIndex + 1; i < lines.length; i++) {
+        if (fenced[i]) {
+          continue;
+        }
+        const line = lines[i]!;
         if (/^[ \t]*$/.test(line)) {
           continue;
         }
-        if (!/^[ \t]*- /.test(line)) {
-          break;
+        if (/^[ \t]*- /.test(line)) {
+          settings = scopeLine.exec(line);
+          if (settings) {
+            break;
+          }
+          if (/^[ \t]*- Conversations:/.test(line)) {
+            return undefined;
+          }
+          continue;
         }
-        settings = scopeLine.exec(line);
-        if (settings) {
+        if (/^[ \t]*[A-Za-z][A-Za-z0-9 ()/_-]*:[ \t]*$/.test(line)) {
           break;
-        }
-        if (/^[ \t]*- Conversations:/.test(line)) {
-          return undefined;
         }
       }
     } else {
-      settings = new RegExp(scopeLine.source, "m").exec(prompt);
+      for (let i = 0; i < lines.length; i++) {
+        if (fenced[i]) {
+          continue;
+        }
+        settings = scopeLine.exec(lines[i]!);
+        if (settings) {
+          break;
+        }
+      }
     }
     if (!settings) {
       return undefined;

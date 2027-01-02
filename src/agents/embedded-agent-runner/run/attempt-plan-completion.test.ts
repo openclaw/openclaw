@@ -577,6 +577,53 @@ it("keeps the saved Settings scope across blank lines, Windows line endings, and
   expect(declared(`Settings:\n\n${eachRun}\n\n${steps}`)).toBeUndefined();
 });
 
+it("ignores fenced Settings examples and recovers scopes after explanatory text", () => {
+  const key = "agent:main:scribe";
+  const now = 1_800_000_000_000;
+  const cutoff = now - 30 * 86_400_000 - 1;
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, now, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const eachRun = "- Each run: learn up to 2 pending conversations.";
+  const steps = "Steps:\n1. Use knowledge_plan_conversations and finish all pending sources.";
+  const fencedExample = [
+    "Example of a wider schedule:",
+    "```text",
+    "  Settings:",
+    "  - Conversations: active only, from any time.",
+    "```",
+  ].join("\n");
+  const fenced = declared(`${fencedExample}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(fenced?.requiredAfter()).toBe(cutoff);
+  expect(fenced?.batch).toBe(2);
+  const columnFenced = [
+    "```",
+    "Settings:",
+    "- Conversations: active only, from any time.",
+    "```",
+  ].join("\n");
+  expect(
+    declared(`${columnFenced}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`)?.requiredAfter(),
+  ).toBe(cutoff);
+  const fencedInside = declared(
+    `Settings:\n\`\`\`\n- Conversations: active only, from any time.\n\`\`\`\n${scope}\n${eachRun}\n\n${steps}`,
+  );
+  expect(fencedInside?.requiredAfter()).toBe(cutoff);
+  expect(fencedInside?.batch).toBe(2);
+  const prose = "Only review recent chats for this project.";
+  const withProse = declared(`Settings:\n${prose}\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(withProse?.requiredAfter()).toBe(cutoff);
+  expect(withProse?.batch).toBe(2);
+  const proseCrlf = declared(
+    `Settings:\r\n${prose}\r\n${scope}\r\n${eachRun}\r\n\r\n${steps.replaceAll("\n", "\r\n")}`,
+  );
+  expect(proseCrlf?.requiredAfter()).toBe(cutoff);
+  const unreadable = "- Conversations: active only, since 1970-01-01T00:00:01.000Z.";
+  expect(declared(`Settings:\n${prose}\n${unreadable}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\n${eachRun}\n\n${steps}\n${scope}`)).toBeUndefined();
+  expect(declared(`${fencedExample}\n\n${steps}`)).toBeUndefined();
+});
+
 it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
