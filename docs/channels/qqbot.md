@@ -20,7 +20,7 @@ Reactions and threads are not supported.
 ## Install
 
 ```bash
-openclaw plugins install @tencent-connect/openclaw-qqbot
+openclaw plugins install npm:@tencent-connect/openclaw-qqbot
 ```
 
 If the bot was installed as `@openclaw/qqbot` under plugin id `qqbot`,
@@ -166,9 +166,26 @@ Notes:
 
 ### Access policy
 
-- `allowFrom` lists the people who can message the bot directly. `dmPolicy`
-  (`open` | `allowlist` | `disabled`) controls whether the list applies. List
-  user IDs here; access groups work only in `groupSenderAllowFrom`.
+- `allowFrom` lists the people who can message the bot directly, approve
+  requests and run admin commands. `dmPolicy` (`open` | `allowlist` | `pairing`
+  | `disabled`) controls who else can message it. List user IDs here, not access
+  groups.
+- `directSenderAllowFrom` lists people who can message the bot directly. The list
+  doesn't let them approve requests or run admin commands. Access groups such as
+  `accessGroup:team` work here. The list applies only with
+  `dmPolicy: "pairing"`. Anyone who isn't on either list or already paired gets a
+  pairing code. Each account needs its own list.
+- When it moves an older config, `openclaw doctor --fix` puts people who could
+  message the bot but shouldn't approve requests in `directSenderAllowFrom`, and
+  sets `dmPolicy: "pairing"`. If that would let in someone who was paired
+  earlier but isn't on the old list, or if there may be old pairings, Doctor
+  leaves `dmPolicy` as it is. People in `directSenderAllowFrom` then can't message
+  the bot until you check the old pairings and set `dmPolicy: "pairing"`.
+  `openclaw doctor` lists them and shows the steps.
+- To go back to an OpenClaw version before 2026.8.1, restore the full backup from
+  before the update. The old config alone isn't enough, and those versions don't
+  start with `dmPolicy: "pairing"`. See
+  [Downgrade](/cli/update/repair-and-recovery#downgrade).
 - `groupAllowFrom` lists the groups where the bot answers, by group OpenID.
   `groupPolicy` (`open` | `allowlist` | `disabled`) controls whether the list
   applies. Without `groupPolicy`, the list applies once it has an entry; without
@@ -307,7 +324,13 @@ Plugin versions 2.0.3 and 2.0.5 look up a group's `toolPolicy` by its lowercase 
 You can also set `toolPolicy` under `"*"` for every group. When Doctor migrates an older `tools` limit to `none`, it adds the policy under the lowercase ID too. If it turns tools off under `"*"`, it does the same with `full` for groups that were allowed all tools. If that entry already has its own policy or can't be read, Doctor leaves it alone and names it.
 
 `commandLevel` is no longer supported, and Doctor removes it. If a group used
-`safety` or `strict`, Doctor also sets `groupPolicy: "disabled"` for that account.
+`safety` or `strict`, the people who can use commands now get the answer in the
+group instead of being sent to a private chat. Everyone in the group can read
+these answers, including longer ones such as `/context`. If the list of those people
+(`commands.allowFrom`, or `allowFrom` when that isn't set) is empty or contains
+`"*"` or an access group, Doctor sets `groupPolicy: "disabled"` for that account.
+It does the same if `commands.allowFrom` isn't set and `groupSenderAllowFrom`
+lists someone who isn't in `allowFrom`.
 Check your group settings before you turn groups back on.
 
 When several people post in a group at once, the agent can receive those messages

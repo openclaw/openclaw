@@ -42,7 +42,7 @@ export async function loadEmbeddedImage(request: TuiImageRequest): Promise<TuiIm
   const managed = request.source.startsWith("/api/chat/media/outgoing/")
     ? parseManagedOutgoingRoute(request.source)
     : null;
-  if (!managed || managed.sessionKey !== canonicalKey) {
+  if (!managed) {
     throw new Error("Image source is not managed by this session");
   }
   const artifactId = `${MANAGED_OUTGOING_IMAGE_ARTIFACT_ID_PREFIX}${managed.attachmentId}`;

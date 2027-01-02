@@ -75,9 +75,9 @@ import { authorizeSlackDirectMessage } from "../dm-auth.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
-import type { SlackMediaResult } from "../media-types.js";
+import type { SlackMediaPreparation, SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
-import { resolveSlackRoomContextHints } from "../room-context.js";
+import { resolveSlackChannelMetadata } from "../room-context.js";
 import { resolveSlackThreadStarter, type SlackThreadStarter } from "../thread.js";
 import { qualifySlackRoutePeerId } from "../workspace-routing.js";
 import {
@@ -214,6 +214,7 @@ export async function prepareSlackMessage(params: {
   message: SlackMessageEvent;
   opts: SlackMessageSourceOptions & {
     onVisibleDrop?: () => void;
+    preparedMedia?: SlackMediaPreparation;
     sourceMessageIds?: readonly string[];
     abortSignal?: AbortSignal;
     isRuntimePolicyCurrent?: () => boolean;
@@ -617,6 +618,7 @@ export async function prepareSlackMessage(params: {
       mediaLimit: ctx.mediaLimit,
       resolveUserName,
       preloadedMedia,
+      preparedMedia: opts.preparedMedia,
     });
   let preloadedDirectMedia: ReadonlyMap<SlackFile, SlackMediaResult> | undefined;
 
@@ -1016,11 +1018,7 @@ export async function prepareSlackMessage(params: {
     combinedBody = `${dmHistoryContext.body}\n\n${combinedBody}`;
   }
 
-  const { channelMetadata, groupSystemPrompt } = resolveSlackRoomContextHints({
-    isRoomish,
-    channelInfo,
-    channelConfig,
-  });
+  const channelMetadata = resolveSlackChannelMetadata({ isRoomish, channelInfo });
 
   const threadContextData = await resolveSlackThreadContextData({
     ctx,
@@ -1204,7 +1202,6 @@ export async function prepareSlackMessage(params: {
         historyBody: supplementalThreadHistoryBody,
         label: directThreadRoutedToDmSession ? undefined : threadLabel,
       },
-      groupSystemPrompt,
     },
     channelContext: {
       chat: {
@@ -1225,6 +1222,7 @@ export async function prepareSlackMessage(params: {
           }),
       GroupThread: groupThread,
       GroupSubject: groupSessionSubject,
+      GroupPolicyChannel: isRoom && channelName ? `#${channelName}` : undefined,
       ChannelPromptContext: channelMetadata ? [channelMetadata] : undefined,
       ChannelStructuredContext:
         agentContextEntities.length > 0

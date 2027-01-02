@@ -25,7 +25,11 @@ import {
   recordRegistryWorktreeActivity,
   releaseWorktreeRunLeaseRow,
 } from "./registry.js";
-import { setWorktreeRunEndCleanupFailure, withWorktreeRunEnd } from "./run-end-lifecycle.js";
+import {
+  setWorktreeRunEndCleanupFailure,
+  trackWorktreeCleanup,
+  withWorktreeRunEnd,
+} from "./run-end-lifecycle.js";
 import {
   admitWorktreeRunLeaseRowAsync,
   releaseWorktreeRunLeaseRowAsync,
@@ -67,6 +71,7 @@ type LeaseCleanup = {
   gitRetained: boolean;
   refcountReleased: boolean;
   failure?: unknown;
+  running?: Promise<boolean>;
 };
 const pendingLeaseCleanups = new Set<LeaseCleanup>();
 let exitCleanupRegistered = false;
@@ -209,6 +214,12 @@ async function deleteRunLeaseRowWithRetries(cleanup: LeaseCleanup): Promise<bool
 }
 
 async function runLeaseCleanup(cleanup: LeaseCleanup): Promise<boolean> {
+  return (cleanup.running ??= runLeaseCleanupOnce(cleanup).finally(() => {
+    cleanup.running = undefined;
+  }));
+}
+
+async function runLeaseCleanupOnce(cleanup: LeaseCleanup): Promise<boolean> {
   if (!cleanup.admissionSettled) {
     return false;
   }
@@ -240,8 +251,18 @@ function retainCleanupFailure(cleanup: LeaseCleanup, error: unknown): void {
   setWorktreeRunEndCleanupFailure(cleanup.context, cleanup, { error });
 }
 
-async function drainPendingLeaseCleanups(): Promise<void> {
+async function drainPendingLeaseCleanups(id?: string, coordinationKey?: string): Promise<void> {
   for (const cleanup of pendingLeaseCleanups) {
+    if (
+      id !== undefined &&
+      (cleanup.id !== id || cleanup.context.admission.coordinationKey !== coordinationKey)
+    ) {
+      void trackWorktreeCleanup(cleanup.context, () => runLeaseCleanup(cleanup)).catch(
+        (error: unknown) =>
+          log.warn(`Worktree ${cleanup.id} cleanup retry failed: ${errorMessage(error)}`),
+      );
+      continue;
+    }
     if (await runLeaseCleanup(cleanup)) {
       pendingLeaseCleanups.delete(cleanup);
     }
@@ -308,7 +329,7 @@ async function acquireWorktreeRunLeaseInScope(
     throw new Error("Worktree run source belongs to another worktree");
   }
   ensureExitCleanupRegistered();
-  await drainPendingLeaseCleanups();
+  await drainPendingLeaseCleanups(id, context.admission.coordinationKey);
   const token = randomUUID();
   const pid = process.pid;
   const startTime = getFileLockProcessStartTime(pid);

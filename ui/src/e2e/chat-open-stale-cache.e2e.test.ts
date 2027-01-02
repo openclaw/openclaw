@@ -203,6 +203,7 @@ async function openStaleCachedChat(page: Page) {
       }),
     ],
     historyMessages: [{ role: "assistant", content: "Home thread is ready." }],
+    methodDelays: { "chat.history": "forever" },
     methodResponses: {
       "chat.startup": {
         cases: [
@@ -216,16 +217,13 @@ async function openStaleCachedChat(page: Page) {
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, cached));
   await page.getByText("Cached thread line 40:", { exact: false }).waitFor();
-  // A real visit leaves measured row heights in the snapshot it saves.
   const cachedSnapshotKey = await page
     .waitForFunction((target) => {
       const pane = document.querySelector(".chat-pane-cache__pane--active");
-      const cache: Map<string, { snapshot?: { widgetHeights?: object } }> | undefined =
+      const cache: Map<string, { snapshot?: object }> | undefined =
         pane && Reflect.get(pane, "state")?.chatMessagesBySession;
       const entry = cache && [...cache].find(([key]) => key.endsWith(`\u0000${target}`));
-      return entry && Object.keys(entry[1].snapshot?.widgetHeights ?? {}).length > 0
-        ? entry[0]
-        : "";
+      return entry?.[1].snapshot ? entry[0] : "";
     }, cached)
     .then((key) => key.jsonValue());
   await page.evaluate(async () => {
@@ -249,7 +247,6 @@ async function openStaleCachedChat(page: Page) {
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, home));
   await page.getByText("Home thread is ready.", { exact: true }).waitFor();
-  await gateway.setMethodDelay("chat.history", "forever");
   // The opening read rides on the subscription, so both carry the history latency.
   await gateway.setMethodDelay("chat.startup", HISTORY_LATENCY_MS);
   await gateway.setMethodDelay("sessions.messages.subscribe", HISTORY_LATENCY_MS);

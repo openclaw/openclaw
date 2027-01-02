@@ -209,7 +209,7 @@ OPENCLAW_FALLBACK_SKIP_TTL_MS=60000
 
 Billing failures, such as "insufficient credits" or "credit balance too low", **disable** the credential for ten minutes, and OpenClaw moves to the next profile or provider. Another failure starts a new ten minutes. Revoked keys and deactivated workspaces do the same.
 
-Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait.
+Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait; with no fallback model, the failed reply says how long.
 
 - Billing text counts as billing even with `401` or `403`, including OpenRouter's `403 Key limit exceeded`.
 - A temporary `402` usage or spend limit counts as `rate_limit`, for example `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`.
@@ -223,12 +223,12 @@ Before a fallback, OpenClaw retries the same model:
 | -------------------------------------------------- | ------------------------------------------- | ------------------- |
 | Rate limit                                         | 15 (**16 total attempts**)                  | 60 seconds          |
 | Tokens-per-minute (TPM) limit with a safe fallback | 2, within 15 seconds                        |                     |
-| Other temporary failure                            | 8, within 90 seconds                        | 30 seconds          |
+| Other temporary failure                            | 8, within 90 seconds by default             | 30 seconds          |
 | Temporary auth failure                             | One refresh, then the next account or model |                     |
 
 **Waiting for a limit.** The status reads **Waiting for rate limit**. When the provider's wait is longer than `retry.provider.maxRetryDelayMs`, the turn fails at once and shows the model and reset time. Choose another model, or set `agents.defaults.model.fallbacks`.
 
-**Change the retry count.** The session setting `retry.provider.maxRetries` applies to the embedded runtime and local Codex, Copilot, and Muse runs. `0` turns retries off, and rate limits stay capped at 16 attempts. It is not an `openclaw.json` key. `retry.provider.maxRetryDelayMs` and `timeoutMs` apply to the embedded runtime only. See [Retry policy](/concepts/retry).
+**Retry settings.** `retry.provider.maxRetries` in `settings.json` applies to embedded and local Codex, Copilot, and Muse runs. `0` disables retries. Rate limits allow at most 16 attempts. Only the embedded runtime uses `retry.provider.maxRetryWindowMs`, `retry.provider.maxRetryDelayMs`, and `retry.provider.timeoutMs`. See [Retry policy](/concepts/retry#configuration).
 
 **Timeouts.** `agents.defaults.timeoutSeconds` applies to each model separately, so a turn with fallbacks can take longer. Cancelling stops the whole chain. See [Agent timeouts](/concepts/agent-loop#timeouts).
 
@@ -311,7 +311,7 @@ Claude CLI, Codex, and ACP agents get a shortened view when starting a native se
 | `agents.defaults.contextHandoff.maxBytes`             | Unset                                                              | Fixed limit such as `"256kb"`. `0` means no limit. |
 | `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                    | A lower value shortens the view further.           |
 
-- The view starts with the current request, the latest compaction summary, the first and latest user messages, and the latest reply and tool call.
+- The view prioritizes your request, summary, latest exchange and tool call. Embedded chats prefer the active `/goal` over the first message when it fits.
 - Up to a quarter holds your other messages.
 - After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them and are skipped.
 - Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.
@@ -347,15 +347,15 @@ In logs, `empty_response` means the provider returned no usable message, `no_err
 
 When fallback stops early, the log records `model_fallback_chain_stopped` with a reason:
 
-| Reason                         | Meaning                                                                                                                                     |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent_run_terminal_timeout`   | The run reached its final timeout.                                                                                                          |
-| `idle_timeout_circuit_breaker` | Five attempts in a row timed out without output.                                                                                            |
-| `caller_signal_aborted`        | The run was stopped. `abortCause`, when known, is `user-stop`, `rpc`, `watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. |
-| `local_runtime_coordination`   | Session state changed.                                                                                                                      |
-| `transcript_not_continuable`   | The transcript cannot continue.                                                                                                             |
+| Reason                       | Meaning                                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_run_terminal_timeout` | The run reached its final timeout.                                                                                                          |
+| `caller_signal_aborted`      | The run was stopped. `abortCause`, when known, is `user-stop`, `rpc`, `watchdog`, `restart`, `superseded`, `timeout`, or `external_signal`. |
+| `local_runtime_coordination` | Session state changed.                                                                                                                      |
+| `transcript_not_continuable` | The transcript cannot continue.                                                                                                             |
+| `returned_terminal_error`    | A model returned a final error and the turn could not be retried.                                                                           |
 
-When every account for a model is rate-limited, chat names the accounts by number, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers follow the order that `openclaw models auth list --provider <id>` shows.
+When every account for a model is rate-limited, chat numbers the accounts, for example "Retry with account 1 in 10 minutes. Account 2 resets in 60 minutes." The numbers match the order in `openclaw models auth list --provider <id>`.
 
 ## Related
 

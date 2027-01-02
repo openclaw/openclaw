@@ -13,7 +13,7 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { modelKey } from "../../shared/model-key.js";
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
-import { describeFailoverError, isFailoverError } from "../failover-error.js";
+import { describeFailoverError, isFailoverError, isTimeoutError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
@@ -21,6 +21,7 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
+import { isPlainRequestAbort } from "./message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
@@ -54,6 +55,11 @@ export function resolveReplyFailoverFacts(
   const body = readStringField(source, "errorBody");
   const diagnosticStatus = extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
   const providerStatus = described.status ?? diagnosticStatus;
+  const interrupted =
+    providerStatus === undefined &&
+    !described.timeout &&
+    isPlainRequestAbort(rawError, described.code) &&
+    (route !== undefined || !isTimeoutError(error));
   const providerRuntimeFailureKind =
     route &&
     classifyProviderRuntimeFailureKind(
@@ -106,8 +112,10 @@ export function resolveReplyFailoverFacts(
       provider,
       model: route.model,
       failoverReason: route.reason,
-      ...((providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns") && {
-        providerRuntimeFailureKind,
+      ...((providerRuntimeFailureKind === "connection" ||
+        providerRuntimeFailureKind === "dns" ||
+        interrupted) && {
+        providerRuntimeFailureKind: interrupted ? "interrupted" : providerRuntimeFailureKind,
       }),
       httpStatus: providerStatus,
       rateLimitResetAt,
@@ -116,6 +124,7 @@ export function resolveReplyFailoverFacts(
         : specificProviderAccessFailure,
     },
     reason: reason || undefined,
+    ...(interrupted && { providerRuntimeFailureKind: "interrupted" as const }),
     code: described.code,
     provider,
     model: described.model,

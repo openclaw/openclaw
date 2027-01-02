@@ -42,6 +42,7 @@ import {
   DEFAULT_IMAGE_MAX_BYTES,
   DEFAULT_IMAGE_MAX_DIMENSION_PX,
 } from "../../image-sanitization.js";
+import { resolveMediaFactLocalRef, type MediaFileRef } from "../../media-fact-local-ref.js";
 import { projectReadAudio } from "../../read-audio.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
@@ -61,8 +62,6 @@ import {
   audioUploadText,
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
-  resolveMediaFactLocalRef,
-  type MediaFileRef,
   type MediaImageRef,
 } from "./images.media-refs.js";
 import { resolvePromptImageDecisions } from "./prompt-image-decisions.js";
@@ -228,8 +227,11 @@ async function loadMediaFromRef(
   attachment = false,
 ): Promise<WebMediaResult | null> {
   options.signal?.throwIfAborted();
+  const workspaceStaged =
+    ref.type === "path" && ref.staged === true && !path.isAbsolute(ref.resolved);
   const gatewayAttachment =
     attachment &&
+    !workspaceStaged &&
     Boolean(
       ref.type === "media-uri" ||
       getAgentWorkspaceAccess(

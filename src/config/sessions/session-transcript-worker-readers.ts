@@ -103,8 +103,8 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
   kind: Request["kind"],
   prepare: (input: Input) => Request,
   project: (value: SessionTranscriptWorkerValues[Request["kind"]]) => T,
-): (input: Input, signal?: AbortSignal) => Promise<T> {
-  return async function (this: ReaderContext, input, signal) {
+): (input: Input, signal?: AbortSignal, pointRead?: true) => Promise<T> {
+  return async function (this: ReaderContext, input, signal, pointRead) {
     return this.runRequest<Request, T>(
       () => {
         const request = prepare(input);
@@ -117,7 +117,7 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
       project,
       signal,
       undefined,
-      { diagnosticOperation: kind },
+      { diagnosticOperation: kind, pointRead },
     );
   };
 }
@@ -354,7 +354,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
-  searchTranscripts(params, readIndexStatus, filterCandidates, onDispatch) {
+  searchTranscripts(params, filterCandidates, onDispatch, signal) {
     return this.runRequest(
       () => {
         onDispatch?.();
@@ -362,8 +362,8 @@ const readers: Readers & ThisType<ReaderContext> = {
       },
       JSON.stringify(params).length * 2,
       (value) => value.result,
-      undefined,
-      async (request, signal) => {
+      signal,
+      async (request) => {
         if (
           filterCandidates &&
           Array.isArray(request) &&
@@ -372,10 +372,7 @@ const readers: Readers & ThisType<ReaderContext> = {
         ) {
           return { input: await filterCandidates(request), timeoutMs: 60_000 };
         }
-        if (request !== "transcript-index-status") {
-          throw new Error("Unexpected transcript search status request");
-        }
-        return { input: await readIndexStatus(signal), timeoutMs: 60_000 };
+        throw new Error("Unexpected transcript search request");
       },
       { diagnosticOperation: "transcript-search" },
     );

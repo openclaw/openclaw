@@ -212,6 +212,7 @@ struct RootSearchScreen: View {
     private var settingsPages: [RootSearchPage] {
         let routes: [(SettingsRoute, String, String)] = [
             (.gateway, String(localized: "Connection"), "antenna.radiowaves.left.and.right"),
+            (.appearance, String(localized: "Appearance"), "sun.max"),
             (.voiceAndTalk, String(localized: "Voice & Talk"), "mic"),
             (.permissions, String(localized: "Permissions"), "checkmark.shield"),
             (.accessories, String(localized: "Accessories"), "applewatch"),
@@ -274,6 +275,9 @@ struct RootSearchScreen: View {
                 self.notice(
                     String(localized: "Indexing older messages — search again shortly."),
                     systemImage: "clock")
+            }
+            if results.hasAny, self.model.searchedRecentOnly {
+                self.notice(self.recentOnly, systemImage: "clock.arrow.circlepath")
             }
             if !results.hasAny, results.isSettled, self.model.messagePhase != .failed {
                 if !self.model.isIndexing || self.model.searchedRecentOnly { self.noResults(query) }
@@ -392,7 +396,11 @@ struct RootSearchScreen: View {
         query: String) -> some View
     {
         let session = liveSessions[match.id] ?? match.session
-        return self.resultButton(target: .session(session), title: SessionPresentation.title(session)) {
+        return self.resultButton(
+            target: .session(
+                session, messageID: session.sessionId == match.session.sessionId ? match.messageID : nil),
+            title: SessionPresentation.title(session))
+        {
             self.messageLabel(RootSearchMessage(session: session, snippet: match.snippet), query: query)
         }
     }
@@ -530,12 +538,14 @@ struct RootSearchScreen: View {
         .padding(.horizontal, 10)
     }
 
+    private var recentOnly: String {
+        String(localized: "No matching messages in recent history. Add a distinctive word to search older messages.")
+    }
+
     private func noResults(_ query: String) -> some View {
-        let recentOnly = String(
-            localized: "No matching messages in recent history. Add a distinctive word to search older messages.")
-        return VStack(spacing: 12) {
+        VStack(spacing: 12) {
             Text(self.model.searchedRecentOnly
-                ? recentOnly
+                ? self.recentOnly
                 : String(format: String(localized: "No results for “%@”"), query))
                 .font(OpenClawType.subheadSemiBold)
                 .foregroundStyle(OpenClawSidebarPalette.textStrong)

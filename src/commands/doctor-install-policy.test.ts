@@ -1,13 +1,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { noteInstallPolicyHealth } from "./doctor-install-policy.js";
 
 const noteMock = vi.hoisted(() => vi.fn());
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
 
 vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: noteMock }));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
+
+beforeEach(() => {
+  cliProfile.selected = undefined;
+});
 
 async function collectInstallPolicyHealthLines(
   cfg: OpenClawConfig,
@@ -91,6 +100,60 @@ it("keeps static validation errors on one terminal line", async () => {
 
   expectSanitized(lines, "missing");
 });
+
+it.each([
+  [undefined, "work", undefined, "openclaw doctor --deep", "openclaw --profile work doctor --deep"],
+  [undefined, "default", undefined, "openclaw doctor --deep", "openclaw doctor --deep"],
+  [
+    "default",
+    "work",
+    undefined,
+    "openclaw --profile default doctor --deep",
+    "openclaw --profile default doctor --deep",
+  ],
+  [
+    "work",
+    "default",
+    undefined,
+    "openclaw --profile work doctor --deep",
+    "openclaw --profile work doctor --deep",
+  ],
+  [
+    undefined,
+    undefined,
+    "demo",
+    "openclaw --container demo doctor --deep",
+    "openclaw --container demo doctor --deep",
+  ],
+] as const)(
+  "keeps the selected CLI context in the install policy hints (selected=$0 inherited=$1 container=$2)",
+  async (selected, inherited, container, expectedRepair, expectedStatic) => {
+    cliProfile.selected = selected;
+    vi.stubEnv("OPENCLAW_PROFILE", inherited);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    try {
+      const env = {
+        ...process.env,
+        OPENCLAW_PROFILE: inherited,
+        OPENCLAW_CONTAINER_HINT: container,
+      };
+      const lines = await collectInstallPolicyHealthLines(await policyConfig("allow"), { env });
+      expect(lines.join("\n")).toContain(`Static checks passed. Run ${expectedStatic}`);
+      const onFinding = vi.fn();
+      await noteInstallPolicyHealth(
+        { security: { installPolicy: { enabled: true } } },
+        { env, onFinding },
+      );
+      expect(onFinding).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fixHint: expect.stringContaining(`then run ${expectedRepair}.`),
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 function expectSanitized(lines: string[], prefix: string) {
   expect(lines).not.toContain("- ERROR: forged");

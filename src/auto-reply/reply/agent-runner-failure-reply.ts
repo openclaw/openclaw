@@ -37,6 +37,7 @@ import { resolveExecutionApprovalFailureMessage } from "../../agents/failover/me
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  MODELS_SIGN_IN_HINT,
   renderAuthProfileFailoverCopy,
   renderBillingReplyCopy,
   renderCliTimeoutReplyCopy,
@@ -49,7 +50,10 @@ import {
   type ReplyFallbackAttempt,
 } from "../../agents/failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import {
+  InlineProviderApiKeyCooldownError,
+  isProviderAuthError,
+} from "../../agents/model-auth-runtime-shared.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
@@ -223,7 +227,7 @@ export function buildAuthProfileFailoverFailureText(error: unknown): string | nu
     reason: error.reason,
     provider: error.provider,
     allInCooldown: error.authProfileFailure.allInCooldown,
-    recoveryHint: "Open Models in the OpenClaw app to sign in again or choose another login.",
+    recoveryHint: MODELS_SIGN_IN_HINT,
   });
 }
 
@@ -370,7 +374,13 @@ export function buildExternalRunFailureReply(
       ? renderRuntimeCoordinationFailureCopy(failoverFacts.code)
       : undefined;
   if (runtimeCoordinationFailure) {
-    return { text: runtimeCoordinationFailure, isGenericRunnerFailure: false };
+    return {
+      text: runtimeCoordinationFailure,
+      isGenericRunnerFailure: false,
+      ...(failoverFacts.code === "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED"
+        ? { summaryAsTitle: true }
+        : {}),
+    };
   }
   const oauthRefreshFailure =
     classifyOAuthRefreshFailureError(error) ?? classifyOAuthRefreshFailure(normalizedMessage);
@@ -486,6 +496,20 @@ export function buildExternalRunFailureReply(
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
+  }
+  const keyCooldown =
+    options?.includeDetails && !options.shouldSurfaceToControlUi
+      ? undefined
+      : collectErrorGraphCandidates(error, readErrorCauses).find(
+          (candidate) => candidate instanceof InlineProviderApiKeyCooldownError,
+        );
+  if (keyCooldown) {
+    const minutes = `${keyCooldown.waitMinutes} minute${keyCooldown.waitMinutes === 1 ? "" : "s"}`;
+    return {
+      text: `⚠️ This API key is paused. Please try again in about ${minutes}.`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
   }
   return {
     text: options?.shouldSurfaceToControlUi

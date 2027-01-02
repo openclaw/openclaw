@@ -428,6 +428,7 @@ export async function runReplyAgent(
     const replySessionKey = sessionKey ?? followupRun.run.sessionKey;
     const replyRouteThreadId = resolveRoutedDeliveryThreadId({
       ctx: sessionCtx,
+      replyChannel: followupRun.originatingChannel,
       sessionKey: replySessionKey,
     });
     const replyTurnKind = resolveReplyTurnKind(opts);
@@ -666,6 +667,9 @@ export async function runReplyAgent(
         config: cfg,
         resolveVisibleReplyDelivery,
         userTurnAccepted: followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,
+        ...(followupRun.run.sourceReplyDeliveryMode === "message_tool_only"
+          ? {}
+          : { onObservedReplyDelivery: runOpts.onObservedReplyDelivery }),
         replyExpectation,
         replyOperation,
         resolvedVerboseLevel,

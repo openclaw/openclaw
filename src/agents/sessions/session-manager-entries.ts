@@ -94,7 +94,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendCompactionAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendCompactionAsync. Removal is pending until published plugins have migrated. */
   appendCompaction(
     summary: string,
     firstKeptEntryId: string,
@@ -131,7 +131,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendResetBoundaryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendResetBoundaryAsync. Removal is pending until published plugins have migrated. */
   appendResetBoundary(reason: ResetReason, firstKeptEntryId?: string): string {
     prepareSessionManagerSync("appendResetBoundary", this.persistenceTarget, this);
     const entry: ResetEntry = this.createEntry({
@@ -154,7 +154,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendCustomEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendCustomEntryAsync. Removal is pending until published plugins have migrated. */
   appendCustomEntry(customType: string, data?: unknown): string {
     prepareSessionManagerSync("appendCustomEntry", this.persistenceTarget, this);
     const entry: CustomEntry = this.createEntry({
@@ -176,7 +176,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendSessionInfoAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendSessionInfoAsync. Removal is pending until published plugins have migrated. */
   appendSessionInfo(name: string): string {
     prepareSessionManagerSync("appendSessionInfo", this.persistenceTarget, this);
     const entry: SessionInfoEntry = this.createEntry({
@@ -229,7 +229,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     });
   }
 
-  /** @deprecated Await appendCustomMessageEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendCustomMessageEntryAsync. Removal is pending until published plugins have migrated. */
   appendCustomMessageEntry(
     customType: string,
     content: string | (TextContent | ImageContent)[],
@@ -372,7 +372,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     });
   }
 
-  /** @deprecated Await appendLeafControlAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendLeafControlAsync. Removal is pending until published plugins have migrated. */
   appendLeafControl(params: LeafControlSelection): SessionLeafControl {
     prepareSessionManagerSync("appendLeafControl", this.persistenceTarget, this);
     return this.appendLeafControlSync(params);
@@ -433,7 +433,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendLabelChangeAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendLabelChangeAsync. Removal is pending until published plugins have migrated. */
   appendLabelChange(targetId: string, label: string | undefined): string {
     prepareSessionManagerSync("appendLabelChange", this.persistenceTarget, this);
     this.assertTranscriptViewAvailable();
@@ -489,7 +489,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     });
   }
 
-  /** @deprecated Await branchAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await branchAsync. Removal is pending until published plugins have migrated. */
   branch(branchFromId: string): void {
     prepareSessionManagerSync("branch", this.persistenceTarget, this);
     this.branchSync(branchFromId);
@@ -550,7 +550,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     });
   }
 
-  /** @deprecated Await branchWithSummaryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await branchWithSummaryAsync. Removal is pending until published plugins have migrated. */
   branchWithSummary(
     branchFromId: string | null,
     summary: string,

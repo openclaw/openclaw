@@ -33,6 +33,10 @@ import {
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
+import {
+  isSideChatEntry,
+  wasArchivedWithMainChat,
+} from "../config/sessions/session-entry-provenance.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildProjectedAgentRunIndex } from "../infra/agent-run-registry.js";
@@ -265,7 +269,7 @@ export function readSessionRowInputs(params: {
         provider && model
           ? resolveFastModeState({ cfg, provider, model, agentId, sessionEntry: entry })
           : undefined,
-      hasAutomation: sessionHasAutomation(key, cfg, agentId) ? true : undefined,
+      hasAutomation: sessionHasAutomation(key, cfg, agentId, entry) ? true : undefined,
       rowModelIdentity,
       selectedModel,
       contextTokens: resolveProjectedSessionContextTokens({
@@ -339,6 +343,7 @@ export function materializeSessionRow(
   },
 ) {
   const { cfg, key, entry } = input;
+  const { thinkingLevel, effectiveThinkingLevel } = input.thinkingProjection;
   const observerDigest =
     entry?.observerDigest &&
     (entry.startedAt === undefined || entry.observerDigest.updatedAt > entry.startedAt)
@@ -392,7 +397,12 @@ export function materializeSessionRow(
     ...definedSessionRowField("subagentRole", entry?.subagentRole),
     ...definedSessionRowField("subagentControlScope", entry?.subagentControlScope),
     ...definedSessionRowField("createdVia", entry?.createdVia),
-    ...definedSessionRowField("createdSurface", entry?.createdSurface),
+    ...definedSessionRowField(
+      "createdSurface",
+      entry?.createdSurface === "side-chat" && !isSideChatEntry(entry)
+        ? undefined
+        : entry?.createdSurface,
+    ),
     ...definedSessionRowFields(projectSessionRowProfiles(input)),
     ...definedSessionRowField("createdAt", entry?.createdAt),
     ...definedSessionRowField("forkSource", projectPublicForkSource(entry?.forkSource)),
@@ -435,11 +445,18 @@ export function materializeSessionRow(
     archived: entry?.archivedAt !== undefined,
     ...definedSessionRowField("archivedAt", entry?.archivedAt),
     ...definedSessionRowField("archiveReason", entry?.archiveReason),
+    ...(entry && wasArchivedWithMainChat(entry) ? { archivedWithParent: true } : {}),
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
     ...definedSessionRowField("sidebarParentKey", entry?.$sidebarParentKey),
     ...definedSessionRowField("pinnedAt", pinnedAt),
     ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
+    ...definedSessionRowField(
+      "queuePausedAt",
+      Math.max(entry?.queuePausedAt ?? 0, ...Object.values(entry?.queuePausedFor ?? {})) ||
+        undefined,
+    ),
+    ...definedSessionRowField("queueOrder", entry?.queueOrder),
     ...definedSessionRowField("snoozedAt", entry?.snoozedAt),
     unread: deriveSessionUnread(entry),
     ...definedSessionRowField("lastReadAt", entry?.lastReadAt),
@@ -464,7 +481,10 @@ export function materializeSessionRow(
     ...definedSessionRowField("lifecycleRevision", entry?.lifecycleRevision),
     ...definedSessionRowField("systemSent", entry?.systemSent),
     ...definedSessionRowField("abortedLastRun", entry?.abortedLastRun),
-    ...definedSessionRowField("thinkingLevel", input.thinkingProjection.thinkingLevel),
+    ...definedSessionRowField("thinkingLevel", thinkingLevel),
+    ...(thinkingLevel && effectiveThinkingLevel !== thinkingLevel
+      ? { effectiveThinkingLevel }
+      : {}),
     ...definedSessionRowField("contextWindow", input.contextWindowProfile.contextWindow),
     ...definedSessionRowField("contextWindows", input.contextWindowProfile.contextWindows),
     ...definedSessionRowField(

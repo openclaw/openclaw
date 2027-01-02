@@ -203,30 +203,32 @@ struct ChatQueuedMessagesStrip: View {
         .accessibilityIdentifier("chat-queued-messages")
     }
 
-    @ViewBuilder
+    /// One view for one or many: swapping views would leave the old bubble fading where the composer was, and the
+    /// transcript blurred up to it.
     private func front(_ newest: OpenClawChatMessage, count: Int) -> some View {
-        if count == 1 {
-            ChatQueuedBubble(message: newest, lineLimit: 3)
-                .modifier(ChatQueuedMessageMenu(viewModel: self.viewModel, messageID: newest.id, onEdit: self.onEdit))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(Text(Self.caption(count: 1, steering: self.viewModel.isSteering(newest))) +
-                    Text(verbatim: ", ") + Text(Self.spokenText(newest)))
-        } else {
-            Button {
-                self.showsList = true
-            } label: {
-                ChatQueuedBubble(message: newest, lineLimit: 1, stacked: true)
+        let isSingle = count == 1
+        return Button {
+            self.showsList = !isSingle
+        } label: {
+            ChatQueuedBubble(message: newest, lineLimit: isSingle ? 3 : 1, stacked: !isSingle)
+        }
+        .buttonStyle(ChatQueuedStackButtonStyle(dips: !isSingle))
+        .modifier(ChatQueuedMessageMenu(
+            viewModel: self.viewModel,
+            messageID: isSingle ? newest.id : nil,
+            onEdit: self.onEdit))
+        .accessibilityLabel(isSingle
+            ? Text(Self.caption(count: 1, steering: self.viewModel.isSteering(newest))) +
+            Text(verbatim: ", ") + Text(Self.spokenText(newest))
+            : Text(Self.caption(count: count)))
+        .accessibilityHint(isSingle ? Text(verbatim: "") : Text("Shows the queued messages."))
+        .accessibilityRemoveTraits(isSingle ? .isButton : [])
+        .popover(isPresented: self.$showsList, arrowEdge: .bottom) {
+            ChatQueuedMessagesList(viewModel: self.viewModel) {
+                self.showsList = false
+                self.onEdit()
             }
-            .buttonStyle(ChatQueuedStackButtonStyle())
-            .accessibilityLabel(Text(Self.caption(count: count)))
-            .accessibilityHint(Text("Shows the queued messages."))
-            .popover(isPresented: self.$showsList, arrowEdge: .bottom) {
-                ChatQueuedMessagesList(viewModel: self.viewModel) {
-                    self.showsList = false
-                    self.onEdit()
-                }
-                .presentationCompactAdaptation(.popover)
-            }
+            .presentationCompactAdaptation(.popover)
         }
     }
 
@@ -379,11 +381,22 @@ private struct ChatQueuedThumbnail: View {
 /// The floating list a stacked queue opens: every waiting message, oldest first, each with its own menu.
 struct ChatQueuedMessagesList: View {
     private static let padding: CGFloat = 14
+    private static let headerGap: CGFloat = 10
     private static let bubbleWidth = ChatQueuedMessagesMetrics.listWidth - 2 * padding
 
     let viewModel: OpenClawChatViewModel
     let onEdit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var scrolledUnderHeader = false
+
+    private static func bottomFade(_ height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Rectangle()
+            LinearGradient(colors: [.primary, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: height)
+        }
+    }
 
     /// The rows below a leaving one move up into place; Reduce Motion puts them there without moving.
     static func layoutAnimation(reduceMotion: Bool) -> Animation? {
@@ -392,31 +405,53 @@ struct ChatQueuedMessagesList: View {
 
     var body: some View {
         let held = self.viewModel.messageQueue.held
-        VStack(alignment: .leading, spacing: 10) {
+        ScrollView {
+            VStack(alignment: .trailing, spacing: 8) {
+                ForEach(held) { message in
+                    ChatQueuedBubble(message: message, lineLimit: 6, maxWidth: Self.bubbleWidth)
+                        .modifier(ChatQueuedMessageMenu(
+                            viewModel: self.viewModel,
+                            messageID: message.id,
+                            onEdit: self.onEdit))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(Text(ChatQueuedMessagesStrip.spokenText(message)))
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, Self.padding)
+            .padding(.bottom, Self.padding)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.bottom)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top > 0
+        } action: { _, scrolled in
+            self.scrolledUnderHeader = scrolled
+        }
+        .modifier(ChatSafeAreaBar(edge: .top) {
             Text(ChatQueuedMessagesStrip.caption(count: held.count))
                 .font(OpenClawChatTypography.caption)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
                 .accessibilityAddTraits(.isHeader)
-            ScrollView {
-                VStack(alignment: .trailing, spacing: 8) {
-                    ForEach(held) { message in
-                        ChatQueuedBubble(message: message, lineLimit: 6, maxWidth: Self.bubbleWidth)
-                            .modifier(ChatQueuedMessageMenu(
-                                viewModel: self.viewModel,
-                                messageID: message.id,
-                                onEdit: self.onEdit))
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(Text(ChatQueuedMessagesStrip.spokenText(message)))
-                            .transition(.opacity)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Self.padding + 4)
+                .padding(.top, Self.padding)
+                .padding(.bottom, Self.headerGap)
+                .background {
+                    if self.scrolledUnderHeader {
+                        Group {
+                            if self.reduceTransparency {
+                                OpenClawChatTheme.background
+                            } else {
+                                Rectangle().fill(.ultraThinMaterial)
+                            }
+                        }
+                        .mask { Self.bottomFade(Self.headerGap) }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .defaultScrollAnchor(.bottom)
-        }
-        .padding(Self.padding)
+        })
+        .mask { Self.bottomFade(Self.padding) }
         .frame(idealWidth: ChatQueuedMessagesMetrics.listWidth, maxHeight: ChatQueuedMessagesMetrics.listMaxHeight)
         .animation(Self.layoutAnimation(reduceMotion: self.reduceMotion), value: held.map(\.id))
         .accessibilityIdentifier("chat-queued-messages-list")
@@ -427,37 +462,37 @@ struct ChatQueuedMessagesList: View {
 /// the Gateway already holds can only be deleted, through the Gateway.
 private struct ChatQueuedMessageMenu: ViewModifier {
     let viewModel: OpenClawChatViewModel
-    let messageID: UUID
+    let messageID: UUID?
     let onEdit: () -> Void
 
     func body(content: Content) -> some View {
-        if self.viewModel.canWithdrawQueuedMessage(self.messageID) {
-            content.chatActionContextMenu {
-                Button(role: .destructive) {
-                    self.viewModel.withdrawQueuedMessage(self.messageID)
-                } label: {
-                    chatActionLabel("Delete", systemImage: "trash")
+        content.chatActionContextMenu {
+            if let messageID {
+                if self.viewModel.canWithdrawQueuedMessage(messageID) {
+                    Button(role: .destructive) {
+                        self.viewModel.withdrawQueuedMessage(messageID)
+                    } label: {
+                        chatActionLabel("Delete", systemImage: "trash")
+                    }
+                } else if let state = self.viewModel.outboxState(for: messageID) {
+                    ChatOutboxMessageActions(
+                        viewModel: self.viewModel,
+                        messageID: messageID,
+                        state: state,
+                        onEdit: self.onEdit)
                 }
             }
-        } else if let state = self.viewModel.outboxState(for: self.messageID) {
-            content.chatActionContextMenu {
-                ChatOutboxMessageActions(
-                    viewModel: self.viewModel,
-                    messageID: self.messageID,
-                    state: state,
-                    onEdit: self.onEdit)
-            }
-        } else {
-            content
         }
     }
 }
 
 /// The stacked bubble dips slightly while pressed, like a bubble does when held.
 private struct ChatQueuedStackButtonStyle: ButtonStyle {
+    let dips: Bool
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1, anchor: .bottomTrailing)
+            .scaleEffect(self.dips && configuration.isPressed ? 0.97 : 1, anchor: .bottomTrailing)
             .animation(.smooth(duration: 0.15), value: configuration.isPressed)
     }
 }

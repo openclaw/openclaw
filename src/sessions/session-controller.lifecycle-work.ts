@@ -85,12 +85,7 @@ export function captureSessionWorkRunInterruptions(params: {
           if (!effect.ref.isActive()) {
             return false;
           }
-          effect.interrupted = reason;
-          try {
-            return effect.interrupt?.(reason)?.runId === run.runId;
-          } finally {
-            effect.cancel.abort(reason);
-          }
+          return interruptSessionEffect(effect, reason)?.runId === run.runId;
         },
       },
     ];

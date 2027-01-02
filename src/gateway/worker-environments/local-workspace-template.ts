@@ -340,7 +340,12 @@ async function retainReadyDependencyTemplate(
           gitOptions,
         ),
       );
-      if (attributes.code !== 0 || attributes.termination !== "exit" || attributes.stdout.trim()) {
+      if (
+        attributes.code !== 0 ||
+        attributes.termination !== "exit" ||
+        attributes.stdoutTruncatedBytes ||
+        attributes.stdout.trim()
+      ) {
         continue;
       }
       const record = await retain(generation);
@@ -466,6 +471,57 @@ async function retainReadyDependencyTemplate(
   return await newest();
 }
 
+async function probeTemplateChanges(
+  source: string,
+  previousCommit: string,
+  baseCommit: string,
+  guard: WorktreeFilesystemOptions,
+) {
+  const result = await withWorktreeGitConfig(
+    source,
+    true,
+    {
+      signal: guard.signal,
+      beforeRun: guard.commitGuard,
+      idleIoPriority: guard.idleIoPriority,
+      stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
+      env: { GIT_NO_REPLACE_OBJECTS: "1" },
+    },
+    (git) =>
+      git.run(
+        source,
+        [
+          "diff-tree",
+          "--no-commit-id",
+          "-r",
+          "--no-renames",
+          "--name-only",
+          "-z",
+          previousCommit,
+          baseCommit,
+          "--",
+        ],
+        { signal: guard.signal, killProcessTree: true },
+      ),
+  );
+  if (result.code !== 0 || result.termination !== "exit" || result.stdoutTruncatedBytes) {
+    return { failure: result };
+  }
+  const paths = result.stdout.split("\0");
+  if (paths.pop() !== "") {
+    return { failure: result };
+  }
+  return {
+    changedPaths: paths.some((entry) => path.posix.basename(entry) === ".gitattributes")
+      ? undefined
+      : paths,
+  };
+}
+
+function previousManifest({ rawManifest, manifestRef }: TemplateManifest, changedPaths: string[]) {
+  return { rawManifest, manifestRef, changedPaths };
+}
+
 async function selectTemplate(params: LocalWorkspaceTemplateParams) {
   const { guard } = params;
   const buildCacheInputs = [...buildCacheInputPaths(params.buildCacheInputs)].toSorted();
@@ -494,7 +550,7 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
               baseCommit: record.sourceCommit,
               buildCacheInputs,
               captureFingerprints: record.backend === "sandbox-btrfs",
-              previous: prior && changedPaths ? { ...prior, changedPaths } : undefined,
+              previous: prior && changedPaths ? previousManifest(prior, changedPaths) : undefined,
             },
             options.signal,
             guard.idleIoPriority,
@@ -709,38 +765,19 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
         "sandbox dependency template",
       ),
     refresh: async (existing, preparing, templateOptions) => {
-      const changed = await withWorktreeGitConfig(
+      const probe = await probeTemplateChanges(
         params.source,
-        true,
-        { ...gitOptions, signal: templateOptions.signal, beforeRun: templateOptions.commitGuard },
-        (git) =>
-          git.run(
-            params.source,
-            [
-              "diff-tree",
-              "--no-commit-id",
-              "-r",
-              "--no-renames",
-              "--name-only",
-              "-z",
-              existing.sourceCommit,
-              params.baseCommit,
-              "--",
-            ],
-            { signal: templateOptions.signal, killProcessTree: true },
-          ),
+        existing.sourceCommit,
+        params.baseCommit,
+        templateOptions,
       );
-      changedPaths =
-        changed.code === 0 && changed.termination === "exit" && !changed.stdoutTruncatedBytes
-          ? changed.stdout.split("\0").filter(Boolean)
-          : undefined;
+      changedPaths = probe.changedPaths;
       if (!changedPaths) {
-        recordWorktreeTemplateProbeFailure("diff-probe-failed", changed);
-        return false;
-      }
-      if (changedPaths.some((entry) => path.posix.basename(entry) === ".gitattributes")) {
-        changedPaths = undefined;
-        setWorktreePreparationTemplate(undefined, { refreshRejectReason: "attributes-changed" });
+        if (probe.failure) {
+          recordWorktreeTemplateProbeFailure("diff-probe-failed", probe.failure);
+        } else {
+          setWorktreePreparationTemplate(undefined, { refreshRejectReason: "attributes-changed" });
+        }
         return false;
       }
       previousGeneration = existing;
@@ -805,23 +842,11 @@ async function cloneLocalWorkspaceTemplate(
   if (record.sourceCommit === params.baseCommit) {
     return { ...prepared.manifest, clonedDevice };
   }
-  // The checkout only moves tracked files, so the template manifest plus the commit diff
-  // describes the clone without rescanning it. The diff runs first: the checkout prunes the
-  // retained commit from the clone.
-  const changed = await runGit(
-    params.destination,
-    [
-      "diff-tree",
-      "--no-commit-id",
-      "-r",
-      "--no-renames",
-      "--name-only",
-      "-z",
-      record.sourceCommit,
-      params.baseCommit,
-      "--",
-    ],
-    { signal: guard.signal, beforeRun: guard.commitGuard, killProcessTree: true },
+  const { changedPaths } = await probeTemplateChanges(
+    params.source,
+    record.sourceCommit,
+    params.baseCommit,
+    guard,
   );
   await timeWorktreePreparationPhase("checkout", () =>
     prepareLocalWorkspaceCheckout({
@@ -832,10 +857,6 @@ async function cloneLocalWorkspaceTemplate(
       workerAuthority: guard.workerAuthority,
     }),
   );
-  const changedPaths =
-    changed.code === 0 && changed.termination === "exit" && !changed.stdoutTruncatedBytes
-      ? changed.stdout.split("\0").filter(Boolean)
-      : undefined;
   const manifest = await timeWorktreePreparationPhase("snapshot", () =>
     captureTemplateWorkspaceManifest(
       {
@@ -843,11 +864,7 @@ async function cloneLocalWorkspaceTemplate(
         baseCommit: params.baseCommit,
         buildCacheInputs,
         captureFingerprints: clonedDevice !== undefined,
-        previous:
-          changedPaths &&
-          !changedPaths.some((entry) => path.posix.basename(entry) === ".gitattributes")
-            ? { ...prepared.manifest, changedPaths }
-            : undefined,
+        previous: changedPaths ? previousManifest(prepared.manifest, changedPaths) : undefined,
       },
       guard.signal,
     ),

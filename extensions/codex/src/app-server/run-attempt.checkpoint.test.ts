@@ -211,6 +211,30 @@ describe("runCodexAppServerAttempt", () => {
     ]);
   });
 
+  it("saves a finished answer as a step once something follows it", async () => {
+    const params = await checkpointParams();
+    const { harness, run, completed } = await startCheckpointAttempt(params);
+    await completed(agentMessage("answer-1", "final_answer", "First answer."));
+    expect(await readTranscriptMessagesByIdentity(params)).toHaveLength(1);
+    await completed(agentMessage("note", "commentary", "Checking."));
+    await completed(agentMessage("answer-2", "final_answer", "Second answer."));
+    await completed({ type: "reasoning", id: "reason", summary: ["Thinking."], content: [] });
+    await completed(commandExecution("command", "output"));
+    expect((await readTranscriptMessagesByIdentity(params))[1]?.stopReason).toBe("toolUse");
+    expect(
+      (await readTranscriptMessagesByIdentity(params)).slice(1).map(({ content }) => content),
+    ).toMatchObject([
+      [{ type: "text", text: "First answer." }],
+      [{ type: "text", text: "Checking." }],
+      [{ type: "text", text: "Second answer." }],
+      [{ type: "thinking", thinking: "Thinking." }],
+      [{ type: "toolCall" }],
+      [{ type: "text", text: "output" }],
+    ]);
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+  });
+
   it("checkpoints the complete native response, not the earlier execution preview", async () => {
     const params = await checkpointParams();
     await readCodexMirroredSessionHistoryMessages(params);

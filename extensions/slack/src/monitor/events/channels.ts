@@ -42,6 +42,9 @@ export function registerSlackChannelEvents(params: {
           kind === "renamed" ? (channel?.name_normalized ?? channel?.name) : channel?.name;
         const eventId = body.event_id;
         const runtimeContext = await params.ctx.readRuntimeContext();
+        if (kind === "renamed" && channelId) {
+          await runtimeContext.resolveChannelName(channelId, eventScope, "fresh");
+        }
         if (
           !runtimeContext.isChannelAllowed({
             teamId: eventScope?.teamId ?? runtimeContext.teamId,

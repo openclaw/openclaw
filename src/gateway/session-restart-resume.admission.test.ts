@@ -72,13 +72,14 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
-import { readUserProfileIdentity } from "../state/user-profile-list.js";
+import { readUserProfileId } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
@@ -222,6 +223,152 @@ it("records a refusal when a saved Gateway requester has no snapshot", () =>
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
 
+it.each([
+  {
+    name: "channel",
+    route: { channel: "telegram", to: "telegram:123", accountId: "default", threadId: 42 },
+    expected: {
+      deliver: undefined,
+      deliveryContext: {
+        channel: "telegram",
+        to: "telegram:123",
+        accountId: "default",
+        threadId: 42,
+      },
+    },
+  },
+  {
+    name: "channel with the answered message",
+    route: { channel: "slack", to: "channel:D1", accountId: "default", replyToId: "1.1" },
+    expected: {
+      deliver: undefined,
+      restartReplyToId: "1.1",
+      deliveryContext: { channel: "slack", to: "channel:D1", accountId: "default" },
+    },
+  },
+  {
+    name: "internal",
+    route: { channel: "webchat" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "channel without a recipient",
+    route: { channel: "telegram", accountId: "default" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "recipient without a channel",
+    route: { to: "telegram:123" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "older marker",
+    route: undefined,
+    expected: { deliver: undefined, deliveryContext: undefined },
+  },
+])("picks the reply target of a crashed turn from its saved route: $name", ({ route, expected }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:main" };
+    replaceSessionEntrySync(target, {
+      sessionId: "crashed-main",
+      updatedAt: 110,
+      startedAt: 110,
+      lifecycleRunId: "crashed-run",
+      delivery: {
+        kind: "external",
+        context: { channel: "telegram", to: "telegram:456", accountId: "default" },
+        origin: { provider: "telegram" },
+        route: { channel: "telegram", target: { to: "telegram:456" } },
+      },
+    });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {
+        sourceRunId: "crashed-run",
+        admittedSource: recordedRestartSource,
+        route,
+      },
+    });
+    const { resume } = spyOnResumeSources("crashed-route-resume");
+    const warn = vi.fn();
+    try {
+      const context = createContext([], () => cfg);
+      context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+      await resumeMarkedSessions({
+        context,
+        signal: new AbortController().signal,
+        log: { warn },
+      });
+      expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+      const options = resume.mock.calls[0]![1];
+      expect(options.expectedTarget?.deliveryContext).toMatchObject({ to: "telegram:456" });
+      expect({
+        deliver: options.deliver,
+        restartReplyToId: options.restartReplyToId,
+        deliveryContext: options.deliveryContext,
+      }).toEqual(expected);
+    } finally {
+      resume.mockRestore();
+    }
+  }),
+);
+
+it.each([
+  { chat: "group", visibleReplies: "message_tool", shown: false },
+  { chat: "group", visibleReplies: "automatic", shown: true },
+  { chat: "direct", visibleReplies: "message_tool", shown: true },
+] as const)(
+  "shows the resumed note in a $chat chat when group replies are $visibleReplies: $shown",
+  ({ chat, visibleReplies, shown }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = { ...restartConfig(), messages: { groupChat: { visibleReplies } } };
+      setRuntimeConfigSnapshot(cfg);
+      const group = chat === "group";
+      const target = {
+        agentId: "main",
+        sessionKey: group ? "agent:main:discord:channel:123" : "agent:main:main",
+      };
+      const route = { channel: "discord", to: group ? "channel:123" : "user:111" };
+      const entry = {
+        sessionId: "resume-progress",
+        updatedAt: 110,
+        startedAt: 110,
+        lifecycleRunId: "crashed-run",
+        chatType: group ? ("channel" as const) : ("direct" as const),
+      };
+      replaceSessionEntrySync(target, entry);
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          sourceRunId: "crashed-run",
+          admittedSource: recordedRestartSource,
+          route: { ...route, accountId: "default" },
+        },
+      });
+      const { resume } = spyOnResumeSources("resume-progress");
+      const startTyping = vi.fn();
+      const warn = vi.fn();
+      try {
+        const context = createContext([], () => cfg);
+        Object.assign(context, { lifecycleRuntime: { sendNotice: vi.fn(), startTyping } });
+        context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+        await resumeMarkedSessions({
+          context,
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+        const progress = resume.mock.calls[0]![1].restartProgress;
+        expect(Boolean(progress?.sendNotice)).toBe(shown);
+        expect(progress?.startTyping).toBe(startTyping);
+      } finally {
+        resume.mockRestore();
+      }
+    }),
+);
+
 it.each(["interrupted", "earlier"] as const)(
   "resumes a crashed independent session beside an older registry row of its %s run",
   (rowRun) =>
@@ -327,9 +474,55 @@ it.each(["interrupted", "earlier"] as const)(
     }),
 );
 
-it.each(["gateway", "channel-owner"] as const)(
-  "saves a %s sender's access when an approved opening message is committed by its recorder",
-  (kind) =>
+const answered = {
+  originatingChannel: "slack",
+  originatingReplyToMode: "first",
+  messageId: "1.1",
+  recoveryRoute: { channel: "slack", to: "channel:D1", accountId: "default" },
+} as const;
+
+it.each([
+  { kind: "gateway", chat: "web chat", source: {} },
+  { kind: "channel-owner", chat: "web chat", source: {} },
+  { kind: "channel-owner", chat: "a first-reply thread", source: answered, replyToId: "1.1" },
+  {
+    kind: "channel-owner",
+    chat: "a message quoting an older one",
+    source: { ...answered, originatingReplyToId: "0.9" },
+  },
+  {
+    kind: "channel-owner",
+    chat: "a channel without reply threads",
+    source: { ...answered, originatingReplyToMode: "off" },
+  },
+  {
+    kind: "channel-owner",
+    chat: "batched Discord messages",
+    source: {
+      ...answered,
+      originatingChannel: "discord",
+      originatingReplyToMode: "batched",
+      originatingReplyThreading: { implicitCurrentMessage: "allow" },
+      recoveryRoute: { channel: "discord", to: "user:1", accountId: "default" },
+    },
+    run: { messageProvider: "discord", inputProvenance: { kind: "external_user" } },
+  },
+  {
+    kind: "channel-owner",
+    chat: "a turn that already resumed once",
+    source: { ...answered, messageId: "synthetic-event" },
+    requester: { replyToId: "1.1" },
+    replyToId: "1.1",
+  },
+  {
+    kind: "channel-owner",
+    chat: "a resumed turn without a saved reply target",
+    source: { ...answered, messageId: "synthetic-event" },
+    requester: {},
+  },
+] as const)(
+  "saves a $kind sender's access and reply target when an approved opening message from $chat is committed by its recorder",
+  ({ kind, source, replyToId, requester, run }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -372,7 +565,11 @@ it.each(["gateway", "channel-owner"] as const)(
         },
         target: { ...target, sessionEntry: entry },
       });
-      await recorder.stageApproved!({ runId, assertCurrent() {} });
+      await recorder.stageApproved!({
+        runId,
+        assertCurrent() {},
+        recoverySource: captureQueuedOperatorRecoverySource(operatorAuthority),
+      });
       await using actor = createReplyActorFixture({
         ...target,
         getSessionId: () => target.sessionId,
@@ -399,6 +596,15 @@ it.each(["gateway", "channel-owner"] as const)(
         followupRun.controllerInput = rpc.entry!.input;
         followupRun.operatorAuthority = operatorAuthority;
         followupRun.originatingChannel = "webchat";
+        followupRun.toolsAllow = ["read"];
+        Object.assign(followupRun, source);
+        Object.assign(followupRun.run, run);
+        if (requester) {
+          Object.assign(followupRun.run, {
+            inputProvenance: { kind: "internal_system", sourceTool: "restart" },
+            internalEventExecution: { restartRequester: requester },
+          });
+        }
         await createReplyInputAdmission({
           ...target,
           followupRun,
@@ -410,8 +616,15 @@ it.each(["gateway", "channel-owner"] as const)(
         await recorder.persistApproved();
         expect(loadExactSessionEntry(target)?.entry).toMatchObject({
           lifecycleRunId: runId,
-          resumeAfterRestart: { sourceRunId: runId, admittedSource: { kind } },
+          resumeAfterRestart: {
+            sourceRunId: runId,
+            admittedSource: { kind },
+            sourcePolicy: { toolsAllow: ["read"] },
+          },
         });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart?.route).toEqual(
+          "recoveryRoute" in source ? { ...source.recoveryRoute, replyToId } : undefined,
+        );
       } finally {
         rpc.cleanup();
         resetGlobalHookRunner();
@@ -633,6 +846,31 @@ it.each([
       { retained, parked: undefined, skip: "subagent", windows: undefined },
     ).marker,
   ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
+});
+
+it.each([
+  ["its own run", "child", true],
+  ["an unnamed run", undefined, true],
+  ["another run", "other", false],
+])("keeps a helper's tool list for a saved turn of %s", (_label, sourceRunId, limited) => {
+  const marker = {
+    sourceRunId,
+    operatorSource: recordedRestartSource,
+    sourcePolicy: { sender: { senderId: "111" }, toolsAllow: ["exec"] },
+  };
+  const { marker: resolved } = resolveStartupRestartMarker(
+    { sessionId: "child-session", updatedAt: 1, status: "killed", resumeAfterRestart: marker },
+    true,
+    {
+      retained: createSubagentRunRecord({ runId: "child", toolsAllow: [] }),
+      parked: undefined,
+      skip: "subagent",
+      windows: undefined,
+    },
+  );
+  expect(resolved).toEqual(
+    limited ? { ...marker, sourcePolicy: { sender: { senderId: "111" }, toolsAllow: [] } } : marker,
+  );
 });
 
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
@@ -1200,7 +1438,7 @@ it.each(["current", "revoked", "replaced"] as const)(
             return grant;
           });
           await expect(restart(fixture.assertCurrent)).rejects.toThrow("Recovery claim retired");
-          expect(readUserProfileIdentity(person.id)).toBeUndefined();
+          expect(readUserProfileId(person.id)).toBeUndefined();
           await restart();
         } else {
           await expect(restart()).rejects.toThrow();
