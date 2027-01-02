@@ -231,7 +231,7 @@ export function withOpenClawStateStartupMigrationCheckpointDatabase<T>(
   callback: (db: EngineConnection) => T,
   options: OpenClawStateDatabaseOptions & {
     atomic?: boolean;
-    sealOnClose?: boolean;
+    retireOnClose?: boolean;
     singleStatement?: true;
   } = {},
 ): T {
@@ -242,8 +242,8 @@ export function withOpenClawStateStartupMigrationCheckpointDatabase<T>(
       try {
         return runOpenClawStateWriteTransaction(({ db }) => callback(db), { ...options, database });
       } finally {
-        if (options.sealOnClose) {
-          stateDbCache.sealOpenClawStateDatabaseByPath(database.path);
+        if (options.retireOnClose) {
+          stateDbCache.retireOpenClawStateDatabaseByPath(database.path);
         }
       }
     });
@@ -269,8 +269,8 @@ export function withOpenClawStateStartupMigrationCheckpointDatabase<T>(
         singleStatement: options.singleStatement,
       },
     );
-    if (options.sealOnClose) {
-      stateDbCache.sealOpenClawStateDatabaseByPath(database.path);
+    if (options.retireOnClose) {
+      stateDbCache.retireOpenClawStateDatabaseByPath(database.path);
     }
     return result;
   }

@@ -10,6 +10,7 @@ import type {
 } from "../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelOutboundTargetMode } from "../../channels/plugins/types.public.js";
+import type { ConversationEntry } from "../../gateway/agent-prompt.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { ImageContent as LlmImageContent } from "../../llm/types.js";
@@ -37,6 +38,7 @@ import type { AgentStreamParams, ClientToolDefinition } from "./shared-types.js"
 export type ImageContent = Pick<LlmImageContent, "type" | "data" | "mimeType">;
 
 export type AgentRunContext = {
+  currentInboundEventKind?: "user_request";
   messageChannel?: string;
   accountId?: string;
   groupId?: string | null;
@@ -58,6 +60,7 @@ export type AgentRunContext = {
 
 export type AgentCommandOpts = {
   message: string;
+  clientConversation?: ConversationEntry[];
   transcriptMessage?: string;
   transcriptMedia?: UserTurnInput["media"];
   images?: ImageContent[];
@@ -122,12 +125,14 @@ export type AgentCommandOpts = {
   assertTurnAdmissionCurrent?: () => void;
   operatorAuthority?: import("../admitted-run-context.js").AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   runtimePolicySessionKey?: string;
   lane?: string;
   swarmExecutionLane?: CommandLaneConfiguration;
   runId?: string;
   lifecycleGeneration?: string;
   onExecutionStarted?: () => unknown;
+  getQueueDeadlineAtMs?: () => number | undefined;
   extraSystemPrompt?: string;
   extraSystemPromptTurnContext?: { start: number; text: string };
   silentReplyPromptMode?: SilentReplyPromptMode;
@@ -193,6 +198,7 @@ export type AgentCommandOpts = {
 };
 
 export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
+  clientConversation: undefined,
   clientCaps: undefined,
   gatewayUiCommandTarget: undefined,
   toolBindings: undefined,
@@ -206,6 +212,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   assertTurnAdmissionCurrent: undefined,
   operatorAuthority: undefined,
   requesterOrigin: undefined,
+  toolPolicyCeilingOrigin: undefined,
   runtimePolicySessionKey: undefined,
   privateCompletion: undefined,
   extraSystemPromptTurnContext: undefined,
@@ -213,6 +220,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   skillLibraryAuthoring: undefined,
   cronCreatorAuthorityCapability: undefined,
   messageActionTurnCapability: undefined,
+  getQueueDeadlineAtMs: undefined,
   onAdmittedRunContext: undefined,
   onPostAdmittedRunContext: undefined,
   beforeTerminalDelivery: undefined,

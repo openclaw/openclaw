@@ -37,9 +37,11 @@ import { bindToolResultPromptProjectionKeys } from "./tool-result-projection-key
 import { getToolResultTextBudget } from "./tool-result-text-budget.js";
 import {
   toolResultWarningDedupe,
+  truncateOversizedToolResultsInSessionManager,
+} from "./tool-result-transcript-truncation.test-support.js";
+import {
   truncateToolResultMessage,
   truncateOversizedToolResultsInMessages as truncate,
-  truncateOversizedToolResultsInSessionManager,
   sessionLikelyHasOversizedToolResults,
   resolveLiveToolResultMaxChars,
   resolveLiveToolResultAggregateMaxChars as aggregateLimit,

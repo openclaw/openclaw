@@ -72,6 +72,19 @@ describe("resolveDiscordChannelInfo", () => {
     expect(fetchChannel).toHaveBeenNthCalledWith(cacheEntryLimit + 2, "channel-0");
   });
 
+  it("looks a channel up again after a failed request", async () => {
+    const fetchChannel = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("temporary network failure"))
+      .mockResolvedValue({ type: ChannelType.GuildText, name: "lobby" });
+    const client = { fetchChannel } as unknown as Client;
+
+    expect(await resolveDiscordChannelInfo(client, "flaky-channel")).toBeNull();
+    expect(await resolveDiscordChannelInfo(client, "flaky-channel")).toMatchObject({
+      name: "lobby",
+    });
+  });
+
   it("negative-caches missing channels", async () => {
     const fetchChannel = vi.fn().mockResolvedValue(null);
     const client = { fetchChannel } as unknown as Client;

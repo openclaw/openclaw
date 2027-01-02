@@ -16,7 +16,7 @@ scenario:
     - The follow-up vision answer describes the generated scene rather than a generic attachment placeholder.
   docsRefs:
     - docs/tools/image-generation.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/tools/image-generate-tool.ts
     - src/gateway/chat-attachments.ts

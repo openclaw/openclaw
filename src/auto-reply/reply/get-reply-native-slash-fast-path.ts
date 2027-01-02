@@ -7,24 +7,20 @@ import {
   type ModelAliasIndex,
 } from "../../agents/model-selection.js";
 import { readPreparedModelCatalog } from "../../agents/prepared-model-catalog.js";
-import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
+import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { resolveStoredModelOverrideAsync } from "../../sessions/stored-model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
-import {
-  sessionDeliveryChannel,
-  sessionDeliveryOrigin,
-} from "../../utils/delivery-context.read.js";
-import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { isAuthorizedTextSlashCommandTurn, isNativeCommandTurn } from "../command-turn-context.js";
 import { markCommandReplyForDelivery, type ReplyPayload } from "../reply-payload.js";
 import type { FinalizedRuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
+import { extractBtwQuestion } from "./btw-command.js";
 import { takeCommandSessionMetadataChangesFromTargets } from "./command-session-metadata.js";
 import { buildCommandContext } from "./commands-context.js";
 import { resolveSlashCommandName } from "./commands-slash-parse.js";
@@ -46,38 +42,6 @@ const skillCommandsRuntimeLoader = createLazyImportLoader(
   () => import("../../skills/discovery/chat-commands.runtime.js"),
 );
 const statusCommandRuntimeLoader = createLazyImportLoader(() => import("./commands-status.js"));
-
-function resolveNativeCommandChannelOverride(params: {
-  cfg: OpenClawConfig;
-  ctx: MsgContext;
-  channel: string;
-  sessionEntry: SessionEntry;
-}) {
-  const { cfg, ctx, channel, sessionEntry } = params;
-  const deliveryChannel = normalizeMessageChannel(sessionDeliveryChannel(sessionEntry));
-  const deliveryOrigin =
-    deliveryChannel && deliveryChannel === normalizeMessageChannel(channel)
-      ? sessionDeliveryOrigin(sessionEntry)
-      : undefined;
-  return resolveChannelModelOverride({
-    cfg,
-    channel,
-    groupId: sessionEntry.groupId,
-    groupChatType: sessionEntry.chatType ?? ctx.ChatType,
-    groupChannel: sessionEntry.groupChannel ?? ctx.GroupChannel,
-    groupSubject: sessionEntry.subject ?? ctx.GroupSubject,
-    parentSessionKey:
-      ctx.ModelParentSessionKey ?? ctx.ParentSessionKey ?? sessionEntry.parentSessionKey,
-    directUserIds: [
-      deliveryOrigin?.nativeDirectUserId,
-      deliveryOrigin?.from,
-      deliveryOrigin?.to,
-      ctx.OriginatingTo,
-      ctx.From,
-      ctx.SenderId,
-    ],
-  });
-}
 
 function shouldRunNativeSlashCommandFastPath(ctx: MsgContext): boolean {
   const commandTurn = ctx.CommandTurn;
@@ -137,6 +101,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     const creatingSession = sessionState.initialSessionEntry === undefined;
     const initializationEntry = sessionState.initialSessionEntry ?? sessionState.sessionEntry;
     const persistence = await persistReplySessionEntry({
+      agentId: params.agentId,
       storePath: sessionState.storePath,
       sessionKey: sessionState.sessionKey,
       allowCreate: creatingSession,
@@ -213,7 +178,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       !normalizeOptionalString(targetSessionEntry?.providerOverride) &&
       canApplyStoredModel;
     const channelModelOverride = canApplyChannelModel
-      ? resolveNativeCommandChannelOverride({
+      ? resolveSessionChannelModelOverride({
           cfg: params.cfg,
           ctx: params.ctx,
           channel: command.channel,
@@ -255,6 +220,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       reply: markCommandReplyForDelivery(
         await buildStatusReply({
           ...commandScope(),
+          ctx: params.ctx,
           command,
           sessionEntry: targetSessionEntry,
           parentSessionKey: targetSessionEntry?.parentSessionKey ?? params.ctx.ParentSessionKey,
@@ -296,13 +262,14 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     return loadedSkillCommands;
   };
 
-  const needsToolsModelSelection =
+  const needsSessionModelSelection =
     command.isAuthorizedSender &&
-    (command.commandBodyNormalized === "/tools" ||
+    (Boolean(extractBtwQuestion(command.commandBodyNormalized)) ||
+      command.commandBodyNormalized === "/tools" ||
       command.commandBodyNormalized === "/tools compact" ||
       command.commandBodyNormalized === "/tools verbose");
   const needsModelSelection =
-    needsToolsModelSelection ||
+    needsSessionModelSelection ||
     (command.isAuthorizedSender &&
       (command.commandBodyNormalized === "/compact" ||
         command.commandBodyNormalized.startsWith("/compact ") ||
@@ -375,12 +342,12 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     !sessionModelSelectionLocked && Boolean(normalizeOptionalString(params.opts?.modelOverride));
   let selectedChannelModel: ReturnType<typeof resolveModelRefFromString> = null;
   if (
-    needsToolsModelSelection &&
+    needsSessionModelSelection &&
     params.cfg.channels?.modelByChannel &&
     !hasResolvedTurnModelOverride &&
     !sessionModelSelectionLocked
   ) {
-    const channelModelOverride = resolveNativeCommandChannelOverride({
+    const channelModelOverride = resolveSessionChannelModelOverride({
       cfg: params.cfg,
       ctx: params.ctx,
       channel: command.channel,
@@ -408,7 +375,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     }),
     triggerBodyNormalized: continuationTriggerBodyNormalized,
     resetTriggered: false,
-    ...(needsToolsModelSelection
+    ...(needsSessionModelSelection
       ? {
           provider:
             selectedChannelModel?.ref.provider ??

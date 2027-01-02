@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -16,6 +17,7 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
 import { defaultRuntime } from "../runtime.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   collectPluginsValidationResult,
   loadToolPlugin,
@@ -111,10 +113,41 @@ void describe("plugin artifact authoring", () => {
       path.join(rootDir, "dist/name.cjs"),
       '\nif (typeof require("openclaw/plugin-sdk/feature-plugin").defineFeaturePlugin !== "function") throw new Error("CommonJS SDK dependency failed");\n',
     );
+    const manifestPath = path.join(rootDir, "openclaw.plugin.json");
+    const sourceManifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    sourceManifest.skills = ["./skills/demo", "./skills/demo/references"];
+    sourceManifest.controlUi.panelIcon = "skills/demo/icon.svg";
+    await fs.writeFile(manifestPath, JSON.stringify(sourceManifest));
+    const skillFiles = {
+      "skills/demo/SKILL.md":
+        "---\nname: demo\ndescription: Packed skill\n---\nRead references/guide.md.\n",
+      "skills/demo/icon.svg":
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+      "skills/demo/references/guide.md": "The skill resource survives packing.\n",
+      "skills/demo/scripts/demo.sh": "#!/bin/sh\nprintf 'Packed skill\\n'\n",
+      "skills/demo/scripts/helper.js":
+        'process.stdout.write(require("node:path").basename("/fixtures/helper-ready"));\n',
+    };
+    for (const [name, content] of Object.entries(skillFiles)) {
+      await fs.mkdir(path.dirname(path.join(rootDir, name)), { recursive: true });
+      await fs.writeFile(path.join(rootDir, name), content);
+    }
+    await fs.writeFile(path.join(rootDir, "skills/package.json"), '{"type":"commonjs"}\n');
+    const runHelper = (packageRoot: string) =>
+      execFileSync(process.execPath, [path.join(packageRoot, "skills/demo/scripts/helper.js")], {
+        encoding: "utf8",
+      });
+    assert.equal(runHelper(rootDir), "helper-ready");
+    await fs.chmod(path.join(rootDir, "skills/demo/scripts/demo.sh"), 0o755);
+    await fs.mkdir(path.join(rootDir, "skills/demo/node_modules"));
+    await fs.writeFile(path.join(rootDir, "skills/demo/node_modules/local.js"), "local dependency");
     const jsonOutput: unknown[] = [];
     defaultRuntime.writeJson = (value) => jsonOutput.push(value);
     const archive = path.join(await fs.realpath(rootDir), "draft-review.tgz");
-    await runPluginsPackCommand({ root: rootDir, json: true });
+    const tempDir = path.join(rootDir, "skills/demo/references");
+    await withEnvAsync({ TMPDIR: tempDir, TEMP: tempDir }, () =>
+      runPluginsPackCommand({ root: rootDir, json: true }),
+    );
     const bytes = await fs.readFile(archive);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     assert.deepEqual(jsonOutput, [
@@ -134,6 +167,9 @@ void describe("plugin artifact authoring", () => {
     assert.equal(metadata.dependencies, undefined);
     assert.equal(metadata.scripts, undefined);
     assert.equal(metadata.openclaw.controlUi, undefined);
+    await assert.rejects(fs.stat(path.join(packageRoot, "skills/demo/node_modules")), {
+      code: "ENOENT",
+    });
     const manifest = JSON.parse(
       await fs.readFile(path.join(packageRoot, "openclaw.plugin.json"), "utf8"),
     );
@@ -148,6 +184,18 @@ void describe("plugin artifact authoring", () => {
       errors: [],
     });
     assert.deepEqual(manifest.contracts.tools, ["draft_review_analyze"]);
+    assert.deepEqual(manifest.skills, sourceManifest.skills);
+    const references = await fs.readdir(path.join(packageRoot, "skills/demo/references"));
+    assert.deepEqual(references, ["guide.md"]);
+    assert.equal(runHelper(packageRoot), "helper-ready");
+    for (const [name, content] of Object.entries(skillFiles)) {
+      assert.equal(await fs.readFile(path.join(packageRoot, name), "utf8"), content);
+    }
+    if (process.platform !== "win32") {
+      assert.ok(
+        (await fs.stat(path.join(packageRoot, "skills/demo/scripts/demo.sh"))).mode & 0o111,
+      );
+    }
     const sourceExtracted = path.join(parent, "source-extracted");
     await fs.mkdir(sourceExtracted);
     await extract({ file: archive, cwd: sourceExtracted, strict: true });
@@ -173,6 +221,112 @@ void describe("plugin artifact authoring", () => {
       default: { id: "draft-review" },
     });
   });
+
+  runCases(
+    [
+      { name: "package root", directory: ".", message: /dedicated directory/u },
+      { name: "colliding helper", directory: "dist", message: /dist.*index\.js.*conflicts/u },
+      { name: "excluded directory", directory: "skills/demo/node_modules", message: /excluded/u },
+      {
+        name: "directory collision",
+        directory: "dist/index.js",
+        directoryCollision: true,
+        message: /dist.*index\.js.*conflicts/u,
+      },
+      {
+        name: "ancestor directory collision",
+        directory: "dist/index.js/helpers",
+        directoryCollision: true,
+        message: /dist.*index\.js.*conflicts/u,
+      },
+      {
+        name: "inherited import mappings",
+        directory: "skills/demo",
+        importMap: true,
+        message: /package imports.*regular package-install flow/u,
+      },
+      {
+        name: "backend module scope",
+        directory: "dist",
+        backendScope: true,
+        message: /package metadata.*backend module format/u,
+      },
+    ],
+    ({ name }) => `refuses unsafe skill resources: ${name}`,
+    async ({
+      directory,
+      message,
+      backendScope = false,
+      directoryCollision = false,
+      importMap = false,
+    }) => {
+      const { rootDir, parent } = await fixture();
+      const manifestPath = path.join(rootDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      manifest.skills = [directory];
+      await fs.writeFile(manifestPath, JSON.stringify(manifest));
+      await fs.rename(path.join(rootDir, "dist/index.js"), path.join(rootDir, "dist/backend.mjs"));
+      await fs.mkdir(path.join(rootDir, directory), { recursive: true });
+      await fs.writeFile(
+        path.join(rootDir, directory, "SKILL.md"),
+        "---\nname: helper-demo\ndescription: Helper skill\n---\nRun index.js.\n",
+      );
+      await fs.writeFile(path.join(rootDir, ".env"), "PRIVATE_SETTING=local-only\n");
+      const packagePath = path.join(rootDir, "package.json");
+      const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
+      metadata.openclaw.extensions = ["./dist/backend.mjs"];
+      if (importMap) {
+        metadata.imports = { "#skill-value": "./skills/demo/value.js" };
+        await fs.writeFile(
+          path.join(rootDir, directory, "value.js"),
+          'export const value = "helper-ready";\n',
+        );
+        await fs.writeFile(
+          path.join(rootDir, directory, "helper.js"),
+          'import { value } from "#skill-value"; process.stdout.write(value);\n',
+        );
+      }
+      await fs.writeFile(packagePath, JSON.stringify(metadata));
+      if (importMap) {
+        assert.equal(
+          execFileSync(process.execPath, [path.join(rootDir, directory, "helper.js")], {
+            encoding: "utf8",
+          }),
+          "helper-ready",
+        );
+      }
+      await fs.writeFile(
+        path.join(rootDir, backendScope || directoryCollision ? "dist/helper.js" : "dist/index.js"),
+        'process.stdout.write("skill helper");\n',
+      );
+      if (backendScope) {
+        await fs.writeFile(path.join(rootDir, "dist/package.json"), '{"type":"commonjs"}\n');
+      }
+      const archive = path.join(parent, "unsafe-skills.tgz");
+      await assert.rejects(runPluginsPackCommand({ root: rootDir, out: archive }), {
+        humanOutput: message,
+      });
+      await assert.rejects(fs.stat(archive), { code: "ENOENT" });
+      if (importMap) {
+        await fs.writeFile(
+          path.join(rootDir, directory, "package.json"),
+          JSON.stringify({ type: "module", imports: { "#skill-value": "./value.js" } }),
+        );
+        await runPluginsPackCommand({ root: rootDir, out: archive });
+        const extracted = path.join(parent, "import-mapping-extracted");
+        await fs.mkdir(extracted);
+        await extract({ file: archive, cwd: extracted, strict: true });
+        assert.equal(
+          execFileSync(
+            process.execPath,
+            [path.join(extracted, "package", directory, "helper.js")],
+            { encoding: "utf8" },
+          ),
+          "helper-ready",
+        );
+      }
+    },
+  );
 
   runCases(
     [

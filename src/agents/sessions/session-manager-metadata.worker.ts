@@ -6,7 +6,7 @@ import {
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
-import { readTranscriptMutationAtSync } from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
+import { transcriptWriteKeys } from "../../config/sessions/session-actor-command.js";
 import { assertCanonicalSessionKeyWrite } from "../../config/sessions/session-canonical-row.js";
 import {
   boundSessionEntryMetadataReceipts,
@@ -134,9 +134,6 @@ export function bindSqliteWorkerBackend(
     scope.storePath = context.databasePath;
     resolved.path = context.databasePath;
     options.path = context.databasePath;
-    if (command.type === "session.metadata.mutation") {
-      return { ok: true, value: readTranscriptMutationAtSync(scope) };
-    }
     assertCanonicalSessionKeyWrite(resolved.sessionKey, resolved.agentId);
     if (command.type === "session.transcript.compactionBoundary") {
       return {
@@ -169,6 +166,7 @@ export function bindSqliteWorkerBackend(
         value: { ...result.value, pendingInputReceipt: result.pendingInputReceipt },
       };
     }
+    const postgresSessionKey = transcriptWriteKeys(resolved.sessionKey, resolved.sessionId);
     if (command.type === "session.transcript.appendMessage") {
       const result = runWithMetadataMessageAdmission(context, command.input, (admit) =>
         runOpenClawAgentWriteTransaction<
@@ -184,7 +182,7 @@ export function bindSqliteWorkerBackend(
             return { ok: true, value };
           },
           options,
-          { operationLabel: command.type },
+          { operationLabel: command.type, postgresSessionKey },
         ),
       );
       if (result.value.ok) {
@@ -233,6 +231,10 @@ export function bindSqliteWorkerBackend(
           options,
           {
             operationLabel: command.type,
+            postgresSessionKey:
+              command.type === "session.metadata.append" && event?.type !== "session"
+                ? postgresSessionKey
+                : undefined,
             diagnosticContext: {
               sessionId: scope.sessionId,
               eventType: event?.type,

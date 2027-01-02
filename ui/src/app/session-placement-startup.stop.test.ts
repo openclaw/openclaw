@@ -12,7 +12,7 @@ import {
 import * as toast from "../lib/toast.ts";
 import { reviewPrivateComposerDraft } from "../pages/chat/components/private-composer-recovery-dialog.tsx";
 import { PendingSessionPlacementRecoveryState } from "../pages/new-session/session-placement-recovery-state.ts";
-import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
+import { restoreMocksAndGlobals, useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
@@ -320,10 +320,7 @@ describe("placement startup Stop", () => {
 
 describe("placement startup Retry", () => {
   beforeEach(() => sessionStorage.clear());
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ realTimers: true });
 
   async function restorePausedStartup(request: ReturnType<typeof vi.fn>) {
     const harness = createPlacementStartupHarness(request);
@@ -505,29 +502,26 @@ describe("placement startup Retry", () => {
       },
     );
 
-    it.each([undefined, "failed"])(
-      "does not allocate during passive recovery of %s placement",
-      async (state) => {
-        vi.useFakeTimers();
-        const request = startupRequest({
-          "sessions.describe": async () => ({
-            session: { placement: state ? createStartupPlacement(state, 1) : undefined },
-          }),
-          "sessions.reclaim": async () => ({ ok: true }),
-        });
-        const { key, startup } = createPlacementStartupHarness(request, {
-          recoveryBeforeStartup: true,
-        });
-        startup.resumeRecovery();
-        await vi.runAllTimersAsync();
-        expect(startup.get(key)?.action).toBe("retry");
-        expect(
-          request.mock.calls.every(
-            ([method]) => method === "sessions.describe" || method === "sessions.reclaim",
-          ),
-        ).toBe(true);
-      },
-    );
+    it("does not allocate during passive recovery of a failed placement", async () => {
+      vi.useFakeTimers();
+      const request = startupRequest({
+        "sessions.describe": async () => ({
+          session: { placement: createStartupPlacement("failed", 1) },
+        }),
+        "sessions.reclaim": async () => ({ ok: true }),
+      });
+      const { key, startup } = createPlacementStartupHarness(request, {
+        recoveryBeforeStartup: true,
+      });
+      startup.resumeRecovery();
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)?.action).toBe("retry");
+      expect(
+        request.mock.calls.every(
+          ([method]) => method === "sessions.describe" || method === "sessions.reclaim",
+        ),
+      ).toBe(true);
+    });
 
     it("Stop fences a late active read during Retry before any send or dispatch", async () => {
       const description = createDeferred<unknown>();

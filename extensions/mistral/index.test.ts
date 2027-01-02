@@ -50,6 +50,10 @@ it("keeps standalone defaults separate from the registered static catalog", asyn
       ),
     ),
   ).toEqual({
+    "mistral-5-flash": "high",
+    "mistral-5-0-flash": "high",
+    "mistral-5-nano": "high",
+    "mistral-5-0-nano": "high",
     "mistral-large-latest": "high",
     "mistral-large-4": "high",
     "mistral-large-4-0": "high",
@@ -57,6 +61,10 @@ it("keeps standalone defaults separate from the registered static catalog", asyn
     "mistral-small-latest": "off",
     "mistral-small-2603": "off",
     "zai-glm-5-3": "high",
+    "zai-glm-5": "high",
+    "zai-glm-latest": "high",
+    "glm-5-latest": "high",
+    "glm-5-latest-short": "high",
     "zai-glm-5-3-flash": "high",
   });
   const medium = standalone.models.find((row) => row.id === id);

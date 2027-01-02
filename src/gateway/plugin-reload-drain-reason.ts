@@ -20,7 +20,7 @@ export function formatPluginReloadDrainReason(params: {
   ];
   if (handingOver.length) {
     parts.push(
-      `Running turns on ${handingOver.map((hold) => hold.pluginId).join(", ")} continue on the new version at their next step.`,
+      `Waiting for running turns on ${handingOver.map((hold) => hold.pluginId).join(", ")} to reach a safe step or finish.`,
     );
   }
   if (pinning.length) {

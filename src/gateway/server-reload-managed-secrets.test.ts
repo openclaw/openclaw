@@ -20,6 +20,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import {
   activateSecretsRuntimeSnapshotStateIfCurrent,
+  rememberVerifiedSshWrite,
   getActiveSecretsRuntimeSnapshotState,
   getActiveSecretsRuntimeSnapshotRevisionState,
 } from "../secrets/runtime-state.js";
@@ -259,6 +260,111 @@ async function createReload(
 }
 
 describe("managed reload authored source", () => {
+  it("rejects a changed credential carried into a later logging save", async () => {
+    const { ownership } = await createReload(async () => {});
+    const destination = { host: "lab.example", user: "dev", port: 22 };
+    const password = { source: "env", provider: "default", id: "LAB_SECRET" } as const;
+    const config = { gateway: { nodes: { ssh: { Lab: { ...destination, password } } } } };
+    const verified = await prepare(config, { LAB_SECRET: "verified-placeholder" });
+    const write = new Map([["Lab", destination]]);
+    rememberVerifiedSshWrite(write, verified, getActiveSecretsRuntimeSnapshotRevision());
+    const handlers = createSecretHandlers(createActivator(), async (source) =>
+      prepare(source, { LAB_SECRET: "later-placeholder" }),
+    );
+    const combined: OpenClawConfig = { ...config, logging: { level: "debug" } };
+    const transaction = { ...ownership, carriedSshWrites: [write] };
+    await expect(
+      handlers.onHotReload(
+        buildGatewayReloadPlan(["gateway.nodes.ssh.Lab", "logging.level"]),
+        combined,
+        transaction,
+        combined,
+      ),
+    ).rejects.toThrow("changed during activation");
+  });
+
+  it.each([true, false])(
+    "uses the later verified SSH login when a key is added (final writer verified: %s)",
+    async (direct) => {
+      const { ownership } = await createReload(async () => {});
+      const destination = { host: "lab.example", user: "dev", port: 22 };
+      const machine = { ...destination, password: "verified-placeholder" };
+      const next = { ...machine, identityData: "fixture-key" };
+      const config = (lab: typeof machine) => ({ gateway: { nodes: { ssh: { Lab: lab } } } });
+      const first = new Map([["Lab", destination]]);
+      const second = new Map([["Lab", destination]]);
+      rememberVerifiedSshWrite(
+        first,
+        await prepare(config(machine), {}),
+        getActiveSecretsRuntimeSnapshotRevision(),
+      );
+      rememberVerifiedSshWrite(
+        second,
+        await prepare(config(next), {}),
+        getActiveSecretsRuntimeSnapshotRevision(),
+      );
+      const handlers = createSecretHandlers(createActivator(), prepare);
+      const supersedeSshWrite = vi.fn();
+      const transaction = {
+        ...ownership,
+        runtimeRefresh: direct ? { verifiedSshDestinations: second } : {},
+        carriedSshWrites: direct ? [first] : [second, first],
+        supersedeSshWrite,
+      };
+      const final: OpenClawConfig = {
+        ...config(next),
+        ...(direct ? {} : { logging: { level: "debug" } }),
+      };
+      await handlers.onHotReload(
+        buildGatewayReloadPlan(["gateway.nodes.ssh.Lab"]),
+        final,
+        transaction,
+        final,
+      );
+      expect(getRuntimeConfigSnapshot()?.gateway?.nodes?.ssh?.Lab).toEqual(next);
+      expect(supersedeSshWrite).toHaveBeenCalledExactlyOnceWith(first);
+    },
+  );
+
+  it("activates the verified SSH value once and allows a later secret rotation", async () => {
+    const { ownership } = await createReload(async () => {});
+    const destination = { host: "lab.example", user: "dev", port: 22 };
+    const password = { source: "env", provider: "default", id: "LAB_SECRET" } as const;
+    const config = { gateway: { nodes: { ssh: { Lab: { ...destination, password } } } } };
+    const verified = await prepare(config, { LAB_SECRET: "verified-placeholder" });
+    const write = new Map([["Lab", destination]]);
+    rememberVerifiedSshWrite(write, verified, getActiveSecretsRuntimeSnapshotRevision());
+    const prepareAgain = vi.fn(async (source: OpenClawConfig) =>
+      prepare(source, { LAB_SECRET: "later-placeholder" }),
+    );
+    const handlers = createSecretHandlers(createActivator(), prepareAgain);
+    const plan = buildGatewayReloadPlan(["gateway.nodes.ssh.Lab"]);
+    const transaction = { ...ownership, runtimeRefresh: { verifiedSshDestinations: write } };
+    await expect(
+      handlers.onHotReload(
+        plan,
+        config,
+        {
+          ...transaction,
+          checkpoint: async () => {
+            throw new Error("superseded");
+          },
+        },
+        config,
+      ),
+    ).rejects.toThrow("superseded");
+    await handlers.onHotReload(plan, config, transaction, config);
+    expect(prepareAgain).not.toHaveBeenCalled();
+    expect(getRuntimeConfigSnapshot()?.gateway?.nodes?.ssh?.Lab?.password).toBe(
+      "verified-placeholder",
+    );
+    await handlers.onHotReload(plan, config, ownership, config);
+    expect(prepareAgain).toHaveBeenCalledOnce();
+    expect(getRuntimeConfigSnapshot()?.gateway?.nodes?.ssh?.Lab?.password).toBe(
+      "later-placeholder",
+    );
+  });
+
   it("preserves the materialized runtime when acknowledging a masked source edit", async () => {
     const pair = configPair("openclaw");
     const source: OpenClawConfig = { ...pair.source, logging: { level: "info" } };

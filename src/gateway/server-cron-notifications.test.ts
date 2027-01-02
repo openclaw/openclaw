@@ -24,6 +24,7 @@ import {
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -173,6 +174,7 @@ function dispatchCompletion(
 }
 
 const runAtMs = Date.parse("2026-01-15T15:30:00.000Z");
+const ROLE_REFUSAL = operatorRefusalText("role-denies", "run this automation");
 const presentation = { blocks: [{ type: "text" as const, text: "Recovery guidance" }] };
 
 const sensitiveSummary =
@@ -224,12 +226,22 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       notice: false,
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    { name: "first refusal", status: "error", error: ROLE_REFUSAL, errors: 1, notice: true },
+    { name: "repeated refusal", status: "error", error: ROLE_REFUSAL, errors: 2, notice: false },
+    { name: "unstarted error with an alert", status: "error", alertAt: runAtMs, notice: false },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
     "keeps the $name conversation outcome separate from its completion webhook",
     async ({ status, notice, ...admission }) => {
-      const job = { ...createCompletionWebhookJob(), sessionKey: "agent:main:owner" };
+      const job = {
+        ...createCompletionWebhookJob(),
+        sessionKey: "agent:main:owner",
+        state: {
+          consecutiveErrors: "errors" in admission ? admission.errors : 1,
+          lastFailureAlertAtMs: "alertAt" in admission ? admission.alertAt : undefined,
+        },
+      };
       const logger = { warn: vi.fn() };
       const evt = {
         jobId: job.id,
@@ -260,6 +272,36 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
           }),
         );
       }
+      expect(logger.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { name: "job opt-out", failureAlert: false, enabled: undefined, notice: false },
+    { name: "global opt-out", failureAlert: undefined, enabled: false, notice: false },
+    { name: "job re-enable", failureAlert: { after: 1 }, enabled: false, notice: true },
+  ] as const)(
+    "follows the $name failure-notice policy for an unstarted run",
+    async ({ failureAlert, enabled, notice }) => {
+      const job = makeCronJob({ sessionKey: "agent:main:owner", failureAlert });
+      const logger = { warn: vi.fn() };
+      dispatchCompletion(job, {
+        evt: {
+          jobId: job.id,
+          action: "finished",
+          status: "error",
+          runAtMs,
+          error: 'Agent harness runtime "codex" is unavailable. Run "openclaw doctor --fix".',
+        },
+        runNotStarted: true,
+        resolveCronAgent: () => ({
+          agentId: "main",
+          cfg: enabled === undefined ? {} : { cron: { failureAlert: { enabled } } },
+        }),
+        logger,
+      });
+      await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+      expect(mocks.commitCronConversationResult).toHaveBeenCalledTimes(notice ? 1 : 0);
       expect(logger.warn).not.toHaveBeenCalled();
     },
   );
@@ -681,6 +723,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     try {
       for (const detail of [
         "Failed.\n\nError details: Upstream refused this request",
+        "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
         "Upstream refused synthetic-private-reason",
         setupTimeoutErrorMessage(),
       ]) {

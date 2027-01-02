@@ -13,6 +13,7 @@ import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
 import {
@@ -56,19 +57,12 @@ describe("recovered access policy", () => {
             scopes: ["operator.write"],
             gatewayAccessGrant: { pluginId, grantId },
             config: {
-              gateway: {
-                roles: {
-                  default: "worker",
-                  definitions: {
-                    worker: {
-                      scopes: ["operator.write"],
-                      agents: "*",
-                      sessions: { others: "none" },
-                      accessPolicyPlugin: pluginId,
-                    },
-                  },
-                },
-              },
+              gateway: gatewayWithRole("worker", {
+                scopes: ["operator.write"],
+                agents: "*",
+                sessions: { others: "none" },
+                accessPolicyPlugin: pluginId,
+              }),
             },
           });
           using restored = await restoreFixture(fixture);

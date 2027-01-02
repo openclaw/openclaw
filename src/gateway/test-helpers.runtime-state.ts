@@ -56,8 +56,6 @@ export function createGatewayTestState() {
     gatewayAuth: initial<Record<string, unknown> | undefined>(undefined),
     gatewayControlUi: initial<Record<string, unknown> | undefined>(undefined),
     hooksConfig: initial<HooksConfig | undefined>(undefined),
-    legacyIssues: new Array<{ path: string; message: string }>(),
-    legacyParsed: initial<Record<string, unknown>>({}),
   };
 }
 
@@ -89,6 +87,7 @@ const gatewayTestHoisted = resolveGatewayTestFileFixture(
     },
     testTailscaleWhois: {
       ...mutableValue<TailscaleWhoisIdentity | null>(null),
+      gate: undefined as Promise<void> | undefined,
       calls: new Array<{
         ip: string;
         opts?: { timeoutMs?: number; cacheTtlMs?: number; errorTtlMs?: number };

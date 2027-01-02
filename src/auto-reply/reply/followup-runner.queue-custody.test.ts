@@ -15,6 +15,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { acquireTranscriptLease } from "../../config/sessions/transcript-lease.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -153,6 +154,8 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     clearFollowupQueue(key, "reset");
     await stateDir.cleanup();
   });
+  // The first transcript lease of a database starts its read worker. Keep that out of the timed wait.
+  (await acquireTranscriptLease(chat, entry)).release();
   state.admit.mockImplementationOnce(async ({ queued }) => {
     const operation = createReplyOperation({
       sessionId: entry.sessionId,

@@ -154,7 +154,7 @@ interface FuzzyBoundary {
 
 interface FuzzyNormalizedFile {
   text: string;
-  boundaries: Array<FuzzyBoundary | undefined> | undefined;
+  boundaryAt?: (offset: number) => FuzzyBoundary | undefined;
 }
 
 const fuzzyGraphemeSegmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
@@ -182,7 +182,7 @@ function normalizeForFuzzyMatch(text: string, trimFinalLine = true): string {
 function buildNfkcBoundaries(
   text: string,
   authoritativeNfkc: string,
-): FuzzyNormalizedFile["boundaries"] | undefined {
+): Array<FuzzyBoundary | undefined> | undefined {
   const boundaries: Array<FuzzyBoundary | undefined> = [];
   const normalizedSegments: string[] = [];
   let normalizedOffset = 0;
@@ -216,11 +216,19 @@ function buildNfkcBoundaries(
   return boundaries;
 }
 
-function buildFuzzyBoundaries(
+function buildFuzzyBoundaryLookup(
   text: string,
   normalizedText: string,
-): FuzzyNormalizedFile["boundaries"] {
+): FuzzyNormalizedFile["boundaryAt"] {
   const authoritativeNfkc = text.normalize("NFKC");
+  // Punctuation folding preserves UTF-16 length. With NFKC unchanged, only trimming can shorten it.
+  if (text.length > 0 && authoritativeNfkc === text && normalizedText.length === text.length) {
+    const segments = fuzzyGraphemeSegmenter.segment(text);
+    return (offset) =>
+      offset === text.length || segments.containing(offset)?.index === offset
+        ? { start: offset, end: offset }
+        : undefined;
+  }
   const nfkcBoundaries = buildNfkcBoundaries(text, authoritativeNfkc);
   if (!nfkcBoundaries) {
     return undefined;
@@ -266,7 +274,7 @@ function buildFuzzyBoundaries(
   if (boundaries.length > normalizedText.length + 1) {
     return undefined;
   }
-  return boundaries;
+  return (offset) => boundaries[offset];
 }
 
 export interface Edit {
@@ -284,16 +292,26 @@ const EDIT_CANDIDATE_MAX_SCAN_CHARS = 128 * 1024;
 const EDIT_CANDIDATE_MAX_LINE_CHARS = 120;
 const EDIT_CANDIDATE_MIN_SCORE = 0.45;
 
-interface EditCandidate {
-  lineNumber: number;
+interface CandidateLine {
   line: string;
+  truncated: boolean;
+}
+
+interface EditCandidate extends CandidateLine {
+  lineNumber: number;
   score: number;
 }
 
-function getBoundedLines(text: string, maxLines: number, maxScanChars: number): string[] {
+function getBoundedLines(text: string, maxLines: number, maxScanChars: number): CandidateLine[] {
+  let offset = 0;
   return truncateUtf16Safe(text, maxScanChars)
     .split("\n", maxLines)
-    .map((line) => truncateUtf16Safe(line, EDIT_CANDIDATE_MAX_LINE_CHARS));
+    .map((source) => {
+      const line = truncateUtf16Safe(source, EDIT_CANDIDATE_MAX_LINE_CHARS);
+      const end = offset + line.length;
+      offset += source.length + 1;
+      return { line, truncated: end < text.length && text[end] !== "\n" };
+    });
 }
 
 function scoreCandidate(expected: string, candidate: string, minScore: number): number {
@@ -327,11 +345,17 @@ function firstDifferenceIndex(left: string, right: string): number {
   return left.length === right.length ? -1 : sharedLength;
 }
 
-function describeCandidateDifference(expected: string, found: string): string {
-  const expectedIndentation = expected.match(/^[ \t]*/)?.[0] ?? "";
-  const foundIndentation = found.match(/^[ \t]*/)?.[0] ?? "";
-  if (expectedIndentation !== foundIndentation) {
+function describeIndentationDifference(expected: string, found: string): string | undefined {
+  if (expected.match(/^[ \t]*/)?.[0] !== found.match(/^[ \t]*/)?.[0]) {
     return `indentation differs (expected ${describeIndentation(expected)}, found ${describeIndentation(found)})`;
+  }
+  return undefined;
+}
+
+function describeCandidateDifference(expected: string, found: string): string {
+  const indentation = describeIndentationDifference(expected, found);
+  if (indentation) {
+    return indentation;
   }
 
   const expectedBackslashes = expected.match(/\\/g)?.length ?? 0;
@@ -346,25 +370,34 @@ function describeCandidateDifference(expected: string, found: string): string {
     : `first difference at column ${differenceIndex + 1}`;
 }
 
-export function getCandidateHint(content: string, oldText: string, firstLineNumber = 1): string {
-  const expected = getBoundedLines(oldText, 32, 4096).reduce(
-    (best, line) => (line.trim().length > best.trim().length ? line : best),
-    "",
-  );
+export function getCandidateHint(
+  content: string,
+  oldText: string,
+  firstLineNumber = 1,
+  sourceKind: "file" | "staged" = "file",
+): string {
+  const { line: expected, truncated: expectedTruncated } = getBoundedLines(
+    oldText,
+    32,
+    4096,
+  ).reduce((best, item) => (item.line.trim().length > best.line.trim().length ? item : best), {
+    line: "",
+    truncated: false,
+  });
   const normalizedExpected = expected.trim();
   if (!normalizedExpected) {
     return "";
   }
   const candidates: EditCandidate[] = [];
   getBoundedLines(content, EDIT_CANDIDATE_MAX_LINES, EDIT_CANDIDATE_MAX_SCAN_CHARS).forEach(
-    (line, index) => {
+    ({ line, truncated }, index) => {
       const score = scoreCandidate(
         normalizedExpected,
         line,
         candidates[EDIT_CANDIDATE_LIMIT - 1]?.score ?? EDIT_CANDIDATE_MIN_SCORE,
       );
       if (score >= EDIT_CANDIDATE_MIN_SCORE) {
-        candidates.push({ lineNumber: index + firstLineNumber, line, score });
+        candidates.push({ lineNumber: index + firstLineNumber, line, truncated, score });
         candidates.sort((left, right) => right.score - left.score);
         candidates.length = Math.min(candidates.length, EDIT_CANDIDATE_LIMIT);
       }
@@ -378,7 +411,21 @@ export function getCandidateHint(content: string, oldText: string, firstLineNumb
     "\nClosest matching lines:\n" +
     candidates
       .map((candidate) => {
+        const location = `near line ${candidate.lineNumber}${sourceKind === "staged" ? " in staged text" : ""}`;
         const foundDisplay = JSON.stringify(candidate.line);
+        if (candidate.score === 1 && (expectedTruncated || candidate.truncated)) {
+          const indentation = describeIndentationDifference(expected, candidate.line);
+          const comparison =
+            expected === candidate.line
+              ? "matching prefix only"
+              : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
+          return [
+            `  ${location} (${comparison}):`,
+            `    expected: ${expectedDisplay}`,
+            `    found:    ${foundDisplay}`,
+            "    hint: Preview truncated. Check the full line.",
+          ].join("\n");
+        }
         const differenceIndex = firstDifferenceIndex(expectedDisplay, foundDisplay);
         const markerIndex =
           differenceIndex === -1
@@ -389,7 +436,7 @@ export function getCandidateHint(content: string, oldText: string, firstLineNumb
           Math.min(12, Math.max(expectedDisplay.length, foundDisplay.length) - markerIndex),
         );
         return [
-          `  near line ${candidate.lineNumber} (${Math.round(candidate.score * 100)}% match):`,
+          `  ${location} (${Math.round(candidate.score * 100)}% match):`,
           `    expected: ${expectedDisplay}`,
           `    found:    ${foundDisplay}`,
           `              ${" ".repeat(markerIndex)}${"^".repeat(markerWidth)}`,
@@ -462,7 +509,7 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
     let searchText = edit.oldText;
     let untrimmedText: string | undefined;
     if (fuzzy) {
-      fuzzyFile ??= { text: normalizeForFuzzyMatch(normalizedContent), boundaries: undefined };
+      fuzzyFile ??= { text: normalizeForFuzzyMatch(normalizedContent) };
       searchContent = fuzzyFile.text;
       searchText = normalizeForFuzzyMatch(edit.oldText);
       const rawText = normalizeForFuzzyMatch(edit.oldText, false);
@@ -502,9 +549,9 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
       );
     }
     if (fuzzy && fuzzyFile) {
-      fuzzyFile.boundaries ??= buildFuzzyBoundaries(normalizedContent, fuzzyFile.text);
-      const start = fuzzyFile.boundaries?.[matchIndex]?.start;
-      const rawEnd = fuzzyFile.boundaries?.[matchIndex + matchLength]?.end;
+      fuzzyFile.boundaryAt ??= buildFuzzyBoundaryLookup(normalizedContent, fuzzyFile.text);
+      const start = fuzzyFile.boundaryAt?.(matchIndex)?.start;
+      const rawEnd = fuzzyFile.boundaryAt?.(matchIndex + matchLength)?.end;
       if (start === undefined || rawEnd === undefined) {
         throw getUnsafeFuzzyBoundaryError(path, i, normalizedEdits.length);
       }
@@ -585,9 +632,12 @@ export function prepareFileEdit(content: string, edits: Edit[], path: string): F
       message: `No changes made to ${path}. The replacement produced identical content.`,
     };
   }
-  const finalContent = applyReplacementsPreservingLineEndings(text, normalized, replacements);
-  if (normalizeToLF(finalContent) !== newContent) {
-    throw new Error("Line-ending restoration changed the normalized edit result.");
+  let finalContent = newContent;
+  if (text !== normalized) {
+    finalContent = applyReplacementsPreservingLineEndings(text, normalized, replacements);
+    if (normalizeToLF(finalContent) !== newContent) {
+      throw new Error("Line-ending restoration changed the normalized edit result.");
+    }
   }
   const receipt = prepareFileDiff(path, normalized, newContent);
   if (!receipt) {

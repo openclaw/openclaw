@@ -53,6 +53,7 @@ let nextPluginMetadataId = 0;
 type WorkspaceSkillLoadOptions = {
   watch?: boolean;
   matchesSnapshotSkill?: (skill: Skill) => boolean;
+  materializedSkillNames?: ReadonlyMap<string, string>;
   bundledSkillName?: string;
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
@@ -71,6 +72,7 @@ type WorkspaceSkillLoadOptions = {
 };
 
 type LocalWorkspaceSkillLoadOptions = WorkspaceSkillLoadOptions & {
+  libraryOnly?: boolean;
   gatewayOnly?: boolean;
 };
 
@@ -156,9 +158,22 @@ function mergeSkillTiers(
     : [],
 ): SkillEntry[] {
   const select = (entries: SkillEntry[]) =>
-    entries.filter(
-      (entry) => !opts?.matchesSnapshotSkill || opts.matchesSnapshotSkill(entry.skill),
-    );
+    entries.flatMap((entry) => {
+      const name = opts?.workspaceOnly
+        ? opts.materializedSkillNames?.get(entry.skill.filePath)
+        : undefined;
+      const selected =
+        name && name !== entry.skill.name
+          ? {
+              ...entry,
+              skill: { ...entry.skill, name },
+              metadata: { ...entry.metadata, skillKey: name },
+            }
+          : entry;
+      return !opts?.matchesSnapshotSkill || opts.matchesSnapshotSkill(selected.skill)
+        ? [selected]
+        : [];
+    });
   const collisions: SkillCollision[] = [];
   const entries = mergeSkillRecords(
     mergeRemoteNodeSkillEntries(
@@ -227,6 +242,9 @@ async function prepareCapturedWorkspaceSkillEntries(
       )
     : [];
   assertCurrent();
+  if (opts?.libraryOnly) {
+    return { entries: libraryEntries };
+  }
   if (!access?.loadSkills) {
     const preparedPlan = await prepareSkillSourcePlan(workspaceDir, opts);
     const sourcePlan = preparedPlan.plan;
@@ -409,10 +427,26 @@ async function prepareWorkspaceSkillSelection(
   assertCurrent?: () => void,
 ): Promise<{ entries: SkillEntry[]; skillFilter: string[] | undefined }> {
   const preparation = captureWorkspaceSkillPreparation(workspaceDir, opts, assertCurrent);
-  let skillFilter = mode === "prompt" ? resolveEffectiveWorkspaceSkillFilter(opts) : undefined;
   const sources = await prepareCapturedWorkspaceSkillEntries(workspaceDir, opts, preparation);
   preparation.assertCurrent();
+  return filterPreparedWorkspaceSkills(
+    workspaceDir,
+    sources,
+    opts,
+    preparation.assertCurrent,
+    mode,
+  );
+}
+
+export async function filterPreparedWorkspaceSkills(
+  workspaceDir: string,
+  sources: Awaited<ReturnType<typeof prepareWorkspaceSkillEntries>>,
+  opts: Parameters<typeof prepareWorkspaceSkillEntries>[1],
+  assertCurrent?: () => void,
+  mode: "prompt" | "runtime" = "runtime",
+): Promise<{ entries: SkillEntry[]; skillFilter: string[] | undefined }> {
   const entries = sources.entries;
+  let skillFilter = resolveEffectiveWorkspaceSkillFilter(opts);
   if (mode === "runtime") {
     const selection = resolveWorkspaceSkillLoad(workspaceDir, opts, entries);
     skillFilter = selection.effectiveSkillFilter;
@@ -423,7 +457,7 @@ async function prepareWorkspaceSkillSelection(
   const probe = await prepareSkillBinaryProbe(
     entries,
     { ...opts, skillFilter },
-    preparation.assertCurrent,
+    assertCurrent,
     getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills ? sources.runtime : undefined,
   );
   const eligible = filterSkillEntries(entries, {
@@ -432,7 +466,7 @@ async function prepareWorkspaceSkillSelection(
     hasBin: probe.hasBin,
     platform: sources.runtime?.platform,
   });
-  preparation.assertCurrent();
+  assertCurrent?.();
   return { entries: eligible, skillFilter };
 }
 
@@ -490,7 +524,9 @@ export function loadVisibleSkills(
     "bundledSkillName" | "pluginSkillsDir" | "workspaceOnly"
   >,
 ): SkillEntry[] {
-  const entries = mergeSkillTiers(loadLocalSkillTiers(workspaceDir, opts), opts);
+  const entries = opts?.libraryOnly
+    ? loadSkillLibrarySelection(opts.librarySelections ?? [])
+    : mergeSkillTiers(loadLocalSkillTiers(workspaceDir, opts), opts);
   const effectiveSkillFilter = resolveEffectiveWorkspaceSkillFilter(opts);
   return filterSkillEntries(entries, { ...opts, skillFilter: effectiveSkillFilter });
 }

@@ -2,13 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { inspect } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
 import * as securityEvents from "../plugins/security-events.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { buildTemplateAddPlan } from "./lifecycle.js";
 import { preflightTemplatePackage } from "./package-preflight.js";
@@ -31,12 +30,36 @@ vi.mock("../process/exec.js", async (original) => {
     },
   };
 });
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useStateDatabaseTempDirs();
 afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
   io.run.mockReset();
 });
+
+async function writeCheckedPlugin(root: string) {
+  const env = {
+    OPENCLAW_STATE_DIR: path.join(root, "state"),
+    OPENCLAW_CONFIG_PATH: path.join(root, "state", "openclaw.json"),
+    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "bundled"),
+  };
+  const plugin = path.join(root, "plugins", "checked");
+  await fs.mkdir(env.OPENCLAW_STATE_DIR);
+  writeJsonFile(path.join(plugin, "package.json"), {
+    name: "checked",
+    version: "1.0.0",
+    type: "module",
+    dependencies: { "fixture-dependency": "1.0.0" },
+    openclaw: { extensions: ["./index.js"] },
+  });
+  writeJsonFile(path.join(plugin, "openclaw.plugin.json"), {
+    id: "checked",
+    configSchema: { type: "object", properties: {} },
+  });
+  await fs.writeFile(
+    path.join(plugin, "index.js"),
+    "export default { id: 'checked', register() {} };\n",
+  );
+  return { env, plugin };
+}
 
 it.each([
   { sourceWarning: false, planDependencyWarning: true },
@@ -46,29 +69,7 @@ it.each([
   "reviews source/dependency policy warnings before bundled plugin commit (%o)",
   async ({ sourceWarning, planDependencyWarning }) => {
     const root = dirs.make("template-plugin-preflight-");
-    const env = {
-      OPENCLAW_STATE_DIR: path.join(root, "state"),
-      OPENCLAW_CONFIG_PATH: path.join(root, "state", "openclaw.json"),
-      OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "bundled"),
-    };
-    const plugin = path.join(root, "plugins", "checked");
-    await fs.mkdir(plugin, { recursive: true });
-    await fs.mkdir(env.OPENCLAW_STATE_DIR);
-    writeJsonFile(path.join(plugin, "package.json"), {
-      name: "checked",
-      version: "1.0.0",
-      type: "module",
-      dependencies: { "fixture-dependency": "1.0.0" },
-      openclaw: { extensions: ["./index.js"] },
-    });
-    writeJsonFile(path.join(plugin, "openclaw.plugin.json"), {
-      id: "checked",
-      configSchema: { type: "object", properties: {} },
-    });
-    await fs.writeFile(
-      path.join(plugin, "index.js"),
-      "export default { id: 'checked', register() {} };\n",
-    );
+    const { env, plugin } = await writeCheckedPlugin(root);
     const policy = path.join(root, "policy.cjs");
     await fs.writeFile(policy, "// Synthetic operator policy executable.\n", { mode: 0o700 });
     const config: OpenClawConfig = {
@@ -253,29 +254,7 @@ it.each([
 
 it("previews a bundled plugin without installing its dependencies when no package preflight is supplied", async () => {
   const root = dirs.make("template-plugin-offline-preview-");
-  const env = {
-    OPENCLAW_STATE_DIR: path.join(root, "state"),
-    OPENCLAW_CONFIG_PATH: path.join(root, "state", "openclaw.json"),
-    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "bundled"),
-  };
-  const plugin = path.join(root, "plugins", "checked");
-  await fs.mkdir(plugin, { recursive: true });
-  await fs.mkdir(env.OPENCLAW_STATE_DIR);
-  writeJsonFile(path.join(plugin, "package.json"), {
-    name: "checked",
-    version: "1.0.0",
-    type: "module",
-    dependencies: { "fixture-dependency": "1.0.0" },
-    openclaw: { extensions: ["./index.js"] },
-  });
-  writeJsonFile(path.join(plugin, "openclaw.plugin.json"), {
-    id: "checked",
-    configSchema: { type: "object", properties: {} },
-  });
-  await fs.writeFile(
-    path.join(plugin, "index.js"),
-    "export default { id: 'checked', register() {} };\n",
-  );
+  const { env } = await writeCheckedPlugin(root);
   writeJsonFile(path.join(root, "package.json"), {
     name: "offline-template",
     version: "1.0.0",

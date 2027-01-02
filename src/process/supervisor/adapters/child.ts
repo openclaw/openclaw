@@ -6,6 +6,7 @@ import {
   type ManagedWindowsJob,
   type WindowsJobExtinction,
 } from "../../../../scripts/lib/managed-windows-job.mts";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { toErrorObject } from "../../../infra/errors.js";
 import {
   resolveWindowsExecutablePath,
@@ -27,10 +28,9 @@ import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
   resolveTrustedWindowsCmdExe,
-  resolveWindowsCommandShim,
+  resolveWindowsChildCommand,
 } from "../../windows-command.js";
 import { createOutputRelay } from "../service-child-output-relay.js";
-import { createServiceChildRelayAdapter } from "../service-child-relay-host.js";
 import type {
   AwaitedStdoutConsumer,
   ChildStdinMode,
@@ -47,7 +47,6 @@ class WindowsJobUnavailable extends Error {}
 
 const FORCE_KILL_WAIT_FALLBACK_MS = 4000;
 const FORCED_WINDOWS_CLOSE_SETTLE_MS = 250;
-const WINDOWS_PACKAGE_MANAGER_SHIMS = ["npm", "pnpm", "yarn", "npx"] as const;
 
 function resolveChildInvocation(params: {
   argv: string[];
@@ -68,13 +67,7 @@ function resolveChildInvocation(params: {
         : undefined,
   });
   const args = [...candidate.leadingArgv, ...params.argv.slice(1)];
-  const resolvedCommand =
-    candidate.resolution === "direct" && candidate.command === command
-      ? resolveWindowsCommandShim({
-          command,
-          cmdCommands: WINDOWS_PACKAGE_MANAGER_SHIMS,
-        })
-      : candidate.command;
+  const resolvedCommand = resolveWindowsChildCommand(command, candidate);
   if (!isWindowsBatchCommand(resolvedCommand)) {
     return {
       command: resolvedCommand,
@@ -89,10 +82,11 @@ function resolveChildInvocation(params: {
   };
 }
 
-type ChildAdapter = SpawnProcessAdapter<NodeJS.Signals | null> &
-  Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
+export type ChildAdapter = SpawnProcessAdapter<NodeJS.Signals | null> &
+  Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">> & {
+    readonly jobKillOnClose?: true;
+  };
 type WorkerChildAdapter = ChildAdapter & {
-  readonly jobKillOnClose?: true;
   closeStartGate?: () => void;
   openStartGate?: () => Promise<void>;
 };
@@ -113,7 +107,7 @@ type ChildAdapterInput = ProcessAdapterConstruction & {
   env?: NodeJS.ProcessEnv;
   argv0?: string;
   windowsVerbatimArguments?: boolean;
-  input?: string;
+  input?: string | (() => Promise<string>);
   prepareInput?: () => void | Promise<void>;
   onInputSubmitted?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
@@ -135,6 +129,7 @@ export async function createChildAdapter(
   params: ChildAdapterInput,
 ): Promise<ProcessAdapterStartup<WorkerChildAdapter>> {
   if (params.anchoredShellCommand !== undefined) {
+    const { createServiceChildRelayAdapter } = await import("../service-child-relay-host.js");
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,
@@ -197,6 +192,7 @@ export async function createChildAdapter(
         preparedSpawn.wrapped &&
         (!getSpawnBroker() || params.secretInput || stdinMode === "overlapped")))
   ) {
+    const { createServiceChildRelayAdapter } = await import("../service-child-relay-host.js");
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,
@@ -771,10 +767,19 @@ export async function createChildAdapter(
           await params.prepareInput();
           assertCurrent();
         }
-        if (params.input && params.onInputSubmitted) {
-          submitChildInput(childStdin, params.input, params.onInputSubmitted);
+        let input = params.input;
+        if (typeof input === "function") {
+          input = await racePromiseWithAbortSignal(
+            input(),
+            params.abortSignal,
+            () => new Error("child construction aborted"),
+          );
+          assertCurrent();
+        }
+        if (input && params.onInputSubmitted) {
+          submitChildInput(childStdin, input, params.onInputSubmitted);
         } else {
-          childStdin?.write(params.input);
+          childStdin?.write(input);
         }
         stdin?.end();
       } else if (stdinMode === "pipe-closed") {

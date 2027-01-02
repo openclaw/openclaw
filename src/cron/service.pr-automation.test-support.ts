@@ -93,11 +93,9 @@ import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import type { CronEvent } from "./service.js";
 import { createNativeGitHubReadFixture } from "./service.pr-automation-github.test-support.js";
 import { createCronServiceWithStateForTest } from "./service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { runCronSessionTurn } from "./session-run.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
-import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 import { createCronScriptRuntime } from "./trigger-script.js";
 
 const sessionRunner = vi.hoisted(() => ({
@@ -426,25 +424,11 @@ export async function createFixture(
   };
   const selected = await add(target);
   if (authenticated) {
-    expect(selected.operatorSource?.source.snapshot.profileId).toBe(profile?.id);
-    expect(selected.operatorSource?.executionRevision).toBe(
-      resolveCronOperatorExecutionRevision(selected),
-    );
+    expect(selected.ownerProfileId).toBe(profile?.id);
     expect(creator.context.resolveGatewayContext?.()).toBe(creator.context);
-    if (!direct) {
-      expect(selected.operatorSource?.source).toMatchObject({ sessionKey: SESSION });
-      expect(selected.operatorSource?.source).not.toHaveProperty("sessionId");
-    }
   }
   const other = await add({ ...target, number: 42 });
   expect(other.id).not.toBe(selected.id);
-  if (legacy && direct) {
-    const store = await loadCronJobsStore(creator.context.cronStorePath);
-    for (const job of store.jobs) {
-      delete job.operatorSource;
-    }
-    await saveCronJobsStore(creator.context.cronStorePath, store);
-  }
   const clock = createGatewaySchedulerClock(Date.now());
   const now = vi.spyOn(Date, "now").mockImplementation(clock.clock.now);
   onTestFinished(() => now.mockRestore());
@@ -514,7 +498,7 @@ export async function createFixture(
   expect((await execution.list({ includeDisabled: true })).map((job) => job.id).toSorted()).toEqual(
     [selected.id, other.id].toSorted(),
   );
-  const tick = async (waitForCore = true) => {
+  const startTick = async () => {
     finished = createDeferredCore<CronEvent>();
     lastFinished = undefined;
     const due = (await execution.list({ includeDisabled: false }))
@@ -523,6 +507,10 @@ export async function createFixture(
     clock.setTime(Math.max(clock.clock.now() + 300_000, ...due));
     const core = work.track(() => onTimer(executionState));
     void core.catch((error: unknown) => finished.reject(error));
+    return { core, finished: finished.promise };
+  };
+  const tick = async (waitForCore = true) => {
+    const { core, finished: completion } = await startTick();
     if (waitForCore) {
       await core;
       await AsyncWorkScope.runWhenAllIdle(
@@ -531,7 +519,7 @@ export async function createFixture(
       );
       return lastFinished;
     }
-    return await finished.promise;
+    return await completion;
   };
   const stop = async () => {
     execution.stop();
@@ -579,6 +567,7 @@ export async function createFixture(
     },
     seed,
     tick,
+    startTick,
     expectQuietTicks: async (count: number) => {
       for (let index = 0; index < count; index++) {
         expect(await tick()).toBeUndefined();

@@ -2,7 +2,6 @@ import path from "node:path";
 import {
   createWorkspaceAttachmentPreparer,
   declareAgentWorkspaceAccess,
-  admitAgentWorkspaceMemoryResource,
   registerAgentWorkspaceAccess,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
@@ -77,11 +76,6 @@ export function registerNodeWorkspaces(api: OpenClawPluginApi): void {
       }
       if (configured.length === 0) {
         return;
-      }
-      for (const entry of configured) {
-        await admitAgentWorkspaceMemoryResource(
-          JSON.stringify(["node", entry.nodeId, entry.remoteRoot]),
-        );
       }
       try {
         const bindings = new Map<string, (typeof configured)[number]>();

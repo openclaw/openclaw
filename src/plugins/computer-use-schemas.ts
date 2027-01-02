@@ -4,7 +4,7 @@ import { closedObject } from "../../packages/gateway-protocol/src/schema/closed-
 export const COMPUTER_EXECUTION_ID_PATTERN =
   "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
-export const COMPUTER_USE_V2_ACTION_NAMES = [
+export const COMPUTER_USE_V2_BASE_ACTION_NAMES = [
   "screenshot",
   "left_click",
   "right_click",
@@ -45,6 +45,11 @@ export const COMPUTER_USE_V2_ACTION_NAMES = [
   "stop_recording",
   "replay_trajectory",
   "invoke_menu",
+] as const;
+
+export const COMPUTER_USE_V2_ACTION_NAMES = [
+  ...COMPUTER_USE_V2_BASE_ACTION_NAMES,
+  "run_steps",
 ] as const;
 
 export type ComputerUseV2ActionName = (typeof COMPUTER_USE_V2_ACTION_NAMES)[number];
@@ -156,6 +161,17 @@ const ComputerActV1ParamsSchema = Type.Union([
     ...optionalReferenceFields,
   }),
 ]);
+
+export const ComputerWindowStepsSchema = Type.Array(
+  Type.Union([
+    closedObject({ click: Type.String({ minLength: 1 }) }),
+    closedObject({
+      type: Type.String({ minLength: 1 }),
+      elementRef: Type.String({ minLength: 1 }),
+    }),
+  ]),
+  { minItems: 1, maxItems: 64 },
+);
 
 export const ComputerActParamsSchema = Type.Union([
   ...ComputerActV1ParamsSchema.anyOf,
@@ -298,6 +314,11 @@ export const ComputerActParamsSchema = Type.Union([
     resourceHandle: Type.String({ pattern: COMPUTER_RESOURCE_HANDLE_PATTERN }),
     delayMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000 })),
     stopOnError: Type.Optional(Type.Boolean()),
+  }),
+  actionObject(["run_steps"], {
+    windowRef: Type.String({ minLength: 1 }),
+    observationId: Type.String({ minLength: 1 }),
+    steps: ComputerWindowStepsSchema,
   }),
 ]);
 

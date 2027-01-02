@@ -15,6 +15,8 @@ import {
 
 registerChatComposerEnglish();
 
+export const loadPrivateDraftReview = () => import("./private-draft-review.ts");
+
 export type ChatOutboxReloadBinding = {
   gateway: ApplicationGateway;
   retainedAttachmentIds: (attachments: readonly ChatAttachment[]) => ReadonlySet<string>;
@@ -40,7 +42,9 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
     }) === options.ownerKey();
   const changed = () => {
     if (options.inputs.size && binding) {
-      void preloadPrivateComposerRecovery().catch(() => undefined);
+      void Promise.all([preloadPrivateComposerRecovery(), loadPrivateDraftReview()]).catch(
+        () => undefined,
+      );
     }
     if (active && !active.current()) {
       active.controller.abort();

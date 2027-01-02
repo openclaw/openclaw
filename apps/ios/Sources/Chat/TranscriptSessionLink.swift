@@ -1,6 +1,48 @@
 import Foundation
 import OpenClawChatUI
 import OpenClawProtocol
+import SwiftUI
+
+extension OpenClawForwardedSessionAccess {
+    init(
+        generation: UInt64,
+        missing: Binding<Set<OpenClawChatSessionLink>>,
+        readSend: @escaping @MainActor (String, String) async -> Data? = { _, _ in nil },
+        read: @escaping @MainActor (OpenClawChatSessionLink) async throws -> OpenClawChatSessionEntry?)
+    {
+        self.init(generation: generation, readSend: readSend) { link in
+            guard let found = try? await read(link) != nil, !Task.isCancelled else { return false }
+            if missing.wrappedValue.contains(link) == found {
+                if found { missing.wrappedValue.remove(link) } else { missing.wrappedValue.insert(link) }
+            }
+            return found
+        }
+    }
+}
+
+@MainActor
+final class TranscriptLinkOpener {
+    private var openURL: OpenURLAction?
+
+    func action(
+        app: NodeAppModel,
+        session: Binding<OpenClawChatSessionLink?>?,
+        automation: Binding<AutomationLinkTarget?>) -> OpenURLAction
+    {
+        if let openURL { return openURL }
+        let action = OpenURLAction { url in
+            if let session, let link = app.transcriptSessionLink(url) {
+                session.wrappedValue = link
+                return .handled
+            }
+            guard let job = AutomationLink.jobID(in: url, app: app) else { return .systemAction }
+            automation.wrappedValue = AutomationLinkTarget(id: job, gatewayID: app.chatTranscriptCacheGatewayID)
+            return .handled
+        }
+        self.openURL = action
+        return action
+    }
+}
 
 extension NodeAppModel {
     func transcriptSessionLink(_ url: URL) -> OpenClawChatSessionLink? {
@@ -10,6 +52,18 @@ extension NodeAppModel {
         }
         let mainKey = OpenClawChatSessionRoutingContract.parse(self.chatSessionRoutingContract)?.mainKey ?? "main"
         return OpenClawChatSessionLink.parse(url, context: context, mainKey: mainKey)
+    }
+
+    func readSentMessage(sessionKey: String, runID: String) async -> Data? {
+        guard !self.isLocalChatFixtureEnabled, let gatewayID = self.chatTranscriptCacheGatewayID,
+              let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return nil }
+        return try? await self.operatorSession.request(.init(
+            method: "sessions.get",
+            params: [
+                "key": AnyCodable(sessionKey), "limit": AnyCodable(1),
+                "inputRunIds": AnyCodable([runID, runID + ":resend"]),
+            ],
+            timeoutMs: 10000), ifCurrentRoute: route)
     }
 
     /// Read the selected row, not the sidebar's first page. A missing or invisible row must not create a chat.

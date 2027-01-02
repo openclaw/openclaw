@@ -11,6 +11,7 @@ export type {
   ModelCatalogScope,
   ModelCatalogTarget,
   ModelsSnapshotEvent,
+  NegotiatedModelsSnapshotEvent,
 } from "./model-catalog-publication.js";
 export * from "./terminal-validators.js";
 export {
@@ -52,6 +53,7 @@ export {
 } from "./schema/sessions-row.js";
 export * from "./schema/session-classification.js";
 export * from "./schema/native-subagents.js";
+export * from "./schema/subagent-recovery.js";
 export * from "./schema/session-participant.js";
 export {
   SessionOwnerSessionCountSchema,

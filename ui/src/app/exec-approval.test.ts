@@ -1,16 +1,22 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { readApprovalOutcome, resolveApprovalRequest } from "./approval-records.ts";
 import {
   clearExecApprovalTimers,
   clearResolvedExecApprovalPrompt,
   enqueueExecApprovalPrompt,
-  isStaleApprovalResolutionError,
   parseApprovalRequestedEvent,
   refreshPendingApprovalQueue,
   type ExecApprovalPromptState,
   type ExecApprovalRequest,
 } from "./exec-approval.ts";
+
+const timing = vi.hoisted(() => ({ finish: vi.fn(), cancel: vi.fn() }));
+vi.mock("./interaction-timing.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./interaction-timing.ts")>()),
+  beginControlUiInteraction: () => timing,
+}));
 
 const parseExecApprovalRequested = (payload: unknown) =>
   parseApprovalRequestedEvent("exec.approval.requested", payload);
@@ -100,12 +106,14 @@ describe("parseExecApprovalRequested", () => {
       id: "exec-1",
       request: {
         command: "pwd",
+        acceptsNote: true,
         allowedDecisions: ["allow-once", "bad", "deny", "allow-always"],
       },
       createdAtMs: 1000,
       expiresAtMs: 2000,
     });
 
+    expect(result?.request).not.toHaveProperty("acceptsNote");
     expect(result).toMatchObject({
       kind: "exec",
       request: { allowedDecisions: ["allow-once", "deny", "allow-always"] },
@@ -284,14 +292,21 @@ describe("parseExecApprovalRequested command spans", () => {
   });
 });
 
-describe("isStaleApprovalResolutionError", () => {
+describe("readApprovalOutcome", () => {
   it.each([
     ["approval already resolved", { reason: "APPROVAL_ALREADY_RESOLVED" }, true],
     ["unknown or expired approval id", undefined, true],
     ["approval not found", { reason: "APPROVAL_NOT_FOUND" }, true],
     ["gateway unavailable", undefined, false],
-  ])("classifies %j as stale=%s", (message, details, expected) => {
-    expect(isStaleApprovalResolutionError(createGatewayError(message, details))).toBe(expected);
+  ])("reports %j as gone=%s", async (message, details, expected) => {
+    const error = createGatewayError(message, details);
+    const request = vi.fn(async () => {
+      throw error;
+    });
+    const outcome = readApprovalOutcome({ request }, "approval-1", 1_000);
+    await (expected
+      ? expect(outcome).resolves.toEqual({ status: "gone" })
+      : expect(outcome).rejects.toBe(error));
   });
 });
 
@@ -369,6 +384,34 @@ describe("approval queue ordering and countdown timer", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it.each([
+  ["approval.get", "decided"],
+  ["approval.get", "gone"],
+  ["approval.get", "toString"],
+  ["approval.get", undefined],
+  ["approval.resolve", "decided"],
+  ["approval.resolve", "pending"],
+])("rejects an answer to %s with the status %s", async (method, status) => {
+  const approval = createExecApproval();
+  const { client } = createPromptState(async () => ({
+    applied: true,
+    approval: { id: approval.id, status, decision: "allow-once" },
+  }));
+  await expect(
+    method === "approval.get"
+      ? readApprovalOutcome(client!, approval.id, 1_000)
+      : resolveApprovalRequest(client!, approval, "allow-once"),
+  ).rejects.toThrow("invalid approval record");
+});
+
+it("does not time an invalid decision answer as a success", async () => {
+  const { client } = createPromptState(async () => ({ applied: true }));
+  await expect(resolveApprovalRequest(client!, createExecApproval(), "allow-once")).rejects.toThrow(
+    "invalid approval record",
+  );
+  expect(timing.finish).not.toHaveBeenCalledWith("ok");
 });
 
 describe("refreshPendingApprovalQueue", () => {

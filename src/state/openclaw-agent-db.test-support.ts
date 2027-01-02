@@ -89,10 +89,6 @@ export function listOpenClawAgentDatabasesForTest(): Array<{ agentId: string; pa
     .toSorted((a, b) => a.agentId.localeCompare(b.agentId) || a.path.localeCompare(b.path));
 }
 
-export function removeAgentIntegrityMetadataForTest(pathname: string): void {
-  fs.rmSync(`${pathname}.seal`, { force: true });
-}
-
 export function seedLegacyAgentFixture(database: DatabaseSync, agentId = "keeper"): void {
   const source = new URL(
     "../../test/fixtures/sqlite/openclaw-agent-v2026.9.9.sql",

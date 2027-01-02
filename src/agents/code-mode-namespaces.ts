@@ -225,6 +225,10 @@ function mcpNamespaceServerKey(mcp: NonNullable<CodeModeNamespaceCatalogEntry["m
     : JSON.stringify(["gateway", mcp.safeServerName]);
 }
 
+export function mcpServerIdentifier(safeServerName: string, used = new Set<string>()): string {
+  return uniqueIdentifier(toIdentifier(safeServerName, "server"), used);
+}
+
 function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[]) {
   const mcpEntries = catalog
     .filter((entry) => entry.source === "mcp" && entry.id && entry.mcp)
@@ -286,7 +290,7 @@ function createMcpNamespacePlan(catalog: readonly CodeModeNamespaceCatalogEntry[
     const safeServerName = assignments.get(server.key) ?? server.safeServerName;
     namedServers.set(server.key, {
       ...server,
-      identifier: uniqueIdentifier(toIdentifier(safeServerName, "server"), usedServerIdentifiers),
+      identifier: mcpServerIdentifier(safeServerName, usedServerIdentifiers),
     });
   }
   return { entries: mcpEntries, servers: namedServers, usedServerIdentifiers };
@@ -430,6 +434,7 @@ declare function log(message: string): void;
 
 export function describeCodeModeNamespacesForPrompt(
   catalog?: readonly CodeModeNamespaceCatalogEntry[],
+  blocked?: ReadonlySet<string>,
 ): string {
   if (!catalog) {
     return "";
@@ -440,9 +445,21 @@ export function describeCodeModeNamespacesForPrompt(
   }
   // The callable index has its own budget. Keep complete names here so the model
   // never sees a truncated identifier or half of a node label as a server.
-  const servers = [...plan.servers.values()].toSorted((a, b) =>
-    a.identifier.localeCompare(b.identifier),
-  );
+  // Give colliding servers the same identifiers as the runtime, then hide
+  // servers with no callable tools without renaming the remaining ones.
+  const visibleKeys = blocked?.size
+    ? new Set(
+        plan.entries.flatMap((entry) =>
+          entry.id && entry.mcp && !blocked.has(entry.id) ? [mcpNamespaceServerKey(entry.mcp)] : [],
+        ),
+      )
+    : undefined;
+  const servers = [...plan.servers.values()]
+    .filter((server) => !visibleKeys || visibleKeys.has(server.key))
+    .toSorted((a, b) => a.identifier.localeCompare(b.identifier));
+  if (servers.length === 0) {
+    return "";
+  }
   let visible = "";
   let shortened = "";
   for (const [index, server] of servers.entries()) {

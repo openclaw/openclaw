@@ -1,5 +1,9 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
-import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  getSubagentRunsForRequesterSession,
+  listSubagentRequesterSessionKeys,
+} from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { readSessionEntrySummariesInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -9,6 +13,7 @@ import {
   completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
+  hasCompletedPendingFinalDeliveryForRun,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -20,7 +25,7 @@ import { isTerminalSessionStatus, type InternalSessionEntry } from "../config/se
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GatewayRestartResumeWindow } from "../infra/gateway-boot-lifecycle.js";
-import { retryAsync } from "../infra/retry.js";
+import { retryAsync, type RetryOptions } from "../infra/retry.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -36,13 +41,18 @@ export type RestartStoreTarget = {
   storePath: string;
   env?: NodeJS.ProcessEnv;
 };
-export type PreparedRestartSession = { ready: Deferred; requested: Deferred };
+export type PreparedRestartSession = {
+  ready: Deferred;
+  requested: boolean;
+  predecessors?: ReadonlySet<PreparedRestartSession>;
+};
 
 export type PreparedRestartStore = {
   target: RestartStoreTarget;
   windows?: GatewayRestartResumeWindow[];
   entries: Awaited<ReturnType<typeof readSessionEntrySummariesInWorker>>;
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
+  queuedInputDiscoveryComplete: boolean;
   outOfScope: Set<string>;
   sessions: Map<string, PreparedRestartSession>;
 };
@@ -50,6 +60,21 @@ export type PreparedRestartStore = {
 type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
   context: Pick<GatewayRequestContext, "restartResumeWindows">;
 };
+
+function hasPendingRequesterChild(sessionKey: string): boolean {
+  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+    if (
+      child.requesterSettleWake ||
+      (child.lateExecCompletion?.pendingMessage !== undefined &&
+        !child.lateExecCompletion.settled) ||
+      child.delivery?.status === "pending" ||
+      child.delivery?.status === "in_progress"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export async function discoverRestartSessionStores(
   params: RestartResumeParams,
@@ -87,10 +112,23 @@ async function prepareRestartStore(
   target: RestartStoreTarget,
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
+  const retry: RetryOptions = {
+    attempts: 4,
+    minDelayMs: 250,
+    maxDelayMs: 1_000,
+    shouldRetry: () => !signal.aborted,
+    sleep: (ms) => sleepWithAbort(ms, signal, { ref: false }),
+    onRetry: ({ err, delayMs }) =>
+      log.warn(
+        `Agent ${target.agentId} resume deferred: agent database unavailable: ${String(err)}; retrying in ${delayMs}ms`,
+      ),
+  };
   let orphaned: PreparedRestartStore["orphaned"] = [];
+  let queuedInputDiscoveryComplete = false;
   try {
-    orphaned = await listOrphanedSessionPendingInputTargets(target);
+    orphaned = await retryAsync(() => listOrphanedSessionPendingInputTargets(target), retry);
     signal.throwIfAborted();
+    queuedInputDiscoveryComplete = true;
   } catch (error) {
     signal.throwIfAborted();
     log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
@@ -98,57 +136,35 @@ async function prepareRestartStore(
   const orphanedKeys = new Set(orphaned.map(({ sessionKey }) => sessionKey));
   let selected: Pick<PreparedRestartStore, "entries" | "outOfScope">;
   try {
-    selected = await retryAsync(
-      async () => {
-        const outOfScope = new Set(isRestartResumeEntryOutOfScope({}) ? orphanedKeys : []);
-        const entries = await readSessionEntrySummariesInWorker({
-          ...target,
-          restartRecovery: {
-            signal,
-            select: ({ sessionKey, entry }) => {
-              if (orphanedKeys.has(sessionKey)) {
-                if (isRestartResumeEntryOutOfScope(entry)) {
-                  outOfScope.add(sessionKey);
-                } else {
-                  outOfScope.delete(sessionKey);
-                }
+    selected = await retryAsync(async () => {
+      const outOfScope = new Set(isRestartResumeEntryOutOfScope({}) ? orphanedKeys : []);
+      const entries = await readSessionEntrySummariesInWorker({
+        ...target,
+        restartRecovery: {
+          signal,
+          sessionKeys: [
+            ...orphanedKeys,
+            ...[...listSubagentRequesterSessionKeys()].filter(hasPendingRequesterChild),
+          ],
+          select: ({ sessionKey, entry }) => {
+            if (orphanedKeys.has(sessionKey)) {
+              if (isRestartResumeEntryOutOfScope(entry)) {
+                outOfScope.add(sessionKey);
+              } else {
+                outOfScope.delete(sessionKey);
               }
-              if (
-                entry.resumeAfterRestart ||
-                entry.mainRestartRecovery ||
-                (entry.lifecycleRunId && entry.status === undefined)
-              ) {
-                return true;
-              }
-              for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-                if (
-                  child.requesterSettleWake ||
-                  (child.lateExecCompletion?.pendingMessage !== undefined &&
-                    !child.lateExecCompletion.settled) ||
-                  child.delivery?.status === "pending" ||
-                  child.delivery?.status === "in_progress"
-                ) {
-                  return true;
-                }
-              }
-              return false;
-            },
+            }
+            return Boolean(
+              entry.resumeAfterRestart ||
+              entry.mainRestartRecovery ||
+              (entry.lifecycleRunId && entry.status === undefined) ||
+              hasPendingRequesterChild(sessionKey),
+            );
           },
-        });
-        return { entries, outOfScope };
-      },
-      {
-        attempts: 4,
-        minDelayMs: 250,
-        maxDelayMs: 1_000,
-        shouldRetry: () => !signal.aborted,
-        sleep: (ms) => sleepWithAbort(ms, signal, { ref: false }),
-        onRetry: ({ err, delayMs }) =>
-          log.warn(
-            `Agent ${target.agentId} resume deferred: agent database unavailable: ${String(err)}; retrying in ${delayMs}ms`,
-          ),
-      },
-    );
+        },
+      });
+      return { entries, outOfScope };
+    }, retry);
     signal.throwIfAborted();
   } catch (error) {
     signal.throwIfAborted();
@@ -162,10 +178,11 @@ async function prepareRestartStore(
     target,
     ...selected,
     orphaned,
+    queuedInputDiscoveryComplete,
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
-        { ready: createDeferredCore(), requested: createDeferredCore() },
+        { ready: createDeferredCore(), requested: false },
       ]),
     ),
     windows:
@@ -237,6 +254,14 @@ export function resolveStartupRestartMarker(
   ) {
     return { orphanedRun, marker: undefined, reason: "marker-run-completed" };
   }
+  if (
+    sameRunAsSnapshot &&
+    !parked &&
+    !skip &&
+    hasCompletedPendingFinalDeliveryForRun(selected, savedMarker?.sourceRunId ?? orphanedRun)
+  ) {
+    return { orphanedRun, marker: undefined, reason: "reply-completed" };
+  }
   const inCrashWindow = windows?.some(
     (window) =>
       selected.startedAt !== undefined &&
@@ -272,13 +297,27 @@ export function resolveStartupRestartMarker(
             ? {
                 sourceRunId: orphanedRun,
                 ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
+                ...(crashed?.sourcePolicy !== undefined && { sourcePolicy: crashed.sourcePolicy }),
+                ...(crashed?.route && { route: crashed.route }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},
         )
       : undefined);
   if (marker) {
-    return { orphanedRun, marker, reason: undefined };
+    const limit = restartResumeMarkerMatchesRun(marker, retained?.runId)
+      ? retained?.toolsAllow
+      : undefined;
+    return {
+      orphanedRun,
+      marker: limit
+        ? {
+            ...marker,
+            sourcePolicy: { ...asOptionalRecord(marker.sourcePolicy), toolsAllow: limit },
+          }
+        : marker,
+      reason: undefined,
+    };
   }
   if (orphanedRun) {
     return { orphanedRun, marker, reason: "orphaned-run-interrupted" };

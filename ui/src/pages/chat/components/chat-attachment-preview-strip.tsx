@@ -6,6 +6,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { payloads } from "../attachment-payload-lifecycle.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -28,10 +29,20 @@ function AttachmentImage(props: {
   buttonRef?: (element: HTMLButtonElement) => void;
 }) {
   const src = () => getChatAttachmentPreviewUrl(props.attachment);
+  const loaded = (event: Event & { currentTarget: HTMLImageElement }) => {
+    const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+    const payload = payloads.get(props.attachment.id);
+    if (payload && width && height && event.currentTarget.getAttribute("src") === src()) {
+      payload.imageSize = { width, height };
+    }
+  };
   return (
     <Show when={src()}>
       {(source) => (
-        <Show when={props.controls.onOpenImage} fallback={<img src={source()} alt={props.alt} />}>
+        <Show
+          when={props.controls.onOpenImage}
+          fallback={<img src={source()} alt={props.alt} onLoad={loaded} />}
+        >
           <button
             ref={[props.buttonRef]}
             type="button"
@@ -39,7 +50,7 @@ function AttachmentImage(props: {
             aria-label={t("chat.imageLightbox.open", { title: props.title })}
             onClick={() => props.controls.onOpenImage?.({ src: source(), title: props.title })}
           >
-            <img src={source()} alt={props.alt} />
+            <img src={source()} alt={props.alt} onLoad={loaded} />
           </button>
         </Show>
       )}
@@ -163,6 +174,7 @@ function AttachmentTile(props: {
                 {
                   "chat-attachment-thumb--preparation": preparing(),
                   "chat-attachment-thumb--video": att().mimeType.startsWith("video/"),
+                  "chat-attachment-thumb--audio": att().mimeType.startsWith("audio/"),
                   "chat-attachment-thumb--file": !att().mimeType.startsWith("image/"),
                   "chat-attachment-thumb--error": failed(),
                 },
@@ -208,7 +220,24 @@ function AttachmentTile(props: {
                   controls={props.controls}
                 />
               ) : (
-                <CompactAttachmentFile attachment={att()} />
+                <Show
+                  when={att().mimeType.startsWith("audio/") && getChatAttachmentPreviewUrl(att())}
+                  fallback={<CompactAttachmentFile attachment={att()} />}
+                >
+                  {(source) => (
+                    <>
+                      <span class="chat-attachment-file__name" title={att().fileName}>
+                        {att().fileName || t("chat.attachments.audio")}
+                      </span>
+                      <audio
+                        controls
+                        preload="metadata"
+                        src={source()}
+                        aria-label={att().fileName || t("chat.attachments.audio")}
+                      />
+                    </>
+                  )}
+                </Show>
               )}
               <Show when={preparing() && failed()}>
                 <div class="chat-attachment-error" role="status">

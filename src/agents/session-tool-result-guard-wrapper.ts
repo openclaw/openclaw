@@ -17,11 +17,15 @@ import {
   restorePreparedUserTurnOperationalMetaForRuntime,
   type UserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import type { AssistantErrorTranscript } from "./assistant-error-transcript.js";
 import { readPersistedImageBlockFactIndexes } from "./embedded-agent-runner/run/prompt-image-metadata.js";
 import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
-import { resolveLiveToolResultMaxChars } from "./embedded-agent-runner/tool-result-truncation.js";
+import {
+  getToolResultSpillDetails,
+  resolveLiveToolResultMaxChars,
+} from "./embedded-agent-runner/tool-result-truncation.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "./harness/transcript-visibility.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
@@ -37,6 +41,7 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { setSessionToolResultPreparer } from "./sessions/session-tool-result-preparation.js";
+import { presentToolErrorResult } from "./tool-error-text.js";
 import { sanitizeTranscriptMessage } from "./transcript-sanitize.js";
 
 type GuardedSessionManager = SessionManager &
@@ -220,6 +225,7 @@ function createTranscriptRunContext(
     const projectedMessage = projectAgentHarnessTranscriptMessageForDisplay({
       runId,
       hidden,
+      privateCompletion,
       inputProvenance,
       message,
     });
@@ -293,8 +299,12 @@ function createTranscriptRunContext(
       runtimeUserMessageByPersistedMessage.delete(message);
       publishPersistedUserEnvelope(runtimeMessage, persistence.persistedMessage);
       const recorder = takeRuntimeUserTurnTranscriptRecorder(message);
+      const target = persistence.anchor
+        ? undefined
+        : (persistence.sessionTarget ?? sessionManager.getSessionTarget());
       recorder?.markRuntimePersisted(persistence.persistedMessage, persistence.anchor, {
         appended: persistence.appended,
+        ...(target ? { committed: { entryId: persistence.entryId, target } } : {}),
       });
       advanceMessageActionPrompt({
         runId,
@@ -347,7 +357,7 @@ export function guardSessionManager(
     guardedSessionManager.setTranscriptRunContext?.(options);
     return guardedSessionManager;
   }
-  const { agentId, sessionKey } = options ?? {};
+  const { agentId, sessionKey, contextWindowTokens } = options ?? {};
   const hookRunner = getGlobalHookRunner();
   let context = createTranscriptRunContext(sessionManager, options);
   const transform = hookRunner?.hasHooks("tool_result_persist")
@@ -375,8 +385,8 @@ export function guardSessionManager(
 
   const maxToolResultChars = resolveMaxToolResultChars({
     maxToolResultChars:
-      typeof options?.contextWindowTokens === "number"
-        ? resolveLiveToolResultMaxChars({ contextWindowTokens: options.contextWindowTokens })
+      typeof contextWindowTokens === "number"
+        ? resolveLiveToolResultMaxChars({ contextWindowTokens })
         : undefined,
   });
   const guard = installSessionToolResultGuard(sessionManager, {
@@ -392,7 +402,16 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    bound: (result, spill) => boundToolResult(result, options?.contextWindowTokens, spill),
+    bound: async (result, spill) =>
+      presentToolErrorResult(
+        result,
+        { toolName: result.toolName ?? "tool", toolCallId: result.toolCallId },
+        await boundToolResult(
+          result,
+          contextWindowTokens,
+          isIncognitoSessionKey(sessionKey) && !getToolResultSpillDetails(result) ? false : spill,
+        ),
+      ),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

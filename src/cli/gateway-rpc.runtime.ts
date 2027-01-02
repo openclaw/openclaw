@@ -1,9 +1,11 @@
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { callGateway, isImplicitLocalGatewayTarget } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import { assertGatewayCliMessageContext } from "../gateway/operator-cli-message-input.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
@@ -14,6 +16,7 @@ import { withProgress } from "./progress.js";
 export type GatewayRpcExtraOptions = {
   clientName?: Parameters<typeof callGateway>[0]["clientName"];
   mode?: Parameters<typeof callGateway>[0]["mode"];
+  caps?: Parameters<typeof callGateway>[0]["caps"];
   deviceIdentity?: Parameters<typeof callGateway>[0]["deviceIdentity"];
   signal?: Parameters<typeof callGateway>[0]["signal"];
   expectFinal?: boolean;
@@ -61,12 +64,14 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     defaultTimeoutMs?: number;
     timeoutMs?: number | null;
     label?: string;
+    boundTo?: Parameters<typeof callGateway>[0]["boundTo"];
     useStoredDeviceAuth?: boolean;
     requiredStoredDeviceAuthScopes?: Parameters<
       typeof callGateway
     >[0]["requiredStoredDeviceAuthScopes"];
     requireLocalBackendSharedAuth?: boolean;
     onResponse?: Parameters<typeof callGateway>[0]["onResponse"];
+    onHelloOk?: Parameters<typeof callGateway>[0]["onHelloOk"];
   },
 ) {
   assertGatewayCliMessageContext(method);
@@ -90,6 +95,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     },
     async () =>
       await callGateway<T>({
+        ...cliGatewayTraceOptions(),
         config: opts.config,
         url: opts.url,
         expectUrl: opts.expectUrl,
@@ -97,11 +103,13 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         password: opts.password,
         method,
         onResponse: extra?.onResponse,
+        onHelloOk: extra?.onHelloOk,
         params,
         deviceIdentity: extra?.deviceIdentity,
         beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
         expectFinal: extra?.expectFinal ?? Boolean(opts.expectFinal),
         scopes: extra?.scopes,
+        boundTo: extra?.boundTo,
         useStoredDeviceAuth: extra?.useStoredDeviceAuth,
         requiredStoredDeviceAuthScopes: extra?.requiredStoredDeviceAuthScopes,
         requireLocalBackendSharedAuth: extra?.requireLocalBackendSharedAuth,
@@ -112,6 +120,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         localPortOverride,
         clientName: extra?.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
         mode: extra?.mode ?? GATEWAY_CLIENT_MODES.CLI,
+        caps: extra?.caps ?? [GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS],
       }),
   );
 }

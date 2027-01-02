@@ -12,7 +12,13 @@ import {
   readGatewayOperatorAccessClose,
   readPairingConnectErrorDetails,
 } from "@openclaw/gateway-protocol/connect-error-details";
-import type { ConnectParams, EventFrame, HelloOk } from "@openclaw/gateway-protocol/frame-guards";
+import {
+  GATEWAY_SERVER_CAPS,
+  computerUseForGateway,
+  type ConnectParams,
+  type EventFrame,
+  type HelloOk,
+} from "@openclaw/gateway-protocol/frame-guards";
 import { resolveGatewayStartupRetryAfterMs } from "@openclaw/gateway-protocol/startup-unavailable";
 import {
   MIN_CLIENT_PROTOCOL_VERSION,
@@ -48,6 +54,7 @@ import {
   shouldRetryGatewayWithDeviceToken,
 } from "./connect-auth.js";
 import { buildDeviceAuthPayloadV3 } from "./device-auth.js";
+import { markHelloSentSuppliedTokenAlone } from "./hello-auth-evidence.js";
 import { resolveModelCatalogConnect } from "./model-catalog-connect.js";
 import {
   resolveNodeProtocolClientMetadata,
@@ -58,6 +65,7 @@ import {
   describeGatewayClientClose,
   type GatewayClientCloseInfo,
   type GatewayClientConnectionMetadata,
+  type GatewayProtocolClientOptions,
 } from "./protocol-client-contract.js";
 import {
   GatewayProtocolClient,
@@ -98,7 +106,8 @@ type AssembledConnect = {
   authApprovalRuntimeToken: string | undefined;
   authAgentRuntimeIdentityToken: string | undefined;
   resolvedDeviceToken: string | undefined;
-  storedScopes: string[] | undefined;
+  savedScopes: string[] | undefined;
+  savedToken: string | null;
   storedToken: string | undefined;
   usingStoredDeviceToken: boolean | undefined;
   persistenceFailed?: boolean;
@@ -120,6 +129,8 @@ export {
 export { isGatewayProtocolResponseError } from "./protocol-request.js";
 
 class GatewayClientTransportPolicyError extends GatewayWebSocketTransportConfigurationError {}
+
+const MAX_RECEIVE_BYTES = 25 * 1024 * 1024;
 
 export type GatewayClientOptions = GatewayWebSocketTargetOptions &
   NonNullable<ConnectParams["auth"]> & {
@@ -147,6 +158,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     modelCatalog?: ConnectParams["modelCatalog"];
     caps?: string[];
     commands?: string[];
+    nodeInvokeTraceparent?: boolean;
     computerUse?: ConnectParams["computerUse"];
     /** @deprecated Compatibility for the shipped v1 node-host connect envelope. */
     workerRuns?: ConnectParams["workerRuns"];
@@ -165,6 +177,7 @@ export type GatewayClientOptions = GatewayWebSocketTargetOptions &
     onClose?: (code: number, reason: string, info?: GatewayClientCloseInfo) => void;
     onGap?: (info: { expected: number; received: number }) => void;
     onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
+    traceRequest?: GatewayProtocolClientOptions<unknown>["traceRequest"];
   };
 
 export type {
@@ -198,6 +211,7 @@ export class GatewayClient {
   private approvalRuntimeTokenRetryBudgetUsed = false;
   private approvedGrantRetryPending = false;
   private lastTick: number | null = null;
+  private lastTickMonotonic = 0;
   private requestTimedOutSinceLastActivity = false;
   private tickIntervalMs = 30_000;
   private tickTimer: NodeJS.Timeout | null = null;
@@ -252,6 +266,7 @@ export class GatewayClient {
         const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
           authority.assertCurrent();
           const signedAtMs = challengeTs ?? Date.now();
+          const signInAuth = storedAuth?.persistenceOnly ? null : storedAuth;
           const selectedAuth = selectGatewayConnectAuth({
             token: this.opts.token,
             bootstrapToken: this.opts.bootstrapToken,
@@ -262,8 +277,8 @@ export class GatewayClient {
               ? undefined
               : this.opts.approvalRuntimeToken,
             agentRuntimeIdentityToken: this.opts.agentRuntimeIdentityToken,
-            storedToken: storedAuth?.token,
-            storedScopes: storedAuth?.scopes,
+            storedToken: signInAuth?.token,
+            storedScopes: signInAuth?.scopes,
             pendingDeviceTokenRetry: this.pendingDeviceTokenRetry,
             trustedDeviceTokenRetry: this.isTrustedDeviceRetryEndpoint(),
           });
@@ -342,10 +357,20 @@ export class GatewayClient {
               serverCapabilities,
             }),
             commands: Array.isArray(this.opts.commands) ? this.opts.commands : undefined,
+            nodeInvokeTraceparentMaxBytes:
+              isBuiltInNodeHost &&
+              !useLegacyNodeProtocolEnvelope &&
+              this.opts.nodeInvokeTraceparent &&
+              serverCapabilities.includes(GATEWAY_SERVER_CAPS.NODE_INVOKE_TRACEPARENT)
+                ? MAX_RECEIVE_BYTES
+                : undefined,
             computerUse:
               useLegacyNodeProtocolEnvelope || this.omitRejectedComputerUse
                 ? undefined
-                : this.opts.computerUse,
+                : computerUseForGateway(
+                    this.opts.computerUse,
+                    serverCapabilities.includes(GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS),
+                  ),
             workerRuns: useLegacyNodeProtocolEnvelope ? undefined : this.opts.workerRuns,
             permissions:
               this.opts.permissions && typeof this.opts.permissions === "object"
@@ -389,7 +414,8 @@ export class GatewayClient {
             authApprovalRuntimeToken,
             authAgentRuntimeIdentityToken,
             resolvedDeviceToken,
-            storedScopes,
+            savedScopes: storedAuth?.scopes,
+            savedToken: storedAuth?.token?.trim() || null,
             storedToken,
             usingStoredDeviceToken,
           };
@@ -422,6 +448,10 @@ export class GatewayClient {
       onConnectHello: (helloOk, authority) => {
         const assembled = authority.plan;
         authority.assertCurrent();
+        const sentAuth = assembled.params.auth;
+        if (sentAuth?.token && !sentAuth.deviceToken) {
+          markHelloSentSuppliedTokenAlone(helloOk);
+        }
         const role = this.opts.role ?? "operator";
         const authInfo = helloOk.auth;
         const observation = this.connectionStoredToken;
@@ -439,10 +469,16 @@ export class GatewayClient {
         let stored: MaybePromise<void> = undefined;
         if (authInfo?.deviceToken && this.opts.deviceIdentity) {
           const tokenRole = authInfo.role ?? role;
+          const connectionScopes = authInfo.scopes ?? [];
+          const storedScopes =
+            tokenRole === role && authInfo.deviceToken === assembled.savedToken
+              ? assembled.savedScopes
+              : undefined;
+          const usedSharedAuth = authInfo.method === "token" || authInfo.method === "password";
           const scopes =
-            tokenRole === role && authInfo.deviceToken === assembled.storedToken
-              ? (assembled.storedScopes ?? authInfo.scopes ?? [])
-              : (authInfo.scopes ?? []);
+            storedScopes && usedSharedAuth
+              ? [...new Set([...storedScopes, ...connectionScopes])]
+              : (storedScopes ?? connectionScopes);
           if (tokenRole === role && observation) {
             observation.receiptToken = authInfo.deviceToken;
           }
@@ -453,7 +489,7 @@ export class GatewayClient {
               token: authInfo.deviceToken,
               scopes,
               env: this.opts.env,
-              ...(tokenRole === role ? { expectedToken: assembled.storedToken ?? null } : {}),
+              ...(tokenRole === role ? { expectedToken: assembled.savedToken } : {}),
             },
             persisted,
             (error) => {
@@ -497,7 +533,7 @@ export class GatewayClient {
             this.protocol.closeSocket(1012, "gateway protocol upgraded");
             return;
           }
-          this.lastTick = Date.now();
+          this.recordActivity();
           this.startTickWatch();
         };
         return stored instanceof Promise ? stored.then(complete) : complete();
@@ -552,8 +588,9 @@ export class GatewayClient {
       onEvent: (event) => this.opts.onEvent?.(event),
       onGap: (info) => this.opts.onGap?.(info),
       onRequestTiming: (timing) => this.opts.onRequestTiming?.(timing),
+      traceRequest: opts.traceRequest,
       onActivity: () => {
-        this.lastTick = Date.now();
+        this.recordActivity();
         this.requestTimedOutSinceLastActivity = false;
       },
       onCallbackError: (label, error) =>
@@ -640,7 +677,7 @@ export class GatewayClient {
       env: this.opts.env,
       normalizeTlsFingerprint: this.deps.normalizeTlsFingerprint,
       options: {
-        maxPayload: 25 * 1024 * 1024,
+        maxPayload: MAX_RECEIVE_BYTES,
         handshakeTimeout: handshakeTimeoutMs,
         ...(this.opts.origin ? { origin: this.opts.origin } : {}),
         ...(edgeAuthHeaders
@@ -1126,6 +1163,11 @@ export class GatewayClient {
     }
   }
 
+  private recordActivity() {
+    this.lastTick = Date.now();
+    this.lastTickMonotonic = performance.now();
+  }
+
   private startTickWatch() {
     clearInterval(this.tickTimer ?? undefined);
     const rawMinInterval = this.opts.tickWatchMinIntervalMs;
@@ -1138,7 +1180,7 @@ export class GatewayClient {
       if (this.stopped) {
         return;
       }
-      if (!this.lastTick) {
+      if (this.lastTick === null) {
         return;
       }
       const allPendingRequestsHaveTimeouts =
@@ -1146,7 +1188,7 @@ export class GatewayClient {
       if (allPendingRequestsHaveTimeouts && !this.requestTimedOutSinceLastActivity) {
         return;
       }
-      const gap = Date.now() - this.lastTick;
+      const gap = Math.max(Date.now() - this.lastTick, performance.now() - this.lastTickMonotonic);
       const rawTimeoutMs = this.opts.tickWatchTimeoutMs;
       const timeoutMs =
         typeof rawTimeoutMs === "number" && Number.isFinite(rawTimeoutMs)

@@ -1,11 +1,8 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -14,6 +11,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createRuntimeChannel } from "../../plugins/runtime/runtime-channel.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
@@ -23,11 +21,12 @@ import { createReplyDispatcher } from "./reply-dispatcher.js";
 const sessionKey = "agent:main:proof-delivery-reset";
 const sessionId = "proof-original-session";
 const text = "Accepted reply must survive its reset boundary.";
+const resetCases = [false, true, "plugin"] as const;
 
 describe("accepted dispatch reply transcript custody", () => {
   const fixture = useTempSessionsFixture("dispatch-transcript-reset-");
 
-  it.for([false, true])("records the accepted reply before reset=%s", async (reset, { signal }) => {
+  it.for(resetCases)("records the accepted reply before reset=%s", async (reset, { signal }) => {
     const storePath = fixture.storePath();
     const target = { agentId: "main", sessionKey, sessionId, storePath };
     const cfg: OpenClawConfig = {
@@ -46,9 +45,9 @@ describe("accepted dispatch reply transcript custody", () => {
       lifecycleRevision: "before-reset",
       activeWriterRunId: "proof-run",
     });
-    const accepted = createDeferred();
+    const accepted = createTestCheckpoint();
     const releaseReceipt = createDeferred();
-    const mutationPrepared = createDeferred();
+    const mutationPrepared = createTestCheckpoint();
     const requests: string[] = [];
     const order: string[] = [];
     const dispatcher = createReplyDispatcher({
@@ -61,10 +60,16 @@ describe("accepted dispatch reply transcript custody", () => {
         return { visibleReplySent: true };
       },
     });
-    const dispatch = withReplyDispatcher({
+    const settle: typeof withReplyDispatcher =
+      reset === "plugin" ? ({ run }) => run() : withReplyDispatcher;
+    const dispatchReply =
+      reset === "plugin"
+        ? createRuntimeChannel().reply.dispatchReplyFromConfig
+        : dispatchReplyFromConfig;
+    const dispatch = settle({
       dispatcher,
       run: () =>
-        dispatchReplyFromConfig({
+        dispatchReply({
           cfg,
           dispatcher,
           ctx: {
@@ -99,14 +104,7 @@ describe("accepted dispatch reply transcript custody", () => {
     });
     let mutation: Promise<unknown> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          accepted.promise,
-          dispatch,
-          "Dispatch completed before transport acceptance",
-        ),
-        signal,
-      );
+      await accepted.waitBefore(dispatch, "Dispatch completed before transport acceptance", signal);
       if (reset) {
         mutation = runSessionMutation({
           scope: storePath,
@@ -135,14 +133,7 @@ describe("accepted dispatch reply transcript custody", () => {
             order.push("reset-committed");
           },
         });
-        await withinTest(
-          awaitGateBeforeSettlement(
-            mutationPrepared.promise,
-            mutation,
-            "Reset completed before preparation",
-          ),
-          signal,
-        );
+        await mutationPrepared.waitBefore(mutation, "Reset completed before preparation", signal);
       }
       releaseReceipt.resolve();
       await dispatch;

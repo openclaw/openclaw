@@ -83,17 +83,16 @@ export async function reportGitHubPublicationTranscript(
         };
       })();
   const { target, entry } = selected;
+  if (target.canonicalKey !== recipient.sessionKey) {
+    throw new Error("GitHub publication transcript owner changed");
+  }
   if (
-    entry &&
-    target.canonicalKey === recipient.sessionKey &&
-    (entry.sessionId !== recipient.sessionId ||
-      (entry.lifecycleRevision ?? null) !== lifecycleRevision)
+    !entry ||
+    entry.sessionId !== recipient.sessionId ||
+    (entry.lifecycleRevision ?? null) !== lifecycleRevision
   ) {
     await coordinator.markReportedAsync(params.result.requestId);
     return;
-  }
-  if (entry?.sessionId !== recipient.sessionId || target.canonicalKey !== recipient.sessionKey) {
-    throw new Error("GitHub publication transcript owner changed");
   }
   const placement = isSessionControllerWorkActive(
     target.storePath,

@@ -5,16 +5,21 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatPeer
+import ai.openclaw.app.chat.ChatWidgetPreview
 import ai.openclaw.app.chat.parseChatMessageContent
+import ai.openclaw.app.chat.parseYouTubeVideo
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
-import android.content.Intent
+import android.content.ClipboardManager
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
+import android.widget.Magnifier
 import android.widget.TextView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -24,32 +29,51 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +90,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -99,6 +125,61 @@ class ChatMessageViewsTest {
   }
 
   @Test
+  fun retryReloadsOnlyTheUnavailablePreview() {
+    val requested = mutableListOf<String>()
+    composeRule.setContent {
+      ClawDesignTheme {
+        Column {
+          listOf("first", "second").forEach { path ->
+            ChatInlineWidget(ChatWidgetPreview(title = path, path = path, preferredHeight = null, sandbox = "scripts"), resolverReady = true) { target, _ ->
+              requested += target
+              null
+            }
+          }
+        }
+      }
+    }
+    composeRule.onAllNodesWithText("Preview unavailable").assertCountEquals(2)
+    composeRule.onAllNodesWithText("Retry")[1].performClick()
+    composeRule.runOnIdle { assertEquals(listOf("first", "second", "second"), requested) }
+  }
+
+  @Test
+  fun youTubeTagsBecomeCardsUnlessTheyAreQuoted() {
+    val tag = """[embed url="https://youtu.be/AbCdEfGhI_1?t=1m30s" title="Opening shot" /]"""
+    val literal = """Code: `[embed url="https://youtu.be/JkLmNoPqR_2" /]`"""
+    val shown = projectYouTubeEmbeds(listOf(ChatMessageContent(type = "text", text = "$literal\n\n$tag\n\n$tag")))
+
+    assertEquals(listOf("text", "canvas"), shown.map { it.type })
+    assertEquals(literal, shown.first().text?.trim())
+    assertEquals("Opening shot", shown.last().widget?.title)
+    assertEquals("https://www.youtube.com/watch?v=AbCdEfGhI_1&t=90", shown.last().widget?.path)
+    val chapter = ChatMessageContent(type = "canvas", widget = ChatWidgetPreview(title = null, path = "https://youtu.be/AbCdEfGhI_1", preferredHeight = null, sandbox = "scripts"))
+    val steps = projectYouTubeEmbeds(listOf(ChatMessageContent(type = "text", text = "First\n\n$tag\n\nThen"), chapter))
+    assertEquals(listOf("First", "https://www.youtube.com/watch?v=AbCdEfGhI_1&t=90", "Then", "https://youtu.be/AbCdEfGhI_1"), steps.map { it.text?.trim() ?: it.widget?.path })
+    listOf("https://youtu.be/short", "http://youtu.be/AbCdEfGhI_1", "https://youtube.com.example/watch?v=AbCdEfGhI_1").forEach { url ->
+      val content = listOf(ChatMessageContent(type = "text", text = """[embed url="$url" /]"""))
+      assertEquals(content, projectYouTubeEmbeds(content))
+    }
+  }
+
+  @Test
+  fun youTubeCardRecoversWithoutReloadingTheChat() {
+    var cover: ImageBitmap? = null
+    composeRule.setContent {
+      ClawDesignTheme {
+        ChatYouTubeCard(checkNotNull(parseYouTubeVideo("https://youtu.be/AbCdEfGhI_1")), title = "Opening shot", playbackAllowed = false, playbackBlocked = false, loadCover = { cover })
+      }
+    }
+    composeRule.onNodeWithText("YouTube video unavailable").assertIsDisplayed()
+    composeRule.onNodeWithText("Opening shot").assertIsDisplayed()
+    composeRule.runOnIdle { cover = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888).asImageBitmap() }
+    composeRule.onNodeWithText("Retry").performClick()
+    composeRule.onNodeWithText("YouTube video unavailable").assertDoesNotExist()
+    composeRule.onNodeWithContentDescription("Open on YouTube").assertIsDisplayed()
+  }
+
+  @Test
   fun inboundImageRetriesWhenControlUiBasePathArrives() {
     val basePath = mutableStateOf<String?>(null)
     var inboundAttempts = 0
@@ -106,9 +187,9 @@ class ChatMessageViewsTest {
     composeRule.setContent {
       ClawDesignTheme {
         Column {
-          ChatManagedImage(
-            artifactId = "media://inbound/photo.jpg",
-            label = "Inbound photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Inbound photo", artifactId = "media://inbound/photo.jpg")) },
+            user = false,
             resolverReady = true,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -116,9 +197,9 @@ class ChatMessageViewsTest {
               null
             },
           )
-          ChatManagedImage(
-            artifactId = "managed-photo",
-            label = "Managed photo",
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Managed photo", artifactId = "managed-photo")) },
+            user = false,
             resolverReady = true,
             inboundMediaBasePath = basePath.value,
             loadImage = {
@@ -151,14 +232,15 @@ class ChatMessageViewsTest {
     bitmap.recycle()
     val releaseOldLoad = CompletableDeferred<Unit>()
     val basePath = mutableStateOf<String?>(null)
+    val ready = mutableStateOf(true)
     var attempts = 0
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
         ClawDesignTheme {
-          ChatManagedImage(
-            artifactId = "media://inbound/photo.jpg",
-            label = "Resolved inbound photo",
-            resolverReady = true,
+          ChatPhotoGroup(
+            photos = remember { listOf(ChatPhoto(alt = "Resolved inbound photo", artifactId = "media://inbound/photo.jpg")) },
+            user = false,
+            resolverReady = ready.value,
             inboundMediaBasePath = basePath.value,
             loadImage = {
               attempts += 1
@@ -184,6 +266,17 @@ class ChatMessageViewsTest {
     releaseOldLoad.complete(Unit)
     composeRule.waitForIdle()
     composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
+    composeRule.runOnIdle {
+      ready.value = false
+      basePath.value = null
+    }
+    composeRule.onNodeWithContentDescription("Resolved inbound photo").assertExists()
+    composeRule.runOnIdle {
+      basePath.value = "/ui"
+      ready.value = true
+    }
+    composeRule.waitForIdle()
+    assertEquals(2, attempts)
   }
 
   @Test
@@ -205,89 +298,17 @@ class ChatMessageViewsTest {
   }
 
   @Test
-  fun representedFirstLinkSuppressesOnlyItsOriginalGenericPreview() {
-    val represented = setOf("https://example.com/guide", "https://example.org/guide")
+  fun onlyAStoppedReplyShowsTheInterruptedLabel() {
     composeRule.setContent {
-      ClawDesignTheme {
-        Column {
-          ChatMessageLinkPreview(
-            messageId = "across-blocks",
-            role = "assistant",
-            excludedUrls = represented,
-            content =
-              listOf(
-                ChatMessageContent(text = "[source](https://example.com/guide#section)"),
-                ChatMessageContent(text = "[session](https://gateway.example/chat/main/research)"),
-              ),
-          )
-          ChatMessageLinkPreview(
-            messageId = "same-block",
-            role = "assistant",
-            excludedUrls = represented,
-            content = listOf(ChatMessageContent(text = "[redirected source](https://example.org/guide#section) [session](https://gateway.example/chat/main/research)")),
-          )
-          ChatMessageLinkPreview(
-            messageId = "unrepresented-first",
-            role = "assistant",
-            excludedUrls = represented,
-            content = listOf(ChatMessageContent(text = "[issue](https://github.com/openclaw/openclaw/issues/123) [source](https://example.com/guide)")),
-          )
-          ChatMessageLinkPreview(
-            messageId = "user-link",
-            role = "user",
-            content = listOf(ChatMessageContent(text = "[article](https://reader.example/article)")),
-          )
-        }
-      }
-    }
-    composeRule.onAllNodesWithText("Preview · example.com").assertCountEquals(0)
-    composeRule.onAllNodesWithText("Preview · example.org").assertCountEquals(0)
-    composeRule.onAllNodesWithText("Preview · gateway.example").assertCountEquals(0)
-    composeRule.onNodeWithText("Preview · github.com").assertIsDisplayed()
-    composeRule.onNodeWithText("Preview · reader.example").assertIsDisplayed()
-  }
-
-  @Test
-  fun linkPreviewExpandsAndCollapsesWithoutOpeningUri() {
-    val application = RuntimeEnvironment.getApplication()
-    val shadowApp = org.robolectric.Shadows.shadowOf(application)
-    shadowApp.clearNextStartedActivities()
-
-    composeRule.setContent {
-      ClawDesignTheme {
-        ChatMessageLinkPreview(
-          messageId = "expandable-link",
-          role = "assistant",
-          content = listOf(ChatMessageContent(text = "[issue](https://github.com/openclaw/openclaw/issues/123)")),
-        )
+      Column {
+        GeometryTranscriptBubble("stopped", "assistant", "stopped reply", interrupted = true)
+        GeometryTranscriptBubble("finished", "assistant", "finished reply")
       }
     }
 
-    composeRule.onNodeWithText("Preview · github.com").assertIsDisplayed()
-    composeRule.onNode(hasContentDescription("Expand link preview")).assertIsDisplayed()
-    composeRule.onAllNodesWithText("github.com").assertCountEquals(0)
-
-    composeRule.onNode(hasContentDescription("Expand link preview")).performClick()
-
-    composeRule.onNodeWithText("github.com").assertIsDisplayed()
-    composeRule.onNode(hasContentDescription("Collapse link preview")).assertIsDisplayed()
-    org.junit.Assert.assertNull("Expanding preview must not launch browser activity", shadowApp.nextStartedActivity)
-
-    // Verify collapsing preview returns to compact state without launching browser activity
-    composeRule.onNode(hasContentDescription("Collapse link preview")).performClick()
-
-    composeRule.onNodeWithText("Preview · github.com").assertIsDisplayed()
-    composeRule.onNode(hasContentDescription("Expand link preview")).assertIsDisplayed()
-    composeRule.onAllNodesWithText("github.com").assertCountEquals(0)
-    org.junit.Assert.assertNull("Collapsing preview must not launch browser activity", shadowApp.nextStartedActivity)
-
-    // Verify re-expanding and tapping card body launches external browser activity with URL
-    composeRule.onNode(hasContentDescription("Expand link preview")).performClick()
-    composeRule.onNodeWithText("github.com").performClick()
-    val launchedIntent = shadowApp.nextStartedActivity
-    org.junit.Assert.assertNotNull("Card body click must launch browser activity", launchedIntent)
-    assertEquals(android.content.Intent.ACTION_VIEW, launchedIntent.action)
-    assertEquals("https://github.com/openclaw/openclaw/issues/123", launchedIntent.dataString)
+    composeRule.onNode(hasText("stopped reply") and hasText("Interrupted")).assertIsDisplayed()
+    composeRule.onNodeWithText("finished reply").assertIsDisplayed()
+    composeRule.onAllNodesWithText("Interrupted", useUnmergedTree = true).assertCountEquals(1)
   }
 
   @Test
@@ -310,7 +331,6 @@ class ChatMessageViewsTest {
             role = role,
             live = live,
             content = listOf(ChatMessageContent(type = "text", text = body)),
-            timestampMs = null,
             onReplyMessage = {},
             sessionActionsEnabled = true,
             onRewindMessage = {},
@@ -322,12 +342,7 @@ class ChatMessageViewsTest {
             resolveInlineWidgetResource = { _, _ -> null },
             loadImageArtifact = { null },
             loadMediaArtifact = { _, _, _ -> null },
-            senderLabel =
-              when (body) {
-                "peer body" -> "  Alex (Slack)  "
-                "assistant body", "system body", "live body" -> "Spoofed sender"
-                else -> null
-              },
+            peer = ChatPeer("alex", "Alex (Slack)").takeIf { body == "peer body" },
           )
         }
       }
@@ -335,7 +350,6 @@ class ChatMessageViewsTest {
 
     val userBubble = composeRule.onNode(hasContentDescription("You") and hasText("user body")).assertExists()
     composeRule.onNode(hasContentDescription("Alex (Slack)") and hasText("peer body")).assertExists()
-    composeRule.onNodeWithText("Alex (Slack)", useUnmergedTree = true).assertIsDisplayed()
     val assistantBubble = composeRule.onNode(hasContentDescription("OpenClaw") and hasText("assistant body")).assertExists()
     composeRule.onNode(hasContentDescription("System") and hasText("system body")).assertExists()
     composeRule.onNode(hasContentDescription("OpenClaw") and hasText("live body")).assertExists()
@@ -346,9 +360,8 @@ class ChatMessageViewsTest {
     }
     composeRule.onAllNodesWithText("You", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("OpenClaw", useUnmergedTree = true).assertCountEquals(0)
-    composeRule.onAllNodesWithText("Spoofed sender", useUnmergedTree = true).assertCountEquals(0)
     composeRule.onAllNodesWithText("System", useUnmergedTree = true).assertCountEquals(1)
-    composeRule.onAllNodesWithText("OpenClaw · Live", useUnmergedTree = true).assertCountEquals(1)
+    composeRule.onAllNodesWithText("OpenClaw · Live", useUnmergedTree = true).assertCountEquals(0)
 
     userBubble.performSemanticsAction(SemanticsActions.OnLongClick) { action -> action() }
     listOf("Select text", "Reply", "Rewind to here", "Fork from here").forEach { label ->
@@ -362,7 +375,7 @@ class ChatMessageViewsTest {
       assertTrue(reader.isShown && reader.width > 0 && reader.height > 0)
       assertTrue(reader.getGlobalVisibleRect(Rect()))
     }
-    composeRule.onNode(hasText("Done") and hasClickAction()).performClick()
+    composeRule.onNode(hasContentDescription("Close") and hasClickAction()).performClick()
     composeRule.runOnIdle { assertTrue(nativeReaders().isEmpty()) }
 
     assistantBubble.performSemanticsAction(SemanticsActions.OnLongClick) { action -> action() }
@@ -397,7 +410,6 @@ class ChatMessageViewsTest {
                   fileName = fileName,
                 ),
               ),
-            timestampMs = null,
             onReplyMessage = { actions += "reply:$it" },
             sessionActionsEnabled = fileName != "disabled.pdf",
             onRewindMessage = { actions += "rewind:$it" },
@@ -414,15 +426,8 @@ class ChatMessageViewsTest {
       }
     }
 
-    listOf("assistant.pdf", "unpersisted.pdf", "disabled.pdf").forEach { fileName ->
-      val speaker = if (fileName == "assistant.pdf") "OpenClaw" else "You"
-      val semantics =
-        composeRule
-          .onNode(hasContentDescription(speaker) and hasText(fileName))
-          .fetchSemanticsNode()
-          .config
-      assertTrue(SemanticsActions.OnLongClick !in semantics)
-    }
+    val unpersisted = composeRule.onNode(hasContentDescription("You") and hasText("unpersisted.pdf")).fetchSemanticsNode()
+    assertTrue(SemanticsActions.OnLongClick !in unpersisted.config)
 
     listOf("photo.png" to "Rewind to here", "report.pdf" to "Fork from here").forEach { (fileName, selectedAction) ->
       composeRule
@@ -432,9 +437,8 @@ class ChatMessageViewsTest {
       listOf("Rewind to here", "Fork from here").forEach { label ->
         composeRule.onNode(hasText(label) and hasClickAction()).assertExists()
       }
-      listOf("Copy", "Select text", "Share", "Reply", "Listen").forEach { label ->
-        // File-card actions are independent of the empty-text message menu.
-        composeRule.onAllNodes(hasText(label) and hasAnyAncestor(isPopup())).assertCountEquals(0)
+      listOf("Copy", "Select text", "Share", "Listen").forEach { label ->
+        composeRule.onAllNodes(hasText(label) and hasAnyAncestor(isDialog())).assertCountEquals(0)
       }
       composeRule.onNodeWithText(selectedAction).performClick()
     }
@@ -466,7 +470,6 @@ class ChatMessageViewsTest {
                 role = "user",
                 live = false,
                 content = message.content,
-                timestampMs = null,
                 onReplyMessage = {},
                 sessionActionsEnabled = false,
                 onRewindMessage = {},
@@ -560,14 +563,14 @@ class ChatMessageViewsTest {
     val reference = composeRule.onNode(hasContentDescription("You") and hasAnyAncestor(hasTestTag("confirmed-reference")))
     val expectedBounds = reference.fetchSemanticsNode().boundsInRoot
     val rowBounds = composeRule.onNodeWithTag("confirmed-reference").fetchSemanticsNode().boundsInRoot
-    assertTrue("Short text does not force a full-width bubble", expectedBounds.width < rowBounds.width * 0.78f)
+    assertTrue("Short text does not force a full-width bubble", expectedBounds.width < rowBounds.width * 0.82f)
     assertEquals(rowBounds.right, expectedBounds.right, 1f)
     val expectedPixels = reference.captureToImage().toPixelMap()
     val topBand = with(composeRule.density) { 6.dp.roundToPx() }
     assertEquals(userSurface.toArgb(), expectedPixels[expectedPixels.width / 2, topBand / 2].toArgb())
     val cornerX = with(composeRule.density) { 5.dp.roundToPx() }
     val cornerY = with(composeRule.density) { 4.dp.roundToPx() }
-    assertEquals("The 24dp corner leaves this point outside the bubble", canvas.toArgb(), expectedPixels[cornerX, cornerY].toArgb())
+    assertEquals("The 22dp corner leaves this point outside the bubble", canvas.toArgb(), expectedPixels[cornerX, cornerY].toArgb())
 
     val states =
       listOf(
@@ -584,8 +587,8 @@ class ChatMessageViewsTest {
       }
       val actual = composeRule.onNode(hasContentDescription("You") and hasAnyAncestor(hasTestTag("delivery")))
       val bounds = actual.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-      assertTrue("$status: keeps the same maximum text budget", bounds.width <= rowBounds.width * 0.78f + 1f)
-      assertTrue("$status: preserves the leading gutter", bounds.left >= rowBounds.right - rowBounds.width * 0.78f - 1f)
+      assertTrue("$status: keeps the same maximum text budget", bounds.width <= rowBounds.width * 0.82f + 1f)
+      assertTrue("$status: preserves the leading gutter", bounds.left >= rowBounds.right - rowBounds.width * 0.82f - 1f)
       assertEquals("$status: trailing edge", expectedBounds.right, bounds.right, 1f)
       val pixels = actual.captureToImage().toPixelMap()
       // Above the text: compare the painted corners, fill, and top border, not a style helper.
@@ -622,7 +625,7 @@ class ChatMessageViewsTest {
   @Test
   @Config(sdk = [36], qualifiers = "en-rUS-w360dp-h800dp-420dpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun typingStreamingAndConfirmedAssistantKeepInsetTransparentGeometry() {
+  fun streamingAndConfirmedAssistantShareOneOpenColumn() {
     val resolver = RuntimeEnvironment.getApplication().contentResolver
     val originalScale = Settings.Global.getString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
@@ -634,16 +637,12 @@ class ChatMessageViewsTest {
           canvas = ClawTheme.colors.canvas
           Column(Modifier.size(360.dp, 800.dp).background(canvas)) {
             Box(Modifier.testTag("assistant-row")) {
-              if (phase.value == 0) {
-                ChatTypingIndicatorBubble("geometry-run", observedAtElapsedMs = 0L)
-              } else {
-                GeometryTranscriptBubble("assistant", "assistant", "Assistant reply", live = phase.value == 1)
-              }
+              GeometryTranscriptBubble("assistant", "assistant", "Assistant reply", live = phase.value == 1)
             }
           }
         }
       }
-      for (nextPhase in 0..2) {
+      for (nextPhase in 1..2) {
         composeRule.runOnIdle { phase.value = nextPhase }
         val row = composeRule.onNodeWithTag("assistant-row").fetchSemanticsNode().boundsInRoot
         val bubble = composeRule.onNode(hasContentDescription("OpenClaw"))
@@ -654,11 +653,7 @@ class ChatMessageViewsTest {
         // The top padding and trailing edge must expose the canvas, not a raised panel or border.
         assertEquals(canvas.toArgb(), pixels[pixels.width / 2, 0].toArgb())
         assertEquals(canvas.toArgb(), pixels[pixels.width - 1, pixels.height / 2].toArgb())
-        if (nextPhase == 0) {
-          composeRule.onNode(hasContentDescription("Working"), useUnmergedTree = true).assertIsDisplayed()
-        } else {
-          composeRule.onNodeWithText("Assistant reply", useUnmergedTree = true).assertIsDisplayed()
-        }
+        composeRule.onNodeWithText("Assistant reply", useUnmergedTree = true).assertIsDisplayed()
       }
     } finally {
       Settings.Global.putString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalScale)
@@ -671,6 +666,7 @@ class ChatMessageViewsTest {
     role: String,
     text: String,
     live: Boolean = false,
+    interrupted: Boolean = false,
     content: List<ChatMessageContent> = listOf(ChatMessageContent(type = "text", text = text)),
   ) {
     ChatBubble(
@@ -679,7 +675,7 @@ class ChatMessageViewsTest {
       role = role,
       live = live,
       content = content,
-      timestampMs = null,
+      interrupted = interrupted,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},
@@ -728,7 +724,6 @@ class ChatMessageViewsTest {
                 artifactId = "audio-artifact",
               ),
             ),
-          timestampMs = null,
           onReplyMessage = {},
           sessionActionsEnabled = false,
           onRewindMessage = {},
@@ -776,7 +771,6 @@ class ChatMessageViewsTest {
               url = "https://example.test/quarterly-report.pdf",
             ),
           ),
-        timestampMs = null,
         onReplyMessage = {},
         sessionActionsEnabled = false,
         onRewindMessage = {},
@@ -830,7 +824,6 @@ class ChatMessageViewsTest {
             role = "assistant",
             live = false,
             content = images,
-            timestampMs = null,
             onReplyMessage = {},
             sessionActionsEnabled = false,
             onRewindMessage = {},
@@ -857,11 +850,8 @@ class ChatMessageViewsTest {
     }
 
     composeRule.onNode(hasContentDescription("OpenClaw") and hasText("Attachment")).assertIsDisplayed()
-    (1..4).forEach { index -> composeRule.onNodeWithText("redacted-$index.png").assertIsDisplayed() }
-    composeRule.onAllNodesWithText("redacted-5.png").assertCountEquals(0)
-    composeRule.onNodeWithText("Next images").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("redacted-5.png").assertIsDisplayed()
-    (1..4).forEach { index -> composeRule.onAllNodesWithText("redacted-$index.png").assertCountEquals(0) }
+    composeRule.onNodeWithText("redacted-1.png").assertIsDisplayed()
+    composeRule.onNodeWithText("Next images").assertDoesNotExist()
     assertEquals(0, artifactRequests)
   }
 
@@ -885,7 +875,6 @@ class ChatMessageViewsTest {
               alt = "Managed image",
             ),
           ),
-        timestampMs = null,
         onReplyMessage = {},
         sessionActionsEnabled = false,
         onRewindMessage = {},
@@ -914,27 +903,26 @@ class ChatMessageViewsTest {
         ChatSystemNoticeRow(
           ChatTimelineItem.SystemNotice(
             key = "system-notice:1:0",
-            label = "System · restart recovery",
-            body = "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
+            label = "Gateway restarted",
+            body = "Gateway restarted during update.",
           ),
         )
         ChatSystemDividerRow(
           ChatTimelineItem.SystemDivider(
             key = "divider:compaction:checkpoint-1",
             kind = SystemDividerKind.Compaction,
-            label = "Compacted history",
+            label = "Context compacted",
             metric = "saved 875.3k tokens",
           ),
         )
       }
     }
 
-    composeRule.onNodeWithText("System · restart recovery").assertIsDisplayed()
+    composeRule.onNodeWithText("Gateway restarted").assertIsDisplayed()
     composeRule
-      .onNodeWithText("Turn interrupted by a gateway restart — asked the agent to resume and finish the response.")
+      .onNodeWithText("Gateway restarted during update.")
       .assertIsDisplayed()
-    composeRule.onNodeWithText("Compacted history").assertIsDisplayed()
-    composeRule.onNodeWithText("saved 875.3k tokens").assertIsDisplayed()
+    composeRule.onNodeWithText("Context compacted · saved 875.3k tokens").assertIsDisplayed()
   }
 
   private fun nativeReaders(): List<TextView> {
@@ -1086,4 +1074,116 @@ class ChatMessageViewsTest {
     composeRule.onNodeWithText("0:07", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onAllNodesWithText("See attached.", substring = true, useUnmergedTree = true).assertCountEquals(0)
   }
+
+  @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun messageMenuOpensWhereTheFingerIs() {
+    val direction = mutableStateOf(LayoutDirection.Ltr)
+    var dismissals = 0
+    val keyboard =
+      object : SoftwareKeyboardController {
+        override fun show() = Unit
+
+        override fun hide() {
+          dismissals++
+        }
+      }
+    composeRule.setContent {
+      CompositionLocalProvider(LocalLayoutDirection provides direction.value, LocalSoftwareKeyboardController provides keyboard) {
+        ClawDesignTheme {
+          ChatMessageActionHost(text = "A long answer", onReply = {}) {
+            Box(Modifier.size(width = 360.dp, height = 700.dp).testTag("long-answer"))
+          }
+        }
+      }
+    }
+
+    val answer = composeRule.onNodeWithTag("long-answer", useUnmergedTree = true)
+    answer.performTouchInput { click() }
+    assertEquals(1, dismissals)
+    for (side in LayoutDirection.entries) {
+      composeRule.runOnIdle { direction.value = side }
+      answer.performTouchInput { longClick(Offset(80f, 500f)) }
+
+      assertEquals(1, dismissals)
+      composeRule.onNodeWithText("Reply").performClick()
+    }
+  }
+
+  @Test
+  @Config(shadows = [HiddenMagnifier::class])
+  fun holdingCodeOrALinkCopiesItWithoutOpeningTheMessageMenu() {
+    val opened = mutableListOf<String>()
+    val uriHandler =
+      object : UriHandler {
+        override fun openUri(uri: String) {
+          opened += uri
+        }
+      }
+    val streamed = mutableStateOf("")
+    composeRule.setContent {
+      CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+        ClawDesignTheme {
+          ChatMessageActionHost(text = "An answer", onReply = {}) {
+            ChatMarkdown(
+              "[Release guide](https://example.com/guide)${streamed.value}\n\nRun this:\n\n```\nrestic backup photos\n```",
+              textColor = ClawTheme.colors.text,
+            )
+          }
+        }
+      }
+    }
+
+    val link = composeRule.onNodeWithText("Release guide", substring = true, useUnmergedTree = true)
+    link.performTouchInput {
+      down(centerLeft + Offset(4f, 0f))
+      advanceEventTime(200)
+    }
+    composeRule.runOnIdle { streamed.value = " and notes" }
+    composeRule.onNodeWithText("Release guide and notes", useUnmergedTree = true).performTouchInput {
+      advanceEventTime(1_000)
+      up()
+    }
+    composeRule.onNodeWithText("Select text").assertDoesNotExist()
+    assertEquals("https://example.com/guide", clipboardText())
+    assertEquals(emptyList<String>(), opened)
+    link.performTouchInput { click(centerLeft + Offset(4f, 0f)) }
+    composeRule.runOnIdle { assertEquals(listOf("https://example.com/guide"), opened) }
+
+    composeRule.onNodeWithText("restic backup photos", useUnmergedTree = true).performTouchInput { longClick(centerLeft + Offset(4f, 0f)) }
+    composeRule.onNodeWithText("Select text").assertDoesNotExist()
+    assertEquals("restic", copySelection())
+
+    composeRule.onNodeWithText("Run this:", useUnmergedTree = true).performTouchInput { longClick() }
+    composeRule.onNodeWithText("Select text").assertExists()
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  private fun copySelection(): String {
+    composeRule.onAllNodes(isRoot())[0].performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+    return clipboardText()
+  }
+
+  private fun clipboardText(): String =
+    composeRule.runOnIdle {
+      RuntimeEnvironment
+        .getApplication()
+        .getSystemService(ClipboardManager::class.java)
+        .primaryClip
+        ?.getItemAt(0)
+        ?.text
+        ?.toString()
+        .orEmpty()
+    }
+}
+
+@Implements(Magnifier::class)
+class HiddenMagnifier {
+  @Implementation
+  fun show(
+    sourceX: Float,
+    sourceY: Float,
+    magnifierX: Float,
+    magnifierY: Float,
+  ) = Unit
 }
