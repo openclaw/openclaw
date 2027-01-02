@@ -230,13 +230,24 @@ it.skipIf(process.platform === "win32")(
   "retains the original job clock across fresh Node owners",
   () => {
     const budgetURL = new URL("../../scripts/lib/native-ci-budget.mts", import.meta.url).href;
-    const original = execFileSync(
-      "python3",
-      ["-I", "-S", "-c", "import time; print(time.monotonic())"],
-      { encoding: "utf8", timeout: 5_000 },
-    ).trim();
-    expect(Number(original)).toBeGreaterThan(0);
-    const program = `
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-clock-"));
+    try {
+      const onMac = process.platform === "darwin";
+      if (!onMac) {
+        fs.writeFileSync(
+          path.join(root, "ruby"),
+          `#!${process.execPath}\nimport os from 'node:os';console.log(os.uptime());\n`,
+          { mode: 0o700 },
+        );
+      }
+      const env = onMac ? process.env : { ...process.env, PATH: root };
+      const original = execFileSync(
+        "ruby",
+        ["--disable=gems", "-e", "puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)"],
+        { encoding: "utf8", env, timeout: 5_000 },
+      ).trim();
+      expect(Number(original)).toBeGreaterThan(0);
+      const program = `
 import assert from 'node:assert/strict';
 const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)});
 const budget=new NativeCiBudget(process.argv[1]);
@@ -244,18 +255,22 @@ assert(budget.timeout(27*60*1000)<=27*60*1000);
 assert(budget.timeout(30*60*1000,true)<=30*60*1000);
 console.log(JSON.stringify({pid:process.pid,started:budget.started}));
 `;
-    const launch = () =>
-      JSON.parse(
-        execFileSync(process.execPath, ["--input-type=module", "-e", program, original], {
-          encoding: "utf8",
-          timeout: 15_000,
-        }),
-      );
-    const first = launch();
-    const second = launch();
-    expect(first.started).toBe(original);
-    expect(second.started).toBe(original);
-    expect(second.pid).not.toBe(first.pid);
+      const launch = () =>
+        JSON.parse(
+          execFileSync(process.execPath, ["--input-type=module", "-e", program, original], {
+            env,
+            encoding: "utf8",
+            timeout: 15_000,
+          }),
+        );
+      const first = launch();
+      const second = launch();
+      expect(first.started).toBe(original);
+      expect(second.started).toBe(original);
+      expect(second.pid).not.toBe(first.pid);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   },
 );
 
@@ -264,19 +279,19 @@ it.skipIf(process.platform === "win32")(
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-budget-"));
     try {
-      const python = execFileSync(
-        "python3",
-        ["-I", "-S", "-c", "import sys; print(sys.executable)"],
-        {
-          encoding: "utf8",
-          timeout: 5_000,
-        },
-      ).trim();
       const clock = path.join(root, "now");
-      const observed = path.join(root, "started");
+      const observed = path.join(root, "samples");
       fs.writeFileSync(
-        path.join(root, "python3"),
-        `#!${python}\nimport json,pathlib,sys,time\nassert sys.argv[1:4]==['-I','-S','-c']\nprogram=sys.argv[4]\nsys.argv=[sys.argv[0],*sys.argv[5:]]\nwith open(${JSON.stringify(observed)},'a') as output: output.write(json.dumps(sys.argv[1:])+'\\n')\ntime.monotonic=lambda:float(pathlib.Path(${JSON.stringify(clock)}).read_text())\nexec(compile(program,'<native-budget-sampler>','exec'))\n`,
+        path.join(root, "ruby"),
+        `#!${process.execPath}
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+assert.deepEqual(process.argv.slice(2), ['--disable=gems','-e','puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)']);
+assert.equal(process.env.RUBYOPT,undefined);
+const now=fs.readFileSync(${JSON.stringify(clock)},'utf8');
+fs.appendFileSync(${JSON.stringify(observed)},now+'\\n');
+console.log(now);
+`,
         { mode: 0o700 },
       );
       const budgetURL = new URL("../../scripts/lib/native-ci-budget.mts", import.meta.url).href;
@@ -295,7 +310,7 @@ console.log(JSON.stringify({pid:process.pid,started:budget.started,work,cleanup}
 `;
       const options = {
         encoding: "utf8" as const,
-        env: { ...process.env, PATH: root + path.delimiter + process.env.PATH },
+        env: { ...process.env, RUBYOPT: "-w", PATH: root + path.delimiter + process.env.PATH },
         timeout: 15_000,
       };
       fs.writeFileSync(clock, "3860");
@@ -317,7 +332,9 @@ console.log(JSON.stringify({pid:process.pid,started:budget.started,work,cleanup}
       expect(first.started).toBe("2300");
       expect(second.started).toBe(first.started);
       expect(second.pid).not.toBe(first.pid);
-      const rejected = `import assert from 'node:assert/strict'; const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)}); assert.throws(()=>new NativeCiBudget('NaN'),/Missing native job monotonic start/); assert.throws(()=>new NativeCiBudget('2180'),/Invalid or exhausted/);`;
+      const rejected = `import assert from 'node:assert/strict'; const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)});
+for(const value of ['NaN','0','-1','0x8fc','Infinity']) assert.throws(()=>new NativeCiBudget(value),/Missing native job monotonic start/);
+for(const value of ['2180','2241','3862']) assert.throws(()=>new NativeCiBudget(value),/Invalid or exhausted/);`;
       execFileSync(process.execPath, ["--input-type=module", "-e", rejected], options);
       const sourceURL = new URL("../../scripts/test-macos-mlx-settings.mts", import.meta.url).href;
       const terminalProgram = `
@@ -409,13 +426,18 @@ check('cleanup-expired',()=>{now=budget.cleanupEnd+1;},()=>{now=budget.workEnd+1
 check('cleanup-expired-after-overlays',()=>{expireAfterOverlays=true;},()=>{expireAfterOverlays=false;now=budget.workEnd+1;},/Native cleanup budget exhausted/);
 `;
       execNodeEvalSync(terminalProgram, options);
-      expect(
-        fs
-          .readFileSync(observed, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line)),
-      ).toEqual([["2300"], ["2300"], ["2180"], ["2300"]]);
+      fs.writeFileSync(clock, "unavailable");
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import assert from 'node:assert/strict'; const {NativeCiBudget}=await import(${JSON.stringify(budgetURL)}); assert.throws(()=>new NativeCiBudget('2300'),/Invalid or exhausted/);`,
+        ],
+        options,
+      );
+      const samples = fs.readFileSync(observed, "utf8").trim().split("\n");
+      expect(samples).toEqual(["3860", ...Array<string>(5).fill("3861"), "unavailable"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -423,7 +445,7 @@ check('cleanup-expired-after-overlays',()=>{expireAfterOverlays=true;},()=>{expi
 );
 
 it.skipIf(process.platform === "win32")(
-  "accepts fractional Python clock subtraction without extending either deadline",
+  "accepts fractional uptime samples without extending either deadline",
   () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "native-budget-"));
     try {
@@ -431,11 +453,9 @@ it.skipIf(process.platform === "win32")(
       const now = started + 10.25;
       const sample = [started + 27 * 60 - now, started + 30 * 60 - now];
       expect(sample[1]! - sample[0]!).not.toBe(180);
-      fs.writeFileSync(
-        path.join(root, "python3"),
-        `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify(sample))});\n`,
-        { mode: 0o700 },
-      );
+      fs.writeFileSync(path.join(root, "ruby"), `#!${process.execPath}\nconsole.log(${now});\n`, {
+        mode: 0o700,
+      });
       const url = new URL("../../scripts/lib/native-ci-budget.mts", import.meta.url).href;
       const program = `import assert from 'node:assert/strict'; import {performance} from 'node:perf_hooks'; const {NativeCiBudget}=await import(${JSON.stringify(url)}); const budget=new NativeCiBudget(${JSON.stringify(String(started))}); const after=performance.now(); assert(budget.workEnd<=after+${sample[0]! * 1000}); assert(budget.cleanupEnd<=after+${sample[1]! * 1000}); console.log('fractional-clock-bounded');`;
       expect(
