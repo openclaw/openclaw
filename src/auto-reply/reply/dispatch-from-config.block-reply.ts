@@ -1,7 +1,15 @@
-import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  hasOutboundReplyContent,
+  resolveSendableOutboundReplyParts,
+} from "openclaw/plugin-sdk/reply-payload";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
-import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
+import { trimTextPreservingCode } from "../../shared/text/trim-code-text.js";
+import {
+  buildCaptionedFinalTextFallback,
+  cleanDeferredFinalText,
+} from "../../tts/captioned-final.js";
 import { appendTtsBlockSource } from "../../tts/directive-facts.js";
+import { splitReplyPayloadResponsePrefix } from "../../tts/payload-directives.js";
 import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
@@ -79,30 +87,45 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         !independentDurableBlock &&
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
-      if (payload.text && contributesToFinalReply) {
+      const hasBlockMedia = resolveSendableOutboundReplyParts(payload).hasMedia;
+      const { prefix: blockPrefix, body: rawBlockBody } =
+        typeof payload.text === "string"
+          ? splitReplyPayloadResponsePrefix(payload, payload.text)
+          : { prefix: undefined, body: undefined };
+      if (rawBlockBody && contributesToFinalReply) {
         if (state.progressState.accumulatedBlockText.length > 0) {
           state.progressState.accumulatedBlockText += "\n";
         }
-        state.progressState.accumulatedBlockText += payload.text;
-        state.progressState.accumulatedBlockTtsText = appendTtsBlockSource(
-          state.progressState.accumulatedBlockTtsText,
-          payload.text,
-          cleanBlockTtsDirectiveText,
-        );
+        state.progressState.accumulatedBlockText += rawBlockBody;
+        if (
+          !hasBlockMedia ||
+          (deferFinalTtsText && Boolean(cleanDeferredFinalText(rawBlockBody).trim()))
+        ) {
+          state.progressState.accumulatedBlockTtsText = appendTtsBlockSource(
+            state.progressState.accumulatedBlockTtsText,
+            rawBlockBody,
+            cleanBlockTtsDirectiveText,
+          );
+        }
       }
       let source: BlockReplySource | undefined;
       let cleanedPayload = payload;
-      if (payload.text && cleanBlockTtsDirectiveText && contributesToFinalReply) {
+      if (rawBlockBody && cleanBlockTtsDirectiveText && contributesToFinalReply) {
         if (!deferFinalTtsText) {
           source = pendingBlockSource ?? createBlockReplySource();
         }
-        const text = cleanBlockTtsDirectiveText.push(payload.text);
+        const cleanedBody = cleanBlockTtsDirectiveText.push(rawBlockBody);
         const buffered = cleanBlockTtsDirectiveText.hasBufferedDirectiveText();
         source?.setComplete(!buffered);
         pendingBlockSource = buffered ? source : undefined;
+        const cleanedText = cleanedBody.trim()
+          ? blockPrefix
+            ? `${blockPrefix}${trimTextPreservingCode(cleanedBody, "start")}`
+            : cleanedBody
+          : undefined;
         cleanedPayload = copyReplyPayloadMetadata(payload, {
           ...payload,
-          text: text.trim() ? text : undefined,
+          text: cleanedText,
         });
         setReplyPayloadMetadata(cleanedPayload, { ttsDirectivesParsed: true });
       }
@@ -148,6 +171,13 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             ? visiblePayload
             : await maybeApplyTtsWithFinalizationLease(visiblePayload, "block");
         const normalizedPayload = await normalizeReplyMediaPayload(ttsPayload);
+        const hasVisibleMedia = resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
+        const hasVisibleNonTextContent = Boolean(
+          hasVisibleMedia ||
+          normalizedPayload.presentation ||
+          normalizedPayload.interactive ||
+          normalizedPayload.channelData,
+        );
         let deliveryOperation: ReplyDispatchOperation = { kind: "raw", payload: normalizedPayload };
         if (operation.kind === "prepared") {
           const plan = createStructuredOutboundPayloadPlan([normalizedPayload])[0];
@@ -170,6 +200,17 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             context?.deliveryIntentId,
           );
           const outcome = state.recordRoutedBlockReplyDelivery(normalizedPayload, result);
+          if (contributesToFinalReply && hasVisibleNonTextContent) {
+            const pending = result?.queueCustody === "held" || result?.ambiguous === true;
+            const deliveredOrPending =
+              pending ||
+              outcome === "delivered" ||
+              outcome === "recovery-owned" ||
+              outcome === "failed-deliver";
+            state.progressState.streamedBlockNonTextOutcomes.push(
+              Promise.resolve({ deliveredOrPending, hasMedia: hasVisibleMedia }),
+            );
+          }
           if (outcome === "delivered" && !state.suppressAutomaticSourceDelivery) {
             await params.replyOptions?.onBlockReplyQueued?.(visiblePayload, queuedContext);
           }
@@ -177,6 +218,24 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           markInboundDedupeReplayUnsafe();
           const delivery = state.sendTrackedBlockReply(deliveryOperation);
           state.observeDeliveryProgress(delivery.outcome, "reply:block_delivered");
+          if (contributesToFinalReply && hasVisibleNonTextContent) {
+            const outcomePromise = !delivery.queued
+              ? Promise.resolve({ deliveredOrPending: false, hasMedia: hasVisibleMedia })
+              : delivery.outcome
+                ? delivery.outcome.then(
+                    (outcome) => ({
+                      deliveredOrPending:
+                        Boolean(delivery.hasPendingDelivery?.()) ||
+                        outcome === "delivered" ||
+                        outcome === "recovery-owned" ||
+                        outcome === "failed-deliver",
+                      hasMedia: hasVisibleMedia,
+                    }),
+                    () => ({ deliveredOrPending: false, hasMedia: hasVisibleMedia }),
+                  )
+                : Promise.resolve({ deliveredOrPending: true, hasMedia: hasVisibleMedia });
+            state.progressState.streamedBlockNonTextOutcomes.push(outcomePromise);
+          }
           if (delivery.queued) {
             const pending = (delivery.outcome ?? dispatcher.waitForIdle()).then(() => undefined);
             void pending.catch(() => undefined);
@@ -212,7 +271,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             return;
           }
           const tail = buildCaptionedFinalTextFallback(cleanedPayload);
-          tail.text = text;
+          tail.text = blockPrefix ? `${blockPrefix}${trimTextPreservingCode(text, "start")}` : text;
           source?.setComplete(true);
           await sendWithSource(tail, true);
         };

@@ -8,6 +8,7 @@ import {
 import { formatErrorMessage } from "../../infra/errors.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { stripTtsDirectivesForTextDeliveryPayloads } from "../../tts/payload-directives.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import { createCronExecutionId } from "../run-id.js";
@@ -198,8 +199,12 @@ export async function dispatchCronDelivery(
         synthesizedText,
       });
       if (normalized.kind === "deliver") {
+        const cleanedPayloads = stripTtsDirectivesForTextDeliveryPayloads({
+          payloads: normalized.payload,
+          kind: "final",
+        });
         const error = await commitExecutionResult(
-          labelCronDeliveryPayloads(normalized.payload, params.job, params.cfgWithAgentDefaults),
+          labelCronDeliveryPayloads(cleanedPayloads, params.job, params.cfgWithAgentDefaults),
         );
         if (error) {
           return finish({ kind: "error", error });
@@ -487,7 +492,10 @@ export async function dispatchCronDelivery(
         runStartedAt: params.runStartedAt,
         conversation,
         payloads: labelCronDeliveryPayloads(
-          deliveryPayloads,
+          stripTtsDirectivesForTextDeliveryPayloads({
+            payloads: deliveryPayloads,
+            kind: "final",
+          }),
           params.job,
           params.cfgWithAgentDefaults,
         ),

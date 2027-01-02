@@ -618,5 +618,34 @@ describe("runMessageAction plugin dispatch", () => {
       const pluginParams = readRecordField(readFirstPluginCall(handleAction), "params", "params");
       expect(pluginParams.message).toBe(`[Nexus] ${cardJson}`);
     });
+
+    it.each([
+      [
+        "preserves literal tts tags on operator sends when speech is off",
+        undefined,
+        "Example [[tts:text]]sample[[/tts:text]]",
+      ],
+      [
+        "strips tts tags on assistant message-tool sends when speech is off",
+        "message-tool" as const,
+        "Example",
+      ],
+    ])("%s", async (_label, actionOrigin, expectedMessage) => {
+      await runMessageAction({
+        cfg: {
+          channels: { cardchat: { enabled: true } },
+          tts: { auto: "off" },
+        } as OpenClawConfig,
+        ...(actionOrigin ? { actionOrigin } : {}),
+        params: {
+          channel: "cardchat",
+          target: "channel:test-card",
+          message: "Example [[tts:text]]sample[[/tts:text]]",
+        },
+      });
+
+      const pluginParams = readRecordField(readFirstPluginCall(handleAction), "params", "params");
+      expect(pluginParams.message).toBe(expectedMessage);
+    });
   });
 });

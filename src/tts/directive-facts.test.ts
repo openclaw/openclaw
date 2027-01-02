@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createTtsDirectiveTextStreamCleaner,
   extractTtsDirectiveFacts,
+  stripTtsDirectiveText,
 } from "./directive-facts.js";
 
 const speechCases = [
@@ -107,6 +108,11 @@ describe("createTtsDirectiveTextStreamCleaner", () => {
       "Use \\\\`[[tts:text]]literal[[/tts:text]]` here.",
       "Use \\\\`[[tts:text]]literal[[/tts:text]]` here.",
     ],
+    ["[[[tts:text]]spoken words[[/tts:text]]", "["],
+    ["Prefix [[[tts:text]]spoken words[[/tts:text]] suffix", "Prefix [ suffix"],
+    ["`[[[tts:text]]literal[[/tts:text]]`", "`[[[tts:text]]literal[[/tts:text]]`"],
+    ["`[[`[[tts:text]]spoken words[[/tts:text]]", "`[[`"],
+    ["Done. [[tts:text]]unclosed spoken words", "Done. "],
   ])("preserves expected text at every two-chunk cut: %j", (input, expected) => {
     for (let cut = 0; cut <= input.length; cut += 1) {
       const cleaner = createTtsDirectiveTextStreamCleaner();
@@ -151,5 +157,30 @@ describe("createTtsDirectiveTextStreamCleaner", () => {
 
     expect(chunks.map((chunk) => cleaner.push(chunk)).join("")).toBe("``open``voice after");
     expect(cleaner.flush()).toBe("");
+  });
+});
+
+describe("stripTtsDirectiveText", () => {
+  it("hides closed, unclosed, and bracket-prefixed speech blocks while preserving code literals", () => {
+    expect(stripTtsDirectiveText("[[[tts:text]]spoken words[[/tts:text]]")).toEqual({
+      cleanedText: "[",
+      hasDirective: true,
+      hasHiddenSpeechText: true,
+    });
+    expect(stripTtsDirectiveText("Done. [[tts:text]]spoken words")).toEqual({
+      cleanedText: "Done. ",
+      hasDirective: true,
+      hasHiddenSpeechText: true,
+    });
+    expect(stripTtsDirectiveText("[[tts:text]]spoken words")).toEqual({
+      cleanedText: "",
+      hasDirective: true,
+      hasHiddenSpeechText: true,
+    });
+    expect(stripTtsDirectiveText("Use `[[tts:text]]spoken words` here.")).toEqual({
+      cleanedText: "Use `[[tts:text]]spoken words` here.",
+      hasDirective: false,
+      hasHiddenSpeechText: false,
+    });
   });
 });

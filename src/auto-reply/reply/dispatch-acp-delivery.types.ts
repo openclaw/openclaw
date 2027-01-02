@@ -54,6 +54,8 @@ export type AcpDispatchDeliveryState = {
   pendingFinalTtsMedia: boolean;
   deliveredAnswerFinalToUser: boolean;
   deliveredFinalTtsMedia: boolean;
+  deliveredNonTextAnswer: boolean;
+  pendingNonTextAnswer: boolean;
   deliveredVisibleText: boolean;
   failedVisibleTextDelivery: boolean;
   untrackedVisibleText: "none" | "pending" | "settled";

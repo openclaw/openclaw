@@ -40,6 +40,10 @@ import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
 import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js";
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
+import {
+  splitReplyPayloadResponsePrefix,
+  stripTtsDirectivesForTextDelivery,
+} from "../../tts/payload-directives.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
@@ -422,14 +426,18 @@ export async function executeMessageSend(
     !sendPayload.message.startsWith(responsePrefix) &&
     !sendPayload.message.startsWith(`${responsePrefix.replace(/^[ \t](?=\S)/u, "")} `)
   ) {
-    const prefixedMessage = `${responsePrefix} ${sendPayload.message}`;
+    const prefix = `${responsePrefix} `;
+    const prefixedMessage = `${prefix}${sendPayload.message}`;
     sendPayload = {
       ...sendPayload,
       message: prefixedMessage,
-      payload: copyReplyPayloadMetadata(sendPayload.payload, {
-        ...sendPayload.payload,
-        text: prefixedMessage,
-      }),
+      payload: setReplyPayloadMetadata(
+        copyReplyPayloadMetadata(sendPayload.payload, {
+          ...sendPayload.payload,
+          text: prefixedMessage,
+        }),
+        { responsePrefix: prefix },
+      ),
     };
     applySendPayloadPartsToActionParams(params, sendPayload);
   }
@@ -500,6 +508,7 @@ export async function executeMessageSend(
   };
   throwIfAborted(abortSignal);
 
+  const textOnly = input.checkSessionRoute !== undefined;
   let ttsPayload = sendPayload.payload;
   if (!dryRun) {
     const sessionKey = input.sourceReplySessionKey?.trim();
@@ -527,7 +536,7 @@ export async function executeMessageSend(
       const { maybeApplyTtsToPayload } = await loadMessageActionTtsRuntime();
       ttsPayload = await maybeApplyTtsToPayload({
         payload: ttsPayload,
-        textOnly: input.checkSessionRoute !== undefined,
+        textOnly,
         preparedTtsPreferences,
         cfg,
         channel,
@@ -537,11 +546,24 @@ export async function executeMessageSend(
         agentId,
         accountId: accountId ?? undefined,
       });
+    } else if (input.actionOrigin === "message-tool") {
+      ttsPayload = stripTtsDirectivesForTextDelivery({
+        payload: ttsPayload,
+        channel,
+        kind: "final",
+        textOnly,
+      });
     }
   }
   if (ttsPayload !== sendPayload.payload) {
     sendPayload = updateSendPayloadPartsFromReplyPayload(sendPayload, ttsPayload);
     applySendPayloadPartsToActionParams(params, sendPayload);
+  }
+  if (
+    textOnly &&
+    !splitReplyPayloadResponsePrefix(sendPayload.payload, sendPayload.message).body.trim()
+  ) {
+    throw new Error("send requires text or media or location");
   }
   delete params.voiceText;
   delete params.voiceProvider;

@@ -496,6 +496,70 @@ describe("message send with run", () => {
     },
   );
 
+  it("strips speech-only blocks on run=true when speech is off without injecting a notice", async () => {
+    const registry = exactSlackRegistry();
+    const slack = registry.channels.find((entry) => entry.plugin.id === "slack")!.plugin;
+    const sendText = vi.fn().mockResolvedValue({ channel: "slack", messageId: "1700.2" });
+    const sendMedia = vi.fn().mockResolvedValue({ channel: "slack", messageId: "1700.3" });
+    slack.outbound = { deliveryMode: "direct", sendText, sendMedia };
+    setActivePluginRegistry(registry);
+    const { runMessageAction } = await vi.importActual<
+      typeof import("../../infra/outbound/message-action-runner.js")
+    >("../../infra/outbound/message-action-runner.js");
+    mocks.dispatch.mockImplementationOnce(runMessageAction);
+    const cfg = { ...config, tts: { auto: "off" as const } };
+    setRuntimeConfigSnapshot(cfg);
+    const message = "Please check the weekly report.";
+    mocks.synthesize.mockClear();
+
+    const details = await executeRun({
+      cfg,
+      message: `${message} [[tts:text]]Speech only[[/tts:text]]`,
+      run: true,
+    });
+    expect({
+      text: sendText.mock.calls.length,
+      media: sendMedia.mock.calls.length,
+      run: details.run,
+      turns: agentCalls().length,
+    }).toMatchObject({ text: 1, media: 0, run: { status: "started" }, turns: 1 });
+    expect(mocks.synthesize).not.toHaveBeenCalled();
+    expect(sendText).toHaveBeenCalledWith(expect.objectContaining({ text: message }));
+    expect(agentCalls()[0]?.message).toContain(message);
+    expect(agentCalls()[0]?.message).not.toContain("Speech only");
+  });
+
+  it.each(["off", "always"] as const)(
+    "refuses a speech-only run=true send before posting or starting a turn (tts.auto: %s)",
+    async (auto) => {
+      const registry = exactSlackRegistry();
+      const slack = registry.channels.find((entry) => entry.plugin.id === "slack")!.plugin;
+      const sendText = vi.fn().mockResolvedValue({ channel: "slack", messageId: "1700.2" });
+      const sendMedia = vi.fn().mockResolvedValue({ channel: "slack", messageId: "1700.3" });
+      slack.outbound = { deliveryMode: "direct", sendText, sendMedia };
+      setActivePluginRegistry(registry);
+      const { runMessageAction } = await vi.importActual<
+        typeof import("../../infra/outbound/message-action-runner.js")
+      >("../../infra/outbound/message-action-runner.js");
+      mocks.dispatch.mockImplementationOnce(runMessageAction);
+      const cfg = { ...config, tts: { auto } };
+      setRuntimeConfigSnapshot(cfg);
+      mocks.synthesize.mockClear();
+
+      await expect(
+        executeRun({
+          cfg,
+          message: "[[tts:text]]Speech only[[/tts:text]]",
+          run: true,
+        }),
+      ).rejects.toThrow("send requires text or media or location");
+      expect(mocks.synthesize).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+      expect(sendMedia).not.toHaveBeenCalled();
+      expect(agentCalls()).toHaveLength(0);
+    },
+  );
+
   it("starts one destination turn with the delivered text and answers in that conversation", async () => {
     // A send hook rewrote the requested "Summarize" before the channel received it.
     posts(postedResult("sent", targetSessionKey, "1700.1", "Summarize\nfrom the post"));

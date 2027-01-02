@@ -911,4 +911,22 @@ describe("completion announcement", () => {
       });
     },
   );
+
+  it("preserves literal tts directive syntax in command job stdout announcements", async () => {
+    await withCompletionFixture("command", async (fixture) => {
+      const literalStdout = "Report [[tts:text]]Three orders are due today.[[/tts:text]]";
+      const result = await fixture.finalize({ text: literalStdout });
+      expect(result).toMatchObject({
+        deliveryAttempted: true,
+        delivered: true,
+        deliveryError: undefined,
+      });
+      expect(fixture.sendText).toHaveBeenCalledOnce();
+      expect(fixture.sendText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringContaining(literalStdout),
+        }),
+      );
+    });
+  });
 });

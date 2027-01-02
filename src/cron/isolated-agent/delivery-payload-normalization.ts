@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -31,6 +35,9 @@ export function normalizeDirectCronDeliveryPayloads(params: {
     normalizeOptionalString(params.summary) ??
     normalizeOptionalString(params.synthesizedText);
   const hasContent = (payload: ReplyPayload) => {
+    if (getReplyPayloadMetadata(payload)?.tts?.text?.trim()) {
+      return true;
+    }
     const parsed = payload.text ? parseReplyDirectives(payload.text) : undefined;
     return hasReplyPayloadContent(
       {

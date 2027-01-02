@@ -1,5 +1,6 @@
 import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
+import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -36,7 +37,11 @@ export function createFollowupSpeechPreparer({
         route === "origin" ? turn.queued.originatingAccountId : turn.queued.run.agentAccountId,
     };
     if (!(await shouldAttemptTtsPayload(context))) {
-      return payload;
+      return stripTtsDirectivesForTextDelivery({
+        payload,
+        channel: context.channelId,
+        kind,
+      });
     }
     turn.operation.abortSignal.throwIfAborted();
     const finish = beginReplyOperationFinalizationWork(turn.operation, RUN_STALE_TAKEOVER_MS);

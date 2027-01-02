@@ -118,6 +118,11 @@ type TtsDirectiveTextStreamCleaner = {
   pendingFenceLine: () => string | undefined;
 };
 
+type TtsDirectiveTextStreamCleanerInternal = TtsDirectiveTextStreamCleaner & {
+  hasSawDirective: () => boolean;
+  hasSawHiddenSpeechText: () => boolean;
+};
+
 export function appendTtsBlockSource(
   source: string,
   text: string,
@@ -164,9 +169,11 @@ function classifyTtsTag(body: string): "hidden-open" | "hidden-close" | "tts" | 
   return "other";
 }
 
-export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCleaner {
+function createTtsDirectiveTextStreamCleanerInternal(): TtsDirectiveTextStreamCleanerInternal {
   let pending = "";
   let insideHiddenTextBlock = false;
+  let sawDirective = false;
+  let sawHiddenSpeechText = false;
   let inlineCode = createInlineCodeState();
   let fence: FenceScanState = {};
   const trackVisibleText = (
@@ -176,6 +183,11 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
     inlineCode = code.inlineState;
     fence = code.fenceState;
     return text;
+  };
+  const recordHiddenText = (text: string) => {
+    if (text.trim().length > 0) {
+      sawHiddenSpeechText = true;
+    }
   };
 
   return {
@@ -189,7 +201,9 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
         const tagStart = input.indexOf("[[", index);
         if (tagStart === -1) {
           let tail = input.endsWith("[") ? input.length - 1 : input.length;
-          if (!insideHiddenTextBlock) {
+          if (insideHiddenTextBlock) {
+            recordHiddenText(input.slice(index, tail));
+          } else {
             const ticks = /`+$/.exec(input.slice(index, tail));
             if (ticks) {
               const start = tail - ticks[0].length;
@@ -207,21 +221,49 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
 
         const tagEnd = input.indexOf("]]", tagStart + 2);
         if (tagEnd === -1) {
-          if (!insideHiddenTextBlock) {
-            output += trackVisibleText(input.slice(index, tagStart));
+          let pendingStart = tagStart;
+          while (input[pendingStart + 2] === "[") {
+            pendingStart += 1;
           }
-          pending = input.slice(tagStart);
+          if (insideHiddenTextBlock) {
+            recordHiddenText(input.slice(index, pendingStart));
+          } else {
+            output += trackVisibleText(input.slice(index, pendingStart));
+          }
+          pending = input.slice(pendingStart);
           break;
         }
         const tag = classifyTtsTag(input.slice(tagStart + 2, tagEnd));
+        if (tag === "other") {
+          const nestedStart = input.indexOf("[[", tagStart + 1);
+          if (nestedStart !== -1 && nestedStart < tagEnd) {
+            if (insideHiddenTextBlock) {
+              recordHiddenText(input.slice(index, nestedStart));
+            } else {
+              const prefixSegment = input.slice(index, nestedStart);
+              const prefixCode = buildCodeSpanIndex(prefixSegment, inlineCode, fence);
+              output += trackVisibleText(prefixSegment, prefixCode);
+            }
+            index = nestedStart;
+            continue;
+          }
+        }
         const keepTag = tag === "other";
-        if (!insideHiddenTextBlock) {
+        if (insideHiddenTextBlock) {
+          recordHiddenText(input.slice(index, tagStart));
+          if (tag !== "hidden-close") {
+            recordHiddenText(input.slice(tagStart, tagEnd + 2));
+          }
+        } else {
           const segment = input.slice(index, tagEnd + 2);
           const code = buildCodeSpanIndex(segment, inlineCode, fence);
           if (code.isInside(tagStart - index)) {
-            output += trackVisibleText(segment, code);
-            index = tagEnd + 2;
+            output += trackVisibleText(input.slice(index, tagStart + 2));
+            index = tagStart + 2;
             continue;
+          }
+          if (!keepTag) {
+            sawDirective = true;
           }
           output += trackVisibleText(
             input.slice(index, keepTag ? tagEnd + 2 : tagStart),
@@ -246,6 +288,9 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
       return output;
     },
     flush(): string {
+      if (insideHiddenTextBlock) {
+        recordHiddenText(pending);
+      }
       const tail = insideHiddenTextBlock ? "" : pending;
       pending = "";
       insideHiddenTextBlock = false;
@@ -257,5 +302,34 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
     hasBufferedDirectiveText(): boolean {
       return pending.length > 0 || insideHiddenTextBlock;
     },
+    hasSawDirective: () => sawDirective,
+    hasSawHiddenSpeechText: () => sawHiddenSpeechText,
+  };
+}
+
+export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCleaner {
+  const cleaner = createTtsDirectiveTextStreamCleanerInternal();
+  return {
+    push: cleaner.push,
+    flush: cleaner.flush,
+    hasBufferedDirectiveText: cleaner.hasBufferedDirectiveText,
+    pendingFenceLine: cleaner.pendingFenceLine,
+  };
+}
+
+export function stripTtsDirectiveText(text: string): {
+  cleanedText: string;
+  hasDirective: boolean;
+  hasHiddenSpeechText: boolean;
+} {
+  if (!text.includes("[[")) {
+    return { cleanedText: text, hasDirective: false, hasHiddenSpeechText: false };
+  }
+  const cleaner = createTtsDirectiveTextStreamCleanerInternal();
+  const cleanedText = `${cleaner.push(text)}${cleaner.flush()}`;
+  return {
+    cleanedText,
+    hasDirective: cleaner.hasSawDirective(),
+    hasHiddenSpeechText: cleaner.hasSawHiddenSpeechText(),
   };
 }

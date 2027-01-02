@@ -15,9 +15,11 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { isFileLogLevelEnabled } from "../../logging/logger.js";
 import { redactToolPayloadText } from "../../logging/redact.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
+import { cleanPartialTtsDirectiveText } from "../../tts/payload-directives.js";
 import { observeAgentRunStart } from "../agent-run-start.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
+import type { PartialReplyPayload } from "../get-reply-options.types.js";
 import {
   getReplyPayloadMetadata,
   isCommandReplyForDelivery,
@@ -219,39 +221,84 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 state.sendPolicyDenied || state.suppressAcpChildUserDelivery || deferFinalTtsText,
               typingPolicy: typing.typingPolicy,
               suppressTyping: typing.suppressTyping,
-              onPartialReply: deferFinalTtsText
-                ? undefined
-                : wrapProgressCallback(params.replyOptions?.onPartialReply, {
-                    onForward: async () => {
-                      await explicitFollowupStartNotice;
-                      if (
-                        !state.deliverStandaloneCommentaryProgress &&
-                        !state.preserveProgressCallbackStartOrder
-                      ) {
-                        return;
-                      }
-                      await Promise.allSettled(pendingToolProgress);
-                      if (state.deliverStandaloneCommentaryProgress) {
-                        await flushPendingCommentaryProgress();
-                      }
-                      if (
-                        state.deliverStandaloneCommentaryProgress ||
-                        dispatcher.getQueuedCounts().tool > 0
-                      ) {
-                        await waitForReplyDispatcherIdle(dispatcher, getDispatchAbortSignal());
-                      }
-                    },
-                    onVisible: (payload) => {
-                      didDeliverVisiblePartialReply ||= hasOutboundReplyContent(payload, {
-                        trimText: true,
-                      });
-                      if (didDeliverVisiblePartialReply) {
-                        state
-                          .getDispatchReplyOperation()
-                          ?.watchdog.progress("finalization", "reply:partial_delivered");
-                      }
-                    },
-                  }),
+              onPartialReply:
+                deferFinalTtsText || !params.replyOptions?.onPartialReply
+                  ? undefined
+                  : (() => {
+                      const partialReplyCallback = params.replyOptions.onPartialReply;
+                      const cleanPartialPayload = (
+                        payload: PartialReplyPayload,
+                      ): { payload: PartialReplyPayload; skip: boolean } => {
+                        const rawText = payload.text;
+                        if (typeof rawText !== "string" || !rawText.includes("[")) {
+                          return { payload, skip: false };
+                        }
+                        const cleanedText = cleanPartialTtsDirectiveText(rawText);
+                        if (!cleanedText.trim() && !payload.mediaUrls?.length) {
+                          return { payload, skip: true };
+                        }
+                        if (cleanedText === rawText) {
+                          return { payload, skip: false };
+                        }
+                        return {
+                          payload: {
+                            ...payload,
+                            text: cleanedText,
+                            ...(payload.delta !== undefined ? { delta: undefined } : {}),
+                          },
+                          skip: false,
+                        };
+                      };
+                      return wrapProgressCallback(
+                        (payload: PartialReplyPayload) => {
+                          const cleaned = cleanPartialPayload(payload);
+                          if (cleaned.skip) {
+                            return false;
+                          }
+                          return partialReplyCallback(cleaned.payload);
+                        },
+                        {
+                          onForward: async (payload) => {
+                            if (cleanPartialPayload(payload).skip) {
+                              return;
+                            }
+                            await explicitFollowupStartNotice;
+                            if (
+                              !state.deliverStandaloneCommentaryProgress &&
+                              !state.preserveProgressCallbackStartOrder
+                            ) {
+                              return;
+                            }
+                            await Promise.allSettled(pendingToolProgress);
+                            if (state.deliverStandaloneCommentaryProgress) {
+                              await flushPendingCommentaryProgress();
+                            }
+                            if (
+                              state.deliverStandaloneCommentaryProgress ||
+                              dispatcher.getQueuedCounts().tool > 0
+                            ) {
+                              await waitForReplyDispatcherIdle(
+                                dispatcher,
+                                getDispatchAbortSignal(),
+                              );
+                            }
+                          },
+                          onVisible: (payload) => {
+                            didDeliverVisiblePartialReply ||= hasOutboundReplyContent(
+                              cleanPartialPayload(payload).payload,
+                              {
+                                trimText: true,
+                              },
+                            );
+                            if (didDeliverVisiblePartialReply) {
+                              state
+                                .getDispatchReplyOperation()
+                                ?.watchdog.progress("finalization", "reply:partial_delivered");
+                            }
+                          },
+                        },
+                      );
+                    })(),
               onReasoningStream,
               onReasoningProgress: wrapProgressCallback(params.replyOptions?.onReasoningProgress, {
                 forwardWhenSourceDeliverySuppressed: true,

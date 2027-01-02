@@ -2,7 +2,10 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  hasOutboundReplyContent,
+  resolveSendableOutboundReplyParts,
+} from "openclaw/plugin-sdk/reply-payload";
 import { createChannelReplyTransform } from "../../channels/message/reply-transform.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -20,7 +23,7 @@ import {
   appendTtsBlockSource,
   createTtsDirectiveTextStreamCleaner,
 } from "../../tts/directive-facts.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import { splitReplyPayloadResponsePrefix } from "../../tts/payload-directives.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -107,21 +110,14 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
-    cleanBlockTtsDirectiveText: (await shouldCleanTtsDirectiveText({
-      cfg: params.cfg,
-      preparedTtsPreferences: params.preparedTtsPreferences,
-      ttsAuto: params.sessionTtsAuto,
-      agentId: params.agentId,
-      channelId: params.ttsChannel,
-      accountId: resolvedAccountId,
-    }))
-      ? createTtsDirectiveTextStreamCleaner()
-      : undefined,
+    cleanBlockTtsDirectiveText: createTtsDirectiveTextStreamCleaner(),
     deliveredFinalReply: false,
     pendingAnswerDelivery: false,
     pendingFinalTtsMedia: false,
     deliveredAnswerFinalToUser: false,
     deliveredFinalTtsMedia: false,
+    deliveredNonTextAnswer: false,
+    pendingNonTextAnswer: false,
     deliveredVisibleText: false,
     failedVisibleTextDelivery: false,
     untrackedVisibleText: "none",
@@ -282,28 +278,44 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     const rawBlockText = isStatusNotice ? undefined : rawBlockPayloadText;
     let blockSource: BlockReplySource | undefined;
     if (rawBlockText) {
-      const cleanerInput =
-        visiblePayload.text?.replace(/^[^\S\r\n]+|[^\S\r\n]+$/g, "") ?? rawBlockText;
-      state.accumulatedBlockTtsText = appendTtsBlockSource(
-        state.accumulatedBlockTtsText,
-        rawBlockText,
-        state.cleanBlockTtsDirectiveText,
-        cleanerInput,
+      const { prefix: blockPrefix, body: rawBlockBody } = splitReplyPayloadResponsePrefix(
+        visiblePayload,
+        visiblePayload.text ?? rawBlockText,
       );
+      const hasBlockMedia = resolveSendableOutboundReplyParts(visiblePayload).hasMedia;
+      const cleanerInput = rawBlockBody.replace(/^[^\S\r\n]+|[^\S\r\n]+$/g, "");
+      if (
+        cleanerInput &&
+        (!hasBlockMedia ||
+          (params.suppressBlockUserDelivery &&
+            Boolean(cleanDeferredFinalText(rawBlockBody).trim())))
+      ) {
+        state.accumulatedBlockTtsText = appendTtsBlockSource(
+          state.accumulatedBlockTtsText,
+          rawBlockBody.trim(),
+          state.cleanBlockTtsDirectiveText,
+          cleanerInput,
+        );
+      }
 
       if (state.cleanBlockTtsDirectiveText) {
         if (!visiblePayload.isCommentary && !visiblePayload.isReasoning) {
           blockSource = pendingBlockSource ?? createBlockReplySource();
         }
-        const text = state.cleanBlockTtsDirectiveText.push(cleanerInput);
+        const cleanedBody = cleanerInput ? state.cleanBlockTtsDirectiveText.push(cleanerInput) : "";
         if (blockSource) {
           const hasPendingText = state.cleanBlockTtsDirectiveText.hasBufferedDirectiveText();
           blockSource.setComplete(!hasPendingText);
           pendingBlockSource = hasPendingText ? blockSource : undefined;
         }
+        const cleanedText = cleanedBody.trim()
+          ? blockPrefix
+            ? `${blockPrefix}${trimTextPreservingCode(cleanedBody, "start")}`
+            : cleanedBody
+          : undefined;
         visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
           ...visiblePayload,
-          text: text.trim() ? text : undefined,
+          text: cleanedText,
         });
         setReplyPayloadMetadata(visiblePayload, { ttsDirectivesParsed: true });
       }
@@ -377,20 +389,50 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         ttsAuto: params.sessionTtsAuto,
         skipTts,
       });
-      const finalVisibleTextSource =
+      const finalTextParts =
         sendKind === "final" && params.suppressBlockUserDelivery && state.cleanBlockTtsDirectiveText
-          ? skipTts || outgoingPayload.isError || isReplyPayloadTtsSupplement(outgoingPayload)
-            ? outgoingPayload.text
-            : mergeDeferredFinalText(state.accumulatedBlockTtsText, outgoingPayload.text)
+          ? (() => {
+              const rawFinal = outgoingPayload.text;
+              const split =
+                typeof rawFinal === "string"
+                  ? splitReplyPayloadResponsePrefix(outgoingPayload, rawFinal)
+                  : undefined;
+              const prefix =
+                split?.prefix ?? getReplyPayloadMetadata(outgoingPayload)?.responsePrefix;
+              const body =
+                skipTts || outgoingPayload.isError || isReplyPayloadTtsSupplement(outgoingPayload)
+                  ? split
+                    ? split.body
+                    : rawFinal
+                  : mergeDeferredFinalText(
+                      state.accumulatedBlockTtsText,
+                      split ? split.body : rawFinal,
+                    );
+              const cleanedBody = trimTextPreservingCode(cleanDeferredFinalText(body), "both");
+              return cleanedBody ? (prefix ? `${prefix}${cleanedBody}` : cleanedBody) : "";
+            })()
           : undefined;
       const ttsPayload =
-        finalVisibleTextSource !== undefined
+        finalTextParts !== undefined
           ? copyReplyPayloadMetadata(appliedTtsPayload, {
               ...appliedTtsPayload,
-              text: cleanDeferredFinalText(finalVisibleTextSource) || undefined,
+              text:
+                finalTextParts ||
+                (appliedTtsPayload.text?.trim() ? appliedTtsPayload.text : undefined),
             })
           : appliedTtsPayload;
       const hasFinalTtsMedia = sendKind === "final" && isReplyPayloadTtsSupplement(ttsPayload);
+      const hasNonTextAnswerContent =
+        sendKind !== "tool" &&
+        !isStatusNotice &&
+        !ttsPayload.isCommentary &&
+        !ttsPayload.isReasoning &&
+        Boolean(
+          resolveSendableOutboundReplyParts(ttsPayload).hasMedia ||
+          ttsPayload.presentation ||
+          ttsPayload.interactive ||
+          ttsPayload.channelData,
+        );
       const resolveVisibleText = (channel: string | undefined) =>
         shouldTreatDeliveredTextAsVisible({ channel, kind: sendKind, text: ttsPayload.text });
       const isAnswerBearingFinal =
@@ -407,12 +449,15 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       const recordPendingDelivery = (tracksVisibleText: boolean, visible = false) => {
         recordVisibleBlock(tracksVisibleText, visible);
         const pendingAnswer =
-          tracksVisibleText &&
+          (tracksVisibleText || hasNonTextAnswerContent) &&
           sendKind !== "tool" &&
           !isStatusNotice &&
           !ttsPayload.isCommentary &&
           !ttsPayload.isReasoning;
         state.pendingAnswerDelivery ||= pendingAnswer;
+        if (hasNonTextAnswerContent) {
+          state.pendingNonTextAnswer = true;
+        }
         coverFinalBlockText(ttsPayload, finalBlocks);
         state.pendingFinalTtsMedia ||= hasFinalTtsMedia;
       };
@@ -439,6 +484,9 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           state.accumulatedDeliveredFinalText = state.accumulatedDeliveredFinalText
             ? `${state.accumulatedDeliveredFinalText}\n${transcriptFinalText}`
             : transcriptFinalText;
+        }
+        if (hasNonTextAnswerContent) {
+          state.deliveredNonTextAnswer = true;
         }
         recordFinalReply();
         recordVisibleBlock(tracksVisibleText, true);
@@ -608,6 +656,9 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         }
       } else if (delivered) {
         recordFinalReply();
+        if (hasNonTextAnswerContent) {
+          state.deliveredNonTextAnswer = true;
+        }
         if (tracksVisibleText) {
           state.untrackedVisibleText = "pending";
         }
@@ -700,6 +751,8 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     hasPendingAnswerDelivery: () => state.pendingAnswerDelivery,
     hasPendingFinalTtsMedia: () => state.pendingFinalTtsMedia,
     hasDeliveredFinalTtsMedia: () => state.deliveredFinalTtsMedia,
+    hasDeliveredNonTextAnswer: () => state.deliveredNonTextAnswer,
+    hasPendingNonTextAnswer: () => state.pendingNonTextAnswer,
     hasDeliveredVisibleText: () => state.deliveredVisibleText,
     hasFailedVisibleTextDelivery: () => state.failedVisibleTextDelivery,
     getDeliverySuppressionReason: () => state.suppressionReason,

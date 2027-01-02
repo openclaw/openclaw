@@ -1,3 +1,4 @@
+import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import {
   createMissingReplyNotice,
   resolveReplyCompletion,
@@ -14,6 +15,7 @@ import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
   isReplyPayloadTerminalContent,
   markReplyPayloadAsTtsSupplement,
   retainSilentFinalPayloads,
@@ -21,7 +23,10 @@ import {
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
-import { isDispatchReplyOperationAbortedError } from "./dispatch-from-config.abort.js";
+import {
+  isDispatchReplyOperationAbortedError,
+  runWithDispatchAbortSignal,
+} from "./dispatch-from-config.abort.js";
 import type { executeDispatch } from "./dispatch-from-config.execute.js";
 import {
   COLLABORATIVE_STEERING_DISABLED_TEXT,
@@ -181,9 +186,39 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       }
       const terminal = isReplyPayloadTerminalContent(reply);
       const shouldAttachDeferredText = deferFinalTtsText && terminal;
+      const hasOtherReplyContent = replies.some(
+        (candidate, candidateIndex) =>
+          candidateIndex !== replyIndex &&
+          !candidate.isReasoning &&
+          !candidate.isCommentary &&
+          !isReplyPayloadStatusNotice(candidate) &&
+          (resolveSendableOutboundReplyParts(candidate).hasMedia ||
+            Boolean(candidate.presentation || candidate.interactive || candidate.channelData) ||
+            Boolean(cleanDeferredFinalText(candidate.text).trim())),
+      );
+      const streamedBlockNonTextState =
+        state.progressState.streamedBlockNonTextOutcomes.length === 0
+          ? { hasDeliveredOrPendingNonText: false, hasDeliveredOrPendingMedia: false }
+          : await runWithDispatchAbortSignal(getDispatchAbortSignal(), async () => {
+              const settled = await Promise.all(state.progressState.streamedBlockNonTextOutcomes);
+              return {
+                hasDeliveredOrPendingNonText: settled.some((entry) => entry.deliveredOrPending),
+                hasDeliveredOrPendingMedia: settled.some(
+                  (entry) => entry.deliveredOrPending && entry.hasMedia,
+                ),
+              };
+            });
+      const suppressSpeechFallback =
+        queuedFinal ||
+        routedFinalCount > 0 ||
+        streamedBlockNonTextState.hasDeliveredOrPendingNonText ||
+        streamedBlockNonTextState.hasDeliveredOrPendingMedia ||
+        turnLedger.resolveTerminalDelivery() === "delivered" ||
+        hasOtherReplyContent;
       const finalReply = await state.sendFinalPayload(reply, {
         deliveryId: String(replyIndex),
         ...(shouldAttachDeferredText ? { deferredTtsText: deferredTtsTextPending } : {}),
+        ...(suppressSpeechFallback ? { suppressSpeechFallback: true } : {}),
       });
       const metadata = getReplyPayloadMetadata(reply);
       if (
@@ -310,12 +345,32 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       channelId: deliveryChannel,
       accountId: replyRoute.accountId,
     });
-    const taggedBlockSpeech =
-      autoMode === "tagged" &&
-      state.cleanBlockTtsDirectiveText &&
-      extractTtsDirectiveFacts(deferredTtsTextPending).facts;
+    const deferredBlockFacts = extractTtsDirectiveFacts(deferredTtsTextPending).facts;
+    const taggedBlockSpeech = autoMode === "tagged" && Boolean(deferredBlockFacts);
+    const streamedBlockNonTextState =
+      state.progressState.streamedBlockNonTextOutcomes.length === 0
+        ? { hasDeliveredOrPendingNonText: false, hasDeliveredOrPendingMedia: false }
+        : await runWithDispatchAbortSignal(getDispatchAbortSignal(), async () => {
+            const settled = await Promise.all(state.progressState.streamedBlockNonTextOutcomes);
+            return {
+              hasDeliveredOrPendingNonText: settled.some((entry) => entry.deliveredOrPending),
+              hasDeliveredOrPendingMedia: settled.some(
+                (entry) => entry.deliveredOrPending && entry.hasMedia,
+              ),
+            };
+          });
+    const speechOnlyDeferredFallback =
+      Boolean(deferredBlockFacts?.text?.trim()) &&
+      !cleanDeferredFinalText(deferredTtsTextPending).trim() &&
+      !queuedFinal &&
+      routedFinalCount === 0 &&
+      !streamedBlockNonTextState.hasDeliveredOrPendingNonText &&
+      !streamedBlockNonTextState.hasDeliveredOrPendingMedia &&
+      turnLedger.resolveTerminalDelivery() !== "delivered" &&
+      replies.every((reply) => getReplyPayloadMetadata(reply)?.blockReplyTimeout);
     if (
       taggedBlockSpeech ||
+      speechOnlyDeferredFallback ||
       (ttsConfig.mode === "final" &&
         (deferFinalTtsText ||
           replies.every((reply) => getReplyPayloadMetadata(reply)?.blockReplyTimeout)))
@@ -352,13 +407,21 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
               : audio,
           );
         } else if (
-          ttsSyntheticReply.mediaUrl ||
-          (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
-          needsTtsFallback(
-            Boolean(state.cleanBlockTtsDirectiveText),
-            cleanDeferredFinalText(deferredTtsTextPending),
-            ttsSyntheticReply.text,
-          )
+          !(
+            getReplyPayloadMetadata(ttsSyntheticReply)?.ttsTextFallback === true &&
+            (queuedFinal ||
+              routedFinalCount > 0 ||
+              streamedBlockNonTextState.hasDeliveredOrPendingNonText ||
+              streamedBlockNonTextState.hasDeliveredOrPendingMedia ||
+              turnLedger.resolveTerminalDelivery() === "delivered")
+          ) &&
+          (ttsSyntheticReply.mediaUrl ||
+            (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
+            needsTtsFallback(
+              Boolean(state.cleanBlockTtsDirectiveText),
+              cleanDeferredFinalText(deferredTtsTextPending),
+              ttsSyntheticReply.text,
+            ))
         ) {
           await sendTtsFinal(ttsSyntheticReply);
         }

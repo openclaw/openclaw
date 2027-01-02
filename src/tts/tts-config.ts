@@ -202,17 +202,3 @@ async function shouldAttemptConfiguredTtsPayload(
   );
   return (prefsAuto ?? resolveTtsAutoModeFromPrefs({ tts: raw }) ?? "off") !== "off";
 }
-
-export async function shouldCleanTtsDirectiveText(
-  params: Parameters<typeof shouldAttemptTtsPayload>[0],
-): Promise<boolean> {
-  const sessionAuto = normalizeTtsAutoMode(params.ttsAuto);
-  if (sessionAuto === "off") {
-    return false;
-  }
-  const raw = resolveEffectiveTtsConfig(params.cfg, params);
-  return (
-    (sessionAuto !== undefined || (await shouldAttemptConfiguredTtsPayload(params, raw))) &&
-    raw.modelOverrides?.enabled !== false
-  );
-}

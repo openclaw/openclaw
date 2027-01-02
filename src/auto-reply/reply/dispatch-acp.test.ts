@@ -213,8 +213,8 @@ vi.mock("../../tts/captioned-final-eligibility.js", async () => {
 
 vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
-  resolveTtsSettingsSnapshot: () => ({
-    autoMode: "always",
+  resolveTtsSettingsSnapshot: (params?: { cfg?: OpenClawConfig; sessionAuto?: string }) => ({
+    autoMode: params?.sessionAuto ?? params?.cfg?.tts?.auto ?? "always",
   }),
 }));
 
@@ -2001,6 +2001,180 @@ describe("tryDispatchAcpReplyCore", () => {
     });
     expect(dispatcherCall(dispatcher.sendFinalReply).text).toBe("Private ACP speech.");
     expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+  });
+
+  it("synthesizes tagged speech-only ACP replies in all mode instead of emitting a speech-disabled notice", async () => {
+    const mediaUrl = "/tmp/openclaw-media/acp-tagged-all.ogg";
+    ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
+      mediaUrl,
+      audioAsVoice: true,
+      spokenText: "Three orders are due today.",
+    });
+    mockVisibleTextTurn("[[tts:text]]Three orders are due today.[[/tts:text]]");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "tagged", mode: "all" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "final",
+        payload: { text: "[[tts:text]]Three orders are due today.[[/tts:text]]" },
+      }),
+    );
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+    expect(dispatcherCall(dispatcher.sendFinalReply)).toMatchObject({
+      mediaUrl,
+      audioAsVoice: true,
+    });
+    expect(dispatcherCall(dispatcher.sendFinalReply).text).toBeUndefined();
+  });
+
+  it("emits the neutral speech-off notice for speech-only ACP replies in all mode when speech is off", async () => {
+    mockVisibleTextTurn("[[tts:text]]Three orders are due today.[[/tts:text]]");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "off", mode: "all" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalled();
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+    expect(dispatcherCall(dispatcher.sendFinalReply).text).toBe(
+      "Audio reply omitted because speech is not enabled for this reply.",
+    );
+  });
+
+  it.each([
+    { auto: "tagged" as const, mode: "all" as const },
+    { auto: "off" as const, mode: "all" as const },
+    { auto: "off" as const, mode: "final" as const },
+  ])(
+    "keeps ACP speech-only attachment blocks out of synthetic speech and notice recovery (auto: $auto, mode: $mode)",
+    async ({ auto, mode }) => {
+      const imageUrl = "https://example.test/acp-report.png";
+      mockVisibleTextTurn("[[tts:text]]Three orders are due today.[[/tts:text]]");
+      const delivered: ReplyPayload[] = [];
+      let attachImage = true;
+      const dispatcher = createReplyDispatcher({
+        transformReplyPayload: (payload) => {
+          if (!attachImage) {
+            return payload;
+          }
+          attachImage = false;
+          return { ...payload, mediaUrl: imageUrl };
+        },
+        deliver: async (payload) => {
+          delivered.push(payload);
+        },
+      });
+      await runDispatch({
+        bodyForAgent: "reply",
+        cfg: liveConfig({ auto, mode }),
+        dispatcher,
+        ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+
+      expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "final" }),
+      );
+      expect(delivered).toEqual([expect.objectContaining({ mediaUrl: imageUrl })]);
+      expect(delivered[0]?.text).toBeUndefined();
+    },
+  );
+
+  it("honors pending ACP attachment custody before synthesizing audio in tagged all mode", async () => {
+    const imageUrl = "https://example.test/acp-pending.png";
+    managerMocks.runTurn.mockImplementationOnce(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        await onEvent({
+          type: "text_delta",
+          text: "image-block",
+          tag: "agent_message_chunk",
+        });
+        await onEvent({
+          type: "tool_call",
+          toolCallId: "flush-block",
+          title: "flush",
+          status: "completed",
+        });
+        await onEvent({
+          type: "text_delta",
+          text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+          tag: "agent_message_chunk",
+        });
+        await onEvent({ type: "done", status: "completed" });
+      },
+    );
+    const attempted: ReplyPayload[] = [];
+    const dispatcher = createReplyDispatcher({
+      transformReplyPayload: (payload) =>
+        payload.text === "image-block" ? { mediaUrl: imageUrl } : payload,
+      deliver: async (payload, info) => {
+        if (info.kind !== "tool") {
+          attempted.push(payload);
+        }
+        if (payload.mediaUrl === imageUrl) {
+          throw Object.assign(
+            new OutboundDeliveryError("queued image", {
+              cause: new PlatformMessageNotDispatchedError("offline", { cause: undefined }),
+            }),
+            { queueCustody: "held" as const },
+          );
+        }
+      },
+    });
+
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "tagged", mode: "all" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(attempted).toEqual([expect.objectContaining({ mediaUrl: imageUrl })]);
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "final" }),
+    );
+  });
+
+  it("preserves literal tts tags in ACP tool updates when speech is off", async () => {
+    const literalTool = "[[tts:text]]sample[[/tts:text]]";
+    managerMocks.runTurn.mockImplementation(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        await onEvent({
+          type: "tool_call",
+          toolCallId: "tool-1",
+          title: literalTool,
+          status: "completed",
+        });
+        await onEvent({ type: "text_delta", text: "Done.", tag: "agent_message_chunk" });
+        await onEvent({ type: "done", status: "completed" });
+      },
+    );
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: {
+        ...liveConfig({ auto: "off", mode: "all" }),
+        agents: { defaults: { verboseDefault: "full" } },
+      },
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+
+    expect(dispatcher.sendToolResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining(literalTool),
+      }),
+    );
   });
 
   const notSent = new PlatformMessageNotDispatchedError("offline", { cause: undefined });
