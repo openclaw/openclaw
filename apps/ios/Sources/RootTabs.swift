@@ -25,6 +25,16 @@ private struct RootSidebarDeferredLayer: View {
         .onChange(of: self.shouldMount, initial: true) { _, mounted in
             if mounted, !self.hasMounted { self.hasMounted = true }
         }
+        .task(id: self.isDrawerLayout) {
+            guard self.isDrawerLayout, !self.hasMounted else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(750))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self.hasMounted = true
+        }
     }
 }
 
