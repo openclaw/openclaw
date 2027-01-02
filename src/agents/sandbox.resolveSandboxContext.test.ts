@@ -12,6 +12,7 @@ import { isSandboxContainerInUse } from "./sandbox/container-usage.js";
 import { createConfig as createCustodyConfig } from "./sandbox/context-custody.test-support.js";
 import { ensureSandboxWorkspaceForSession, resolveSandboxContext } from "./sandbox/context.js";
 import { isSandboxProvisioningError } from "./sandbox/provisioning-error.js";
+import { createSshSandboxBackend } from "./sandbox/ssh-backend.js";
 import { resolveWorkspaceMounts } from "./sandbox/workspace-mounts.js";
 
 const readRegisteredSandboxRuntimeIdsMock = vi.hoisted(() => vi.fn(async () => [] as string[]));
@@ -294,11 +295,10 @@ describe("resolveSandboxContext", () => {
 
   it("rechecks managed SSH skills on the selected target before advertising them", async () => {
     const workspaceDir = await createSandboxFixtureDir("ssh-skills");
-    const backend = createBackend({ id: "ssh", runtimeId: "remote", runtimeLabel: "SSH" });
     let scope = "";
-    using _ = backendFixture("ssh", async ({ scopeKey }) => {
-      scope = scopeKey;
-      return backend;
+    using _ = backendFixture("ssh", async (params) => {
+      scope = params.scopeKey;
+      return createSshSandboxBackend(params);
     });
     const contexts: string[] = [];
     for (const [target, workspaceRoot, bin] of [
@@ -328,6 +328,7 @@ describe("resolveSandboxContext", () => {
         const after = syncSkillsToWorkspaceMock.mock.calls[1]![0];
         expect(before.readOnlyTarget).toBe(false);
         expect(before.sandboxRuntime?.backend).toBeUndefined();
+        expect(context?.backend?.skillRuntimeTransport).toBeDefined();
         expect(after.sandboxRuntime?.backend).toBe(context?.backend);
         expect(after.sandboxRuntime?.contextKey).toBe(before.sandboxRuntime?.contextKey);
         expect(isSandboxContainerInUse(scope)).toBe(true);
