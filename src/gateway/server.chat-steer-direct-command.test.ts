@@ -20,7 +20,6 @@ import {
   createTestSession,
   streamMocks,
 } from "../agents/sessions/agent-session-loop-correctness.test-support.js";
-import { runAnnounceAgentCall } from "../agents/subagents/announce/subagent-announce-completion-delivery.js";
 import { makeEmbeddedRunnerAttempt } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import { getRuntimeConfig, writeConfigFile } from "../config/config.js";
@@ -29,6 +28,7 @@ import { rawDataToString } from "../infra/ws.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import * as messageInjection from "../sessions/session-controller.message-injection.js";
 import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
+import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import {
   agentCommandMock,
@@ -87,7 +87,7 @@ it.for(["browser", "system"] as const)(
   "keeps caller custody for browser corrections to a %s direct command",
   async (source, { signal }) => {
     const steered = source === "browser";
-    const expectedReply = steered ? "required" : "optional";
+    const expectedReply = steered ? "required" : "result-required";
     const expectedAnswer = steered ? "Correction applied." : "Completed.";
     const sessionKey = `agent:main:direct-steering-${source}`;
     const sessionId = `direct-steering-session-${source}`;
@@ -282,23 +282,26 @@ it.for(["browser", "system"] as const)(
     const original =
       source === "browser"
         ? browserTerminal.promise
-        : runAnnounceAgentCall({
-            agentParams: {
+        : dispatchGatewayMethodInProcess(
+            "agent",
+            {
               sessionKey,
-              message: "Continue the requester task after its child completed.",
+              message: "Continue the task.",
               deliver: false,
               idempotencyKey: runId,
               inputProvenance: {
                 kind: "inter_session",
                 sourceSessionKey: "agent:main:subagent:completed-child",
                 sourceChannel: "internal",
-                sourceTool: "subagent_settle",
               },
             },
-            expectFinal: true,
-            isExecutionAllowed: () => true,
-            resolveGatewayContext: () => kernel.gatewayRequestContext,
-          });
+            {
+              expectFinal: true,
+              forceSyntheticClient: true,
+              operatorRoleActor: { kind: "system" },
+              resolveGatewayContext: () => kernel.gatewayRequestContext,
+            },
+          );
     const originalSettled = Promise.allSettled(accepted ? [accepted, original] : [original]);
     if (source === "browser") {
       harness.ws.send(

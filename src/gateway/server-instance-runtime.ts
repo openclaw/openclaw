@@ -39,10 +39,6 @@ import type {
 import type { AgentRunRequest } from "./server-methods/agent-request-types.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
-import {
-  cancelSubagentCompletionToolHandoff,
-  registerSubagentCompletionToolHandoff,
-} from "./subagent-completion-tool-handoff.js";
 
 const loadLifecycleTypingAdapter = createLazyRuntimeModule(
   () => import("../channels/plugins/index.js"),
@@ -191,17 +187,12 @@ export function createGatewayInstanceRuntime(
         assertAdmittedRunOperatorAuthority(operatorAuthority);
       }
       const releaseOperatorAuthority = operatorAuthority?.retain?.();
-      let delegatedToolPolicyHandoffId: string | undefined;
       try {
-        delegatedToolPolicyHandoffId = dispatchOptions.delegatedToolPolicyHandoff
-          ? registerSubagentCompletionToolHandoff(dispatchOptions.delegatedToolPolicyHandoff)
-          : undefined;
         const needsDedicatedPrincipal = Boolean(
           dispatchOptions.allowModelOverride === true ||
           dispatchOptions.allowSyntheticModelOverride === true ||
           dispatchOptions.runtimeContextFragments ||
           dispatchOptions.internalDeliverySuppressErrors === true ||
-          delegatedToolPolicyHandoffId ||
           operatorAuthority ||
           dispatchOptions.agentToolCaller ||
           dispatchOptions.scopes ||
@@ -226,7 +217,6 @@ export function createGatewayInstanceRuntime(
                   dispatchOptions.allowSyntheticModelOverride === true,
                 runtimeContextFragments: dispatchOptions.runtimeContextFragments,
                 internalDeliverySuppressErrors: dispatchOptions.internalDeliverySuppressErrors,
-                delegatedToolPolicyHandoffId,
                 scopes: operatorAuthority
                   ? [...operatorAuthority.scopes]
                   : (dispatchOptions.scopes ?? dispatchOptions.syntheticScopes),
@@ -257,7 +247,6 @@ export function createGatewayInstanceRuntime(
           timeoutMs,
         });
       } finally {
-        cancelSubagentCompletionToolHandoff(delegatedToolPolicyHandoffId);
         releaseOperatorAuthority?.();
       }
     },

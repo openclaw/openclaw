@@ -302,9 +302,19 @@ function expectServiceSurvives(command: ProcessSession) {
   expect(command.exited).toBe(false);
   expect(command.cancellationRequested).not.toBe(true);
 }
-function expectRetained(entry: ReturnType<typeof createSubagentRunRecord>) {
-  expect(subagentRuns.get(entry.runId)).toEqual(entry);
-  expect(loadSubagentRegistryFromSqlite().get(entry.runId)).toEqual(entry);
+function expectRetained(entry: ReturnType<typeof createSubagentRunRecord>, stopped: boolean) {
+  const expected = stopped
+    ? {
+        ...entry,
+        cleanupHandled: true,
+        cleanupCompletedAt: expect.any(Number),
+        execution: entry.childSessionIdentity?.lifecycleRevision
+          ? entry.execution
+          : { ...entry.execution, suppressSessionEffects: true },
+      }
+    : entry;
+  expect(subagentRuns.get(entry.runId)).toEqual(expected);
+  expect(loadSubagentRegistryFromSqlite().get(entry.runId)).toEqual(expected);
 }
 
 function expectError(result: unknown, message: string) {
@@ -526,15 +536,16 @@ it.each([
         expect(ordinaryCommand.exitReason).toBe("manual-cancel");
         expect(ordinaryCommand.finalizationFailed === true).toBe(alternate);
       }
+      await fixture.settle();
       expectServiceSurvives(independentService);
       if (nestedReceipt) {
         expect(expectDefined(nestedCommand, "nested command")).toMatchObject({
           exited: true,
           exitReason: "manual-cancel",
         });
-        expectRetained(nestedReceipt);
+        expectRetained(nestedReceipt, true);
       }
-      expectRetained(receipt);
+      expectRetained(receipt, shouldCancel && !alternate);
       if (selection === "new-generation" || selection === "alternate-superseded") {
         const replacement = expectDefined(successorCommand, "replacement command");
         expect(getSession(replacement.id)).toBe(replacement);

@@ -7,11 +7,6 @@ import {
   runWithGatewayDetachedWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
-import {
-  reconcileRetiredSubagentCancellation,
-  settleSubagentCompletionInHistory,
-} from "../completion/subagent-completion-admission.store.js";
-import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
@@ -33,7 +28,7 @@ import type {
   SubagentRunRecord,
 } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
-import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
+import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
 export { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
 
 type CompletionRuntime = ReturnType<typeof createSubagentRegistryCompletionRuntime>;
@@ -47,8 +42,6 @@ export function createSubagentRegistrySweeper(params: {
   sweepPendingLifecycle: (now: number) => void;
   completeSubagentRunWithRecovery: CompletionRuntime["completeSubagentRunWithRecovery"];
   startSubagentAnnounceCleanupFlow: SubagentLifecycleController["startSubagentAnnounceCleanupFlow"];
-  resumeRequesterSettleWake: SubagentLifecycleController["resumeRequesterSettleWake"];
-  resumePendingRequesterSettlements: SubagentLifecycleController["resumePendingRequesterSettlements"];
   callGateway: typeof callGateway;
   cleanupCollectorLaunchResources: (entry: SubagentRunRecord) => Promise<boolean>;
   runContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
@@ -56,7 +49,7 @@ export function createSubagentRegistrySweeper(params: {
   retireSupersededRun: (runId: string, entry: SubagentRunRecord) => Promise<void>;
   retireObligations: (entry: SubagentRunRecord) => Promise<void>;
   detachRequester: (entry: SubagentRunRecord) => Promise<void>;
-  deliverLateExecCompletion?: (entry: SubagentRunRecord) => Promise<void>;
+  settleLateExecCompletion?: (entry: SubagentRunRecord) => Promise<void>;
   getRunsForChildSession: (
     childSessionKey: string,
     childAgentId?: string,
@@ -101,8 +94,7 @@ export function createSubagentRegistrySweeper(params: {
   }
 
   function stopIfIdle() {
-    const pendingRequesterSettlements = params.resumePendingRequesterSettlements();
-    if (runs.size === 0 && !pendingRequesterSettlements && !readbackPending && !readbackWork) {
+    if (runs.size === 0 && !readbackPending && !readbackWork) {
       stop();
     }
   }
@@ -250,21 +242,10 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           readScope.assertRunCurrent(selected);
-          if (
-            selected.killReconciliation &&
-            (await reconcileRetiredSubagentCancellation(selected, now)) === false
-          ) {
-            continue;
-          }
-          const reconciled = runs.get(runId);
-          if (!reconciled || !isSameSubagentRunOwner(reconciled, selected)) {
-            continue;
-          }
-          const entry = reconciled;
-          const correction = entry.lateExecCompletion;
-          if (correction && !correction.settled && params.deliverLateExecCompletion) {
-            const deliver = params.deliverLateExecCompletion;
-            runCleanupTail(runId, "late completion", () => deliver(entry));
+          const entry = selected;
+          const settleLateExec = params.settleLateExecCompletion;
+          if (entry.lateExecCompletion && !entry.lateExecCompletion.settled && settleLateExec) {
+            runCleanupTail(runId, "late completion", () => settleLateExec(entry));
           }
           const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
           if (
@@ -279,31 +260,12 @@ export function createSubagentRegistrySweeper(params: {
           ) {
             continue;
           }
-          if (isDeliverySuspended(entry)) {
-            if ((await settleSubagentCompletionInHistory({ subagent: entry })) === true) {
-              params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
-            }
-            continue;
-          }
           if (!executionRetired && entry.killIntent) {
             await reconcileDurableSubagentKillIntent({
               ...params,
               runId,
               entry,
             });
-            continue;
-          }
-          if (!executionRetired && entry.requesterTurnYielded && !entry.requesterSettleWake) {
-            params.resumeRequesterSettleWake(runId, entry);
-          }
-          if (
-            !executionRetired &&
-            entry.requesterSettleWake &&
-            (!entry.killReconciliation || entry.requesterSettleWake.requesterYieldBatch) &&
-            entry.execution.status !== "running" &&
-            hasSubagentRunEnded(entry)
-          ) {
-            params.resumeRequesterSettleWake(runId, entry);
             continue;
           }
           if (!executionRetired && entry.killReconciliation) {

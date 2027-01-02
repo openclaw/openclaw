@@ -189,7 +189,6 @@ const mocks = vi.hoisted(() => {
     sendDurableMessageBatchCore: vi.fn<SendDurableMessageBatchCoreMock>(),
     inspectDeliveryQueueReceipt: vi.fn<InspectDeliveryQueueReceiptMock>(),
     removeCronRunContinuationSessionIfIdle: vi.fn(async () => {}),
-    settleCorrelatedSubagentDelivery: vi.fn(async () => {}),
     loadPendingSessionDelivery: vi.fn(),
     recoverPendingSessionDeliveries: vi.fn<RecoverPendingSessionDeliveriesMock>(),
     resolveAgentConfig: vi.fn(() => undefined),
@@ -204,16 +203,6 @@ const mocks = vi.hoisted(() => {
 
 vi.unmock("./server-restart-sentinel.js");
 vi.resetModules();
-
-vi.mock(
-  "../agents/subagents/completion/subagent-completion-delivery.js",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("../agents/subagents/completion/subagent-completion-delivery.js")
-    >()),
-    settleCorrelatedSubagentDelivery: mocks.settleCorrelatedSubagentDelivery,
-  }),
-);
 
 vi.mock("../agents/agent-scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/agent-scope.js")>()),
@@ -604,7 +593,7 @@ describe("scheduleRestartSentinelWake", () => {
     });
   });
 
-  it("settles recovered deliveries before cron cleanup", async () => {
+  it("cleans up the cron continuation of a recovered delivery", async () => {
     await recoverPendingProducedSessionDeliveries({ deps: {} as never, queueContext });
 
     const recovery = mocks.recoverPendingSessionDeliveries.mock.calls[0]?.[0];
@@ -624,9 +613,6 @@ describe("scheduleRestartSentinelWake", () => {
       entry.sessionKey,
       entry.id,
       queueContext,
-    );
-    expect(mocks.settleCorrelatedSubagentDelivery.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.removeCronRunContinuationSessionIfIdle.mock.invocationCallOrder[0] ?? 0,
     );
   });
 

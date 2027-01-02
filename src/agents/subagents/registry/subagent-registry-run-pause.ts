@@ -1,4 +1,3 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isCronSessionKey, isSubagentSessionKey } from "../../../sessions/session-key-utils.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
@@ -10,10 +9,10 @@ import {
 } from "./subagent-child-owner-match.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import {
+  capPauseMessage,
   clearDeliveryState,
   ensureCompletionState,
-  isTerminalDiscardedSubagentRun,
-  resetRequesterSettleWakeRetry,
+  resultsBeingRead,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { capFrozenResultText, FROZEN_RESULT_TEXT_MAX_BYTES } from "./subagent-registry-helpers.js";
@@ -30,6 +29,10 @@ import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects
 
 const COLLECTOR_YIELD_ERROR =
   "Collector yielded under a build that predates the admission gate, so it has no recorded collectorCompletion and nothing can continue it. Rerun the collector and have it end its turn normally instead of calling sessions_yield.";
+
+const PAUSE_MESSAGE = "Paused awaiting continuation.";
+export const readPauseMessage = (entry: SubagentRunRecord): string =>
+  entry.pauseMessage ?? PAUSE_MESSAGE;
 
 type YieldedRunContinuation =
   | { state: "continuable" }
@@ -173,22 +176,10 @@ export async function claimSubagentYieldInRuns(params: {
           waitForMessage: true,
           recovery: messageWaitRegistered ? "checkpoint" : undefined,
         }),
+        pauseMessage: messageWaitRegistered
+          ? (capPauseMessage(params.acknowledgment) ?? PAUSE_MESSAGE)
+          : undefined,
       };
-      if (messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice) {
-        next.requesterSettleWake = {
-          ...resetRequesterSettleWakeRetry(entry.requesterSettleWake),
-          batchRunIds: entry.requesterSettleWake?.batchRunIds ?? [entry.runId],
-          pauseNotice: {
-            acknowledgment: Buffer.from(
-              truncateUtf16Safe(
-                params.acknowledgment?.trim() || "Paused awaiting continuation.",
-                12_000,
-              ),
-              "utf16le",
-            ).toString("utf16le"),
-          },
-        };
-      }
       return { value: { messageWaitRegistered }, postimages: new Map([[entry.runId, next]]) };
     },
     {
@@ -218,6 +209,21 @@ export function getHeldSubagentReply(entry: SubagentRunRecord): string | undefin
     !entry.completion?.terminalReply
     ? entry.completion?.resultText?.trim() || undefined
     : undefined;
+}
+
+export function readUnreadPauseMessage(entry: SubagentRunRecord): string | undefined {
+  return isSubagentPausedByYield(entry) &&
+    !entry.delivery?.readByRunId &&
+    !resultsBeingRead.has(entry.runId)
+    ? entry.pauseMessage
+    : undefined;
+}
+
+export function getCarriedSubagentReply(entry: SubagentRunRecord): string {
+  return joinHeldSubagentReply(
+    getHeldSubagentReply(entry),
+    entry.waitForMessage ? undefined : readUnreadPauseMessage(entry),
+  );
 }
 
 const HELD_REPLY_MIN_BYTES = 1024;
@@ -256,7 +262,6 @@ export function markSubagentRunPausedAfterYield(params: {
     (shouldSuppressSubagentSessionEffects(entry) &&
       (resolveSubagentChildAuthority(entry).status !== "legacy-unverified" ||
         (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)))) ||
-    isTerminalDiscardedSubagentRun(entry) ||
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED ||
     entry.suppressAnnounceReason === "killed" ||
     (entry.cleanup === "delete" && Number.isFinite(entry.deleteCleanupDispatchedAt))

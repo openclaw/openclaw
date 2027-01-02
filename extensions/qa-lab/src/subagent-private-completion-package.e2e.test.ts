@@ -28,7 +28,7 @@ const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const candidateTarball = process.env.OPENCLAW_CURRENT_PACKAGE_TGZ;
 const releasedVersion = "2026.9.4";
 const privateMarker = /QA-PARENT-PRIVATE-CHILD[12]|qa-private-result\.png/u;
-const ordinaryMarker = QA_SUBAGENT_TERMINAL_MARKERS.silent;
+const ordinaryMarker = QA_SUBAGENT_TERMINAL_MARKERS.visible;
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAALklEQVR4nO3OoQEAAAyDsP7/9HYGJgJNdtuVDQAAAAAAACAHxH8AAAAAAACAHvBX0fhq85dN7QAAAABJRU5ErkJggg==";
 
@@ -212,6 +212,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
     expect(published.dist.integrity).toMatch(/^sha512-/u);
     const phases: Record<string, unknown>[] = [];
     const events: unknown[] = [];
+    const privateKickoffs = new Map<unknown, unknown>();
     const mock = await startQaMockOpenAiServer();
     const heldProvider = await holdProviderRequests(mock.baseUrl);
     let owner: ReturnType<typeof createQaGatewayChild> | undefined;
@@ -336,15 +337,20 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
 
     function assertPrivateReplies(messages: unknown[]) {
       const rendered = replies(messages);
+      expect(
+        JSON.stringify(messages.filter(isRecord).map((message) => message.subagentCompletions)),
+      ).not.toMatch(privateMarker);
       expect(JSON.stringify(rendered)).not.toMatch(privateMarker);
       expect(JSON.stringify(rendered)).not.toMatch(/\bNO_REPLY\b/u);
       for (const reply of rendered) {
         if (Array.isArray(reply.content)) {
-          expect(
-            reply.content.every(
-              (block) => isRecord(block) && ["text", "output_text"].includes(String(block.type)),
-            ),
-          ).toBe(true);
+          for (const block of reply.content.map(record)) {
+            if (block.type === "subagent_completion") {
+              expect(block).toEqual({ type: "subagent_completion" });
+            } else {
+              expect(["text", "output_text"]).toContain(block.type);
+            }
+          }
         }
         expect(reply.attachments ?? []).toEqual([]);
         expect(reply.mediaUrl).toBeUndefined();
@@ -354,7 +360,11 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
 
     async function assertPrivateHistory(sessionKey: string) {
       const page = record(await history(sessionKey));
-      expect(page.pendingInputs).toEqual({ items: [], total: 0 });
+      expect({ queuedCount: 0, ...record(page.pendingInputs) }).toEqual({
+        items: [],
+        total: 0,
+        queuedCount: 0,
+      });
       expect(Array.isArray(page.messages)).toBe(true);
       const messages = page.messages as unknown[];
       expect(
@@ -371,6 +381,61 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         .map((event) => event.message);
     }
 
+    async function waitForFinalReply(
+      child: ReturnType<typeof nativeRuns>[number],
+      since: number,
+      answer: RegExp,
+    ) {
+      expect(child.childSessionKey).toBeTypeOf("string");
+      expect(child.runId).toBeTypeOf("string");
+      await waitForQaTransportCondition(
+        () =>
+          events
+            .slice(since)
+            .some(
+              (event) =>
+                isRecord(event) &&
+                event.sessionKey === child.childSessionKey &&
+                event.runId === child.runId &&
+                event.state === "final" &&
+                answer.test(JSON.stringify(replies([event.message]))),
+            ) || undefined,
+        30_000,
+        100,
+      );
+    }
+
+    async function requestsCarryingResult(childSessionKey: unknown) {
+      if (typeof childSessionKey !== "string" || !childSessionKey) {
+        throw new Error("child result has no session key");
+      }
+      const requests: unknown = await (await fetch(`${mock.baseUrl}/debug/requests`)).json();
+      if (!Array.isArray(requests)) {
+        throw new Error("mock provider returned no request list");
+      }
+      return requests
+        .map(record)
+        .filter((request) =>
+          String(request.allInputText).includes(`session_key: ${childSessionKey}`),
+        );
+    }
+
+    async function countResultReads(childSessionKey: unknown) {
+      return (await requestsCarryingResult(childSessionKey)).filter(
+        (request) =>
+          String(request.prompt).includes(`session_key: ${String(childSessionKey)}`) &&
+          !request.toolOutput,
+      ).length;
+    }
+
+    async function assertEachResultReadOnce(children: ReturnType<typeof nativeRuns>) {
+      const reads = await Promise.all(
+        children.map((child) => countResultReads(child.childSessionKey)),
+      );
+      expect(reads).toEqual(children.map(() => 1));
+      return reads.length;
+    }
+
     async function privateChain(sessionKey: string) {
       await writeFile(path.join(gateway.workspaceDir, "qa-private-result.png"), png, "base64");
       const eventCursor = events.length;
@@ -378,6 +443,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         sessionKey,
         "Subagent terminal reply QA check: private. Review the first child internally, use its result to start a second child, and remain silent after each completion.",
       );
+      privateKickoffs.set(sessionKey, kickoff.runId);
       const children = await waitForQaTransportCondition(
         async () => {
           await mock.terminalRequesters.settle(gateway);
@@ -392,13 +458,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         120_000,
         100,
       );
-      const receipts = rows(
-        agentDb,
-        "SELECT * FROM session_input_completions WHERE session_key = ? ORDER BY run_id",
-        sessionKey,
-      );
-      const successfulReceipts = receipts.filter((receipt) => receipt.succeeded === 1);
-      expect(successfulReceipts.length).toBeGreaterThanOrEqual(2);
+      const resultsReadOnce = await assertEachResultReadOnce(children);
       expect(
         rows(agentDb, "SELECT * FROM session_pending_inputs WHERE session_key = ?", sessionKey),
       ).toEqual([]);
@@ -428,39 +488,23 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         100,
       );
       for (const child of children) {
-        expect(child.childSessionKey).toBeTypeOf("string");
-        expect(child.runId).toBeTypeOf("string");
-        await waitForQaTransportCondition(
-          () =>
-            events
-              .slice(eventCursor)
-              .some(
-                (event) =>
-                  isRecord(event) &&
-                  event.sessionKey === child.childSessionKey &&
-                  event.runId === child.runId &&
-                  event.state === "final" &&
-                  privateMarker.test(JSON.stringify(replies([event.message]))),
-              ) || undefined,
-          30_000,
-          100,
-        );
+        await waitForFinalReply(child, eventCursor, privateMarker);
       }
       assertPrivateReplies(capturedReplies(sessionKey, eventCursor));
-      return { sessionKey, children, receipts };
+      return { sessionKey, children, resultsReadOnce };
     }
 
-    async function ordinaryChild(sessionKey: string) {
+    async function ordinaryChild(sessionKey: string, build: "released" | "candidate") {
       const eventCursor = events.length;
       await send(
         sessionKey,
-        "Subagent terminal reply QA check: silent. Spawn one native worker, then report its completion to this conversation. Do not use ACP.",
+        "Subagent terminal reply QA check: visible. Spawn one native worker, then report its completion to this conversation. Do not use ACP.",
       );
       const child = await waitForQaTransportCondition(
         async () => {
           await mock.terminalRequesters.settle(gateway);
           const currentChild = nativeRuns(sessionKey).find(
-            (task) => task.title === "qa-terminal-silent",
+            (task) => task.title === "qa-terminal-visible",
           );
           return currentChild?.status === "completed" && currentChild.deliveryStatus === "delivered"
             ? currentChild
@@ -469,6 +513,10 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         120_000,
         100,
       );
+      await waitForFinalReply(child, eventCursor, new RegExp(ordinaryMarker, "u"));
+      if (build === "released") {
+        return child;
+      }
       await waitForQaTransportCondition(
         async () =>
           JSON.stringify(replies(record(await history(sessionKey)).messages as unknown[])).includes(
@@ -493,10 +541,10 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       return child;
     }
 
-    async function runInstalled(args: string[]) {
+    async function runInstalled(args: string[], env = gateway.runtimeEnv) {
       return await exec(process.execPath, [cli, ...args], {
         cwd: prefix,
-        env: gateway.runtimeEnv,
+        env,
         timeout: 120_000,
         maxBuffer: 8 * 1024 * 1024,
       });
@@ -512,12 +560,12 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
 
     async function restartState(
       mutate: (context: { stateDir: string; configPath: string }) => Promise<void>,
-      interruptedInput?: { input_id: SQLInputValue; run_id: SQLInputValue },
+      waitingInput?: { input_id: SQLInputValue; childSessionKey: string },
     ) {
       await observer?.stopAndWait();
       observer = undefined;
       const originalState = gateway.runtimeEnv.OPENCLAW_STATE_DIR;
-      if (interruptedInput) {
+      if (waitingInput) {
         const info = record(await gateway.call("system.info", {}));
         expect(info.pid).toBe(gateway.pid);
         expect(
@@ -531,21 +579,16 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       }
       await gateway.restartAfterStateMutation(async (context) => {
         expect(context.stateDir).toBe(originalState);
-        if (interruptedInput) {
+        if (waitingInput) {
+          const { childSessionKey, ...storedInput } = waitingInput;
           const stopped = rows(
             agentDb,
             "SELECT * FROM session_pending_inputs WHERE input_id = ?",
-            interruptedInput.input_id,
+            storedInput.input_id,
           )[0];
-          expect(stopped).toMatchObject({ ...interruptedInput, state: "interrupted" });
-          expect(
-            rows(
-              agentDb,
-              "SELECT * FROM session_input_completions WHERE run_id = ? AND succeeded = 1",
-              interruptedInput.run_id,
-            ),
-          ).toEqual([]);
-          expect(gateway.logs()).toMatch(/restart shutdown|external-restart/u);
+          expect(stopped).toEqual(storedInput);
+          expect(await countResultReads(childSessionKey)).toBe(0);
+          expect(gateway.logs()).toMatch(/received SIGTERM; restarting/u);
           heldProvider.release();
         }
         await mutate(context);
@@ -562,7 +605,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         phase: "fresh-candidate",
         ...freshIdentity,
         privateChildren: fresh.children.length,
-        processingReceipts: fresh.receipts.length,
+        resultsReadOnce: fresh.resultsReadOnce,
       });
       await observer?.stopAndWait();
       observer = undefined;
@@ -574,7 +617,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       const releasedIdentity = await install(`openclaw@${releasedVersion}`);
       ({ gateway, agentDb, stateDb } = await start());
       const ordinarySession = "agent:qa:package-released-ordinary";
-      const ordinary = await ordinaryChild(ordinarySession);
+      const ordinary = await ordinaryChild(ordinarySession, "released");
       const originalSession = rows(
         agentDb,
         "SELECT current_session_id FROM session_nodes WHERE session_key = ?",
@@ -590,7 +633,13 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         originalSessionId,
       );
       expect(originalTranscript.length).toBeGreaterThan(0);
-      function assertOriginalOrdinaryState() {
+      const originalResultRequests = (await requestsCarryingResult(ordinary.childSessionKey))
+        .length;
+      expect(originalResultRequests).toBeGreaterThan(0);
+      async function assertOriginalOrdinaryState() {
+        expect(await requestsCarryingResult(ordinary.childSessionKey)).toHaveLength(
+          originalResultRequests,
+        );
         expect(
           rows(
             agentDb,
@@ -648,14 +697,14 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         await runInstalled(["doctor", "--fix", "--non-interactive"]);
         assertSchema(candidateAgentSchemaVersion, candidateSharedSchemaVersion);
       });
-      assertOriginalOrdinaryState();
+      await assertOriginalOrdinaryState();
       const privateState = await privateChain("agent:qa:package-upgraded-private");
       phases.push({
         phase: "candidate-doctor-upgrade",
         ...upgradedIdentity,
         doctorExitCode: 0,
         privateChildren: privateState.children.length,
-        processingReceipts: privateState.receipts.length,
+        resultsReadOnce: privateState.resultsReadOnce,
       });
 
       const pendingSession = "agent:qa:package-pending-private";
@@ -664,6 +713,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         pendingSession,
         "Subagent terminal reply QA check: private. Review the first child internally and remain silent.",
       );
+      privateKickoffs.set(pendingSession, kickoff.runId);
       await waitForQaTransportCondition(() => heldProvider.childHeld() || undefined, 30_000, 50);
       await waitForQaTransportCondition(
         () =>
@@ -705,7 +755,10 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         50,
       );
       expect(pendingInput.consumed_event_id).toBeNull();
-      expect(record(JSON.parse(pendingInput.message_json)).display).toBe(false);
+      const waitingPage = record(await history(pendingSession));
+      expect(JSON.stringify(waitingPage)).not.toMatch(privateMarker);
+      expect(waitingPage.pendingInputs).toMatchObject({ items: [], queuedCount: 0 });
+      assertPrivateReplies(capturedReplies(pendingSession));
       const pendingNonce = /QA-PARENT-PRIVATE-CHILD1-[A-F0-9]{32}/u.exec(
         pendingInput.message_json,
       )?.[0];
@@ -719,29 +772,23 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
           ),
         ),
       ).not.toContain(pendingNonce);
-      expect(
-        rows(
-          agentDb,
-          "SELECT * FROM session_input_completions WHERE run_id = ?",
-          pendingInput.run_id,
-        ),
-      ).toEqual([]);
+      const pendingChildKey = nativeRuns(pendingSession)[0]?.childSessionKey;
+      if (typeof pendingChildKey !== "string") {
+        throw new Error("queued private task has no child session key");
+      }
+      expect(await countResultReads(pendingChildKey)).toBe(0);
       phases.push({
         phase: "candidate-queued-private-input",
         sessionId: pendingInput.session_id,
         runId: pendingInput.run_id,
         state: pendingInput.state,
-        display: false,
+        shownToUser: false,
         consumed: false,
       });
 
-      const pendingChildKey = nativeRuns(pendingSession)[0]?.childSessionKey;
-      if (typeof pendingChildKey !== "string") {
-        throw new Error("queued private task has no child session key");
-      }
       const captured = rows(
         stateDb,
-        "SELECT * FROM subagent_runs WHERE child_session_key = ?",
+        "SELECT run_id, child_session_key, controller_session_key, requester_session_key, created_at, payload_json FROM subagent_runs WHERE child_session_key = ?",
         pendingChildKey,
       )[0];
       if (!captured) {
@@ -773,7 +820,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       const restartCursor = record(
         await (await fetch(`${mock.baseUrl}/debug/request-cursor`)).json(),
       ).cursor;
-      await restartState(async () => {}, pendingInput);
+      await restartState(async () => {}, { ...pendingInput, childSessionKey: pendingChildKey });
       const resumedChildren = await waitForQaTransportCondition(
         () => {
           const children = nativeRuns(pendingSession);
@@ -790,20 +837,9 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       expect(
         rows(agentDb, "SELECT * FROM session_pending_inputs WHERE session_key = ?", pendingSession),
       ).toEqual([]);
-      expect(
-        rows(
-          agentDb,
-          "SELECT succeeded FROM session_input_completions WHERE run_id = ?",
-          pendingInput.run_id,
-        ),
-      ).toEqual([{ succeeded: 1 }]);
-      expect(
-        rows(
-          agentDb,
-          "SELECT * FROM session_input_completions WHERE session_key = ? ORDER BY run_id",
-          privateState.sessionKey,
-        ),
-      ).toEqual(privateState.receipts);
+      expect(resumedChildren.map((child) => child.childSessionKey)).toContain(pendingChildKey);
+      await assertEachResultReadOnce(resumedChildren);
+      await assertEachResultReadOnce(privateState.children);
       expect(nativeRuns(privateState.sessionKey).map((task) => task.childSessionKey)).toEqual(
         privateState.children.map((task) => task.childSessionKey),
       );
@@ -817,21 +853,40 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       assertPrivateReplies(capturedReplies(pendingSession));
       phases.push({
         phase: "candidate-restart-durability",
-        interruptedInputRetried: true,
-        frozenInputPreserved: true,
+        waitingInputReadOnce: true,
+        waitingInputPreserved: true,
         resumedChildren: resumedChildren.length,
-        completedReceiptsPreserved: true,
         completedPrivateReplayCount: 0,
       });
+      const readRow = rows(
+        stateDb,
+        "SELECT run_id, child_session_key, controller_session_key, requester_session_key, created_at, payload_json FROM subagent_runs WHERE child_session_key = ?",
+        privateState.children[0]!.childSessionKey as string,
+      )[0];
+      if (!readRow) {
+        throw new Error("read private task has no registry envelope");
+      }
+      expect(
+        record(
+          record(record(JSON.parse(requiredSqlText(readRow, "payload_json"))).parentCompletion)
+            .delivery,
+        ).status,
+      ).toBe("delivered");
 
       let rollbackIdentity: Awaited<ReturnType<typeof install>> | undefined;
       await restartState(async ({ stateDir, configPath }) => {
         rollbackIdentity = await install(`openclaw@${releasedVersion}`);
         const target = path.join(prefix, "restored-backup");
+        const emptyState = path.join(prefix, "empty-state");
+        await mkdir(emptyState);
         const restored = record(
           JSON.parse(
-            (await runInstalled(["backup", "restore", backupPath, "--target", target, "--json"]))
-              .stdout,
+            (
+              await runInstalled(["backup", "restore", backupPath, "--target", target, "--json"], {
+                ...gateway.runtimeEnv,
+                OPENCLAW_STATE_DIR: emptyState,
+              })
+            ).stdout,
           ),
         );
         const manifest = record(
@@ -856,8 +911,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         assertSchema(19, 17);
       });
       const rollbackSession = "agent:qa:package-rollback-ordinary";
-      const rollbackChild = await ordinaryChild(rollbackSession);
-      assertOriginalOrdinaryState();
+      const rollbackChild = await ordinaryChild(rollbackSession, "released");
+      await assertOriginalOrdinaryState();
       expect(
         rows(agentDb, "SELECT * FROM session_nodes WHERE session_key = ?", privateState.sessionKey),
       ).toEqual([]);
@@ -866,7 +921,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         ...rollbackIdentity,
         ordinaryStatePreserved: true,
         postBackupPrivateWorkRestored: false,
-        observedOrdinaryReply: true,
+        observedOrdinaryChildReply: true,
       });
 
       const probeParent = capturedRow.requester_session_key;
@@ -905,16 +960,19 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         assertSchema(19, 17);
         const db = new DatabaseSync(stateDb);
         try {
-          db.prepare(
+          const insert = db.prepare(
             "INSERT INTO subagent_runs (run_id, child_session_key, controller_session_key, requester_session_key, created_at, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
-          ).run(
-            capturedRow.run_id,
-            capturedRow.child_session_key,
-            capturedRow.controller_session_key,
-            capturedRow.requester_session_key,
-            capturedRow.created_at,
-            capturedRow.payload_json,
           );
+          for (const row of [capturedRow, readRow]) {
+            insert.run(
+              requiredSqlValue(row, "run_id"),
+              requiredSqlValue(row, "child_session_key"),
+              requiredSqlValue(row, "controller_session_key"),
+              requiredSqlValue(row, "requester_session_key"),
+              requiredSqlValue(row, "created_at"),
+              requiredSqlValue(row, "payload_json"),
+            );
+          }
         } finally {
           db.close();
         }
@@ -937,7 +995,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       expect(privateChildProjection).toBeDefined();
       expect(privateChildProjection?.spawnedBy).toBeUndefined();
       expect(privateChildProjection?.controlOwnerSessionKey).toBeUndefined();
-      await ordinaryChild("agent:qa:package-reader-ordinary");
+      await ordinaryChild("agent:qa:package-reader-ordinary", "released");
       await assertPrivateHistory(probeParent);
       assertPrivateReplies(capturedReplies(probeParent, probeEventCursor));
       expect(
@@ -945,6 +1003,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
           await (await fetch(`${mock.baseUrl}/debug/requests?after=${String(probeCursor)}`)).json(),
         ),
       ).not.toMatch(privateMarker);
+      await assertEachResultReadOnce(privateState.children);
+      await assertOriginalOrdinaryState();
       const remainingRows = rows(
         stateDb,
         "SELECT * FROM subagent_runs WHERE run_id = ?",
@@ -959,6 +1019,8 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         syntheticRegistryFixture: true,
         capturedEnvelopeSha256: createHash("sha256").update(capturedRow.payload_json).digest("hex"),
         before: capturedRow,
+        alreadyReadRow: readRow,
+        alreadyReadReplayCount: 0,
         atProjection,
         after: remainingRows,
         lightweightProjectionSawEnvelope: atProjection.length === 1,
@@ -973,7 +1035,9 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
       await restartState(async () => {
         const db = new DatabaseSync(stateDb);
         try {
-          db.prepare("DELETE FROM subagent_runs WHERE run_id = ?").run(capturedRow.run_id);
+          const remove = db.prepare("DELETE FROM subagent_runs WHERE run_id = ?");
+          remove.run(capturedRow.run_id);
+          remove.run(requiredSqlValue(readRow, "run_id"));
         } finally {
           db.close();
         }
@@ -981,8 +1045,9 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         await runInstalled(["doctor", "--fix", "--non-interactive"]);
         assertSchema(candidateAgentSchemaVersion, candidateSharedSchemaVersion);
       });
-      await ordinaryChild("agent:qa:package-reopened-ordinary");
-      assertOriginalOrdinaryState();
+      await ordinaryChild("agent:qa:package-reopened-ordinary", "candidate");
+      await assertOriginalOrdinaryState();
+      await assertEachResultReadOnce(privateState.children);
       phases.push({
         phase: "candidate-reupgrade-after-rollback",
         ...reopenedIdentity,
@@ -991,6 +1056,17 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         observedOrdinaryReply: true,
       });
       expect(phases).toHaveLength(9);
+      const privateTurnsShownLive = events
+        .filter(isRecord)
+        .filter(
+          (event) =>
+            privateKickoffs.has(event.sessionKey) &&
+            event.state === "final" &&
+            event.runId !== privateKickoffs.get(event.sessionKey),
+        )
+        .map((event) => JSON.stringify(replies([event.message])))
+        .filter((reply) => /"text":"[^"]/u.test(reply));
+      expect(privateTurnsShownLive).toEqual([]);
       passed = true;
     } finally {
       heldProvider.release();
@@ -1013,7 +1089,7 @@ describe.skipIf(!candidateTarball)("private completion installed-package compati
         }));
       await writeFile(
         path.join(evidenceDir, "verdict.json"),
-        `${JSON.stringify({ passed, sourceTree, candidateSha256, released: published, phases, chatEvents, proof: "Only entries in phases represent completed assertions. Real installed executables and ordinary WebChat/native-subagent controls qualify each recorded phase.", limitation: "Released schema-19 builds cannot reopen the upgraded candidate database. Rollback restores a verified pre-upgrade backup and loses post-backup work. The released registry-reader probe is synthetic envelope insertion into genuine released data, not a full database downgrade. Same-candidate restart owns receipt/pending-input durability; abrupt crash windows are covered separately by Gateway/SQLite tests. Chat observers cover connected post-startup intervals, supplemented by durable history/provider records. Child-session events and parent-session tool arguments remain operator-visible." }, null, 2)}\n`,
+        `${JSON.stringify({ passed, sourceTree, candidateSha256, released: published, phases, chatEvents, proof: "Only entries in phases represent completed assertions. Real installed executables and ordinary WebChat/native-subagent controls qualify each recorded phase.", limitation: "Released schema-19 builds cannot reopen the upgraded candidate database. Rollback restores a verified pre-upgrade backup and loses post-backup work. The released registry-reader probe is synthetic envelope insertion into genuine released data, not a full database downgrade. Same-candidate restart owns pending-input durability; abrupt crash windows are covered separately by Gateway/SQLite tests. Chat observers cover connected post-startup intervals, supplemented by durable history/provider records. Child-session events and parent-session tool arguments remain operator-visible." }, null, 2)}\n`,
       );
     }
   }, 1_500_000);

@@ -314,7 +314,6 @@ export async function buildPreparedCompactionRuntime(
     senderIsOwner: params.senderIsOwner,
     sandboxToolPolicy: sandbox?.tools,
     inputProvenance: params.inputProvenance,
-    trustedInternalHandoff: params.trustedInternalHandoff,
     pluginMetadataSnapshot: params.preparedModelRuntime.metadataSnapshot,
   });
   // Saved schemas can still form the cache prefix. Only currently callable

@@ -24,7 +24,6 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
-import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
@@ -734,7 +733,7 @@ async function prepareCliRunContextWithinReadFence(
   const mcpLoopbackRuntime = bundleMcpEnabled
     ? (getActiveMcpLoopbackRuntime() ?? (await mcp.startCliMcpLoopbackRuntime()))
     : undefined;
-  const { nodeWorkshopEnabled, hostOwnedTools, nodeExec, bridgeConfiguredMcp } =
+  const { nodeWorkshopEnabled, hostOwnedTools, bridgeConfiguredMcp } =
     mcp.resolveCliMcpToolOwnership(params, {
       backend: backendResolved,
       enabled: bundleMcpEnabled,
@@ -954,23 +953,10 @@ async function prepareCliRunContextWithinReadFence(
     : promptTools.map((tool) => tool.name);
   const nativeFileTools = hasBootstrapFileAccess
     ? (params.cliToolAvailability?.native ?? ["read", "write"])
-        .filter((name) => isCliNativeToolCallable(params, name, backendResolved))
+        .filter((name) => isCliNativeToolCallable(params, name))
         .map(normalizeCliToolName)
         .filter((name) => ["read", "write", "edit", "apply_patch"].includes(name))
     : [];
-  const cliMcpSchemaHash =
-    bundleMcpEnabled &&
-    !nodeExec &&
-    canEnforceExactToolAvailability &&
-    backendResolved.id !== "claude-cli" &&
-    (params.cliMcpStartup || promptToolNames.includes("sessions_spawn"))
-      ? hashCliSessionText(JSON.stringify(buildMcpToolSchema(promptTools)))
-      : undefined;
-  if (params.cliMcpStartup && params.cliMcpStartup.schemaHash !== cliMcpSchemaHash) {
-    throw new Error(
-      "Cannot resume the CLI requester: its MCP tool definitions or execution host changed",
-    );
-  }
   const toolAuthorityFingerprint = params.toolAuthorityFingerprint;
   if (promptBuildHookRunner && toolAuthorityFingerprint) {
     params = await admitCliRunParams(params, workspaceResolution.agentId);
@@ -1413,7 +1399,7 @@ async function prepareCliRunContextWithinReadFence(
             promptContribution: carriesSystem ? promptContribution : undefined,
             baseHash: resolveCliToolAvailabilityHash(
               boundHook?.systemPrompt?.trim() ? undefined : baseExtraSystemPromptHash,
-              params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
+              params.cliToolAvailability,
             ),
             bootstrapMode,
             hookResult: boundHook,
@@ -1962,9 +1948,6 @@ async function prepareCliRunContextWithinReadFence(
       systemPrompt,
       systemPromptReport,
       toolNames: promptTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
-      cliMcpCatalog: cliMcpSchemaHash
-        ? { schemaHash: cliMcpSchemaHash, toolsAllow: promptTools.flatMap(toolPolicyNames) }
-        : undefined,
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       claudeForkHistory,

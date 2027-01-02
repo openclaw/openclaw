@@ -18,24 +18,13 @@ import { isContractToolCallBlock, readToolCallName } from "../../../shared/tool-
 import { sleep } from "../../../utils/sleep.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
-import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
-import type { LatestSubagentRunReadIndex } from "../registry/subagent-registry-queries.js";
-import type { SubagentRunReadRecord } from "../registry/subagent-registry-read.types.js";
 import { prepareSubagentRunsSnapshotForRunIds } from "../registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
-import { isRequesterCompletionCohortCurrent } from "../registry/subagent-requester-settle-identity.js";
-import {
-  isSameSubagentTask,
-  recordLatestSubagentRun,
-} from "../registry/subagent-run-generation.js";
 import type { SubagentRunOutcome } from "../subagent-run-outcome.types.js";
 import {
-  prepareChildCompletionFindings,
   readSubagentRunAnnounceResultUsing,
   readSubagentRunFinalAnswerUsing,
-  SubagentAnnouncePreparationConflictError,
-  type ChildCompletionRow,
   type PreparedAnnounceResult,
 } from "./subagent-announce-result.js";
 import {
@@ -353,111 +342,6 @@ export async function readSubagentRunFinalAnswerEvidence(child: SubagentRunRecor
     readSubagentSessionEntry,
     resolveSessionStorePathCore,
   });
-}
-
-export async function readChildCompletionFindings(
-  children: SubagentRunRecord[],
-  readSubagentRun?: AnnounceRunReader,
-): Promise<PreparedAnnounceResult> {
-  const readCurrent =
-    readSubagentRun ?? (await prepareAnnounceRunReader(children.map((child) => child.runId)));
-  const results = await Promise.all(
-    children.map(async (observed) => {
-      const prepared = await readSubagentRunAnnounceResult(observed, readCurrent);
-      const child = readCurrent(observed.runId);
-      if (!child) {
-        throw new SubagentAnnouncePreparationConflictError(
-          "A child result changed while preparing the completion batch.",
-        );
-      }
-      return { child, ...prepared };
-    }),
-  );
-  const isCurrent = () => results.every((result) => result.isCurrent());
-  if (!isCurrent()) {
-    throw new SubagentAnnouncePreparationConflictError(
-      "A child result changed while preparing the completion batch.",
-    );
-  }
-  const findings = prepareChildCompletionFindings(
-    results.map(({ child, text, turnTainted }) =>
-      Object.assign({}, child, {
-        announceResult: text,
-        leftoverCommands: describeReadyEndedSubagentCommands(child),
-        turnTainted,
-      }),
-    ),
-  );
-  return { text: findings?.text, turnTainted: findings?.turnTainted, isCurrent };
-}
-
-export function dedupeLatestChildCompletionRows<
-  T extends ChildCompletionRow & { runId: string; taskRunId?: string; generation?: number },
->(children: T[]): T[] {
-  const latestByChildOwner = new Map<string, (typeof children)[number]>();
-  for (const child of children) {
-    const key = JSON.stringify([
-      resolveSubagentChildAgentId(child),
-      child.childSessionKey,
-      child.taskRunId,
-    ]);
-    recordLatestSubagentRun(latestByChildOwner, key, child);
-  }
-  return [...latestByChildOwner.values()];
-}
-
-export function filterCurrentDirectChildCompletionRows(
-  children: readonly SubagentRunRecord[],
-  params: {
-    requesterSessionKey: string;
-    requesterAgentId?: string;
-    getLatestSubagentRunByChildSessionKey: LatestSubagentRunReadIndex<SubagentRunReadRecord>["getLatestSubagentRun"];
-  },
-): SubagentRunRecord[] {
-  return children.filter((child) => {
-    if (child.killReconciliation?.supersededAt !== undefined) {
-      return false;
-    }
-    const latest = params.getLatestSubagentRunByChildSessionKey(
-      child.childSessionKey,
-      child.childAgentId,
-      child.taskRunId ? child : undefined,
-    );
-    if (!latest) {
-      return true;
-    }
-    return (
-      latest.runId === child.runId &&
-      latest.requesterSessionKey === params.requesterSessionKey &&
-      (!params.requesterAgentId || latest.requesterAgentId === params.requesterAgentId)
-    );
-  });
-}
-
-export function selectCurrentRequesterCompletionRows(params: {
-  rows: readonly SubagentRunRecord[];
-  requesterSessionKey: string;
-  requesterAgentId?: string;
-  frozenBatch: boolean;
-  latestForSession: Parameters<typeof isRequesterCompletionCohortCurrent>[1];
-}): SubagentRunRecord[] {
-  if (params.frozenBatch) {
-    return params.rows.filter((entry) =>
-      isRequesterCompletionCohortCurrent(entry, params.latestForSession),
-    );
-  }
-  return dedupeLatestChildCompletionRows(
-    filterCurrentDirectChildCompletionRows(params.rows, {
-      requesterSessionKey: params.requesterSessionKey,
-      requesterAgentId: params.requesterAgentId,
-      getLatestSubagentRunByChildSessionKey: (childSessionKey, childAgentId, task) =>
-        params.latestForSession(
-          childSessionKey,
-          task ? (candidate) => isSameSubagentTask(candidate, task) : undefined,
-          childAgentId,
-        ),
-    }),
-  );
 }
 
 function formatTokenCount(value?: number) {

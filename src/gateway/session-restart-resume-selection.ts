@@ -7,7 +7,6 @@ import {
   matchesSubagentChildSessionIdentity,
   matchesSubagentChildSessionOwner,
 } from "../agents/subagents/registry/subagent-child-owner-match.js";
-import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
@@ -18,7 +17,8 @@ import {
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
-import { isRequesterSettleMemberReady } from "../agents/subagents/registry/subagent-run-liveness.js";
+import { isSubagentPausedByYield } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
+import { hasSubagentRunEnded } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
@@ -34,7 +34,6 @@ import {
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
@@ -45,6 +44,7 @@ import {
   getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
   hasReplyOperationExecutionStarted,
+  readsSavedResult,
 } from "../sessions/session-controller.state.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -71,9 +71,9 @@ export type SessionIdentity = {
   liveChild?: boolean;
   directChat?: boolean;
   interruptedOperation?: ReplyOperation;
-  chatRecorder?: UserTurnTranscriptRecorder;
+  inputRecorder?: UserTurnTranscriptRecorder;
+  resultStillQueued?: boolean;
   independentRuns?: Map<string, IndependentExecution>;
-  completionInput?: true;
 } & Partial<NonNullable<ReturnType<typeof captureSessionRestartSource>>>;
 
 export function resolveRestartSelectionForWrite(
@@ -85,18 +85,18 @@ export function resolveRestartSelectionForWrite(
     return session;
   }
   if (!isAgentRunResetAbortReason(operation.abortSignal.reason)) {
-    const recorder = session.chatRecorder;
+    const recorder = session.inputRecorder;
     if (
-      recorder &&
       !entry.lifecycleRunId &&
       !entry.resumeAfterRestart &&
       !session.liveChild &&
       !session.independentRuns?.size &&
       !hasReplyOperationExecutionStarted(operation) &&
       !getOperationBackendRunIds(operation)?.size &&
-      recorder.getPendingInputMessage?.() &&
-      !recorder.isPendingInputConsumed?.() &&
-      !recorder.hasPersisted()
+      (session.resultStillQueued ||
+        (recorder?.getPendingInputMessage?.() &&
+          !recorder.isPendingInputConsumed?.() &&
+          !recorder.hasPersisted()))
     ) {
       return { ...session, needsResume: false };
     }
@@ -247,8 +247,8 @@ export async function selectLiveRestartResumeSessions(
       selected.sourcePolicy = input.sourcePolicy;
       selected.route = input.route;
       selected.interruptedOperation = input.interruptedOperation;
-      selected.chatRecorder = input.chatRecorder;
-      selected.completionInput = input.completionInput;
+      selected.inputRecorder = input.inputRecorder;
+      selected.resultStillQueued = input.resultStillQueued;
       independentRoots.add(key);
     } else if (!independentRoots.has(key) && root.sourceChildRunId) {
       const children = promotedChildRuns.get(key) ?? new Set<string>();
@@ -281,6 +281,9 @@ export async function selectLiveRestartResumeSessions(
     const claim = mailbox?.claim?.operation === operation ? mailbox.claim : undefined;
     const input = claim?.inputs[0];
     const source = claim?.sources[0]?.run;
+    const recorder =
+      claim?.sources.length === 1 ? claim.sources[0]?.userTurnTranscriptRecorder : undefined;
+    const readsResult = readsSavedResult(operation);
     const provenance = source?.inputProvenance;
     const chatInputRunId =
       input?.protocolRunId &&
@@ -303,7 +306,12 @@ export async function selectLiveRestartResumeSessions(
     const childRun = getLatestLiveSubagentRunByChildSessionKey(operation.key);
     const directChat =
       parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
-      (chatInputRunId || (needsResume && (!childRun || isRequesterSettleMemberReady(childRun))));
+      (chatInputRunId ||
+        (needsResume &&
+          (!childRun ||
+            (childRun.execution.status !== "running" &&
+              hasSubagentRunEnded(childRun) &&
+              !isSubagentPausedByYield(childRun)))));
     add({
       sessionKey: operation.key,
       agentId: operation.agentId,
@@ -311,13 +319,9 @@ export async function selectLiveRestartResumeSessions(
       storePath: target?.physicalStorePath ?? target?.storeScope,
       ...captureSessionRestartSource(operation),
       sourceRunId,
-      chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
+      inputRecorder: sourceRunId || readsResult ? recorder : undefined,
+      resultStillQueued: readsResult && !claim?.sources.length,
       interruptedOperation: operation,
-      ...(input?.continuationCaller ||
-      isSubagentCompletionSourceId(input?.sourceTurnId) ||
-      isCompletionReportInputProvenance(provenance)
-        ? { completionInput: true as const }
-        : {}),
       directChat: Boolean(directChat),
       scheduledAutomation,
       needsResume,

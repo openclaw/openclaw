@@ -9,14 +9,6 @@ import { generateSecureUuid } from "./secure-random.js";
 
 export const SESSION_DELIVERY_QUEUE_NAME = "session";
 
-type SessionDeliveryOwnerReference = {
-  kind: "subagent_completion";
-  runId: string;
-  taskId: string;
-  generation: number;
-  deadlineAt: number;
-};
-
 type SessionDeliveryContext = Pick<DeliveryContext, "channel" | "to" | "accountId" | "threadId">;
 
 type SessionDeliveryRetryPolicy = {
@@ -58,7 +50,6 @@ type ProducedSessionDeliveryPayload = {
   preparedMediaBlocks?: Record<string, Array<Record<string, unknown>>>;
   suppressTextDelivery?: true;
   idempotencyKey?: string;
-  owner?: SessionDeliveryOwnerReference;
 } & SessionDeliveryRetryPolicy;
 
 export type QueuedSessionDeliveryPayload =

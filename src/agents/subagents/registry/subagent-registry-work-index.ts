@@ -11,7 +11,6 @@ export function needsSubagentActivation(entry: SubagentRunRecord): boolean {
     (entry.lateExecCompletion !== undefined && !entry.lateExecCompletion.settled) ||
     Boolean(
       hasPendingRequesterTurnResult(entry) ||
-      entry.requesterSettleWake ||
       entry.pauseReason ||
       hasSubagentKill(entry) ||
       entry.collectorLaunchCleanupPending,
@@ -20,12 +19,7 @@ export function needsSubagentActivation(entry: SubagentRunRecord): boolean {
 }
 
 export function subagentSweepAt(entry: SubagentRunRecord): number {
-  if (
-    needsSubagentActivation(entry) ||
-    entry.delivery?.status === "pending" ||
-    entry.delivery?.status === "in_progress" ||
-    entry.delivery?.status === "suspended"
-  ) {
+  if (needsSubagentActivation(entry) || entry.delivery?.status === "pending") {
     return 0;
   }
   if (entry.archiveAtMs) {

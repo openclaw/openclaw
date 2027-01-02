@@ -1,9 +1,11 @@
 import { getRuntimeConfig } from "../../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { readUnreadSubagentTask } from "../../../config/sessions/session-pending-input-source.js";
 import {
   hasSessionRestartResume,
   isRestartRecoveryPending,
 } from "../../../config/sessions/session-restart-recovery.js";
+import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
 import {
   resolvePhysicalSessionStorePath,
   resolveSessionStorePathForScope,
@@ -41,10 +43,12 @@ import {
   getHeldSubagentReply,
   hasRequesterFollowupForMessageWait,
   plainReplyPauses,
+  readUnreadPauseMessage,
   resolveYieldedRunContinuation,
 } from "./subagent-registry-run-pause.js";
 import type { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
@@ -52,7 +56,6 @@ import {
 } from "./subagent-run-generation.js";
 import {
   hasSubagentRunEnded,
-  isRequesterSettleMemberReady,
   isSubagentRunLive,
   isSubagentRunQueued,
   isYieldedSubagentRun,
@@ -173,7 +176,7 @@ export async function settleUnreachableYieldedSubagentRun(params: {
     status: "error" as const,
     error: continuation.error,
   };
-  const question = entry.requesterSettleWake?.pauseNotice?.acknowledgment;
+  const question = readUnreadPauseMessage(entry);
   await complete(
     {
       runId,
@@ -232,7 +235,9 @@ async function resolveSupersedingFollowup(
   );
   if (
     !followup ||
-    !isRequesterSettleMemberReady(followup) ||
+    followup.wakeOnDescendantSettle ||
+    isSubagentPausedByYield(followup) ||
+    !hasSubagentRunEnded(followup) ||
     resolveSubagentYieldWaitSource(entry)
   ) {
     return undefined;
@@ -283,7 +288,7 @@ async function settleAnsweredWait(params: {
   detachRequester: (entry: SubagentRunRecord) => Promise<void>;
 }): Promise<boolean> {
   const { runId, entry, readScope, complete } = params;
-  const resultText = entry.requesterSettleWake?.pauseNotice?.acknowledgment ?? ANSWERED_WAIT_RESULT;
+  const resultText = entry.pauseMessage ?? ANSWERED_WAIT_RESULT;
   subagentRegistryLog.info("Settling subagent wait answered by a requester follow-up", {
     runId,
     requesterSessionKey: entry.requesterSessionKey,
@@ -313,8 +318,21 @@ async function settleAnsweredWait(params: {
   return true;
 }
 
-const SUBAGENT_RESTART_INTERRUPTED_ERROR =
-  "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.";
+export function restartInterruption(entry: SubagentRunRecord) {
+  const next =
+    restartResumeSkipReason(entry.childSessionKey) === "external-owner"
+      ? "It worked outside the Gateway, and that work may have gone on. Before you repeat it, check what it changed."
+      : entry.collect || entry.cleanup === "delete"
+        ? "Before you repeat the work, check what it already changed."
+        : "Its chat is saved. Send it a message to continue the work.";
+  return {
+    reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+    outcome: {
+      status: "error" as const,
+      error: `A Gateway restart interrupted this subagent before it finished. ${next}`,
+    },
+  };
+}
 
 export async function hasRestartResumeCustody(entry: SubagentRunRecord): Promise<boolean> {
   const agentId = resolveSubagentChildAgentId(entry);
@@ -358,7 +376,16 @@ async function hasStartupRecoveryCustody(entry: SubagentRunRecord): Promise<bool
     readConsistency: "latest",
     hydrateSkillPromptRefs: false,
   });
-  return isRestartRecoveryPending(session, { runId: entry.runId, sessionId });
+  return (
+    restartResumeSkipReason(sessionKey, session) !== "external-owner" &&
+    (isRestartRecoveryPending(session, { runId: entry.runId, sessionId }) ||
+      Boolean(
+        await readUnreadSubagentTask(
+          { agentId, sessionKey, sessionId, storePath },
+          entry.taskRunId ?? entry.runId,
+        ),
+      ))
+  );
 }
 
 export async function settleRestartInterruptedSubagentRun(params: {
@@ -401,6 +428,10 @@ export async function settleRestartInterruptedSubagentRun(params: {
     }
   }
   const saved = answer?.completedAt !== undefined ? answer : undefined;
+  const ending = saved
+    ? { outcome: { status: "ok" as const }, reason: SUBAGENT_ENDED_REASON_COMPLETE }
+    : restartInterruption(entry);
+  const noReply = entry.completion?.resultText ? undefined : { disposition: "empty" as const };
   if (!saved) {
     subagentRegistryLog.warn("Settling subagent interrupted by Gateway restart", {
       runId,
@@ -414,12 +445,9 @@ export async function settleRestartInterruptedSubagentRun(params: {
       expectedEntry: entry,
       recoveryCurrent: readScope?.completionCurrent,
       endedAt: saved?.completedAt,
-      restartResult: saved ? "confirmed" : "unconfirmed",
-      outcome: saved
-        ? { status: "ok" }
-        : { status: "error", error: SUBAGENT_RESTART_INTERRUPTED_ERROR },
-      terminalReply: saved ? sanitizeAgentRunTerminalReply(saved.text) : { disposition: "empty" },
-      reason: saved ? SUBAGENT_ENDED_REASON_COMPLETE : SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
+      ...ending,
+      settledByRestart: true,
+      terminalReply: saved ? sanitizeAgentRunTerminalReply(saved.text) : noReply,
       sendFarewell: true,
       accountId: entry.requesterOrigin?.accountId,
       triggerCleanup: true,

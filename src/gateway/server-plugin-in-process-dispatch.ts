@@ -40,7 +40,6 @@ import type {
 } from "./server-plugin-in-process-dispatch.types.js";
 import { mergePluginRuntimeClientInternal } from "./server-plugin-runtime-client.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
-import { cancelSubagentCompletionToolHandoff } from "./subagent-completion-tool-handoff.js";
 
 export {
   captureOperatorToolGatewayContinuationContext,
@@ -154,11 +153,9 @@ export async function withInProcessGatewayDispatch<T>(
   run: (resolved: ResolvedInProcessGatewayDispatch) => Promise<T>,
 ): Promise<T> {
   let releaseOperatorAuthority: (() => void) | undefined;
-  let delegatedToolPolicyHandoffId: ResolvedInProcessGatewayDispatch["delegatedToolPolicyHandoffId"];
   let preparationComplete = false;
   try {
     const resolved = resolveInProcessGatewayDispatch(method, params, options);
-    delegatedToolPolicyHandoffId = resolved.delegatedToolPolicyHandoffId;
     const captured = await prepareGatewayOperatorRunAuthority({
       client: resolved.operatorSourceClient,
       context: resolved.context,
@@ -190,7 +187,6 @@ export async function withInProcessGatewayDispatch<T>(
     throw error;
   } finally {
     releaseOperatorAuthority?.();
-    cancelSubagentCompletionToolHandoff(delegatedToolPolicyHandoffId);
   }
 }
 
@@ -459,10 +455,7 @@ export async function dispatchGatewayMethodInProcess<T>(
               resolved.assertInvocationCurrent,
               captureExternalSessionCommitGuard(options?.sessionMutationCommitGuard),
             ]),
-            privateCompletion: options?.privateCompletion,
             replyExpectation: options?.replyExpectation,
-            settleWakeReplay: options?.settleWakeReplay,
-            subagentCompletions: options?.subagentCompletions,
             cancelOnDeadline: options?.cancelOnDeadline,
             expectFinal: options?.expectFinal,
             onAccepted: options?.onAccepted,

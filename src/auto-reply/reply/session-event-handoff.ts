@@ -11,6 +11,7 @@ import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/d
 import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import { PARTICIPATION_RUNTIME_ERROR } from "../../agents/participation-ceiling.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
@@ -19,6 +20,7 @@ import {
   isQueueClearedWithoutStop,
 } from "../../agents/run-termination.js";
 import { resolveSenderPermissionCeiling } from "../../agents/session-permission-mode.js";
+import { joinSubagentProgressDraft } from "../../agents/subagents/registry/subagent-live-progress.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -32,6 +34,7 @@ import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { setReplyOperationVisibleGatewayOwners } from "../../gateway/session-runtime-scope.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { claimAgentRunContext } from "../../infra/agent-run-registry.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import { runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
 import {
@@ -53,7 +56,10 @@ import {
   OperatorAccessProgramDeniedError,
 } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
-import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
+import {
+  continueCollecting,
+  recordResumedAgentRunReply,
+} from "../../infra/resumed-agent-run-replies.js";
 import {
   scheduledNoticePreparations,
   scheduledNoticeStarts,
@@ -76,6 +82,7 @@ import {
 } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { markReplyOperationReadsSavedResult } from "../../sessions/session-controller.state.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import {
   resolveStoppedResultEndCause,
@@ -229,6 +236,8 @@ export function enqueueSessionEventForHost(
   let operatorAuthority = capturedOperatorAuthority;
   const { signal } = input;
   const occurrenceId = input.claim.occurrenceId;
+  const storedRunId =
+    options.continuesRunId ?? (options.execResultStored ? occurrenceId : undefined);
   let acceptanceAssertion = input.acceptanceAssertion;
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
   let target = options.expectedTarget;
@@ -313,6 +322,7 @@ export function enqueueSessionEventForHost(
   let sentBeforeFailure: ReplyDeliveryState = "missing";
   let answerOwed = false;
   let reportFinished = false;
+  let unansweredText = options.unansweredText;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -434,6 +444,7 @@ export function enqueueSessionEventForHost(
   };
   let stopRestartTyping: (() => void) | undefined;
   let waitProgress: ExecWakeProgress | undefined;
+  let leaveHelperProgress: (() => void) | undefined;
   const start = (runId?: string, source?: "cli") => {
     if (startedAtMs !== undefined) {
       return;
@@ -516,6 +527,11 @@ export function enqueueSessionEventForHost(
     answerOwed ||= hasUnansweredUserReplyExecRequestOwner(input.execRequestOwners);
     if (options.source === "exec" && options.resumesRunId) {
       waitProgress ??= joinExecWakeProgress(options.resumesRunId, runId);
+      continueCollecting(options.resumesRunId, runId);
+    }
+    if (options.subagentCompletions?.length) {
+      const helpers = options.subagentCompletions.map((completion) => completion.runId);
+      leaveHelperProgress ??= joinSubagentProgressDraft(helpers, runId);
     }
     if (!beforeNoticeExposure) {
       start(runId);
@@ -607,6 +623,7 @@ export function enqueueSessionEventForHost(
           },
         );
       }
+      leaveHelperProgress?.();
       if (readmittedReceipt) {
         waitProgress?.leave();
         resolve(readmittedReceipt.settled);
@@ -617,7 +634,8 @@ export function enqueueSessionEventForHost(
         options.execResultStored &&
         startedAtMs === undefined &&
         status === "failed" &&
-        failure instanceof OperatorAccessProgramDeniedError;
+        (failure instanceof OperatorAccessProgramDeniedError ||
+          (failure instanceof Error && failure.message === PARTICIPATION_RUNTIME_ERROR));
       if (answerOwed && delivery.answerConfirmed === false) {
         setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, true);
       }
@@ -779,11 +797,22 @@ export function enqueueSessionEventForHost(
       log.warn("Could not attach reply media", { occurrenceId, error: formatErrorMessage(error) });
     }
   };
+  const tellUnanswered = async () => {
+    const owedText = unansweredText;
+    unansweredText = undefined;
+    if (owedText) {
+      await delivery.deliver({ text: owedText }, "final");
+    }
+  };
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
     await deliver(payload, kind);
     deliveredReplies.push(payload);
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
+    if (payload.isError && options.unansweredText) {
+      await tellUnanswered();
+      return;
+    }
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
@@ -970,7 +999,8 @@ export function enqueueSessionEventForHost(
     const requesterOrigin =
       !options.scheduledAutomation &&
       !isCronSessionKey(sessionKey) &&
-      hasSessionEventOriginatingCaller(target) &&
+      (hasSessionEventOriginatingCaller(target) ||
+        readSessionEventTargetRequesterSteerEligible(target)) &&
       isRequesterWakeEventSource(options.source) &&
       delivery.channelRoute &&
       wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
@@ -998,6 +1028,9 @@ export function enqueueSessionEventForHost(
         ? run()
         : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
     };
+    if (storedRunId) {
+      claimAgentRunContext(storedRunId, { agentId, sessionKey });
+    }
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -1042,6 +1075,7 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
+        ...(storedRunId ? { runId: storedRunId } : {}),
         disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority,
         admittedSessionSettings: settings,
@@ -1066,6 +1100,9 @@ export function enqueueSessionEventForHost(
           : undefined,
         onReplyOperationOwned: (owned) => {
           setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
+          if (options.execResultStored) {
+            markReplyOperationReadsSavedResult(owned);
+          }
           ownedSignal = owned.abortSignal;
         },
         onReplyOperationAdmitted: (owned) => {
@@ -1085,6 +1122,8 @@ export function enqueueSessionEventForHost(
             : {}),
           suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
+          subagentCompletions: options.subagentCompletions,
+          privateCompletion: options.privateCompletion,
           restartTraceparent:
             options.source === "restart" || options.source === "exec"
               ? options.restartTraceparent
@@ -1187,7 +1226,7 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
-            if (options.source === "exec" && options.resumesRunId) {
+            if (options.source === "exec") {
               recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
             }
             if (
@@ -1198,6 +1237,7 @@ export function enqueueSessionEventForHost(
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
               reportFinished = options.execDelivery?.reportRoute !== undefined;
+              options.onCompleted?.(deliveryEvidence);
             } else if (outcome === "failed" && deliveryEvidence) {
               sentBeforeFailure = resolveSourceReplyDelivery(deliveryEvidence);
             }
@@ -1282,6 +1322,16 @@ export function enqueueSessionEventForHost(
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
             if (
+              outcome !== "aborted" &&
+              !delivery.delivered &&
+              sourceReplyDelivery !== "delivered" &&
+              deliveryEvidence?.meta?.terminalReply?.disposition === "empty" &&
+              !deliveryEvidence.meta.yielded &&
+              !deliveryEvidence.meta.continuationPending
+            ) {
+              await tellUnanswered();
+            }
+            if (
               outcome === "completed" &&
               deliveryEvidence?.meta?.terminalReply?.disposition === "visible" &&
               !deliveryEvidence.meta.yielded &&
@@ -1344,7 +1394,7 @@ export function enqueueSessionEventForHost(
               generationLease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }));
             }
             await prepareCurrent();
-            await options.onAdopted?.();
+            await options.onAdopted?.(storedRunId);
             assertCurrent();
             accept();
           },

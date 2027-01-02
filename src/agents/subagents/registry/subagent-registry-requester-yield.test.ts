@@ -1,6 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import {
@@ -9,18 +8,13 @@ import {
 } from "../../../test-utils/openclaw-test-state.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../../accepted-session-spawn.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
-import {
-  finalizeRequesterFinalAttachment,
-  registerRequesterFinalAttachment,
-} from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import {
-  adoptSubagentRunForRequesterTurnInRuns,
+  claimSteeredHelper,
   listAwaitedSubagentSpawningRunIds,
   listUnsettledRequesterChildrenInRuns,
   markRequesterTurnYieldedInRuns,
-  readAbandonedRequesterYield,
   settleRequesterTurnAfterSessionSpawns,
 } from "./subagent-registry-requester-yield.js";
 import { createRequesterInitialTransferFixture } from "./subagent-registry-requester-yield.test-support.js";
@@ -34,20 +28,6 @@ import { copySubagentRunRuntimeOwner } from "./subagent-run-generation.js";
 
 const REQUESTER = "agent:main:main";
 const REQUESTER_TURN = "run-requester";
-
-function finalizeRequesterBatch(runId: string, text: string) {
-  finalizeRequesterFinalAttachment({
-    requesterAgentId: "main",
-    requesterSessionKey: REQUESTER,
-    requesterSessionId: "session-main",
-    batchRunIds: [runId],
-    rearmGeneration: 1,
-    requesterYieldBatch: true,
-    pause: false,
-    delivered: true,
-    finalAssistantVisibleText: text,
-  });
-}
 
 function makeRun(runId: string, requesterTurnYielded = true): SubagentRunRecord {
   return {
@@ -105,7 +85,6 @@ function settleRuns(
     acceptedSessionSpawns: entries.map(accepted),
     runs,
     transfer: createRequesterInitialTransferFixture(runs, beforeWrite),
-    schedule: vi.fn(),
     ...options,
   });
 }
@@ -115,7 +94,6 @@ function markYielded(
   beforeWrite?: (...runIds: string[]) => void,
 ) {
   return markRequesterTurnYieldedInRuns({
-    preparedAuthority: null,
     requesterSessionKey: REQUESTER,
     requesterTurnRunId: REQUESTER_TURN,
     runs,
@@ -176,7 +154,6 @@ describe("markRequesterTurnYieldedInRuns", () => {
         const beforeWrite = vi.fn();
         expect(
           await markRequesterTurnYieldedInRuns({
-            preparedAuthority: null,
             requesterSessionKey: REQUESTER,
             requesterAgentId: "main",
             requesterTurnRunId: REQUESTER_TURN,
@@ -213,90 +190,62 @@ describe("markRequesterTurnYieldedInRuns", () => {
   });
 });
 
-describe("adoptSubagentRunForRequesterTurnInRuns", () => {
-  function pendingChild(runId = "steered-child"): SubagentRunRecord {
-    return runningRun(runId, {
-      taskRunId: "original-task",
-      requesterSettleWake: {
-        status: "pending",
-        attemptCount: 0,
-        batchRunIds: [runId],
-        requesterYieldBatch: true,
-        rearmGeneration: 1,
-      },
-    });
-  }
-
-  function adoption(entry: SubagentRunRecord) {
-    const runs = runMap(entry);
-    saveSubagentRegistryChangesToSqlite(runs, [...runs.keys()]);
+describe("claimSteeredHelper", () => {
+  function claim(entry: SubagentRunRecord) {
+    subagentRuns.set(entry.runId, entry);
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [entry.runId]);
     return {
-      expected: entry,
+      expected: subagentRuns.get(entry.runId)!,
       requesterSessionKey: REQUESTER,
       requesterAgentId: "main",
       requesterTurnRunId: REQUESTER_TURN,
       assertCurrent: () => {},
-      runs,
     };
   }
 
+  beforeEach(() => subagentRuns.clear());
+  afterEach(() => subagentRuns.clear());
+
   it.each(["before", "after"] as const)(
-    "preserves adoption ownership and rearms with sibling timing %s",
+    "moves a paused turn's helper to the sending turn with sibling timing %s",
     async (order) => {
-      const child = pendingChild(`adopted-${order}`);
-      child.taskRunId = `original-task-${order}`;
+      const child = runningRun(`steered-${order}`, {
+        taskRunId: `original-task-${order}`,
+        requesterTurnRunId: "earlier-turn",
+        requesterTurnYielded: true,
+      });
       const sibling = runningRun(`sibling-${order}`, { requesterTurnRunId: REQUESTER_TURN });
-      const before = structuredClone(child);
-      const params = adoption(child);
+      const params = claim(child);
       if (order === "before") {
-        params.runs.set(sibling.runId, sibling);
+        subagentRuns.set(sibling.runId, sibling);
       }
-      saveSubagentRegistryChangesToSqlite(params.runs, [...params.runs.keys()]);
-      const receipt = await adoptSubagentRunForRequesterTurnInRuns(params);
+      const receipt = await claimSteeredHelper(params);
       expect(receipt).toEqual({
         runId: child.taskRunId,
         childSessionKey: child.childSessionKey,
         expectsCompletionMessage: true,
       });
-      expect(params.runs.get(child.runId)).toEqual({
-        ...before,
+      expect(subagentRuns.get(child.runId)).toEqual({
+        ...child,
         requesterTurnRunId: REQUESTER_TURN,
         requesterTurnYielded: undefined,
-        requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
       });
       if (!receipt) {
-        throw new Error("Expected adoption receipt");
+        throw new Error("Expected a receipt for the steered helper");
       }
-      const batch = [child, sibling];
-      if (order === "after") {
-        params.runs.set(sibling.runId, sibling);
-        saveSubagentRegistryChangesToSqlite(params.runs, [sibling.runId]);
-      }
-      const requester = {
-        preparedAuthority: null,
-        requesterSessionKey: REQUESTER,
-        requesterAgentId: "main",
-        requesterTurnRunId: REQUESTER_TURN,
-        runs: params.runs,
-        transfer: createRequesterInitialTransferFixture(params.runs),
-      };
-      expect(await markRequesterTurnYieldedInRuns(requester)).toBe(batch.length);
-      await expect(
-        settleRequesterTurnAfterSessionSpawns({
-          ...requester,
-          requesterYielded: true,
+      subagentRuns.set(sibling.runId, sibling);
+      expect(await markYielded(subagentRuns)).toBe(2);
+      expect(
+        await settleRuns([child, sibling], {
+          runs: subagentRuns,
           acceptedSessionSpawns: [receipt, accepted(sibling)],
-          schedule: vi.fn(),
         }),
-      ).resolves.toBe(true);
-      for (const entry of batch) {
-        expect(params.runs.get(entry.runId)).toMatchObject({
-          requesterTurnRunId: undefined,
-          requesterSettleWake: {
-            requesterYieldBatch: true,
-            batchRunIds: batch.map((member) => member.runId),
-            rearmGeneration: 2,
-          },
+      ).toBe(true);
+      const stored = loadSubagentRegistryFromSqlite();
+      for (const { runId } of [child, sibling]) {
+        expect(stored.get(runId)).toMatchObject({
+          requesterTurnRunId: REQUESTER_TURN,
+          requesterTurnYielded: true,
         });
       }
     },
@@ -308,60 +257,42 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
       reason: "cancelled",
       changes: { killIntent: { requestedAt: 2_000, reason: "operator stop" } },
     },
-    { reason: "different turn", changes: { requesterTurnRunId: "another-live-requester-turn" } },
-    {
-      reason: "different cohort",
-      changes: {
-        requesterSettleWake: {
-          status: "pending",
-          attemptCount: 0,
-          batchRunIds: ["steered-child", "another-child"],
-          requesterYieldBatch: true,
-          rearmGeneration: 1,
-        },
-      },
-    },
-    {
-      reason: "ordinary cohort",
-      changes: {
-        requesterSettleWake: {
-          status: "pending",
-          attemptCount: 0,
-          batchRunIds: ["steered-child", "another-child"],
-        },
-      },
-    },
-    {
-      reason: "missing cohort",
-      changes: {
-        requesterSettleWake: {
-          status: "pending",
-          attemptCount: 0,
-          requesterYieldBatch: true,
-          rearmGeneration: 1,
-        },
-      },
-    },
+    { reason: "different turn's", changes: { requesterTurnRunId: "another-live-requester-turn" } },
+    { reason: "different chat's", changes: { requesterSessionKey: "agent:main:other" } },
+    { reason: "different agent's", changes: { requesterAgentId: "other" } },
+    { reason: "collected", changes: { collect: true } },
+    { reason: "quiet", changes: { expectsCompletionMessage: false } },
   ])("does not take a $reason child completion", async ({ changes, replaced }) => {
-    const child = pendingChild();
-    const params = adoption(child);
+    const child = runningRun("steered-child", replaced ? {} : changes);
+    const params = claim(child);
     if (replaced) {
-      params.runs.set(child.runId, { ...child, ...changes });
-    } else {
-      Object.assign(child, changes);
+      subagentRuns.set(child.runId, { ...child, ...changes });
     }
-    const before = structuredClone(params.runs.get(child.runId));
-    saveSubagentRegistryChangesToSqlite(params.runs, [...params.runs.keys()]);
-    expect(await adoptSubagentRunForRequesterTurnInRuns(params)).toBeUndefined();
-    expect(params.runs.get(child.runId)).toEqual(before);
+    const before = structuredClone(subagentRuns.get(child.runId));
+    expect(await claimSteeredHelper(params)).toBeUndefined();
+    expect(subagentRuns.get(child.runId)).toEqual(before);
+  });
+
+  it("does not wait for a helper that has already finished", async () => {
+    const child = makeRun("finished-child", false);
+    child.requesterTurnRunId = undefined;
+    child.requesterAgentId = "main";
+    child.delivery = { status: "pending" };
+    expect(await claimSteeredHelper(claim(child))).toMatchObject({
+      expectsCompletionMessage: false,
+    });
+    expect(subagentRuns.get(child.runId)?.requesterTurnRunId).toBeUndefined();
   });
 
   it.each(["persistence failure", "revoked caller"] as const)(
     "retains the previous requester claim after an asynchronous %s",
     async (failure) => {
-      const child = pendingChild();
-      const before = structuredClone(child);
-      const params = adoption(child);
+      const child = runningRun("steered-child", {
+        requesterTurnRunId: "earlier-turn",
+        requesterTurnYielded: true,
+      });
+      const params = claim(child);
+      const before = structuredClone(subagentRuns.get(child.runId));
       let current = true;
       const execute = stateWorker.runOpenClawStateWorkerOperation;
       vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation").mockImplementationOnce(
@@ -375,7 +306,7 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
         },
       );
       await expect(
-        adoptSubagentRunForRequesterTurnInRuns({
+        claimSteeredHelper({
           ...params,
           assertCurrent: () => {
             if (!current) {
@@ -384,60 +315,38 @@ describe("adoptSubagentRunForRequesterTurnInRuns", () => {
           },
         }),
       ).rejects.toThrow(failure === "revoked caller" ? "caller retired" : "storage unavailable");
-      expect(params.runs.get(child.runId)).toEqual(before);
+      expect(subagentRuns.get(child.runId)).toEqual(before);
     },
   );
 });
 
 describe("settleRequesterTurnAfterSessionSpawns", () => {
-  it("includes a child that registered after the yield mark while an earlier child is wake-armed", async () => {
-    const earlier = runningRun("earlier-child", {
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
-    });
-    const late = {
-      ...makeRun("late-child", false),
-      execution: { status: "running" as const, startedAt: 1_000 },
-      delivery: { status: "pending" as const },
-    };
-    const runs = runMap(earlier);
-    expect(await markYielded(runs)).toBe(0);
-    runs.set(late.runId, late);
-    const schedule = vi.fn();
+  it.each(["running", "complete"] as const)(
+    "waits for a %s child that registered after the yield mark",
+    async (lateState) => {
+      const earlier = runningRun("earlier-child", { requesterTurnRunId: "earlier-turn" });
+      const late = {
+        ...makeRun("late-child", false),
+        ...(lateState === "running"
+          ? { execution: { status: "running" as const, startedAt: 1_000 } }
+          : {}),
+        delivery: { status: "pending" as const },
+      };
+      const runs = runMap(earlier);
+      expect(await markYielded(runs)).toBe(0);
+      runs.set(late.runId, late);
 
-    expect(await settleRuns([late], { runs, schedule })).toBe(true);
-    expect(runs.get(late.runId)).toMatchObject({
-      requesterTurnRunId: undefined,
-      requesterTurnYielded: undefined,
-      requesterSettleWake: {
-        status: "pending",
-        requesterYieldBatch: true,
-        requesterRunId: REQUESTER_TURN,
-        batchRunIds: [late.runId],
-      },
-    });
-    expect(runs.get(earlier.runId)).toEqual(earlier);
-    expect(schedule).not.toHaveBeenCalled();
-  });
+      expect(await settleRuns([late], { runs })).toBe(true);
+      expect(runs.get(late.runId)).toMatchObject({
+        requesterTurnRunId: REQUESTER_TURN,
+        requesterTurnYielded: true,
+      });
+      expect(runs.get(earlier.runId)).toEqual(earlier);
+    },
+  );
 
-  it("schedules a yielded-parent wake when a late registered child is already complete", async () => {
-    const late = makeRun("late-complete-child", false);
-    const runs = runMap();
-    expect(await markYielded(runs)).toBe(0);
-    runs.set(late.runId, late);
-    const schedule = vi.fn();
-
-    expect(await settleRuns([late], { runs, schedule })).toBe(true);
-    expect(runs.get(late.runId)?.requesterSettleWake).toMatchObject({
-      requesterYieldBatch: true,
-      requesterRunId: REQUESTER_TURN,
-      batchRunIds: [late.runId],
-      afterRequesterYield: true,
-    });
-    expect(schedule).toHaveBeenCalledExactlyOnceWith(late.runId, runs.get(late.runId), "settle");
-  });
-
-  it.each(["discarded", "delivered"] as const)(
-    "transfers a reused-session cohort after committed %s children are cleaned",
+  it.each(["not_required", "delivered"] as const)(
+    "settles a reused-session cohort after committed %s children are cleaned",
     async (status) => {
       const delivered = makeRun("already-delivered");
       const running = {
@@ -448,10 +357,7 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       };
       const removed = ["cleaned-a", "cleaned-b"].map((runId) => {
         const entry = makeRun(runId);
-        entry.delivery = {
-          status,
-          ...(status === "discarded" ? { discardReason: "expired" as const } : {}),
-        };
+        entry.delivery = { status };
         entry.cleanupCompletedAt = 2_500;
         return entry;
       });
@@ -484,7 +390,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
           }),
           { runs: subagentRuns },
         );
-        const schedule = vi.fn();
         expect(
           await settleRuns(entries, {
             runs: subagentRuns,
@@ -492,68 +397,18 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
               instance,
               entries.map(accepted),
             ),
-            schedule,
           }),
         ).toBe(true);
         for (const entry of [delivered, running]) {
-          expect(
-            loadSubagentRegistryFromSqlite().get(entry.runId)?.requesterSettleWake,
-          ).toMatchObject({
-            status: "pending",
-            requesterYieldBatch: true,
-            batchRunIds: [delivered.runId, running.runId],
+          expect(loadSubagentRegistryFromSqlite().get(entry.runId)).toMatchObject({
+            requesterTurnRunId: REQUESTER_TURN,
+            requesterTurnYielded: true,
           });
         }
-        expect(schedule).toHaveBeenCalledExactlyOnceWith(
-          delivered.runId,
-          subagentRuns.get(delivered.runId),
-          "settle",
-        );
       } finally {
         subagentRuns.clear();
         source.source.release();
       }
-    },
-  );
-
-  it.each(["before selection", "during transfer", "all during transfer", "during prepared retry"])(
-    "settles only surviving children after discard %s",
-    async (when) => {
-      const child = makeRun("discarded");
-      const sibling = makeRun("sibling");
-      const all = when === "all during transfer";
-      const entries = all ? [child] : [child, sibling];
-      const runs = runMap(...entries);
-      const scheduled: string[] = [];
-      const prepared = when === "during prepared retry";
-      if (prepared) {
-        sibling.requesterSettleWake = {
-          status: "pending",
-          attemptCount: 0,
-          requesterYieldBatch: true,
-          rearmGeneration: 2,
-          batchRunIds: [child.runId, sibling.runId],
-        };
-      }
-      const discarded = { status: "discarded", discardReason: "expired" } as const;
-      if (when === "before selection") {
-        child.delivery = discarded;
-      }
-      const commit = createRequesterInitialTransferFixture(runs);
-      const settled = await settleRuns(entries, {
-        runs,
-        schedule: (id, _, kind) => scheduled.push(kind + ":" + id),
-        transfer: (params) => {
-          child.delivery = discarded;
-          return commit(params);
-        },
-      });
-      expect(settled).toBe(true);
-      expect(runs.get(child.runId)?.requesterSettleWake).toBeUndefined();
-      expect(scheduled).toEqual(all ? [] : ["settle:sibling"]);
-      const wake = runs.get(sibling.runId)?.requesterSettleWake;
-      expect(wake?.batchRunIds).toEqual(all ? undefined : [sibling.runId]);
-      expect(wake?.rearmGeneration).toBe(all ? undefined : prepared ? 2 : 1);
     },
   );
 
@@ -565,89 +420,14 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
     const current = makeRun("run-current");
     const runs = runMap(retired, current);
     const beforeWrite = vi.fn();
-    const schedule = vi.fn();
 
-    expect(await settleRuns([retired, current], { runs, beforeWrite, schedule })).toBe(true);
+    expect(await settleRuns([retired, current], { runs, beforeWrite })).toBe(true);
     expect(beforeWrite).toHaveBeenCalledExactlyOnceWith(current.runId);
     expect(runs.get(retired.runId)).toEqual(retired);
     expect(loadSubagentRegistryFromSqlite().get(current.runId)).toMatchObject({
-      requesterTurnRunId: undefined,
-      requesterSettleWake: {
-        status: "pending",
-        requesterYieldBatch: true,
-        batchRunIds: [current.runId],
-      },
+      requesterTurnRunId: REQUESTER_TURN,
+      requesterTurnYielded: true,
     });
-    expect(schedule).toHaveBeenCalledExactlyOnceWith(
-      current.runId,
-      runs.get(current.runId),
-      "settle",
-    );
-  });
-
-  it("recovers an abandoned yield beside a superseded retired child", async () => {
-    const retired = {
-      ...makeRun("run-retired"),
-      killReconciliation: { killedAt: 2_000, supersededAt: 2_100 },
-    };
-    const current = makeRun("run-current");
-    current.delivery = { status: "pending" };
-    const runs = runMap(retired, current);
-    const abandoned = readAbandonedRequesterYield(runs, current);
-
-    expect(await settleRuns([], { ...abandoned, abandoned: true, runs })).toBe(true);
-    expect(runs.get(current.runId)?.requesterSettleWake?.batchRunIds).toEqual([current.runId]);
-    expect(runs.get(retired.runId)).toEqual(retired);
-  });
-
-  it("keeps a stopped child's result retired when its abandoned yield is recovered", async () => {
-    const stopped = makeRun("run-stopped");
-    stopped.delivery = { status: "not_required" };
-    const current = makeRun("run-current");
-    current.delivery = { status: "pending" };
-    const runs = runMap(stopped, current);
-    expect(readAbandonedRequesterYield(runs, stopped)).toBeUndefined();
-
-    const abandoned = readAbandonedRequesterYield(runs, current);
-    expect(await settleRuns([], { ...abandoned, abandoned: true, runs })).toBe(true);
-    expect(runs.get(current.runId)?.requesterSettleWake?.batchRunIds).toEqual([current.runId]);
-    expect(runs.get(stopped.runId)?.requesterSettleWake).toBeUndefined();
-  });
-
-  it("keeps a child retired when Stop lands while its abandoned yield is recovered", async () => {
-    const stopped = makeRun("run-stopped");
-    stopped.delivery = { status: "pending" };
-    const current = makeRun("run-current");
-    current.delivery = { status: "pending" };
-    const runs = runMap(stopped, current);
-    const schedule = vi.fn();
-    const transfer = createRequesterInitialTransferFixture(runs);
-
-    expect(
-      await settleRuns([], {
-        ...readAbandonedRequesterYield(runs, current),
-        abandoned: true,
-        runs,
-        schedule,
-        transfer: async (params) => {
-          stopped.delivery = { status: "not_required" };
-          stopped.suppressCompletionDelivery = true;
-          await transfer(params);
-        },
-      }),
-    ).toBe(true);
-    expect(runs.get(current.runId)?.requesterSettleWake?.batchRunIds).toEqual([current.runId]);
-    expect(runs.get(stopped.runId)).toMatchObject({ delivery: { status: "not_required" } });
-    expect(runs.get(stopped.runId)?.requesterSettleWake).toBeUndefined();
-    expect(schedule.mock.calls.map(([runId]) => runId)).toEqual([current.runId]);
-  });
-
-  it("leaves a discarded child of an abandoned yield to its ordinary wake", () => {
-    const child = makeRun("run-discarded");
-    child.delivery = { status: "pending" };
-    expect(readAbandonedRequesterYield(runMap(child), child)).toBeDefined();
-    child.delivery = { status: "discarded", discardReason: "expired" };
-    expect(readAbandonedRequesterYield(runMap(child), child)).toBeUndefined();
   });
 
   it.each(["yield intent", "cohort release"] as const)(
@@ -668,7 +448,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       const operation =
         kind === "yield intent"
           ? markRequesterTurnYieldedInRuns({
-              preparedAuthority: null,
               requesterSessionKey: REQUESTER,
               requesterTurnRunId: REQUESTER_TURN,
               runs,
@@ -678,7 +457,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
 
       await expect(operation).rejects.toThrow(/Requester (child changed its turn|spawn receipt)/);
       expect(runs.get(child.runId)?.requesterTurnRunId).toBe("run-other");
-      expect(runs.get(child.runId)?.requesterSettleWake).toBeUndefined();
     },
   );
 
@@ -693,17 +471,13 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
   }
 
   it.each([false, true])(
-    "publishes a nested requester's pause with its wake batch (plan rejection: %s)",
+    "publishes a nested requester's pause with its children (plan rejection: %s)",
     async (rejectPlan) => {
       const requester = nestedRequester("pending");
       const child = makeRun("run-child");
       const originalRequester = structuredClone(requester);
       const originalChild = structuredClone(child);
       const runs = runMap(requester, child);
-      const schedule = vi.fn(() => {
-        expect(runs.get(requester.runId)!.pauseReason).toBe("sessions_yield");
-        expect(runs.get(requester.runId)!.execution.status).toBe("terminal");
-      });
       const beforeWrite = vi.fn((...runIds: string[]) => {
         expect(runIds).toContain(requester.runId);
         expect(runIds).toContain(child.runId);
@@ -714,16 +488,16 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
           throw new Error("storage unavailable");
         }
       });
-      const settle = () => settleRuns([child], { runs, beforeWrite, schedule });
+      const settle = () => settleRuns([child], { runs, beforeWrite });
 
       if (rejectPlan) {
         await expect(settle()).rejects.toThrow("storage unavailable");
         expect(runs.get(requester.runId)).toEqual(originalRequester);
         expect(runs.get(child.runId)).toEqual(originalChild);
-        expect(schedule).not.toHaveBeenCalled();
       } else {
         expect(await settle()).toBe(true);
-        expect(schedule).toHaveBeenCalledOnce();
+        expect(runs.get(requester.runId)!.pauseReason).toBe("sessions_yield");
+        expect(runs.get(requester.runId)!.execution.status).toBe("terminal");
       }
     },
   );
@@ -745,74 +519,17 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       const child = makeRun("run-child");
       const runs = runMap(requester, child);
       if (kind === "superseded") {
-        runs.set("new-requester", { ...requester, runId: "new-requester", generation: 2 });
+        const newer = { ...requester, runId: "new-requester", generation: 2 };
+        runs.set(newer.runId, newer);
+        subagentRuns.set(newer.runId, newer);
       }
       const before = structuredClone(requester);
-      await settleRuns([child], { runs });
-      expect(runs.get(requester.runId)).toEqual(before);
-    },
-  );
-
-  it.each([undefined, 1_000])(
-    "starts a private delivery window on normal release without renewing an existing window (%s)",
-    async (windowStartedAt) => {
-      const entry = makeRun("private-child", false);
-      entry.completionTarget = "parent";
-      entry.delivery = {
-        status: "pending",
-        ...(windowStartedAt === undefined
-          ? {}
-          : { windowStartedAt, deadlineAt: windowStartedAt + 30 * 60_000 }),
-      };
-      const releasedAt = Date.now();
-      vi.spyOn(Date, "now").mockReturnValue(releasedAt);
-      const runs = runMap(entry);
-      expect(await settleRuns([entry], { requesterYielded: false, runs })).toBe(true);
-      expect(runs.get(entry.runId)!.delivery).toMatchObject({
-        windowStartedAt: windowStartedAt ?? releasedAt,
-        deadlineAt: (windowStartedAt ?? releasedAt) + 30 * 60_000,
-      });
-    },
-  );
-
-  it.each([false, true])(
-    "promotes requester attachments only after durable settlement (reject: %s)",
-    async (reject) => {
-      const entry = makeRun("run-child");
-      entry.requesterAgentId = "main";
-      const runs = runMap(entry);
-      const append = vi.fn(() => true);
-      registerRequesterFinalAttachment({
-        requesterAgentId: "main",
-        requesterSessionKey: REQUESTER,
-        requesterSessionId: "session-main",
-        requesterTurnRunId: REQUESTER_TURN,
-        lifecycleGeneration: getAgentEventLifecycleGeneration(),
-        timeoutMs: 60_000,
-        append,
-      });
-      const beforeWrite = vi.fn(() => {
-        expect(runs.get(entry.runId)!.requesterTurnRunId).toBe(REQUESTER_TURN);
-        expect(append).not.toHaveBeenCalled();
-        if (reject) {
-          throw new Error("persist failed");
-        }
-        if (beforeWrite.mock.calls.length === 1) {
-          finalizeRequesterBatch(entry.runId, "too early");
-        }
-        expect(append).not.toHaveBeenCalled();
-      });
-      const settling = settleRuns([entry], { runs, requesterAgentId: "main", beforeWrite });
-      if (reject) {
-        await expect(settling).rejects.toThrow("persist failed");
-        finalizeRequesterBatch(entry.runId, "must not append");
-        expect(append).not.toHaveBeenCalled();
-      } else {
-        expect(await settling).toBe(true);
-        expect(beforeWrite).toHaveBeenCalledOnce();
-        finalizeRequesterBatch(entry.runId, "settled");
-        expect(append).toHaveBeenCalledExactlyOnceWith("settled");
+      try {
+        await settleRuns([child], { runs });
+      } finally {
+        subagentRuns.delete("new-requester");
       }
+      expect(runs.get(requester.runId)).toEqual(before);
     },
   );
 
@@ -824,62 +541,54 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       const runs = runMap(first);
       const before = structuredClone(runs);
       const beforeWrite = vi.fn();
-      const schedule = vi.fn();
 
-      expect(
-        await settleRuns([first, missing], {
-          requesterYielded,
-          runs,
-          beforeWrite,
-          schedule,
-        }),
-      ).toBe(false);
+      expect(await settleRuns([first, missing], { requesterYielded, runs, beforeWrite })).toBe(
+        false,
+      );
       expect(runs).toEqual(before);
       expect(beforeWrite).not.toHaveBeenCalled();
-      expect(schedule).not.toHaveBeenCalled();
     },
   );
 
   it.each([
-    "valid receipt",
-    "valid delete receipt",
-    "another requester turn",
-    "changed child membership",
-    "unfinished cleanup",
-    "unfinished delivery",
-    "a replayed running child",
-  ] as const)("settles requester batches according to %s", async (kind) => {
-    const entry = makeRun("run-child");
-    entry.cleanupCompletedAt = kind === "unfinished cleanup" ? undefined : 2_100;
-    entry.delivery = {
-      status: kind === "unfinished delivery" ? "in_progress" : "delivered",
-      requesterVisibleFinal: {
-        requesterTurnRunId: kind === "another requester turn" ? "run-other" : REQUESTER_TURN,
-        batchRunIds:
-          kind === "changed child membership" ? [entry.runId, "run-later"] : [entry.runId],
-      },
-    };
-    if (kind === "valid receipt") {
-      entry.requesterSettleWake = { status: "pending", attemptCount: 0 };
-    } else if (kind === "valid delete receipt") {
-      entry.cleanup = "delete";
-      entry.retireAfterSettle = true;
-    } else if (kind === "a replayed running child") {
-      entry.execution.status = "running";
-    }
-    const runs = runMap(entry);
+    ["finished", "keep"],
+    ["finished", "delete"],
+    ["unfinished", "keep"],
+    ["killed but unconfirmed", "keep"],
+  ] as const)(
+    "a yielded turn goes on waiting only for open helpers (%s, cleanup: %s)",
+    async (kind, cleanup) => {
+      const entry = makeRun("run-child");
+      entry.cleanup = cleanup;
+      entry.cleanupCompletedAt = kind === "unfinished" ? undefined : 2_100;
+      entry.retireAfterSettle = cleanup === "delete" ? true : undefined;
+      if (kind === "killed but unconfirmed") {
+        entry.killReconciliation = { killedAt: 2_000 };
+      }
+      const runs = runMap(entry);
 
-    const schedule = vi.fn();
-    expect(await settleRuns([entry], { runs, schedule })).toBe(true);
-    if (kind === "valid delete receipt") {
-      expect(runs.has(entry.runId)).toBe(false);
-    } else if (kind === "valid receipt") {
-      expect(runs.get(entry.runId)!.requesterSettleWake).toBeUndefined();
-      expect(runs.get(entry.runId)!.requesterTurnRunId).toBeUndefined();
-      expect(runs.get(entry.runId)!.delivery?.requesterVisibleFinal).toBeUndefined();
-      expect(schedule).not.toHaveBeenCalled();
-    } else {
-      expect(runs.get(entry.runId)!.requesterSettleWake?.requesterYieldBatch).toBe(true);
+      expect(await settleRuns([entry], { runs })).toBe(true);
+      if (cleanup === "delete") {
+        expect(runs.has(entry.runId)).toBe(false);
+        expect(loadSubagentRegistryFromSqlite().has(entry.runId)).toBe(false);
+        return;
+      }
+      const waiting = kind !== "finished";
+      expect(runs.get(entry.runId)!.requesterTurnRunId).toBe(waiting ? REQUESTER_TURN : undefined);
+      expect(runs.get(entry.runId)!.requesterTurnYielded).toBe(waiting ? true : undefined);
+    },
+  );
+
+  it("gives every result its own turn when the parent did not yield", async () => {
+    const first = makeRun("run-first", false);
+    const second = makeRun("run-second", false);
+    second.execution = { status: "running", startedAt: 1_000 };
+    const runs = runMap(first, second);
+    expect(await settleRuns([first, second], { requesterYielded: false, runs })).toBe(true);
+    const stored = loadSubagentRegistryFromSqlite();
+    for (const { runId } of [first, second]) {
+      expect(stored.get(runId)?.requesterTurnRunId).toBeUndefined();
+      expect(stored.get(runId)?.requesterTurnYielded).toBeUndefined();
     }
   });
 
@@ -900,7 +609,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       };
       const originalInline = structuredClone(inline);
       const runs = runMap(entry, inline);
-      const schedule = vi.fn();
 
       expect(await markYielded(runs)).toBe(1);
       expect(runs.get(entry.runId)!.requesterTurnYielded).toBe(true);
@@ -913,24 +621,11 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
             accepted(inline),
             { runId: originalRunId, childSessionKey: sessionKey, expectsCompletionMessage: true },
           ],
-          schedule,
         }),
       ).toBe(expected);
       expect(runs.get(inline.runId)).toEqual(originalInline);
       expect(beforeWrite).toHaveBeenCalledTimes(expected ? 1 : 0);
-      if (expected) {
-        expect(runs.get(entry.runId)!.requesterSettleWake?.batchRunIds).toEqual([entry.runId]);
-        expect(schedule).toHaveBeenCalledExactlyOnceWith(
-          entry.runId,
-          runs.get(entry.runId),
-          "settle",
-        );
-      } else {
-        expect(runs.get(entry.runId)!.requesterSettleWake).toBeUndefined();
-        expect(runs.get(entry.runId)!.requesterTurnRunId).toBe(REQUESTER_TURN);
-        expect(beforeWrite).not.toHaveBeenCalled();
-        expect(schedule).not.toHaveBeenCalled();
-      }
+      expect(runs.get(entry.runId)!.requesterTurnRunId).toBe(REQUESTER_TURN);
     },
   );
 
@@ -951,7 +646,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
         }),
       ).toEqual(new Set([REQUESTER_TURN]));
       expect(await settleRuns([reported, running], { runs: subagentRuns })).toBe(true);
-      expect(subagentRuns.get(running.runId)?.requesterTurnRunId).toBeUndefined();
       expect(
         listAwaitedSubagentSpawningRunIds({
           requesterSessionKey: REQUESTER,
@@ -960,7 +654,8 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       ).toEqual(new Set([REQUESTER_TURN]));
       subagentRuns.set(running.runId, {
         ...subagentRuns.get(running.runId)!,
-        requesterSettleWake: { status: "pending", attemptCount: 0 },
+        requesterTurnRunId: undefined,
+        requesterTurnYielded: undefined,
       });
       expect(
         listAwaitedSubagentSpawningRunIds({
@@ -1001,65 +696,6 @@ describe("settleRequesterTurnAfterSessionSpawns", () => {
       subagentRuns.clear();
     }
   });
-
-  it.each(["delivered", "in_progress", "running", "delete"] as const)(
-    "durably freezes a %s yielded batch before scheduling",
-    async (kind) => {
-      const first = makeRun("run-b");
-      const second = makeRun("run-a");
-      const entries = kind === "running" || kind === "delete" ? [first] : [first, second];
-      if (kind === "running") {
-        first.execution = { ...first.execution, status: "running", endedAt: undefined };
-        first.delivery = { status: "pending" };
-      } else if (kind === "delete") {
-        first.cleanup = "delete";
-        first.cleanupCompletedAt = 2_100;
-        first.retireAfterSettle = true;
-      } else if (kind === "in_progress") {
-        second.delivery = { status: "in_progress" };
-      }
-      const runs = runMap(...entries);
-      const calls: string[] = [];
-      const beforeWrite = () => {
-        calls.push("persist");
-      };
-      const schedule = vi.fn(() => calls.push("schedule"));
-      const write = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
-      expect(await settleRuns(entries, { runs, beforeWrite, schedule })).toBe(true);
-      expect(write).toHaveBeenCalledOnce();
-      const batchRunIds = entries.map((entry) => entry.runId).toSorted();
-      for (const entry of entries) {
-        expect(runs.get(entry.runId)!.requesterSettleWake).toEqual({
-          status: "pending",
-          attemptCount: 0,
-          batchRunIds,
-          requesterYieldBatch: true,
-          requesterRunId: REQUESTER_TURN,
-          yieldedFinalDeliverable: true,
-          rearmGeneration: 1,
-          ...(kind === "running" ? {} : { afterRequesterYield: true }),
-        });
-        expect(runs.get(entry.runId)!.requesterTurnRunId).toBeUndefined();
-        expect(runs.get(entry.runId)!.retireAfterSettle).toBe(kind === "delete" ? true : undefined);
-      }
-      expect(loadSubagentRegistryFromSqlite().get(first.runId)).toMatchObject({
-        requesterTurnRunId: undefined,
-        requesterTurnYielded: undefined,
-        requesterSettleWake: { status: "pending", requesterYieldBatch: true, batchRunIds },
-      });
-      if (kind === "running") {
-        expect(schedule).not.toHaveBeenCalled();
-        expect(calls).toEqual(["persist"]);
-      } else {
-        expect(schedule).toHaveBeenCalledExactlyOnceWith(
-          first.runId,
-          runs.get(first.runId),
-          "settle",
-        );
-        expect(calls).toEqual(["persist", "schedule"]);
-      }
-    },
-  );
 
   it.each([false, true])(
     "retires normal-answer children only after a committed plan (reject: %s)",
@@ -1115,32 +751,27 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
       label: "Work session",
       execution: { status: "terminal", startedAt: NOW - 1_000, endedAt: NOW - 100 },
       pauseReason: "sessions_yield",
-      requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
+      requesterTurnRunId: "run-turn-0",
+      requesterTurnYielded: true,
     });
     const earlierTurn = rosterRun("run-earlier", { requesterTurnRunId: "run-turn-0" });
-    const discarded = { status: "discarded", discardReason: "task-missing" } as const;
+    const closed = { status: "not_required" } as const;
     const completing = rosterRun("run-completing", {
       execution: { status: "terminal", startedAt: NOW - 3_000, endedAt: NOW - 100 },
-      delivery: { status: "in_progress" },
+      delivery: { status: "pending" },
     });
     const paused = rosterRun("run-paused", {
       execution: { status: "terminal", startedAt: NOW - 2_000, endedAt: NOW - 500 },
       pauseReason: "sessions_yield",
       waitForMessage: true,
       delivery: { status: "pending" },
-      requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
+      requesterTurnRunId: "run-turn-0",
+      requesterTurnYielded: true,
     });
     const excluded: Partial<SubagentRunRecord>[] = [
       { requesterTurnRunId: "run-turn-2" },
       { execution: { status: "terminal", endedAt: NOW - 1 }, delivery: { status: "delivered" } },
-      { execution: yielded.execution, pauseReason: "sessions_yield", delivery: discarded },
-      {
-        ...paused,
-        delivery: discarded,
-        runId: "discarded-wait",
-        childSessionKey: "agent:main:subagent:discarded-wait",
-      },
-      { execution: { status: "terminal" }, delivery: discarded },
+      { execution: yielded.execution, delivery: closed },
       { collect: true },
       { expectsCompletionMessage: false },
       { killIntent: { requestedAt: NOW, reason: "stop" } },

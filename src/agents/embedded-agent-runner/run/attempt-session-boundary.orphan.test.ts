@@ -459,6 +459,26 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
+  it("reads a helper result again when a restart cut its turn off", async () => {
+    await withPersistedOrphanBoundary(
+      {
+        parent: true,
+        metadata: true,
+        orphanProvenance: { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
+      },
+      async ({ input }) => {
+        input.attempt.inputProvenance = { kind: "internal_system", sourceTool: "restart" };
+        input.attempt.prompt = "continue after the restart";
+
+        const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
+
+        const prompt = boundary.orphanRepair?.contextEnginePrompt;
+        expect(prompt?.match(/orphan wake/g)).toHaveLength(1);
+        expect(prompt).toContain("continue after the restart");
+      },
+    );
+  });
+
   it.each([
     { kind: "realtime_voice", sourceChannel: "discord" },
     { kind: "realtime_voice" },
@@ -811,21 +831,11 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
-  it.each([
-    ["new request", undefined],
-    ["orphan wake", undefined],
-    ["restart", undefined],
-    ["restart", { kind: "inter_session", sourceTool: "subagent_settle" }],
-  ] as const)(
-    "keeps accepted input in context through %s (prior provenance: %j)",
-    async (nextInput, orphanProvenance) => {
+  it.each(["new request", "orphan wake", "restart"])(
+    "keeps accepted input in context through %s",
+    async (nextInput) => {
       await withPersistedOrphanBoundary(
-        {
-          parent: true,
-          metadata: true,
-          idempotencyKey: "accepted-user:user",
-          orphanProvenance,
-        },
+        { parent: true, metadata: true, idempotencyKey: "accepted-user:user" },
         async ({ input, manager, orphanId, target }) => {
           const original = manager.getEntry(orphanId);
           const before = loadTranscriptEventsSync(target);

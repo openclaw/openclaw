@@ -214,18 +214,6 @@ try {
         controllerSessionKey: parent,
         requesterStorePath: storePath,
         controllerStorePath: storePath,
-        ...(original.delivery?.payload
-          ? {
-              delivery: {
-                ...original.delivery,
-                payload: {
-                  ...original.delivery.payload,
-                  requesterSessionKey: parent,
-                  requesterDisplayKey: parent,
-                },
-              },
-            }
-          : {}),
       };
       rows.set(id, entry);
       if (entry.delivery?.status === "pending") {
@@ -311,11 +299,7 @@ try {
             id,
             {
               ...entry,
-              delivery: {
-                ...entry.delivery,
-                status: "pending" as const,
-                attemptCount: ordinal + 1,
-              },
+              browserCleanupDispatchedAt: ordinal + 1,
             },
           ],
         ]),
@@ -357,7 +341,7 @@ try {
     sha256: hash(
       "sha256",
       JSON.stringify(output, (key, value: unknown) => {
-        if (key === "attemptCount") {
+        if (key === "browserCleanupDispatchedAt") {
           return undefined;
         }
         return value instanceof Map

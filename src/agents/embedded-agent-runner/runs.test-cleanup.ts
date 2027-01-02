@@ -1,7 +1,6 @@
 import { waitForSessionControllerSettlement } from "../../sessions/session-controller.lifecycle-observation.js";
 import { SESSION_CONTROLLER_DRAIN_TIMEOUT_MS } from "../../sessions/session-controller.lifecycle.js";
 import {
-  ABANDONED_EMBEDDED_RUNS,
   ACTIVE_EMBEDDED_RUNS_BY_FILE,
   ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
   EMBEDDED_RUN_COMPLETION_CLAIMS,
@@ -71,7 +70,6 @@ export function createEmbeddedRunsTestApi(clearActiveEmbeddedRun: ClearActiveEmb
       }
       EMBEDDED_RUN_COMPLETION_CLAIMS.clear();
       ACTIVE_EMBEDDED_RUNS_BY_FILE.clear();
-      ABANDONED_EMBEDDED_RUNS.clear();
     },
   };
 }

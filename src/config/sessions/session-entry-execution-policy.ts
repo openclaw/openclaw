@@ -20,7 +20,6 @@ export function captureSessionExecutionPolicy(entry: SessionSharingEntry | undef
     modelOverrideFallbackOriginModel: entry.modelOverrideFallbackOriginModel,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
-    inheritedToolPolicyScope: entry.inheritedToolPolicyScope,
     delegatedOperatorSource: entry.delegatedOperatorSource,
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,

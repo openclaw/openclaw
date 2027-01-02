@@ -20,6 +20,7 @@ export { splitQaModelRef } from "./src/model-selection.js";
 export { buildQaGatewayConfig } from "./src/qa-gateway-config.js";
 export {
   normalizeResponsesInput,
+  readSubagentResults,
   resolveMockSubagentTurn,
 } from "./src/providers/mock-openai/mock-openai-input.js";
 export { liveFrontierProviderDefinition as qaLiveFrontierProvider } from "./src/providers/live-frontier/index.js";
@@ -31,3 +32,4 @@ export {
   qaMaturityTaxonomyIdentity,
   readQaMaturityTaxonomySource,
 } from "./src/scorecard-taxonomy.js";
+export { subagentResultText, subagentResultTurn } from "./src/subagent-result-fixture.js";

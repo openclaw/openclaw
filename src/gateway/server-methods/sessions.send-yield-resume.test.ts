@@ -10,23 +10,24 @@ import {
   emptySqliteCounts,
   observeParentSqlite,
 } from "../../../test/helpers/sqlite-parent-observer.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createRequesterYieldCallback } from "../../agents/openclaw-tools.requester-yield.js";
+import { dropCronRight, resumeCronRight } from "../../agents/paused-turn-cron-right.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
-import { setSubagentAnnounceDeliveryDepsForTest } from "../../agents/subagents/announce/subagent-announce-overrides.test-support.js";
-import { dispatchGatewayMethodInProcess } from "../../agents/subagents/announce/subagent-announce.runtime.js";
+import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
+import { claimSteeredHelper } from "../../agents/subagents/registry/subagent-registry-requester-yield.js";
 import { markSubagentRunPausedAfterYield } from "../../agents/subagents/registry/subagent-registry-run-pause.js";
 import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { observeRootWork } from "../../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import { registerSubagentRun } from "../../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
-import * as requesterAuthority from "../../agents/subagents/requester-cron-authority.js";
+import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { createSessionsYieldTool } from "../../agents/tools/sessions-yield-tool.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
-import * as transcriptArchive from "../../config/sessions/session-accessor.sqlite-archive.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
@@ -37,8 +38,7 @@ import { sessionSharingTestContext } from "./sessions-sharing.test-support.js";
 
 const fixture = useSubagentControlFixture();
 afterEach(() => {
-  requesterAuthority.revokeRequesterCronAuthority("agent:main:main");
-  setSubagentAnnounceDeliveryDepsForTest();
+  dropCronRight("agent:main:main");
   vi.useRealTimers();
 });
 
@@ -102,212 +102,199 @@ async function createInitialYieldFixture(label: string) {
   };
 }
 
-it("continues a yielded child and wakes its original parent once per result of the same batch", async () => {
-  vi.useFakeTimers();
-  const { runSubagentAnnounceFlow } = await vi.importActual<
-    typeof import("../../agents/subagents/announce/subagent-announce.js")
-  >("../../agents/subagents/announce/subagent-announce.js");
-  const archiveRead = vi.spyOn(transcriptArchive, "runSqliteTranscriptArchiveReadWorker");
-  const requesterSessionKey = "agent:main:main";
-  const childSessionKey = "agent:main:subagent:paused-child";
-  const siblingSessionKey = "agent:main:subagent:completed-sibling";
-  const previousRunId = "paused-child-run";
-  const nextRunId = "resumed-child-run";
-  const siblingRunId = "sibling-run";
-  const requesterTurnRunId = "parent-turn";
-  const expectCompletedRun = (runId: string, resultText: string) => {
-    const entry = expectDefined(subagentRuns.get(runId), `completed run ${runId}`);
-    expect(entry).toMatchObject({
-      execution: { status: "terminal", outcome: { status: "ok" } },
-      cleanupCompletedAt: expect.any(Number),
-    });
-    expect(loadSubagentRegistryFromSqlite().get(runId)?.completion?.resultText).toBe(resultText);
-  };
-  const expectSharedRequesterCohort = (runIds: string[], batchRunIds: string[]) => {
-    const wakes = runIds.map(
-      (runId) => expectDefined(subagentRuns.get(runId), `wake owner ${runId}`).requesterSettleWake,
-    );
-    for (const wake of wakes) {
-      expect(wake).toMatchObject({
-        batchRunIds: batchRunIds.toSorted(),
-        requesterYieldBatch: true,
-        rearmGeneration: 1,
+it.each(["current", "retired"] as const)(
+  "continues a yielded child and wakes its original parent once per result of the same batch (%s parent run)",
+  async (parentRun) => {
+    vi.useFakeTimers();
+    const requesterSessionKey = "agent:main:main";
+    const childSessionKey = "agent:main:subagent:paused-child";
+    const siblingSessionKey = "agent:main:subagent:completed-sibling";
+    const previousRunId = "paused-child-run";
+    const nextRunId = "resumed-child-run";
+    const siblingRunId = "sibling-run";
+    const requesterTurnRunId = "parent-turn";
+    const expectCompletedRun = (runId: string, resultText: string) => {
+      const entry = expectDefined(subagentRuns.get(runId), `completed run ${runId}`);
+      expect(entry).toMatchObject({
+        execution: { status: "terminal", outcome: { status: "ok" } },
+        cleanupCompletedAt: expect.any(Number),
+      });
+      expect(loadSubagentRegistryFromSqlite().get(runId)?.completion?.resultText).toBe(resultText);
+    };
+    const expectWaitingParent = (runId: string) =>
+      expect(subagentRuns.get(runId)).toMatchObject({
+        requesterTurnRunId,
+        requesterTurnYielded: true,
+        delivery: { status: "pending" },
+      });
+    const context = sessionSharingTestContext(vi.fn(), getRuntimeConfig());
+    context.resolveGatewayContext = () => context;
+
+    for (const sessionKey of [requesterSessionKey, childSessionKey, siblingSessionKey]) {
+      await writeSubagentSessionEntry({
+        stateDir: fixture.stateDir,
+        agentId: "main",
+        sessionKey,
+        defaultSessionId: `${sessionKey}-session`,
       });
     }
-    return wakes;
-  };
-  const context = sessionSharingTestContext(vi.fn(), getRuntimeConfig());
-  context.resolveGatewayContext = () => context;
-  const delivery = { dispatch: dispatchGatewayMethodInProcess };
-  const dispatch = vi.spyOn(delivery, "dispatch").mockResolvedValue({
-    status: "ok",
-    result: { payloads: [{ text: "Both results received; parent continues." }], meta: {} },
-  });
-  setSubagentAnnounceDeliveryDepsForTest({ dispatchGatewayMethodInProcess: delivery.dispatch });
-
-  for (const sessionKey of [requesterSessionKey, childSessionKey, siblingSessionKey]) {
-    await writeSubagentSessionEntry({
-      stateDir: fixture.stateDir,
-      agentId: "main",
-      sessionKey,
-      defaultSessionId: `${sessionKey}-session`,
-    });
-  }
-  const children = [
-    { runId: previousRunId, childSessionKey, expectsCompletionMessage: true },
-    { runId: siblingRunId, childSessionKey: siblingSessionKey, expectsCompletionMessage: true },
-  ];
-  for (const child of children) {
-    await registerSubagentRun({
-      ...child,
-      childAgentId: "main",
-      sessionEntry: loadSessionEntry({ agentId: "main", sessionKey: child.childSessionKey }),
-      requesterSessionKey,
-      requesterAgentId: "main",
-      requesterTurnRunId,
-      requesterDisplayKey: requesterSessionKey,
-      task: "Complete the existing child task",
-      cleanup: "keep",
-      expectsCompletionMessage: true,
-      gatewayContextResolver: context.resolveGatewayContext,
-    });
-  }
-  const onYield = vi.fn(() => {
+    const children = [
+      { runId: previousRunId, childSessionKey, expectsCompletionMessage: true },
+      { runId: siblingRunId, childSessionKey: siblingSessionKey, expectsCompletionMessage: true },
+    ];
     for (const child of children) {
-      expect(subagentRuns.get(child.runId)?.requesterTurnYielded).toBe(true);
+      await registerSubagentRun({
+        ...child,
+        childAgentId: "main",
+        sessionEntry: loadSessionEntry({ agentId: "main", sessionKey: child.childSessionKey }),
+        requesterSessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId,
+        requesterDisplayKey: requesterSessionKey,
+        task: "Complete the existing child task",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        gatewayContextResolver: context.resolveGatewayContext,
+      });
     }
-  });
-  const yieldTool = createSessionsYieldTool({
-    sessionId: `${requesterSessionKey}-session`,
-    claimYield: createRequesterYieldCallback({
-      requesterSessionKey,
-      requesterAgentId: "main",
-      requesterTurnRunId,
-    }),
-    onYield,
-  });
-  const acknowledgedIntent = createTestCheckpoint();
-  const releaseIntent = createDeferred();
-  let registryWrites = 0;
-  const worker = interceptRegistryWrites(async () => {
-    if (++registryWrites === 1) {
-      acknowledgedIntent.resolve();
-      await releaseIntent.promise;
-    }
-  });
-  const hostSql = observeParentSqlite();
-  try {
-    await withRequesterTestAuthority(requesterTurnRunId, requesterSessionKey, async () => {
-      const yielding = yieldTool.execute("yield-parent", {});
-      await acknowledgedIntent.waitBefore(
-        yielding,
-        "Yield completed before the native acknowledgement handoff",
-      );
-      expect(onYield).not.toHaveBeenCalled();
-      expect(children.map((child) => subagentRuns.get(child.runId)?.requesterTurnYielded)).toEqual([
-        undefined,
-        undefined,
-      ]);
-      releaseIntent.resolve();
-      await expect(yielding).resolves.toMatchObject({ details: { status: "yielded" } });
-      const result = await withLocalSessionPlacementTurnSettlement(
-        {
-          sessionId: `${requesterSessionKey}-session`,
-          sessionKey: requesterSessionKey,
-          agentId: "main",
-          runId: requesterTurnRunId,
-        },
-        async () => ({
-          acceptedSessionSpawns: children,
-          meta: {
-            durationMs: 1,
-            yielded: true,
-            executionTrace: { runner: "cli", attempts: [], fallbackUsed: false },
+    const onYield = vi.fn(() => {
+      for (const child of children) {
+        expect(subagentRuns.get(child.runId)?.requesterTurnYielded).toBe(true);
+      }
+    });
+    const yieldTool = createSessionsYieldTool({
+      sessionId: `${requesterSessionKey}-session`,
+      claimYield: createRequesterYieldCallback({
+        requesterSessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId,
+      }),
+      onYield,
+    });
+    const acknowledgedIntent = createTestCheckpoint();
+    const releaseIntent = createDeferred();
+    let registryWrites = 0;
+    let retireParent = () => {};
+    const worker = interceptRegistryWrites(async () => {
+      if (++registryWrites === 1) {
+        if (parentRun === "retired") {
+          retireParent();
+        }
+        acknowledgedIntent.resolve();
+        await releaseIntent.promise;
+      }
+    });
+    const hostSql = observeParentSqlite();
+    try {
+      await withRequesterTestAuthority(requesterTurnRunId, requesterSessionKey, async (retire) => {
+        retireParent = retire;
+        const yielding = yieldTool.execute("yield-parent", {});
+        await acknowledgedIntent.waitBefore(
+          yielding,
+          "Yield completed before the native acknowledgement handoff",
+        );
+        expect(onYield).not.toHaveBeenCalled();
+        expect(
+          children.map((child) => subagentRuns.get(child.runId)?.requesterTurnYielded),
+        ).toEqual([undefined, undefined]);
+        releaseIntent.resolve();
+        await expect(yielding).resolves.toMatchObject({ details: { status: "yielded" } });
+        const result = await withLocalSessionPlacementTurnSettlement(
+          {
+            sessionId: `${requesterSessionKey}-session`,
+            sessionKey: requesterSessionKey,
+            agentId: "main",
+            runId: requesterTurnRunId,
           },
-        }),
-        {},
-      );
-      expect(result.requesterContinuationSettled).toBe(true);
-      expect(registryWrites).toBe(2);
+          async () => ({
+            acceptedSessionSpawns: children,
+            meta: {
+              durationMs: 1,
+              yielded: true,
+              executionTrace: { runner: "cli", attempts: [], fallbackUsed: false },
+            },
+          }),
+          {},
+        );
+        expect(result.requesterContinuationSettled).toBe(true);
+        expect(registryWrites).toBe(1);
+      });
+    } finally {
+      releaseIntent.resolve();
+      hostSql.restore();
+      worker.mockRestore();
+    }
+    expect(onYield).toHaveBeenCalledOnce();
+    await mutateSubagentRuns([previousRunId], (rows) => {
+      const next = structuredClone(expectDefined(rows.get(previousRunId), "paused child"));
+      expect(markSubagentRunPausedAfterYield({ entry: next })).toBe(true);
+      return { value: undefined, postimages: new Map([[next.runId, next]]) };
     });
-  } finally {
-    releaseIntent.resolve();
-    hostSql.restore();
-    worker.mockRestore();
-  }
-  expect(onYield).toHaveBeenCalledOnce();
-  await mutateSubagentRuns([previousRunId], (rows) => {
-    const next = structuredClone(expectDefined(rows.get(previousRunId), "paused child"));
-    expect(markSubagentRunPausedAfterYield({ entry: next })).toBe(true);
-    return { value: undefined, postimages: new Map([[next.runId, next]]) };
-  });
-  const complete = async (runId: string, sessionKey: string, text: string) => {
-    const announceEntered = createDeferred();
-    fixture.announce.mockImplementationOnce((params) => {
-      announceEntered.resolve();
-      return runSubagentAnnounceFlow(params);
-    });
-    const settleRootWork = observeRootWork();
-    emitAgentEvent({
-      runId,
-      sessionKey,
-      stream: "lifecycle",
-      data: {
-        phase: "end",
-        endedAt: Date.now(),
-        terminalReply: { disposition: "visible", text },
-      },
-    });
-    await announceEntered.promise;
-    await settleRootWork();
-    await fixture.settle();
-  };
-  await complete(siblingRunId, siblingSessionKey, "Sibling result is ready.");
-  expectCompletedRun(siblingRunId, "Sibling result is ready.");
-  expect(dispatch).toHaveBeenCalledTimes(1);
-  expect(dispatch.mock.calls[0]?.[1]?.message).toContain("Sibling result is ready.");
-  expect(subagentRuns.get(siblingRunId)?.requesterSettleWake).toBeUndefined();
-  const [pausedWake] = expectSharedRequesterCohort([previousRunId], [previousRunId, siblingRunId]);
-  expect(pausedWake).toMatchObject({ status: "pending" });
-  expect(pausedWake?.nextAttemptAt).toBeUndefined();
-  expect(pausedWake?.pauseNotice).toBeUndefined();
+    const complete = async (runId: string, sessionKey: string, text: string) => {
+      const announceEntered = createDeferred();
+      fixture.announce.mockImplementationOnce(async (run) => {
+        expect(run).toMatchObject({
+          runId,
+          requesterSessionKey,
+          requesterTurnRunId,
+          requesterTurnYielded: true,
+          completion: { terminalReply: { disposition: "visible", text } },
+        });
+        announceEntered.resolve();
+      });
+      const settleRootWork = observeRootWork();
+      emitAgentEvent({
+        runId,
+        sessionKey,
+        stream: "lifecycle",
+        data: {
+          phase: "end",
+          endedAt: Date.now(),
+          terminalReply: { disposition: "visible", text },
+        },
+      });
+      await announceEntered.promise;
+      await settleRootWork();
+      await fixture.settle();
+    };
+    await complete(siblingRunId, siblingSessionKey, "Sibling result is ready.");
+    expectCompletedRun(siblingRunId, "Sibling result is ready.");
+    expect(fixture.announce).toHaveBeenCalledTimes(1);
+    expect(subagentRuns.get(siblingRunId)?.delivery?.status).toBe("delivered");
+    expectWaitingParent(previousRunId);
 
-  const followup = "Read the completed tool outputs and finish the existing task.";
-  expect(
-    await reactivateCompletedSubagentSession({
-      sessionKey: childSessionKey,
-      runId: nextRunId,
+    const followup = "Read the completed tool outputs and finish the existing task.";
+    expect(
+      await reactivateCompletedSubagentSession({
+        sessionKey: childSessionKey,
+        runId: nextRunId,
+        task: followup,
+        gatewayContextResolver: context.resolveGatewayContext,
+        session: {
+          cfg: getRuntimeConfig(),
+          activeSessionAgentId: "main",
+          sessionEntry:
+            loadSessionEntry({ agentId: "main", sessionKey: childSessionKey }) ?? undefined,
+        },
+      }),
+    ).toBe(true);
+    expect(subagentRuns.has(previousRunId)).toBe(false);
+    const resumed = expectDefined(subagentRuns.get(nextRunId), "resumed child");
+    expect(resumed).toMatchObject({
       task: followup,
-      gatewayContextResolver: context.resolveGatewayContext,
-      session: {
-        cfg: getRuntimeConfig(),
-        activeSessionAgentId: "main",
-        sessionEntry:
-          loadSessionEntry({ agentId: "main", sessionKey: childSessionKey }) ?? undefined,
-      },
-    }),
-  ).toBe(true);
-  expect(subagentRuns.has(previousRunId)).toBe(false);
-  const resumed = expectDefined(subagentRuns.get(nextRunId), "resumed child");
-  expect(resumed).toMatchObject({ task: followup, taskRunId: previousRunId, requesterSessionKey });
-  expect(resumed.pauseReason).toBeUndefined();
-  expectSharedRequesterCohort([nextRunId], [nextRunId, siblingRunId]);
+      taskRunId: previousRunId,
+      requesterSessionKey,
+    });
+    expect(resumed.pauseReason).toBeUndefined();
+    expectWaitingParent(nextRunId);
 
-  await complete(nextRunId, childSessionKey, "Recovered child consumed its tool results.");
-  expectCompletedRun(nextRunId, "Recovered child consumed its tool results.");
-  expect(dispatch).toHaveBeenCalledTimes(2);
-  expect(dispatch.mock.calls[1]?.[1]).toMatchObject({
-    sessionKey: requesterSessionKey,
-    inputProvenance: { sourceTool: "subagent_settle" },
-    message: expect.stringContaining("Recovered child consumed its tool results."),
-  });
-  expect(dispatch.mock.calls[1]?.[1]?.message).not.toContain("Sibling result is ready.");
-  for (const runId of [nextRunId, siblingRunId]) {
-    expect(subagentRuns.get(runId)?.requesterSettleWake).toBeUndefined();
-  }
-  expect(archiveRead).not.toHaveBeenCalled();
-  expect(hostSql.counts).toEqual(emptySqliteCounts());
-});
+    await complete(nextRunId, childSessionKey, "Recovered child consumed its tool results.");
+    expectCompletedRun(nextRunId, "Recovered child consumed its tool results.");
+    expect(fixture.announce).toHaveBeenCalledTimes(2);
+    expect(subagentRuns.get(nextRunId)?.delivery?.status).toBe("delivered");
+    expect(hostSql.counts).toEqual(emptySqliteCounts());
+  },
+);
 
 it.each(["runtime owner", "state source"] as const)(
   "retains the committed outcome after %s replacement",
@@ -357,19 +344,28 @@ it.each(["runtime owner", "state source"] as const)(
       );
       releaseAcknowledgement.resolve();
       const outcome = await first;
-      expect(outcome).toMatchObject({
-        error: {
-          outcome: "committed",
-          publication: retirement === "runtime owner" ? "published" : "superseded",
-        },
-      });
+      expect(outcome).toMatchObject(
+        retirement === "runtime owner"
+          ? { result: { details: { status: "yielded" } } }
+          : { error: { outcome: "committed", publication: "superseded" } },
+      );
       expect(committed).toBe(true);
       await closing;
       expect(writes).toBe(1);
-      expect(onYield).not.toHaveBeenCalled();
+      expect(onYield).toHaveBeenCalledTimes(retirement === "runtime owner" ? 1 : 0);
       expect(entry.requesterTurnYielded).toBeUndefined();
       if (retirement === "runtime owner") {
         expect(subagentRuns.get(runId)?.requesterTurnYielded).toBe(true);
+        expect(
+          resumeCronRight({
+            runId: "continuation",
+            sessionKey: requesterSessionKey,
+            agentId: "main",
+            resumesRunId: requesterTurnRunId,
+            readSession: () =>
+              loadSessionEntry({ agentId: "main", sessionKey: requesterSessionKey }),
+          }),
+        ).toBeUndefined();
       }
     } finally {
       releaseAcknowledgement.resolve();
@@ -418,3 +414,75 @@ it("retains an unknown initial intent until canonical worker restore reconciles 
   expect(subagentRuns.get(runId)?.requesterTurnYielded).toBeUndefined();
   expect(onYield).not.toHaveBeenCalled();
 });
+
+const steeredSessionKey = "agent:main:main";
+const signedIn = (profileId: string) => ({
+  operatorAuthority: createTestOperatorAuthority({ profileId, scopes: ["operator.write"] }),
+});
+const sender = (senderId: string) => ({
+  requesterOrigin: {
+    sessionKey: steeredSessionKey,
+    messageProvider: "discord",
+    accountId: "default",
+    senderId,
+  },
+});
+const annaSignedIn: Pick<SubagentRunRecord, "requesterOperatorSource" | "requesterSourcePolicy"> = {
+  requesterOperatorSource: {
+    kind: "channel",
+    snapshot: {
+      profileId: "anna",
+      scopes: ["operator.write"],
+      reference: { version: 1, id: "3b241101-e2bb-4255-8caf-4136c566a962" },
+    },
+  },
+  requesterSourcePolicy: { sender: {} },
+};
+const annaUnsigned = {
+  requesterSourcePolicy: {
+    sender: { messageProvider: "discord", accountId: "default", senderId: "1" },
+  },
+};
+
+it.each([
+  ["the same signed-in person", annaSignedIn, signedIn("anna"), true],
+  ["another signed-in person", annaSignedIn, signedIn("bob"), false],
+  ["a person without a sign-in", annaSignedIn, sender("2"), false],
+  ["the same sender", annaUnsigned, sender("1"), true],
+  ["another sender", annaUnsigned, sender("2"), false],
+  ["a signed-in person after a sender", annaUnsigned, signedIn("bob"), false],
+] as const)(
+  "%s who steers a running helper waits for its result only with their own access",
+  async (_name, started, caller, waits) => {
+    const child = createSubagentRunRecord({
+      runId: "steered-child",
+      requesterSessionKey: steeredSessionKey,
+      requesterAgentId: "main",
+      requesterTurnRunId: "annas-turn",
+      requesterTurnYielded: true,
+      expectsCompletionMessage: true,
+      ...started,
+    });
+    await mutateSubagentRuns([child.runId], () => ({
+      value: undefined,
+      postimages: new Map([[child.runId, child]]),
+    }));
+
+    const receipt = await claimSteeredHelper({
+      expected: subagentRuns.get(child.runId)!,
+      requesterSessionKey: steeredSessionKey,
+      requesterAgentId: "main",
+      requesterTurnRunId: "later-turn",
+      caller,
+    } as Parameters<typeof claimSteeredHelper>[0]);
+
+    expect(receipt?.expectsCompletionMessage).toBe(waits);
+    for (const row of [
+      subagentRuns.get(child.runId),
+      loadSubagentRegistryFromSqlite().get(child.runId),
+    ]) {
+      expect(row?.requesterTurnRunId).toBe(waits ? "later-turn" : "annas-turn");
+      expect(row?.requesterTurnYielded).toBe(waits ? undefined : true);
+    }
+  },
+);

@@ -17,39 +17,33 @@ import {
   replaceSessionEntry,
   updateSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import { readSessionSubmittedInput } from "../../../config/sessions/session-pending-input-source.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
-import { OperatorRefusalError } from "../../../gateway/operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
-import * as recovery from "../../../gateway/operator-run-recovery.js";
 import {
   createOperatorRecoveryFixture,
   pairedOperator,
 } from "../../../gateway/operator-run-recovery.test-support.js";
-import { readOperatorToolGatewayAuthority } from "../../../gateway/operator-tool-gateway-authority.js";
 import { handleChatAbortRequestWithLifecycle } from "../../../gateway/server-methods/chat-abort-handler.js";
 import {
   createChatAbortContext,
   invokeChatAbortHandler,
 } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { GatewayOperatorAccessUnavailableError } from "../../../infra/operator-authority-error.js";
 import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
-import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
-import { hasNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
-import { adoptSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
+import * as wake from "../../../sessions/wake.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { ensureGatewayOwnerProfile } from "../../../state/user-profiles.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
 import { createTestCheckpoint, createEnteredGate } from "../../entered-gate.test-support.js";
 import * as output from "../announce/subagent-announce-output.js";
-import * as announceRuntime from "../announce/subagent-announce.runtime.js";
 import { withUnreadableReceipt } from "./subagent-announcement.test-support.js";
 import {
   bindLateExecCompletion,
-  deliverLateExecCompletion,
+  settleLateExecCompletion,
 } from "./subagent-late-exec-completion.js";
 import { SESSION_DELIVERY_DEADLINE_MS } from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
@@ -97,10 +91,11 @@ describe("late command completion", () => {
       );
   }
 
-  function successfulDispatch() {
-    return vi
-      .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-      .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+  function holdWakes() {
+    const start = vi
+      .spyOn(wake, "wakeForOwed")
+      .mockReturnValue({ withdraw: () => false, settled: Promise.resolve(true) });
+    return () => start.mock.calls.map(([{ owed }]) => owed);
   }
 
   function settledResult(
@@ -126,7 +121,7 @@ describe("late command completion", () => {
     };
   }
 
-  async function setup(consumed = true) {
+  async function setup() {
     const person = ensureGatewayOwnerProfile("Synthetic late-result requester");
     const context = createContext();
     context.resolveGatewayContext = () => context;
@@ -166,11 +161,7 @@ describe("late command completion", () => {
       task: "Retained original assignment ".repeat(20),
       delivery: {
         status: "delivered",
-        requesterDelivery: {
-          state: consumed ? "consumed" : "waiting",
-          runId: "failure-review",
-          at: Date.now(),
-        },
+        deliveredAt: Date.now(),
       },
     });
     const target = {
@@ -255,7 +246,6 @@ describe("late command completion", () => {
         runId,
         execute,
       );
-    const deliver = () => deliverLateExecCompletion(current(), () => context);
     const stop = async () => {
       const respond = await invokeChatAbortHandler({
         handler: (request) =>
@@ -280,68 +270,15 @@ describe("late command completion", () => {
       expectOriginalUnchanged,
       bind,
       runContinuation,
-      deliver,
     };
   }
 
-  it("retries a chained private report across restart without losing provenance or changing the failure", async () => {
+  it("saves a chained private report once across a restart without changing the failure", async () => {
     const f = await setup();
     const answer = vi
       .spyOn(output, "readSubagentRunFinalAnswerEvidence")
       .mockResolvedValue({ text: "Verified command result", turnTainted: true });
-    let consumed = false;
-    const messages: unknown[] = [];
-    const dispatch = vi
-      .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-      .mockImplementation(async function <T>(
-        ...[method, params, options]: Parameters<
-          typeof announceRuntime.dispatchGatewayMethodInProcess
-        >
-      ) {
-        expect(method).toBe("agent");
-        expect(params).toMatchObject({
-          sessionKey: f.run.requesterSessionKey,
-          deliver: false,
-          channel: "webchat",
-          inputProvenance: {
-            sourceTool: "subagent_settle",
-            sourceSessionKey: f.run.childSessionKey,
-          },
-        });
-        expect(params.to).toBeUndefined();
-        expect(options?.privateCompletion).toBe(true);
-        expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
-          f.person.id,
-        );
-        const input = expectDefined(options?.controllerInput, "owned correction input");
-        expect(hasNetworkChildResult(input)).toBe(true);
-        messages.push(params);
-        adoptSessionControllerSource(input, {
-          protocolRunId: String(params.idempotencyKey),
-          target: expectDefined(input.target, "requester target"),
-          policy: input.policy,
-          adapter: {},
-        });
-        return await withSessionTurn(
-          {
-            sessionKey: f.run.requesterSessionKey,
-            sessionId: f.requester.target.sessionId,
-            target: expectDefined(input.target, "requester target"),
-            controllerInput: input,
-          },
-          async (operation) => {
-            expect(hasNetworkChildResult(expectDefined(operation, "receiving operation"))).toBe(
-              true,
-            );
-            return {
-              status: "ok",
-              inputProcessingCompleted: consumed,
-              result: { payloads: [] },
-            } as T;
-          },
-        );
-      });
-
+    const woken = holdWakes();
     await replaceSessionEntry(chatRef(f.target), {
       sessionId: "replacement-child",
       updatedAt: Date.now(),
@@ -357,8 +294,6 @@ describe("late command completion", () => {
     });
     await f.bind("C1");
     expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
-    await f.deliver();
-    expect(dispatch).not.toHaveBeenCalled();
     await addSubagentRunForTests({
       ...f.original,
       lateExecCompletion: f.current().lateExecCompletion,
@@ -374,129 +309,109 @@ describe("late command completion", () => {
         return settledResult("C3");
       },
     });
-    await f.deliver();
-    expect(dispatch).toHaveBeenCalledOnce();
-    const frozen = f.persisted().lateExecCompletion;
-    expect(frozen).toMatchObject({ runId: "C3", turnTainted: true });
-    expect(frozen?.pendingMessage).toContain("Verified command result");
-    expect(frozen).not.toHaveProperty("previousRunIds");
-    await f.bind("other");
-    expect(f.persisted().lateExecCompletion).toEqual(frozen);
-
-    await reopen();
-    answer.mockClear().mockResolvedValue({ text: "Unrelated clean result" });
-    consumed = true;
-    let receiptLost = false;
-    const receipt = loseReceipt(
-      (command) => !receiptLost && writtenCorrection(command)?.settled === true,
-      () => {
-        receiptLost = true;
+    const id = "subagent:original-task:late:C3";
+    expect(woken()).toEqual([
+      {
+        id,
+        to: expect.objectContaining({ agentId: "main", sessionKey: f.run.requesterSessionKey }),
+        kind: "exec",
+        text: expect.stringContaining("Verified command result"),
+        originFacts: {
+          operatorSource: f.run.requesterOperatorSource,
+          sourcePolicy: undefined,
+          subagent: expect.objectContaining({
+            childSessionKey: f.run.childSessionKey,
+            deliveryContext: { channel: "webchat" },
+            private: true,
+            turnTainted: true,
+          }),
+        },
       },
-    );
-    try {
-      await f.deliver();
-      expect(receiptLost).toBe(true);
-      expect(answer).not.toHaveBeenCalled();
-      expect(messages[1]).toEqual(messages[0]);
-      expect(f.current().lateExecCompletion).toEqual({ runId: "C3", settled: true });
-      expect(f.persisted().lateExecCompletion).toEqual(f.current().lateExecCompletion);
-      await f.bind("C4");
-      await f.deliver();
-      expect(dispatch).toHaveBeenCalledTimes(2);
-      f.expectOriginalUnchanged();
-    } finally {
-      receipt.mockRestore();
-      if (receiptLost) {
-        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-      }
-    }
+    ]);
+    expect(
+      await readSessionSubmittedInput(f.requester.target, id, { includeSource: true }),
+    ).toMatchObject({ source: "pending", state: "queued" });
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C3", settled: true });
+    await reopen();
+    await f.runContinuation("C4");
+    expect(woken()).toHaveLength(1);
+    f.expectOriginalUnchanged();
   });
 
-  it.each(["refusal", "Stop"])(
-    "keeps a correction through a policy outage and retires it on %s",
-    async (end) => {
-      const f = await setup();
-      vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
-        text: "Late successful result",
-        turnTainted: true,
-      });
-      await f.runContinuation("C1");
-      const admission = vi
-        .spyOn(recovery, "restoreGatewayQueuedOperatorRecovery")
-        .mockRejectedValue(new GatewayOperatorAccessUnavailableError());
-      const dispatch = successfulDispatch();
-      await f.deliver();
-      expect(f.persisted().lateExecCompletion?.pendingMessage).toContain("Late successful result");
-      expect(dispatch).not.toHaveBeenCalled();
-      if (end === "Stop") {
-        await f.stop();
-        expect(f.persisted().suppressCompletionDelivery).toBe(true);
-      } else {
-        admission.mockRejectedValue(new OperatorRefusalError("role-denies"));
-      }
-      let failedRetirement = false;
-      sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
-        if (!failedRetirement && writtenCorrection(command)?.settled) {
-          failedRetirement = true;
-          throw new Error("First correction retirement write unavailable");
-        }
-        return scope.execute(command, options);
-      });
-      await f.deliver();
-      expect(failedRetirement).toBe(true);
-      expect(admission).toHaveBeenCalledTimes(end === "Stop" ? 1 : 2);
-      expect(f.persisted().lateExecCompletion?.settled).toBe(true);
-      admission.mockRestore();
-      await reopen();
-      await f.deliver();
-      expect(dispatch).not.toHaveBeenCalled();
-      f.expectOriginalUnchanged();
-    },
-  );
+  it("saves nothing for a parent chat that was replaced", async () => {
+    const f = await setup();
+    vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({ text: "Too late" });
+    const woken = holdWakes();
+    await replaceSessionEntry(chatRef(f.requester.target), {
+      sessionId: "replacement-parent",
+      updatedAt: Date.now(),
+    });
+    await f.runContinuation("C1");
+    expect(woken()).toEqual([]);
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+  });
 
-  it.each([false, true])(
-    "retains a linked terminal success until failure consumption or its existing deadline (expired=%s)",
-    async (expired) => {
-      const f = await setup(false);
-      vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
-        text: "Retained successful C1 result",
-        turnTainted: true,
+  it("takes back a saved report that still waits for its turn when the chat is stopped", async () => {
+    const f = await setup();
+    vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({ text: "Too late" });
+    const start = vi.spyOn(wake, "wakeForOwed");
+    const saved = () =>
+      readSessionSubmittedInput(f.requester.target, "subagent:original-task:late:C1", {
+        includeSource: true,
       });
-      const dispatch = successfulDispatch();
-      await f.runContinuation("C1");
-      await f.deliver();
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(f.persisted().lateExecCompletion).toMatchObject({ runId: "C1", turnTainted: true });
-      if (expired) {
-        const clock = vi
-          .spyOn(Date, "now")
-          .mockReturnValue(f.original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
-        try {
-          await f.deliver();
-          expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
-          expect(dispatch).not.toHaveBeenCalled();
-          f.expectOriginalUnchanged();
-        } finally {
-          clock.mockRestore();
-        }
-        return;
-      }
-      await reopen();
-      const deliveredFailure = {
-        status: "delivered" as const,
-        requesterDelivery: { state: "consumed" as const, runId: "failure-review", at: Date.now() },
-      };
-      await addSubagentRunForTests({ ...f.current(), delivery: deliveredFailure });
-      await f.deliver();
-      expect(dispatch).toHaveBeenCalledOnce();
-      expect(dispatch.mock.calls[0]?.[1]).toMatchObject({
-        message: expect.stringContaining("Retained successful C1 result"),
-        idempotencyKey: expect.stringContaining(":C1"),
-      });
-      expect(f.persisted().execution).toEqual(f.original.execution);
-      expect(f.persisted().delivery).toEqual(deliveredFailure);
-    },
-  );
+    await f.runContinuation("C1");
+    expect(await saved()).toMatchObject({ source: "pending", state: "queued" });
+    await f.stop();
+    await start.mock.results[0]!.value.settled;
+    expect(await saved()).toMatchObject({ state: "cancelled" });
+  });
+
+  it("sends a report that an older version saved but didn't send, once and past its deadline", async () => {
+    const f = await setup();
+    const woken = holdWakes();
+    await addSubagentRunForTests({
+      ...f.original,
+      lateExecCompletion: { runId: "C1", pendingMessage: "Saved report", turnTainted: true },
+    });
+    await reopen();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(f.original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
+    try {
+      await settleLateExecCompletion(f.current());
+      await settleLateExecCompletion(f.current());
+    } finally {
+      clock.mockRestore();
+    }
+    expect(woken()).toEqual([
+      expect.objectContaining({
+        id: "subagent:original-task:late:C1",
+        text: "Saved report",
+        originFacts: expect.objectContaining({
+          subagent: expect.objectContaining({ private: true, turnTainted: true }),
+        }),
+      }),
+    ]);
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+    f.expectOriginalUnchanged();
+  });
+
+  it("gives up on a linked command that never reports back", async () => {
+    const f = await setup();
+    await f.bind("C1");
+    await settleLateExecCompletion(f.current());
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(f.original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
+    try {
+      await settleLateExecCompletion(f.current());
+    } finally {
+      clock.mockRestore();
+    }
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+    f.expectOriginalUnchanged();
+  });
 
   it.each(["Stop", "successor"])(
     "keeps a failed first link visible to %s before storage recovers",
@@ -510,7 +425,7 @@ describe("late command completion", () => {
         }
         return scope.execute(command, options);
       });
-      const dispatch = successfulDispatch();
+      const woken = holdWakes();
       vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockImplementation(async (run) => ({
         text: "Confirmed " + run.runId,
       }));
@@ -539,9 +454,7 @@ describe("late command completion", () => {
         await fixture.settle();
       }
       await reopen();
-      await f.deliver();
-      await f.deliver();
-      expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual(
+      expect(woken().map(({ text }) => text)).toEqual(
         next === "Stop" ? [] : [expect.stringContaining("Confirmed C2")],
       );
       expect(f.persisted().lateExecCompletion?.settled).toBe(true);
@@ -551,7 +464,6 @@ describe("late command completion", () => {
   it.for([
     "retry",
     "unknown",
-    "stop",
     "deadline",
     "link-retry",
     "link-unknown",
@@ -560,6 +472,7 @@ describe("late command completion", () => {
     "finishes the child while the registry recovers its correction (%s)",
     async (mode, { signal }) => {
       const f = await setup();
+      const woken = holdWakes();
       const expiresDuringReadback = mode === "link-unknown-deadline";
       const linking = mode === "link-retry" || mode === "link-unknown" || expiresDuringReadback;
       const unknown = mode === "unknown" || mode === "link-unknown" || expiresDuringReadback;
@@ -572,11 +485,7 @@ describe("late command completion", () => {
       let injected = false;
       const select: Parameters<typeof withUnreadableReceipt>[4] = (command) => {
         const correction = writtenCorrection(command);
-        if (
-          correction?.runId !== "C1" ||
-          correction.settled ||
-          Boolean(correction.pendingMessage) === linking
-        ) {
+        if (correction?.runId !== "C1" || Boolean(correction.settled) === linking) {
           return false;
         }
         writes.push(correction);
@@ -663,9 +572,7 @@ describe("late command completion", () => {
       let restoreClock: (() => void) | undefined;
       try {
         await reached.waitBefore(running, "capture never started", signal);
-        if (mode === "stop") {
-          await f.stop();
-        } else if (mode !== "deadline") {
+        if (mode !== "deadline") {
           await withinTest(retryingGate.entered, signal);
           expect(linking ? execute : event.onTerminal).toHaveBeenCalledOnce();
         }
@@ -687,9 +594,6 @@ describe("late command completion", () => {
         );
         retryingGate.release();
         await fixture.settle();
-        if (mode === "deadline") {
-          await f.deliver();
-        }
         if (expiresDuringReadback) {
           await expect(
             persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "fenced" })),
@@ -697,38 +601,26 @@ describe("late command completion", () => {
           readbackUnavailable = false;
           await testing.sweepOnceForTests();
           await fixture.settle();
-          const dispatch = successfulDispatch();
-          await f.deliver();
-          expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
-          expect(dispatch).not.toHaveBeenCalled();
-          expect(writes).toHaveLength(1);
           await expect(
             persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "reconciled" })),
           ).resolves.toBe("reconciled");
-        } else if (mode === "stop" || mode === "deadline") {
-          expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
-          expect(writes).toHaveLength(1);
-        } else {
-          expect(writes).toHaveLength(unknown ? 1 : 2);
-          if (!unknown) {
-            expect(writes[1]).toEqual(writes[0]);
-          }
-          const frozen = f.persisted().lateExecCompletion;
-          expect(frozen).toMatchObject({
-            runId: "C1",
-            pendingMessage: expect.stringContaining(fullReport),
-            turnTainted: true,
-          });
-          await reopen(restore);
-          expect(f.persisted().lateExecCompletion).toEqual(frozen);
-          const dispatch = successfulDispatch();
-          await f.deliver();
-          await f.deliver();
-          expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([
-            frozen?.pendingMessage,
-          ]);
-          expect(dispatch.mock.calls[0]?.[1].idempotencyKey).toContain(":C1");
         }
+        await settleLateExecCompletion(f.current());
+        expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
+        expect(writes).toHaveLength(unknown ? 1 : 2);
+        expect(woken()).toEqual(
+          expiresDuringReadback
+            ? []
+            : [
+                expect.objectContaining({
+                  id: "subagent:original-task:late:C1",
+                  text: expect.stringContaining(fullReport),
+                  originFacts: expect.objectContaining({
+                    subagent: expect.objectContaining({ turnTainted: true }),
+                  }),
+                }),
+              ],
+        );
         f.expectOriginalUnchanged();
       } finally {
         readbackUnavailable = false;
@@ -763,7 +655,7 @@ describe("late command completion", () => {
         await testing.sweepOnceForTests();
         await fixture.settle();
       };
-      const dispatch = successfulDispatch();
+      const woken = holdWakes();
       await f.runContinuation("C1", {
         execute: async () => {
           await append("C1", "Checkpoint: more work remains.");
@@ -785,7 +677,7 @@ describe("late command completion", () => {
       const beforeRestart = f.persisted().lateExecCompletion;
       await reopen();
       await sweep();
-      expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([]);
+      expect(woken()).toEqual([]);
       expect([beforeRestart, f.persisted().lateExecCompletion]).toEqual([
         { runId: "C1" },
         { runId: "C1" },
@@ -802,10 +694,10 @@ describe("late command completion", () => {
       await sweep();
       await reopen();
       await sweep();
-      expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([
+      expect(woken().map(({ text }) => text)).toEqual([
         expect.stringContaining("Confirmed complete result."),
       ]);
-      expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Checkpoint: more work remains.");
+      expect(JSON.stringify(woken())).not.toContain("Checkpoint: more work remains.");
       expect(f.persisted().lateExecCompletion).toEqual({ runId: "C2", settled: true });
       f.expectOriginalUnchanged();
     },
@@ -816,15 +708,12 @@ describe("late command completion", () => {
     const answer = vi
       .spyOn(output, "readSubagentRunFinalAnswerEvidence")
       .mockResolvedValue({ text: "Nonterminal C1 progress" });
-    const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
+    const woken = holdWakes();
     await f.runContinuation("C1", {
       execute: async () => settledResult("C1", undefined, "failed"),
     });
-    expect(f.persisted().lateExecCompletion?.pendingMessage).toBeUndefined();
     await f.childState("unrelated-latest-run", "done");
-    await f.deliver();
     expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
-    expect(dispatch).not.toHaveBeenCalled();
     answer.mockClear();
     await f.bind("unrelated-success", "unrelated-latest-run");
     expect(f.persisted().lateExecCompletion?.runId).toBe("C1");
@@ -842,9 +731,8 @@ describe("late command completion", () => {
     const otherBefore = loadSubagentRegistryFromSqlite().get(other.runId);
     await f.bind("late-original-command");
     expect(f.persisted().lateExecCompletion?.runId).toBe("C1");
-    await f.deliver();
     expect(answer).not.toHaveBeenCalled();
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(woken()).toEqual([]);
     expect(loadSubagentRegistryFromSqlite().get(other.runId)).toEqual(otherBefore);
     f.expectOriginalUnchanged();
   });

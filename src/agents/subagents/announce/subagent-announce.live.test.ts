@@ -49,8 +49,8 @@ async function readCompletionProvenance(sessionKey: string, agentId: string) {
     const provenance = normalizeInputProvenance(record.provenance);
     if (
       record.role === "user" &&
-      (provenance?.sourceTool === "subagent_announce" ||
-        provenance?.sourceTool === "subagent_settle")
+      provenance?.kind === "internal_system" &&
+      provenance.sourceTool === "exec"
     ) {
       return provenance;
     }
@@ -125,11 +125,7 @@ describeLive("subagent announce live", () => {
       const provenance = await waitFor("internal completion provenance", () =>
         readCompletionProvenance(sessionKey, "main"),
       );
-      expect(provenance).toMatchObject({
-        kind: "inter_session",
-        sourceChannel: "internal",
-        sourceTool: expect.stringMatching(/^subagent_(?:announce|settle)$/),
-      });
+      expect(provenance).toMatchObject({ kind: "internal_system", sourceTool: "exec" });
     },
     10 * 60_000,
   );
@@ -219,7 +215,8 @@ describeLive("subagent announce live", () => {
             run.execution.outcome?.status === "ok",
         );
       });
-      expect(completedRunBeforeDelivery.delivery?.announcedAt).toBeUndefined();
+      expect(completedRunBeforeDelivery.delivery?.status).toBe("pending");
+      expect(completedRunBeforeDelivery.delivery?.deliveredAt).toBeUndefined();
       expect(parentObservedAt).toBeUndefined();
 
       const parent = await initialRequest;
@@ -231,31 +228,26 @@ describeLive("subagent announce live", () => {
         listSubagentRunsForRequester(sessionKey).find(
           (run) =>
             run.runId === completedRunBeforeDelivery.runId &&
-            typeof run.delivery?.enqueuedAt === "number" &&
-            typeof run.delivery?.deliveredAt === "number" &&
-            typeof run.delivery?.announcedAt === "number",
+            run.delivery?.status === "delivered" &&
+            typeof run.delivery.deliveredAt === "number",
         ),
       );
-      const enqueuedAt = completedRun.delivery?.enqueuedAt ?? 0;
+      const childEndedAt = completedRun.execution.endedAt ?? 0;
       const deliveredAt = completedRun.delivery?.deliveredAt ?? 0;
-      const announcedAt = completedRun.delivery?.announcedAt ?? 0;
-      const enqueuedToDeliveredMs = deliveredAt - enqueuedAt;
-      const announcedToParentObservedMs = Math.abs(parentObservedAt - announcedAt);
+      const endedToDeliveredMs = deliveredAt - childEndedAt;
+      const deliveredToParentObservedMs = Math.abs(parentObservedAt - deliveredAt);
       console.log(
         `[issue-82913] repro ${JSON.stringify({
           runId: completedRun.runId,
-          childEndedAt: completedRun.execution.endedAt,
-          completionEnqueuedAt: enqueuedAt,
+          childEndedAt,
           completionDeliveredAt: deliveredAt,
-          completionAnnouncedAt: announcedAt,
           parentObservedAt,
-          enqueuedToDeliveredMs,
-          announcedToParentObservedMs,
+          endedToDeliveredMs,
+          deliveredToParentObservedMs,
         })}`,
       );
-      expect(completedRun.delivery?.announcedAt).toBe(deliveredAt);
-      expect(enqueuedToDeliveredMs).toBeGreaterThan(10_000);
-      expect(announcedToParentObservedMs).toBeLessThan(20_000);
+      expect(endedToDeliveredMs).toBeGreaterThan(10_000);
+      expect(deliveredToParentObservedMs).toBeLessThan(20_000);
     },
     10 * 60_000,
   );

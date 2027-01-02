@@ -39,7 +39,7 @@ async function collect(until: () => boolean) {
 
 const control = await runWithTurnObjectCensus(
   "codex",
-  "announce",
+  "cron",
   undefined,
   async () => makeTargets(),
   () => "ok",
@@ -52,7 +52,7 @@ const measured = Promise.withResolvers<WeakRef<{ linked: Uint8Array[] }>[]>();
 const finish = Promise.withResolvers<void>();
 const run = runWithTurnObjectCensus(
   "codex",
-  "announce",
+  "cron",
   undefined,
   async () => {
     measured.resolve(makeTargets());
@@ -79,7 +79,7 @@ assert.deepEqual(
     {
       kind: "attempt_context",
       harness: "codex",
-      trigger: "announce",
+      trigger: "cron",
       outcome: "error",
       created: 2,
       finalized: 1,

@@ -5,7 +5,6 @@ import {
   setChannelSourceTurnId,
   setChannelSourceTurnSameThreadRequired,
 } from "../../auto-reply/reply/source-turn-id.js";
-import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   injectTimestamp,
@@ -27,7 +26,6 @@ import {
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
 import { isClaudeCliProvider } from "../cli-output-records.js";
-import { buildCliMcpDelegationCapabilityBinding } from "../cli-runner/mcp-grant-context.js";
 import { resolveCliRuntimeToolsAllow } from "../cli-runner/tool-policy.js";
 import {
   clearCliSessionInStore,
@@ -39,29 +37,17 @@ import {
   resolveCliSessionClearReason,
   shouldClearFailedCliSessionBinding,
 } from "../cli-session.js";
-import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
-import { resolveConversationToolPolicies } from "../conversation-tool-policy-pipeline.js";
-import { isFallbackAttempt, resolveDelegationCapability } from "../delegation-capability.js";
 import { withAdmittedCliCandidate } from "../embedded-agent-runner/run-entry-cli.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent, type EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { resolveAvailableAgentHarnessPolicy } from "../harness/selection.js";
-import { buildAgentInternalEventContext as buildEventContext } from "../internal-events.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { isCliProvider } from "../model-selection.js";
-import { hasVerifiedRequesterCompletionHandoff } from "../requester-tool-policy.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
-import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
-import {
-  isSubagentAnnounceCompletionHandoff,
-  isTrustedSubagentCompletionHandoffForRun,
-} from "../subagents/announce/subagent-announce-handoff.js";
-import { withPreparedSessionCapabilityRead } from "../subagents/spawn/subagent-session-store.js";
-import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../tool-policy-match.js";
 import { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS } from "../tool-result-limits.js";
 import {
   createCommandSuccessfulAuthProfileCallback,
@@ -70,7 +56,6 @@ import {
 } from "./attempt-auth-selection.js";
 import {
   buildClaudeCliFallbackContextPrelude,
-  resolveCompletionToolPolicy,
   resolveFallbackRetryPrompt,
   rebaseExecApprovalContinuationPromptRange,
 } from "./attempt-execution.helpers.js";
@@ -84,80 +69,6 @@ const log = createSubsystemLogger("agents/agent-command");
 export async function runAgentAttempt(params: AgentAttemptParams) {
   const selectedAuthProfile = resolveCommandAuthProfileSelection(params);
   const isRawModelRun = params.opts.modelRun === true || params.opts.promptMode === "none";
-  const isSubagentAnnounceHandoff = isSubagentAnnounceCompletionHandoff({
-    inputProvenance: params.opts.inputProvenance,
-    internalEvents: params.opts.internalEvents,
-  });
-  const exactSubagentCompletionHandoff = isTrustedSubagentCompletionHandoffForRun({
-    handoff: params.opts.trustedInternalHandoff,
-    inputProvenance: params.opts.inputProvenance,
-    internalEvents: params.opts.internalEvents,
-    sessionKey: params.sessionKey,
-    sessionId: params.sessionId,
-    provider: params.providerOverride,
-    model: params.modelOverride,
-  });
-  const trustedSubagentCompletionHandoff =
-    exactSubagentCompletionHandoff &&
-    (await withPreparedSessionCapabilityRead(() =>
-      hasVerifiedRequesterCompletionHandoff({
-        config: params.cfg,
-        sessionKey: params.sessionKey,
-        inputProvenance: params.opts.inputProvenance,
-        trustedInternalHandoff: params.opts.trustedInternalHandoff,
-        sessionId: params.sessionId,
-        modelProvider: params.providerOverride,
-        modelId: params.modelOverride,
-      }),
-    ));
-  const trustedSubagentAnnounceHandoff =
-    isSubagentAnnounceHandoff && trustedSubagentCompletionHandoff;
-  const completionRequestsMessageDelivery =
-    trustedSubagentAnnounceHandoff &&
-    !isRawModelRun &&
-    params.opts.disableMessageTool !== true &&
-    messageToolOwnsVisibleReply(params.opts);
-  const completionSandboxStatus = completionRequestsMessageDelivery
-    ? resolveSandboxRuntimeStatus({
-        cfg: params.cfg,
-        sessionKey: params.sessionKey,
-        classificationSessionKey: params.opts.runtimePolicySessionKey ?? params.sessionKey,
-        agentId: params.sessionAgentId,
-        preparedSessionEntry: params.sessionEntry ?? null,
-      })
-    : undefined;
-  const completionCapabilityProfile = completionRequestsMessageDelivery
-    ? await prepareConversationCapabilityProfile({
-        config: params.cfg,
-        sessionKey: params.sessionKey,
-        sessionId: params.sessionId,
-        agentId: params.sessionAgentId,
-        senderId: params.runContext.senderId,
-        senderName: params.runContext.senderName,
-        senderUsername: params.runContext.senderUsername,
-        senderE164: params.runContext.senderE164,
-        modelProvider: params.providerOverride,
-        modelId: params.modelOverride,
-        sandboxToolPolicy: completionSandboxStatus?.sandboxed
-          ? completionSandboxStatus.toolPolicy
-          : undefined,
-        inputProvenance: params.opts.inputProvenance,
-        trustedInternalHandoff: params.opts.trustedInternalHandoff,
-      })
-    : undefined;
-  const completionToolPolicies = completionCapabilityProfile
-    ? resolveConversationToolPolicies({
-        capabilityProfile: completionCapabilityProfile,
-        additionalProfileAllow: ["message"],
-        additionalPolicyAllow: ["message"],
-        additionalInheritedAllow: ["message"],
-      })
-    : undefined;
-  const completionNeedsMessageDelivery =
-    completionCapabilityProfile?.policy.requesterPolicySource === "completion-handoff" &&
-    completionToolPolicies !== undefined &&
-    isToolAllowedByPolicies("message", Object.values(completionToolPolicies)) &&
-    isRuntimeToolAllowed("message", params.opts.toolsAllow);
   const claudeCliFallbackPrelude =
     !isRawModelRun &&
     params.isFallbackRetry &&
@@ -205,25 +116,12 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionAgentId: params.sessionAgentId,
     sessionEntry: params.sessionEntry,
   });
-  const {
-    completionRetainsRequesterTools,
-    runtimeToolsAllow: completionToolsAllow,
-    disableTools,
-    cliMcpReplay,
-  } = resolveCompletionToolPolicy({
-    run: params,
-    trustedSubagentAnnounceHandoff,
-    isSubagentAnnounceHandoff,
-    isRawModelRun,
-    isCliExecutionProvider,
-    cliExecutionProvider,
-    completionNeedsMessageDelivery,
-  });
+  const disableTools = params.opts.modelRun === true;
   // CLI backends run their own tools, so every sender ceiling holds to the read-only allowlist.
   const runtimeToolsAllow =
     isCliExecutionProvider && readRunExecutionGrant(params)?.permissionCeiling
-      ? narrowToolsAllowToSenderCeiling(completionToolsAllow)
-      : completionToolsAllow;
+      ? narrowToolsAllowToSenderCeiling(params.opts.toolsAllow)
+      : params.opts.toolsAllow;
   const cliRuntimeToolsAllow = isExactToolGrant(runtimeToolsAllow)
     ? runtimeToolsAllow
     : mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
@@ -417,7 +315,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             mediaTaskIdsBefore,
             params.sessionAgentId,
           );
-        const { internalEvents, runtimeContextFragments: supplementalContext } = params.opts;
         let result: EmbeddedAgentRunResult;
         try {
           const forkStoreParams =
@@ -453,14 +350,11 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             persistAssistantTranscript:
               params.storePath !== undefined && params.sessionStore !== undefined,
             prompt: cliPrompt,
-            runtimeContextFragments: buildEventContext(internalEvents, supplementalContext),
+            runtimeContextFragments: params.opts.runtimeContextFragments,
             transcriptPrompt: cliTranscriptPrompt,
             modelProvider: params.providerOverride,
             requesterModel: { provider: params.providerOverride, model: params.modelOverride },
             provider: cliExecutionProvider,
-            trustedInternalHandoff: completionRetainsRequesterTools
-              ? params.opts.trustedInternalHandoff
-              : undefined,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
             onExecutionStarted: waitsForLiveSlot ? assertSettlementCurrent : publishStart,
             onCommandStart: waitsForLiveSlot ? publishStart : undefined,
@@ -471,7 +365,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             cronCreatorCallerOrigin: params.opts.cronCreatorAuthorityCapability?.callerOrigin,
             requireExplicitMessageTarget:
               params.opts.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey),
-            ...cliMcpReplay,
             cliSessionBindingFacts: params.opts.cliSessionBindingFacts,
             cliSessionId: cliSessionBinding?.sessionId,
             cliSessionBinding,
@@ -509,20 +402,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             ...buildCommandAttemptToolContext(params),
             currentInboundEventKind: params.runContext.currentInboundEventKind,
             toolBindings: params.opts.toolBindings,
-            currentChannelId:
-              params.runContext.currentChannelId ??
-              (completionNeedsMessageDelivery
-                ? (params.opts.replyTo ?? params.opts.to)
-                : undefined),
             toolsAllow: resolveCliRuntimeToolsAllow(cliRuntimeToolsAllow),
-            ...buildCliMcpDelegationCapabilityBinding(
-              resolveDelegationCapability({
-                fallbackActive: isFallbackAttempt(params),
-                inputProvenance: params.opts.inputProvenance,
-                disableTools,
-                toolsAllow: runtimeToolsAllow,
-              }),
-            ),
             cleanupCliLiveSessionOnRunEnd: params.opts.cleanupCliLiveSessionOnRunEnd,
             ...(forkStoreParams && cliSessionBinding?.forkNextResume !== true
               ? {
@@ -656,11 +536,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     abortSignal: params.opts.abortSignal,
     toolsAllow: runtimeToolsAllow,
     runtimePluginToolGrant: params.opts.runtimePluginToolGrant,
-    trustedInternalHandoff: trustedSubagentCompletionHandoff
-      ? params.opts.trustedInternalHandoff
-      : undefined,
     cronCreatorAuthorityCapability: params.opts.cronCreatorAuthorityCapability,
-    internalEvents: params.opts.internalEvents,
     runtimeContextFragments: params.opts.runtimeContextFragments,
     requireExplicitMessageTarget: params.opts.requireExplicitMessageTarget,
     disableMessageTool: params.opts.disableMessageTool,

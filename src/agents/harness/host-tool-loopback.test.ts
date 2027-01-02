@@ -398,26 +398,6 @@ describe("openHarnessToolLoopback", () => {
     expect(state.grantContext?.nativeCronCreatorToolAllowlist).toBeUndefined();
   });
 
-  it("opens no loopback for a settle-batch completion turn", async () => {
-    const loopback = await openHarnessToolLoopback({
-      attempt: {
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        trustedInternalHandoff: {
-          kind: "subagent-completion",
-          sourceSessionKey: "agent:main:subagent:a",
-          targetSessionKey: "agent:main:main",
-          settleBatch: { sourceSessionKeys: ["agent:main:subagent:a"], isCurrent: () => true },
-        },
-      } as unknown as Parameters<typeof openHarnessToolLoopback>[0]["attempt"],
-      config: {},
-      assertActive: () => {},
-      signal: undefined,
-    });
-    expect(loopback).toBeUndefined();
-    expect(state.capture).toBeUndefined();
-  });
-
   it("builds tools for the attempt's policy session and question authority", async () => {
     const { loopback } = await open();
     expect(state.contextRun).toMatchObject({

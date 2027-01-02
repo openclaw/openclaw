@@ -21,10 +21,7 @@ import {
   drainSessionStateForTest,
   useSessionStoreTempDirs,
 } from "../../test-utils/session-state-cleanup.js";
-import {
-  readFollowupRequest,
-  SessionFollowupCompletion,
-} from "../subagents/completion/session-followup-completion.js";
+import * as subagentRegistry from "../subagents/registry/subagent-registry.js";
 import { createSessionsChannelTestRegistry } from "./sessions-channel-fixture.test-support.js";
 import {
   registerSessionsSendFixedOwnerTests,
@@ -80,15 +77,9 @@ vi.mock("./sessions-send-followup-custody.js", async (importOriginal) => {
     ) =>
       retainedFollowup.enabled
         ? {
-            ...params,
-            requesterSessionId: "requester-incarnation",
-            custody: {
-              signal: new AbortController().signal,
-              assertCurrent: () => {},
-              release: () => {},
-              run: <T>(run: () => T) => run(),
-              runWithRequester: <T>(run: () => Promise<T>) => run(),
-            },
+            assertCurrent: () => {},
+            release: () => {},
+            runWithRequester: <T>(run: () => Promise<T>) => run(),
           }
         : actual.prepareSessionsSendFollowup(params),
   };
@@ -380,11 +371,9 @@ describe("plugin-owned child followup", () => {
         spawnedBy: MAIN_AGENT_SESSION_KEY,
         pluginOwnerId: "fixture-owner",
       });
-      let completion: SessionFollowupCompletion | undefined;
-      const notices: string[] = [];
-      runSessionsSendA2AFlow.mockImplementation(async () => {
-        notices.push("native:finished");
-      });
+      const register = vi
+        .spyOn(subagentRegistry, "registerSubagentRun")
+        .mockResolvedValue(undefined);
       const scope = {
         pluginId: "fixture-owner",
         isWebchatConnect: () => false,
@@ -401,16 +390,7 @@ describe("plugin-owned child followup", () => {
       };
       callGatewayMock.mockImplementation(
         async (request: { method: string; params?: Record<string, unknown> }) => {
-          if (request.method === "agent") {
-            const retained = readFollowupRequest(runId, child);
-            if (retained) {
-              completion = SessionFollowupCompletion.bind(retained);
-              retained.completion = completion;
-              completion.markAccepted(runId);
-            }
-            return { runId, acceptedAt: 123 };
-          }
-          return {};
+          return request.method === "agent" ? { runId, acceptedAt: 123 } : {};
         },
       );
       retainedFollowup.enabled = true;
@@ -429,29 +409,27 @@ describe("plugin-owned child followup", () => {
           }),
         );
         const owned = ownership === "owned";
-        if (completion) {
-          await completion.settle(runId, {
-            status: "ok",
-            replyText: "finished",
-            terminalReply: { disposition: "visible", text: "finished" },
-          });
-          completion.finishExecution(runId);
-          await vi.waitFor(() => expect(runSessionsSendA2AFlow).toHaveBeenCalledTimes(1));
-        }
-        if (owned) {
-          notices.push("plugin:finished");
-        }
-        expect(notices).toEqual([owned ? "plugin:finished" : "native:finished"]);
+        expect(register.mock.calls.map(([run]) => run)).toEqual(
+          owned
+            ? []
+            : [
+                expect.objectContaining({
+                  runId,
+                  childSessionKey: child,
+                  requesterSessionKey: MAIN_AGENT_SESSION_KEY,
+                  completionTarget: "parent",
+                  expectsCompletionMessage: true,
+                }),
+              ],
+        );
+        expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
         expect(requireDetails(result)).toMatchObject({
           status: "accepted",
           targetDisposition: "queued",
           delivery: { status: owned ? "skipped" : "pending" },
         });
-        if (owned) {
-          expect(completion).toBeUndefined();
-        }
       } finally {
-        completion?.close();
+        register.mockRestore();
         retainedFollowup.enabled = false;
       }
     },

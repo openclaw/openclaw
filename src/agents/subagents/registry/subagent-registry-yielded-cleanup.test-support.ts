@@ -17,7 +17,7 @@ export function registerYieldedParentCleanupCase({
   getRegistry: () => SubagentRegistryHarness;
   mocks: Pick<
     ReturnType<typeof createSubagentRegistryMockState>,
-    "entries" | "callGateway" | "runSubagentAnnounceFlow" | "runSubagentEnded"
+    "entries" | "callGateway" | "deliverSubagentResult" | "runSubagentEnded"
   >;
 }) {
   it("keeps a paused parent out of ordinary terminal cleanup when descendants settle", async () => {
@@ -72,10 +72,10 @@ export function registerYieldedParentCleanupCase({
       await join();
       stopObserving();
     }
-    expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+    expect(mocks.deliverSubagentResult).toHaveBeenCalledOnce();
     expectRecordFields(
-      getMockCallArg(mocks.runSubagentAnnounceFlow, 0, 0, "child finished announce"),
-      { childRunId: "run-yielded-child-finished" },
+      getMockCallArg(mocks.deliverSubagentResult, 0, 0, "child finished announce"),
+      { runId: "run-yielded-child-finished" },
       "child finished announce params",
     );
     expect(mod.getSubagentRunByRunId("run-yielded-parent")).toBe(parent);

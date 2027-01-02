@@ -137,13 +137,8 @@ export async function abortControlledSubagents(params: {
       const sessionId = params.sessionId ?? sessionOrigin?.target.sessionId;
       if (sessionId) {
         for (const entry of requestSelection.runs) {
-          const parked = entry.requesterSettleWake?.requesterYieldBatch
-            ? entry.requesterSettleWake.requesterRunId
-            : undefined;
-          const requesterTurnRunId =
-            parked ??
-            params.yieldedRequesterRunId ??
-            (hasRequesterTurnYielded(entry) ? entry.requesterTurnRunId : undefined);
+          const parked = hasRequesterTurnYielded(entry) ? entry.requesterTurnRunId : undefined;
+          const requesterTurnRunId = parked ?? params.yieldedRequesterRunId;
           if (
             selected.ownsRoot(entry) &&
             entry.requesterSessionKey === controller.controllerSessionKey &&
@@ -152,7 +147,7 @@ export async function abortControlledSubagents(params: {
             requesterTurnRunId &&
             (entry.execution.status !== "terminal" ||
               entry.pauseReason === "sessions_yield" ||
-              entry.requesterSettleWake)
+              entry.delivery?.status === "pending")
           ) {
             yieldedRequesters.set(getSubagentRunRuntimeKey(entry), {
               entry,

@@ -53,7 +53,7 @@ import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects
 export function createSubagentRegistryListener(config: {
   runs: Map<string, SubagentRunRecord>;
   pendingLifecycle: ReturnType<typeof createPendingLifecycleScheduler>;
-  resumeRequesterSettleWake: (runId: string, entry: SubagentRunRecord) => void;
+  resumeSubagentRun: (runId: string) => void;
   adoptPausedSubagentRunIntoSuccessor: (entry: SubagentRunRecord) => Promise<boolean>;
   completeSubagentRunWithRecovery: (
     params: SubagentCompletionRequest,
@@ -336,7 +336,7 @@ export function createSubagentRegistryListener(config: {
           assertCurrent,
           clearPending: () => pendingLifecycle.clear(runId),
           adoptPaused: config.adoptPausedSubagentRunIntoSuccessor,
-          resumePaused: (paused) => config.resumeRequesterSettleWake(paused.runId, paused),
+          resumePaused: (paused) => config.resumeSubagentRun(paused.runId),
         });
         if (!completion) {
           return;

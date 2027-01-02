@@ -13,9 +13,8 @@ type SessionsSpawnTestConfig = ReturnType<
 >;
 type SessionsSpawnHookRunner = SubagentLifecycleHookRunner | null;
 type CaptureSubagentCompletionReply =
-  (typeof import("./subagents/announce/subagent-announce.js"))["captureSubagentCompletionReply"];
-type RunSubagentAnnounceFlow =
-  (typeof import("./subagents/announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
+  (typeof import("./subagents/announce/subagent-announce-output.js"))["captureSubagentCompletionReply"];
+type DeliverSubagentResult = (typeof import("./subagents/result.js"))["deliverSubagentResult"];
 type CreateSessionsSpawnTool =
   (typeof import("./tools/sessions-spawn-tool.js"))["createSessionsSpawnTool"];
 type SubagentSpawnTesting =
@@ -59,45 +58,15 @@ const hoisted = vi.hoisted(() => {
     },
   } as SessionsSpawnTestConfig;
   let configOverride = defaultConfigOverride;
-  const defaultRunSubagentAnnounceFlow: RunSubagentAnnounceFlow = async (params) => {
-    const statusLabel =
-      params.outcome?.status === "timeout" ? "timed out" : "completed successfully";
-    const requesterSessionKey = resolveRequesterStoreKey(
-      configOverride,
-      params.requesterSessionKey,
-    );
-
+  const defaultDeliverSubagentResult: DeliverSubagentResult = async (run) => {
     await callGatewayMock({
       method: "agent",
       params: {
-        sessionKey: requesterSessionKey,
-        message: `subagent task ${statusLabel}`,
+        sessionKey: resolveRequesterStoreKey(configOverride, run.requesterSessionKey),
+        message: "subagent result",
         deliver: false,
       },
     });
-
-    if (params.label) {
-      await callGatewayMock({
-        method: "sessions.patch",
-        params: {
-          key: params.childSessionKey,
-          label: params.label,
-        },
-      });
-    }
-
-    if (params.cleanup === "delete") {
-      await callGatewayMock({
-        method: "sessions.delete",
-        params: {
-          key: params.childSessionKey,
-          deleteTranscript: true,
-          emitLifecycleHooks: params.spawnMode === "session",
-        },
-      });
-    }
-
-    return "delivered";
   };
   const defaultCaptureSubagentCompletionReply: CaptureSubagentCompletionReply = async () =>
     undefined;
@@ -111,8 +80,8 @@ const hoisted = vi.hoisted(() => {
     hookRunnerOverride: null as SessionsSpawnHookRunner,
     defaultCaptureSubagentCompletionReply,
     captureSubagentCompletionReplyOverride: defaultCaptureSubagentCompletionReply,
-    defaultRunSubagentAnnounceFlow,
-    runSubagentAnnounceFlowOverride: defaultRunSubagentAnnounceFlow,
+    defaultDeliverSubagentResult,
+    deliverSubagentResultOverride: defaultDeliverSubagentResult,
   };
   const eventWaiters: EventWaiter[] = [];
   const notifyEventWaiters = () => {
@@ -177,11 +146,14 @@ export function resetSessionsSpawnConfigOverride(): void {
 }
 
 export function setSessionsSpawnConfigOverride(next: SessionsSpawnTestConfig): void {
-  hoisted.state.configOverride = next;
+  hoisted.state.configOverride = {
+    ...next,
+    session: { ...next.session, store: sessionStorePath },
+  };
 }
 
-export function resetSessionsSpawnAnnounceFlowOverride(): void {
-  hoisted.state.runSubagentAnnounceFlowOverride = hoisted.state.defaultRunSubagentAnnounceFlow;
+export function resetSessionsSpawnDeliverResultOverride(): void {
+  hoisted.state.deliverSubagentResultOverride = hoisted.state.defaultDeliverSubagentResult;
 }
 
 export function resetSessionsSpawnHookRunnerOverride(): void {
@@ -192,8 +164,8 @@ export function setSessionsSpawnHookRunnerOverride(next: SessionsSpawnHookRunner
   hoisted.state.hookRunnerOverride = next;
 }
 
-export function setSessionsSpawnAnnounceFlowOverride(next: RunSubagentAnnounceFlow): void {
-  hoisted.state.runSubagentAnnounceFlowOverride = next;
+export function setSessionsSpawnDeliverResultOverride(next: DeliverSubagentResult): void {
+  hoisted.state.deliverSubagentResultOverride = next;
 }
 
 export async function getSessionsSpawnTool(opts: CreateOpenClawToolsOpts) {
@@ -248,7 +220,7 @@ export async function getSessionsSpawnTool(opts: CreateOpenClawToolsOpts) {
       persistenceStubInstalled = false;
     });
   }
-  await import("./subagents/announce/subagent-announce.js");
+  await import("./subagents/result.js");
   if (!cachedCreateSessionsSpawnTool) {
     ({ createSessionsSpawnTool: cachedCreateSessionsSpawnTool } =
       await import("./tools/sessions-spawn-tool.js"));
@@ -396,12 +368,15 @@ vi.mock("./runtime-plugins.js", async () => {
   const { createEmptyPluginRegistry } = await import("../plugins/registry-empty.js");
   return { loadAgentRuntimePluginRegistryHandle: vi.fn(() => createEmptyPluginRegistry()) };
 });
-vi.mock("./subagents/announce/subagent-announce.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./subagents/announce/subagent-announce.js")>()),
+vi.mock("./subagents/announce/subagent-announce-output.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagents/announce/subagent-announce-output.js")>()),
   captureSubagentCompletionReply: (sessionKey: Parameters<CaptureSubagentCompletionReply>[0]) =>
     hoisted.state.captureSubagentCompletionReplyOverride(sessionKey),
-  runSubagentAnnounceFlow: (params: Parameters<RunSubagentAnnounceFlow>[0]) =>
-    hoisted.state.runSubagentAnnounceFlowOverride(params),
+}));
+vi.mock("./subagents/result.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagents/result.js")>()),
+  deliverSubagentResult: (...args: Parameters<DeliverSubagentResult>) =>
+    hoisted.state.deliverSubagentResultOverride(...args),
 }));
 vi.mock("../config/config.js", () => ({
   getRuntimeConfig: () => hoisted.state.configOverride,

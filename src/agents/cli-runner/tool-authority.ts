@@ -44,7 +44,6 @@ function prepareCliReplyToolAuthority(
         senderIsOwner: params.senderIsOwner,
         gitContributorProfileId: params.gitContributorProfileId,
         inputProvenance: params.inputProvenance,
-        trustedInternalHandoff: params.trustedInternalHandoff,
         scheduledToolPolicy: params.scheduledToolPolicy,
         execOverrides: params.execOverrides,
         bashElevated: params.bashElevated,

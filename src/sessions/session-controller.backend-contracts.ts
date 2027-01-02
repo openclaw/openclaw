@@ -6,7 +6,6 @@ import type {
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
-import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type {
   SourceReplyDeliveryMode,
   TaskSuggestionDeliveryMode,
@@ -126,7 +125,6 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   senderIsOwner: boolean;
   gitContributorProfileId?: string;
   inputProvenance?: InputProvenance;
-  trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   toolsAllow?: ToolGrant;

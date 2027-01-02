@@ -2,30 +2,20 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { readTerminalSourceReplyDeliveryMirror } from "../../../shared/chat-message-content.js";
-import { truncateUtf16WithEllipsis } from "../../../shared/text-truncate.js";
 import {
   parseInlineDirectives,
   stripInlineDirectiveTagsForDelivery,
 } from "../../../utils/directive-tags.js";
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
-import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
 import {
   readJoinedSubagentReplyText,
   resolveSubagentCompletionResultText,
 } from "../completion/subagent-completion-result.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
-import {
-  SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
-  SUBAGENT_ENDED_REASON_KILLED,
-} from "../registry/subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
-
-const MAX_CHILD_COMPLETION_FIELD_CHARS = 256;
-const MAX_CHILD_COMPLETION_FINDINGS_CHARS = 160_000;
-const MIN_CHILD_COMPLETION_RESULT_CHARS = 64;
 
 type OutputRuntime = typeof import("./subagent-announce.runtime.js");
 type SubagentAnnounceResultDeps = Pick<
@@ -45,7 +35,7 @@ export type PreparedAnnounceResult = {
 
 type SubagentFinalAnswerDeps = Omit<SubagentAnnounceResultDeps, "readSubagentRun">;
 
-export class SubagentAnnouncePreparationConflictError extends Error {
+class SubagentAnnouncePreparationConflictError extends Error {
   override name = "SubagentAnnouncePreparationConflictError";
 }
 
@@ -162,171 +152,4 @@ export async function readSubagentRunFinalAnswerUsing(
         }
       : undefined;
   });
-}
-
-function describeSubagentOutcome(child: ChildCompletionRow): string {
-  const outcome = child.execution.outcome;
-  if (child.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART) {
-    return outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown";
-  }
-  if (child.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
-    const error = outcome?.error?.trim();
-    return error ? `cancelled: ${error}` : "cancelled";
-  }
-  if (!outcome) {
-    return "unknown";
-  }
-  if (outcome.status === "ok") {
-    return "ok";
-  }
-  if (outcome.status === "timeout" || outcome.status === "error") {
-    const error = outcome.error?.trim();
-    return error ? `${outcome.status}: ${error}` : outcome.status;
-  }
-  return "unknown";
-}
-
-export type ChildCompletionRow = Pick<
-  SubagentRunRecord,
-  "childSessionKey" | "task" | "taskName" | "label" | "createdAt" | "endedReason"
-> & {
-  announceResult?: string;
-  leftoverCommands?: string;
-  turnTainted?: true;
-  execution: Pick<SubagentRunRecord["execution"], "endedAt" | "outcome" | "transcriptTarget">;
-  completion?: Partial<
-    Pick<
-      NonNullable<SubagentRunRecord["completion"]>,
-      "required" | "resultText" | "fallbackResultText" | "terminalReply"
-    >
-  >;
-};
-
-export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
-  const sorted = children.toSorted((a, b) => {
-    if (a.createdAt !== b.createdAt) {
-      return a.createdAt - b.createdAt;
-    }
-    const aEnded = a.execution.endedAt ?? Number.MAX_SAFE_INTEGER;
-    const bEnded = b.execution.endedAt ?? Number.MAX_SAFE_INTEGER;
-    if (aEnded !== bEnded) {
-      return aEnded - bEnded;
-    }
-    return a.childSessionKey < b.childSessionKey
-      ? -1
-      : a.childSessionKey > b.childSessionKey
-        ? 1
-        : 0;
-  });
-
-  const resultFrameChars = wrapPromptDataBlock({ label: "Child result", text: "x" }).length - 1;
-  const sections = [];
-  for (const [index, child] of sorted.entries()) {
-    const resultText = child.announceResult ?? resolveSubagentCompletionResultText(child);
-    const outcome = describeSubagentOutcome(child);
-    if (
-      child.execution.outcome?.status === "ok" &&
-      !resultText &&
-      child.completion?.required !== true &&
-      child.completion?.terminalReply?.disposition !== "empty" &&
-      (child.completion?.terminalReply ||
-        child.completion?.resultText?.trim() ||
-        child.completion?.fallbackResultText?.trim())
-    ) {
-      continue;
-    }
-    const title =
-      child.taskName?.trim() ||
-      child.label?.trim() ||
-      child.task.trim() ||
-      child.childSessionKey.trim() ||
-      `child ${index + 1}`;
-    const displayIndex: number = sections.length + 1;
-    const result = {
-      label: "Child result",
-      text: resultText?.trim() || "(no output)",
-      encoding: "verbatim" as const,
-      truncationMarker: `[result truncated; sessions_history sessionKey=${JSON.stringify(child.childSessionKey)} (text fields truncated to 4,000 characters)]`,
-    };
-    const resultBlock = wrapPromptDataBlock(result) || "Child result: (no output)";
-    sections.push({
-      turnTainted: child.turnTainted,
-      result,
-      childSessionKey: child.childSessionKey,
-      resultBlock,
-      minimumChars: (
-        wrapPromptDataBlock({
-          ...result,
-          maxEscapedChars:
-            wrapPromptDataBlock({ ...result, text: result.truncationMarker }).length -
-            resultFrameChars +
-            MIN_CHILD_COMPLETION_RESULT_CHARS,
-        }) || resultBlock
-      ).length,
-      header: [
-        wrapPromptDataBlock({
-          label: `${displayIndex}. Child task`,
-          text: title,
-          maxEscapedChars: MAX_CHILD_COMPLETION_FIELD_CHARS,
-          truncationMarker: "…",
-        }),
-        `status: ${truncateUtf16WithEllipsis(outcome, MAX_CHILD_COMPLETION_FIELD_CHARS)}`,
-        ...(child.leftoverCommands
-          ? [wrapPromptDataBlock({ label: "Commands left behind", text: child.leftoverCommands })]
-          : []),
-      ].join("\n"),
-    });
-  }
-
-  if (sections.length === 0) {
-    return undefined;
-  }
-
-  const heading = "Child completion results:\n\n";
-  const available = MAX_CHILD_COMPLETION_FINDINGS_CHARS - heading.length;
-  let minimumChars = sections.reduce(
-    (total, section) => total + section.header.length + section.minimumChars + 3,
-    0,
-  );
-  let included = sections.length;
-  let summary = "";
-  for (const omitted of sections.toReversed()) {
-    if (minimumChars + (summary ? summary.length + 2 : 0) <= available) {
-      break;
-    }
-    included -= 1;
-    minimumChars -= omitted.header.length + omitted.minimumChars + 3;
-    const keys = wrapPromptDataBlock({
-      label: "First child session keys",
-      text: JSON.stringify(
-        sections.slice(included, included + 3).map((row) => row.childSessionKey),
-      ),
-      maxEscapedChars: MAX_CHILD_COMPLETION_FIELD_CHARS,
-      truncationMarker: "…",
-    }).replaceAll("\n", " ");
-    summary = `${sections.length - included} additional child results omitted; ${keys}. Inspect remaining children with the session tools available to you.`;
-  }
-  let remaining = available - minimumChars - (summary ? summary.length + 2 : 0);
-  const visible = sections.slice(0, included);
-  const bySize = visible.toSorted(
-    (a, b) => a.resultBlock.length - a.minimumChars - (b.resultBlock.length - b.minimumChars),
-  );
-  for (const [index, section] of bySize.entries()) {
-    const share = section.minimumChars + Math.floor(remaining / (bySize.length - index));
-    if (section.resultBlock.length > share) {
-      section.resultBlock = wrapPromptDataBlock({
-        ...section.result,
-        maxEscapedChars: share - resultFrameChars,
-      });
-    }
-    remaining -= section.resultBlock.length - section.minimumChars;
-  }
-  return {
-    text: [
-      heading,
-      ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
-      ...(summary ? [summary] : []),
-    ].join("\n\n"),
-    ...(visible.some((section) => section.turnTainted) ? { turnTainted: true as const } : {}),
-  };
 }

@@ -156,7 +156,6 @@ describe("CLI question creator binding", () => {
       "senderIsOwner",
       "gitContributorProfileId",
       "inputProvenance",
-      "trustedInternalHandoff",
       "scheduledToolPolicy",
       "execOverrides",
       "bashElevated",

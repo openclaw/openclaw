@@ -361,7 +361,7 @@ it(
       ).toMatchObject({ subscribed: true });
       const unsubscribe = subscribeSubagentRunChanges("persistence", () => {
         const child = scenario.childRunId && getSubagentRunByRunId(scenario.childRunId);
-        if (child && child.requesterSettleWake?.requesterYieldBatch && !child.requesterTurnRunId) {
+        if (child && child.requesterTurnYielded) {
           scenario.yielded.resolve();
         }
       });
@@ -444,10 +444,7 @@ it(
         ).toHaveLength(scenario.revoke || scenario.stop ? 0 : 1);
         if (scenario.revoke) {
           const child = scenario.childRunId && getSubagentRunByRunId(scenario.childRunId);
-          expect(child && child.delivery).toMatchObject({
-            status: "delivered",
-            requesterDelivery: { state: "consumed" },
-          });
+          expect(child && child.delivery).toMatchObject({ status: "delivered" });
           expect(
             history.messages.filter(
               (message) =>

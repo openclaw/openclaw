@@ -357,7 +357,6 @@ type SessionControllerSourceReservation = {
   sourceSessionId?: string;
   reservationId?: string;
   replaceInactiveTarget?: boolean;
-  continuationCaller?: SessionControllerInput["continuationCaller"];
   policy: QueueSettings;
   adapter?: SessionControllerSourceAdapter;
   target?: SessionTarget;
@@ -431,7 +430,6 @@ function reserveOrJoinSessionControllerSource(
     mailbox,
     sourceAdapter: params.adapter,
     target: target ?? mailbox.owner.target,
-    continuationCaller: params.continuationCaller,
     custody: {},
     settlement: createDeferredCore(),
     injectionOrder: {

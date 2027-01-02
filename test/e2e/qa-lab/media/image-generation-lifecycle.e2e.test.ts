@@ -125,7 +125,7 @@ async function startSilentModel(silentCompletions: number) {
           messageId: `msg_${Date.now()}`,
           responseId: `resp_${Date.now()}`,
         });
-      const completion = body.includes("sourceTool=image_generate");
+      const completion = body.includes("source: image_generation");
       if (completion) {
         completions += 1;
       }
@@ -232,8 +232,8 @@ describe("image generation task lifecycle through QA-channel", () => {
       completionRequests = await readMockRequests(mock.baseUrl);
       const request = completionRequests.find(
         (snapshot) =>
-          snapshot.allInputText.includes("[Inter-session message]") &&
-          snapshot.allInputText.includes("sourceTool=image_generate"),
+          snapshot.allInputText.includes("[Internal task completion event]") &&
+          snapshot.allInputText.includes("source: image_generation"),
       );
       if (!request) {
         throw new Error("image completion did not re-enter the agent session");
@@ -248,16 +248,17 @@ describe("image generation task lifecycle through QA-channel", () => {
         errorCode: request.errorCode,
         plannedTool: request.plannedToolName,
         runtimeEvent: request.allInputText.includes("Continue the OpenClaw runtime event."),
-        interSession: request.allInputText.includes("[Inter-session message]"),
-        imageSource: request.allInputText.includes("sourceTool=image_generate"),
-        internalChannel: request.allInputText.includes("sourceChannel=internal"),
+        completionEvent: request.allInputText.includes("[Internal task completion event]"),
+        imageSource: request.allInputText.includes("source: image_generation"),
       }));
       throw new Error(
         `Image completion requests: ${JSON.stringify(requests)}\n${gateway.readLogsSince(completionLogMark)}`,
         { cause },
       );
     });
-    expect(completionReentry.allInputText).toContain("sourceChannel=internal");
+    expect(completionReentry.allInputText).toContain(
+      "This context is runtime-generated, not user-authored.",
+    );
 
     await waitFor(async () =>
       expect(await readImageTaskStatus(gateway)).toContain(

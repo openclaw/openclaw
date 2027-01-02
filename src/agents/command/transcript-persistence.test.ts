@@ -63,12 +63,9 @@ function persist(runtime: string, common: TranscriptContext, finalText: string, 
 it.each([
   { runtime: "CLI", sourceTool: "sessions_send" },
   { runtime: "ACP", sourceTool: "sessions_send" },
-  { runtime: "CLI", sourceTool: "subagent_settle", privateCompletion: true as const },
-  { runtime: "ACP", sourceTool: "subagent_settle", privateCompletion: true as const },
-])("hides $runtime $sourceTool fallback", async ({ runtime, sourceTool, privateCompletion }) => {
+])("hides $runtime $sourceTool fallback", async ({ runtime, sourceTool }) => {
   const common = {
     ...(await createSession("Review the worker result")),
-    privateCompletion,
     inputProvenance: {
       kind: "inter_session" as const,
       sourceTool,
@@ -83,9 +80,7 @@ it.each([
   expect(messages).toHaveLength(runtime === "CLI" ? 1 : 2);
   expect(messages.at(-1)).toMatchObject(assistantMessage("Report received"));
   expect(messages.every((message) => Reflect.get(message, "display") === false)).toBe(true);
-  expect(session.buildSessionContext().messages).toHaveLength(
-    messages.length - (privateCompletion ? 1 : 0),
-  );
+  expect(session.buildSessionContext().messages).toHaveLength(messages.length);
 });
 
 it.each([

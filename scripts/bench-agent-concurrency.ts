@@ -48,7 +48,6 @@ const SCENARIO_SPECS = [
   { scenario: "spawnPipelineDurable", sizes: "fanout" },
   { scenario: "admission", sizes: "fanout" },
   { scenario: "recoverySweep", sizes: "sweepRows" },
-  { scenario: "duplicateSuppression", sizes: "sweepRows" },
 ] as const;
 
 const SPAWN_INVARIANT_FIELDS = [
@@ -76,14 +75,6 @@ const REQUIRED_INVARIANT_FIELDS: Record<WorkerScenario, readonly string[]> = {
     "retainedCurrent",
     "sessionEffects",
     "lostContextCompletions",
-  ],
-  duplicateSuppression: [
-    "ok",
-    "inputRowsPerOrdering",
-    "newestFirstSelectedRows",
-    "oldestFirstSelectedRows",
-    "newestFirstSelectedNewest",
-    "oldestFirstSelectedNewest",
   ],
 };
 
@@ -203,9 +194,6 @@ function aggregateWorkerResults(
     ),
     admissionCapOverflowRelease: scenarios.admission.every((entry) => entry.invariant.ok === true),
     sweepRecoveryRowsWithoutSessionEffects: scenarios.recoverySweep.every(
-      (entry) => entry.invariant.ok === true,
-    ),
-    dedupeNewestPerChild: scenarios.duplicateSuppression.every(
       (entry) => entry.invariant.ok === true,
     ),
   };

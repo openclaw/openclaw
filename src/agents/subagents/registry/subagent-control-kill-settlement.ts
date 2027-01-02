@@ -117,8 +117,7 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
           }
         },
         {
-          requesterNotified: params.suppressTaskDelivery,
-          retirePendingDelivery: params.suppressTaskDelivery,
+          dropResult: params.suppressTaskDelivery,
           keepUndeliveredResult: params.keepUndeliveredResults,
           retirementBatch: params.retirementBatch,
         },

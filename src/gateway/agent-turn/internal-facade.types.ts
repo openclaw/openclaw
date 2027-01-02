@@ -3,7 +3,6 @@ import type { ConnectParams } from "../../../packages/gateway-protocol/src/schem
 import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
-import type { SubagentCompletion } from "../../shared/subagent-completion.js";
 import type { GatewayMethodDispatchResponse } from "../server-in-process-dispatch.types.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import type { GatewayClient } from "../server-methods/client-types.js";
@@ -24,17 +23,9 @@ export type AgentTurnStartOwner = {
   abort: () => boolean;
 };
 
-export type RequesterSettleWakeReplay = {
-  sourceSessionKeys: readonly string[];
-  assertCurrent: () => void;
-};
-
 export type InternalAgentTurnDispatchOptions = {
   controllerInput?: SessionControllerInput;
-  privateCompletion?: true;
   replyExpectation?: ReplyExpectation;
-  settleWakeReplay?: RequesterSettleWakeReplay;
-  subagentCompletions?: readonly SubagentCompletion[];
   prepareDispatchCurrent?: () => Promise<void>;
   assertAdmissionCurrent?: () => void;
   assertCancellationCurrent?: () => void;

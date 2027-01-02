@@ -3,7 +3,6 @@ import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { loadSessionEntryByKey } from "../announce/subagent-announce-delivery.runtime.js";
-import { prepareRequesterCronAuthority } from "../requester-cron-authority.js";
 import { isSubagentEnvelopeSession } from "../spawn/subagent-capabilities.js";
 import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
@@ -16,7 +15,6 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
-  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
   listSwarmRunsForGroupFromRuns,
@@ -299,39 +297,8 @@ export function createSubagentRegistryPublicApi(config: {
       params.assertCurrent?.();
     };
     assertCurrent();
-    const preparedAuthority = prepareRequesterCronAuthority(params) ?? null;
-    let result: number;
-    const assertPublishedCurrent = (checkAuthority: boolean) => {
-      try {
-        assertCurrent();
-        if (checkAuthority && result > 0) {
-          preparedAuthority?.assertCurrent();
-        }
-      } catch (error) {
-        throw new SubagentRegistryWriteError(
-          result > 0 ? "committed" : "not-committed",
-          error,
-          result > 0 ? "published" : undefined,
-        );
-      }
-    };
-    try {
-      await restoreOnce(stateContext);
-      result = await config.markRequesterYielded({
-        ...params,
-        stateContext,
-        assertCurrent,
-        preparedAuthority,
-      });
-      assertPublishedCurrent(true);
-    } finally {
-      const release = preparedAuthority?.release();
-      if (release) {
-        await release;
-      }
-    }
-    assertPublishedCurrent(false);
-    return result;
+    await restoreOnce(stateContext);
+    return await config.markRequesterYielded({ ...params, stateContext, assertCurrent });
   }
 
   async function listUnsettledRequesterChildren(params: {

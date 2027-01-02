@@ -15,7 +15,7 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { resetAgentEventsForTest } from "../../infra/agent-events.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,

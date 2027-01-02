@@ -442,6 +442,7 @@ export function threadRead(
     status?: "completed" | "failed" | "interrupted" | "inProgress";
     result?: string;
     error?: string;
+    startedAt?: number;
     completedAt?: number;
     previousResult?: string;
     resultPhase?: "commentary" | "final_answer";
@@ -481,6 +482,7 @@ export function threadRead(
           status,
           items,
           error: params.error ? { message: params.error } : null,
+          startedAt: params.startedAt ?? null,
           completedAt: params.completedAt ?? 1_779_063_288,
         },
       ],

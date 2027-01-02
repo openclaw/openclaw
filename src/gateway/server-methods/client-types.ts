@@ -87,6 +87,5 @@ export type GatewayClient = Pick<
     internalDeliverySuppressErrors?: boolean;
     runtimePluginToolGrant?: RuntimePluginToolGrant;
     pluginSubagentToolsAllow?: string[];
-    delegatedToolPolicyHandoffId?: string;
   };
 };

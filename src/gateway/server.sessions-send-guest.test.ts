@@ -23,6 +23,8 @@ import * as pendingInputs from "../config/sessions/session-accessor.pending-inpu
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
@@ -33,6 +35,8 @@ import {
   agentCommandMock,
   installGatewayTestHooks,
   prepareGatewayReplyRuntimeForTest,
+  resetTestPluginRegistry,
+  setTestPluginRegistry,
 } from "./test-helpers.js";
 
 const MESSAGE = "Continue the retained review.";
@@ -77,23 +81,27 @@ async function withFollowup(
     waitForCompletion: (signal: AbortSignal) => Promise<void>;
     observe: () => Promise<{ status: string; error?: string; stopReason?: string }>;
     invalidateAccepted: () => Promise<void>;
+    makePrivate: () => Promise<void>;
   }) => Promise<void | (() => Promise<void>)>,
   sameSession = false,
+  requesterOrigin?: DeliveryContext,
+  ownHelper = false,
 ) {
   const context = kernel.gatewayRequestContext;
   const cfg = context.getRuntimeConfig();
-  const role = expectDefined(cfg.gateway?.roles?.definitions?.view, "guest role");
+  const roleName = requesterOrigin ? "write" : "view";
+  const role = expectDefined(cfg.gateway?.roles?.definitions?.[roleName], "requester role");
   await prepareGatewayReplyRuntimeForTest({ force: true, config: cfg });
   agentCommandMock.mockReset();
   const runId = randomUUID();
   const parent = `agent:main:dashboard:followup-parent-${runId}`;
-  const child = `agent:main:dashboard:followup-child-${runId}`;
+  const child = `agent:main:${ownHelper ? "subagent" : "dashboard"}:followup-child-${runId}`;
   const foreign = `agent:main:dashboard:followup-foreign-${runId}`;
-  const client = roleClient("view", `followup-owner-${runId}`);
+  const client = roleClient(roleName, `followup-owner-${runId}`);
   client.connect.scopes = [...role.scopes];
   const profileId = expectDefined(client.authenticatedUserProfile, "original person").profileId;
   for (const [sessionKey, creatorId] of [
-    [parent, profileId],
+    [parent, requesterOrigin ? "another-person" : profileId],
     [child, profileId],
     [foreign, "another-person"],
   ] as const) {
@@ -169,8 +177,9 @@ async function withFollowup(
             const tool = createSessionsSendTool({
               config: cfg,
               agentSessionKey: parent,
-              ...(sameSession ? {} : { completionOwner: "caller" as const }),
+              ...(sameSession || ownHelper ? {} : { completionOwner: "caller" as const }),
               idempotencyKey: runId,
+              requesterOrigin,
             });
             return await run({
               send: (sessionKey = sameSession ? parent : child, args = {}) =>
@@ -202,6 +211,16 @@ async function withFollowup(
                     ...expectDefined(current.entry, "current accepted session"),
                     sessionId: randomUUID(),
                     lifecycleRevision: randomUUID(),
+                  },
+                );
+              },
+              makePrivate: async () => {
+                const current = await loadSessionEntryAsync(parent, { agentId: "main" });
+                await replaceSessionEntry(
+                  { agentId: "main", sessionKey: parent },
+                  {
+                    ...expectDefined(current.entry, "current accepted session"),
+                    visibility: "draft",
                   },
                 );
               },
@@ -252,6 +271,7 @@ it.for(["success", "failure", "cancelled"] as const)(
   "settles a guest's accepted same-session followup with its actual %s outcome",
   async (outcome, { signal }) => {
     const warnings: unknown[] = [];
+    const delivery = vi.spyOn(replyDelivery, "runSessionsSendA2AFlow");
     setLoggerOverride({ level: "warn", consoleLevel: "silent" });
     getLogger().attachTransport((record) => {
       warnings.push(record);
@@ -292,6 +312,14 @@ it.for(["success", "failure", "cancelled"] as const)(
           expect(JSON.stringify(warnings)).not.toContain(
             "sessions_send reply flow admission failed",
           );
+          expect(delivery).toHaveBeenCalledOnce();
+          expect(delivery.mock.calls[0]?.[0].reply).toMatchObject(
+            {
+              success: { status: "ok", replyText: "Review complete." },
+              failure: { status: "error", error: "The saved review could not be read." },
+              cancelled: { status: "error", stopReason: "rpc" },
+            }[outcome],
+          );
           if (outcome === "success") {
             expect((await observe()).status).toBe("ok");
           } else if (outcome === "failure") {
@@ -305,51 +333,79 @@ it.for(["success", "failure", "cancelled"] as const)(
         };
       }, true);
     } finally {
+      delivery.mockRestore();
       resetLogger();
       setLoggerOverride({ level: "silent", consoleLevel: "silent" });
     }
   },
 );
 
-it("rejects late self-followup delivery after the accepted session is replaced", async ({
-  signal,
-}) => {
-  const gate = createEnteredGate();
-  const delivery = vi.spyOn(replyDelivery, "runSessionsSendA2AFlow");
-  try {
-    await withFollowup(async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
-      agentCommandMock.mockImplementation(async (input) => {
-        await persistApprovedInput(input);
-        await gate.hold();
-        throw new Error("The accepted review failed after its requester changed.");
-      });
-      await expect(send()).resolves.toMatchObject({
-        details: {
-          status: "accepted",
-          runId,
-          targetDisposition: "queued",
-          delivery: { status: "pending" },
+it.for([
+  { change: "nothing changes", notices: 1 },
+  { change: "the chat is replaced", notices: 0 },
+  { change: "the owner makes the chat private", notices: 0 },
+] as const)(
+  "sends a late self-followup notice $notices times when $change",
+  async ({ change, notices }, { signal }) => {
+    const gate = createEnteredGate();
+    const sendText = vi.fn(async () => ({ channel: "feishu", messageId: "late-notice" }));
+    setTestPluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "feishu",
+          source: "test",
+          plugin: createOutboundTestPlugin({
+            id: "feishu",
+            outbound: {
+              deliveryMode: "direct",
+              resolveTarget: ({ to }) => ({ ok: true, to: to ?? "" }),
+              sendText,
+            },
+            messaging: { normalizeTarget: (raw) => raw },
+          }),
         },
-      });
-      return async () => {
-        try {
-          await withinTest(gate.entered, signal);
-          await invalidateAccepted();
-          gate.release();
-          await waitForCompletion(signal);
-          expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
-          expect(agentCommandMock).toHaveBeenCalledOnce();
-          expect(delivery).not.toHaveBeenCalled();
-        } finally {
-          gate.release();
-        }
-      };
-    }, true);
-  } finally {
-    gate.release();
-    delivery.mockRestore();
-  }
-});
+      ]),
+    );
+    try {
+      await withFollowup(
+        async (chat) => {
+          const { send, runId, waitForCompletion } = chat;
+          agentCommandMock.mockImplementation(async (input) => {
+            await persistApprovedInput(input);
+            await gate.hold();
+            throw new Error("The accepted review failed after its requester changed.");
+          });
+          await expect(send()).resolves.toMatchObject({
+            details: {
+              status: "accepted",
+              runId,
+              targetDisposition: "queued",
+              delivery: { status: "pending" },
+            },
+          });
+          return async () => {
+            await withinTest(gate.entered, signal);
+            if (change === "the chat is replaced") {
+              await chat.invalidateAccepted();
+            } else if (change === "the owner makes the chat private") {
+              await chat.makePrivate();
+            }
+            gate.release();
+            await waitForCompletion(signal);
+            expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
+            expect(agentCommandMock).toHaveBeenCalledOnce();
+            expect(sendText).toHaveBeenCalledTimes(notices);
+          };
+        },
+        true,
+        { channel: "feishu", to: "user:reviewer" },
+      );
+    } finally {
+      gate.release();
+      resetTestPluginRegistry();
+    }
+  },
+);
 
 it("rejects an unrelated target without persisting or executing input", async () => {
   await withFollowup(async ({ send, foreign, readInput }) => {
@@ -391,6 +447,29 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
     }
     await waitForCompletion(signal);
   });
+});
+
+it("returns the answer of a guest's own helper to the waiting guest", async ({ signal }) => {
+  await withFollowup(
+    async ({ send, runId, waitForCompletion }) => {
+      agentCommandMock.mockImplementation(async (input) => {
+        await persistApprovedInput(input);
+        const { terminalReply } = prepareAgentRunTerminalReply({ rawText: "Review complete." });
+        return {
+          payloads: [{ text: "Review complete.", mediaUrl: null }],
+          meta: { durationMs: 1, terminalReply },
+        };
+      });
+      await expect(send(undefined, { timeoutSeconds: 30 })).resolves.toMatchObject({
+        details: { status: "ok", runId, reply: "Review complete." },
+      });
+      await waitForCompletion(signal);
+      expect(agentCommandMock).toHaveBeenCalledOnce();
+    },
+    false,
+    undefined,
+    true,
+  );
 });
 
 it("delivers a guest send with a reply wait exactly once", async ({ signal }) => {

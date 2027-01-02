@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../../config/legacy.default-agent-owner.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions.js";
@@ -23,10 +22,7 @@ import {
   parseAgentSessionKey,
 } from "../../../routing/session-key.js";
 import type { SessionControllerInput } from "../../../sessions/session-controller.mailbox.js";
-import { resolveActiveSessionRunId } from "../../../sessions/session-controller.queries.js";
-import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
-import type { PreparedAnnounceRequester } from "./subagent-announce-dispatch.js";
 import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
 
 type RequesterSessionEntryResult = {
@@ -38,14 +34,6 @@ type RequesterSessionEntryResult = {
   physicalStorePath?: string;
   source?: CapturedSessionEntryReadSource;
 };
-
-export function hasUsableSessionEntry(entry: unknown): entry is Record<string, unknown> {
-  if (!isRecord(entry)) {
-    return false;
-  }
-  const sessionId = entry.sessionId;
-  return typeof sessionId !== "string" || sessionId.trim() !== "";
-}
 
 export function tryResolveSubagentRequesterAgentId(
   cfg: OpenClawConfig,
@@ -99,7 +87,6 @@ function resolveRequesterSessionEntryScope(
 export async function loadRequesterSessionEntry(
   requesterSessionKey: string,
   explicitAgentId?: string,
-  prepared?: PreparedAnnounceRequester,
 ): Promise<RequesterSessionEntryResult> {
   const { storageKey, ...resolved } = resolveRequesterSessionEntryScope(
     requesterSessionKey,
@@ -107,9 +94,6 @@ export async function loadRequesterSessionEntry(
   );
   if (!resolved.agentId) {
     return { ...resolved, entry: undefined };
-  }
-  if (prepared) {
-    return { ...resolved, storePath: prepared.binding.storePath, entry: prepared.entry };
   }
   const scope = {
     storePath: resolved.storePath,
@@ -246,58 +230,6 @@ export function withSubagentRequesterSource<T>(
       }
     },
   );
-}
-
-export function withSubagentRequesterDelivery<
-  T extends {
-    requesterAgentId?: string;
-    controllerInput?: SessionControllerInput;
-    isSourceSessionEffectsAllowed?: () => boolean;
-    isSourceSessionAdmissionAllowed?: () => boolean;
-  },
-  R,
->(requesterSessionKey: string, params: T, consume: (guarded: T) => Promise<R>): Promise<R> {
-  return withSubagentRequesterSource(
-    requesterSessionKey,
-    params.requesterAgentId,
-    (isCurrent) =>
-      consume(
-        isCurrent
-          ? {
-              ...params,
-              isSourceSessionEffectsAllowed: () =>
-                isCurrent() && params.isSourceSessionEffectsAllowed?.() !== false,
-              isSourceSessionAdmissionAllowed: () =>
-                isCurrent() && params.isSourceSessionAdmissionAllowed?.() !== false,
-            }
-          : params,
-      ),
-    () => params.controllerInput,
-  );
-}
-
-export function getSubagentRequesterSessionActivity(
-  requesterSessionKey: string,
-  requester: Pick<RequesterSessionEntryResult, "agentId" | "canonicalKey" | "entry" | "storePath">,
-) {
-  if (!requester.agentId || !requester.storePath) {
-    return { isActive: false };
-  }
-  const storedSessionId = requester.entry?.sessionId;
-  const target = captureSessionTarget({
-    storeScope: requester.storePath,
-    sessionKey: requester.canonicalKey,
-    aliases: [requesterSessionKey],
-    agentId: requester.agentId,
-    incarnation: storedSessionId,
-  });
-  const activeSessionId = resolveActiveSessionRunId(requester.canonicalKey, target);
-  const sessionId = activeSessionId ?? storedSessionId;
-  return {
-    sessionId,
-    target,
-    isActive: activeSessionId !== undefined,
-  };
 }
 
 export async function loadSessionEntryByKey(sessionKey: string, explicitAgentId?: string) {

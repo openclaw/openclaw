@@ -787,11 +787,9 @@ export function resolveSessionPendingInputAppend(
     (row && chatRecovery) ||
     (row?.origin_source_json &&
     idempotencyKey === `${row.run_id}:user` &&
-    (sourceTool === "subagent_settle"
-      ? row.run_id.startsWith("announce:requester-settle:")
-      : !input.provenance ||
-        sourceTool === "sessions_send" ||
-        sourceTool === SESSION_CREATE_SOURCE_TOOL)
+    (!input.provenance ||
+      sourceTool === "sessions_send" ||
+      sourceTool === SESSION_CREATE_SOURCE_TOOL)
       ? {
           runId: row.run_id,
           originSourceJson: row.origin_source_json,

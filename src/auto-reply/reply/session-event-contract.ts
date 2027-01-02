@@ -4,6 +4,7 @@ import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
 } from "../../agents/embedded-agent-messaging.types.js";
+import type { AgentDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunPayload,
@@ -31,10 +32,12 @@ import type {
   SourceDeliveryPlan,
 } from "../../infra/outbound/source-delivery-plan.types.js";
 import type { SystemEvent } from "../../infra/system-events.js";
+import type { MediaFact } from "../../media/media-facts.js";
 import type { ReplyRunLane } from "../../process/lanes.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import type { SubagentCompletion } from "../../shared/subagent-completion.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
@@ -145,10 +148,16 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   sharedRuns?: boolean;
   resumesRunId?: string;
+  timeoutOverrideSeconds?: number;
+  subagentCompletions?: readonly SubagentCompletion[];
+  media?: readonly MediaFact[];
   execResultStored?: boolean;
   execDelivery?: ExecExitDelivery;
+  /** Shown once instead of an error, or when the turn ends without any answer. */
+  unansweredText?: string;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
+  turnTainted?: true;
   handoffLane?: ReplyRunLane;
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */
@@ -175,13 +184,18 @@ export type SessionEventOptions = {
   expectedTarget?: SessionEventTarget;
   createIfMissing?: true;
   assertAcceptanceCurrent?: () => void;
-  onAdopted?: () => void | Promise<void>;
+  /** The cut-off turn this one goes on with, under the same run ID. */
+  continuesRunId?: string;
+  onAdopted?: (runId?: string) => void | Promise<void>;
+  onCompleted?: (result: AgentDeliveryEvidence) => void;
   occurrences?: readonly SystemEvent[];
   scheduledAutomation?: ScheduledSessionAutomation;
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
-  replyExpectation?: "optional" | "allow-silence";
+  replyExpectation?: "optional" | "allow-silence" | "required";
+  /** The turn's final reply reaches nobody and leaves the history. */
+  privateCompletion?: true;
   assertCurrent?: () => void;
   recoverScriptWake?: {
     row: SessionPendingInputRow;
@@ -196,6 +210,10 @@ export type SessionEventOptions = {
 export type SessionEventSourcePolicy = Readonly<
   Pick<SessionEventTarget, "toolsAllow" | "settings"> & {
     sender?: Omit<RequesterOrigin, "sessionKey">;
+    /** The run had its full tools, so whoever asked may add to the turn that reads its result. */
+    requesterMayJoin?: true;
+    /** The chat whose tool rules the run had, if it shares its session with others. */
+    runtimePolicySessionKey?: string;
   }
 >;
 
@@ -253,9 +271,11 @@ export type SessionEventExecution = {
   execCompletion?: true;
   suppressErrorNotice?: boolean;
   privateParentCompletion?: true;
+  privateCompletion?: true;
   replyOnExit?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
+  subagentCompletions?: readonly SubagentCompletion[];
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;

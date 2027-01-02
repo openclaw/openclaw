@@ -616,39 +616,6 @@ describe("gateway agent handler", () => {
     expect(callArgs.runContext?.messageChannel).toBe("voice");
   });
 
-  it("accepts music generation internal events", async () => {
-    primeMainAgentRun();
-    mocks.agentCommand.mockClear();
-    const respond = vi.fn();
-
-    await invokeAgent(
-      {
-        message: "music generation finished",
-        sessionKey: "agent:main:main",
-        internalEvents: [
-          {
-            type: "task_completion",
-            source: "music_generation",
-            childSessionKey: "music:task-123",
-            childSessionId: "task-123",
-            announceType: "music generation task",
-            taskLabel: "compose a loop",
-            status: "ok",
-            statusLabel: "completed successfully",
-            result: "MEDIA: https://example.test/song.mp3",
-            replyInstruction: "Reply in your normal assistant voice now.",
-          },
-        ],
-        idempotencyKey: "music-generation-event",
-      },
-      { reqId: "music-generation-event-1", respond },
-    );
-
-    await waitForAgentCommandCall();
-    const rejection = respond.mock.calls.find((call: unknown[]) => call[0] === false);
-    expect(rejection).toBeUndefined();
-  });
-
   it("only forwards workspaceDir for spawned sessions with stored workspace inheritance", async () => {
     primeMainAgentRun();
     mockMainSessionEntry({

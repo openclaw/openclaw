@@ -393,7 +393,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/agents/sessions/session-manager.test.ts",
   "src/agents/shell-snapshot.broker.test.ts",
   "src/agents/simple-completion-execution.test.ts",
-  "src/agents/subagents/completion/subagent-completion-admission.requester-wake.test.ts",
   "src/agents/subagents/registry/subagent-registry-read.prepared.test.ts",
   "src/agents/subagents/spawn/subagent-spawn.requester-incarnation.test.ts",
   "src/agents/tool-search.test.ts",

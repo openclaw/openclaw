@@ -325,7 +325,6 @@ type SessionEntryCore = SessionEntryProvenance &
     blindPrompt?: true;
     inheritedToolPolicyVersion?: 1;
     inheritedToolPolicySource?: "sender";
-    inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     inheritedToolDeny?: string[];
     inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];

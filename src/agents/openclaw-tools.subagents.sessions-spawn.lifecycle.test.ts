@@ -13,19 +13,16 @@ import {
 import {
   getCallGatewayMock,
   getSessionsSpawnTool,
-  resetSessionsSpawnAnnounceFlowOverride,
+  resetSessionsSpawnDeliverResultOverride,
   resetSessionsSpawnConfigOverride,
   resetSessionsSpawnHookRunnerOverride,
   setSessionsSpawnHookRunnerOverride,
-  setSessionsSpawnAnnounceFlowOverride,
+  setSessionsSpawnDeliverResultOverride,
   setupSessionsSpawnGatewayMock,
   setSessionsSpawnConfigOverride,
   waitForSessionsSpawnEvent,
 } from "./openclaw-tools.subagents.sessions-spawn.test-harness.js";
-import {
-  getLatestLiveSubagentRunByChildSessionKey,
-  getLatestSubagentRunByChildSessionKey,
-} from "./subagents/registry/subagent-registry-read.js";
+import { getLatestLiveSubagentRunByChildSessionKey } from "./subagents/registry/subagent-registry-read.js";
 import { observeRootWork } from "./subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
 
@@ -59,7 +56,7 @@ async function waitForCleanup(childSessionKey: string) {
 beforeEach(async () => {
   await disposeAllSessionMcpRuntimes();
   await bindSessionMcpRuntimeTestScheduler();
-  resetSessionsSpawnAnnounceFlowOverride();
+  resetSessionsSpawnDeliverResultOverride();
   resetSessionsSpawnHookRunnerOverride();
   resetSessionsSpawnConfigOverride();
   const config = {
@@ -85,7 +82,7 @@ beforeEach(async () => {
   getCallGatewayMock().mockClear();
 });
 afterEach(async () => {
-  resetSessionsSpawnAnnounceFlowOverride();
+  resetSessionsSpawnDeliverResultOverride();
   resetSessionsSpawnHookRunnerOverride();
   resetSessionsSpawnConfigOverride();
   await resetSubagentRegistryForTests({ persist: false });
@@ -103,8 +100,8 @@ afterAll(() => {
 it("retires the child's bundle MCP runtime after run-mode cleanup", async () => {
   const settleRootWork = observeRootWork();
   const started = createDeferred();
-  const gate = createDeferred<"delivered">();
-  setSessionsSpawnAnnounceFlowOverride(async () => {
+  const gate = createDeferred();
+  setSessionsSpawnDeliverResultOverride(async () => {
     started.resolve();
     return await gate.promise;
   });
@@ -128,7 +125,7 @@ it("retires the child's bundle MCP runtime after run-mode cleanup", async () => 
     });
     expect(getSessionMcpRuntimeTestManager().listSessionIds()).toContain(childSessionId);
   } finally {
-    gate.resolve("delivered");
+    gate.resolve();
     const key = ctx.getChild().sessionKey;
     try {
       if (key) {
@@ -186,7 +183,7 @@ it("records timeout when agent.wait and the child session are terminal", async (
   await waitForCleanup(child.sessionKey);
   expect(ctx.waitCalls.find((call) => call.runId === child.runId)?.timeoutMs).toBe(1000);
   expect(
-    (await getLatestSubagentRunByChildSessionKey(child.sessionKey))?.execution.outcome?.status,
+    getLatestLiveSubagentRunByChildSessionKey(child.sessionKey)?.execution.outcome?.status,
   ).toBe("timeout");
 });
 

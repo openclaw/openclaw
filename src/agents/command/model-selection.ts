@@ -72,7 +72,6 @@ import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../operator-model-policy.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
-import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
@@ -323,19 +322,6 @@ export async function resolveEmbeddedModelSelection(params: {
   if (normalizedChannelOverride && !hasEffectiveStoredOverride) {
     provider = normalizedChannelOverride.provider;
     model = normalizedChannelOverride.model;
-  }
-  const producingRunModel = subagentRuns.getCompletionProducingRunModel(
-    params.sessionKey,
-    params.opts,
-  );
-  if (
-    producingRunModel &&
-    !normalizedChannelOverride &&
-    !hasEffectiveStoredOverride &&
-    !isModelSelectionLocked(sessionEntry)
-  ) {
-    provider = producingRunModel.provider;
-    model = producingRunModel.model;
   }
   if (storedModelOverride) {
     const candidateProvider = storedProviderOverride || defaultProvider;

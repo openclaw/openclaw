@@ -17,7 +17,6 @@ import type { SkillSnapshot } from "../../skills/types.js";
 import type { ReplyExpectation } from "../reply-completion.js";
 import type { RequesterOrigin } from "../requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
-import type { TrustedSubagentCompletionHandoff } from "../subagents/announce/subagent-announce-handoff.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 
 export type QueuedAgentRunParams = {
@@ -73,7 +72,6 @@ export type QueuedAgentRunParams = {
   authProfileIdSource?: "auto" | "user";
   verboseLevel?: VerboseLevel;
   reasoningLevel?: ReasoningLevel;
-  trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   silentReplyPromptMode?: SilentReplyPromptMode;
   enforceFinalTag?: boolean;

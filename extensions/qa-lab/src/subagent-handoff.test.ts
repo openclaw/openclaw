@@ -1,9 +1,9 @@
-import { wrapPromptDataBlock } from "openclaw/plugin-sdk/qa-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import { expect, it } from "vitest";
 import { nestedToolActivityFixture } from "../test/nested-tool-activity-fixture.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
 import { findSubagentHandoffReply } from "./subagent-handoff-reply.js";
+import { subagentResultText } from "./subagent-result-fixture.js";
 import { runQaSuiteScenarioSteps } from "./suite-runtime-flow.js";
 import { projectQaToolActivity } from "./tool-activity.js";
 
@@ -57,25 +57,27 @@ async function runHandoff({
   const secondResult = hasFault("answer only in second child");
   const delivered =
     secondResult || hasFault("answer only in task") ? "A different result" : childReply;
-  const childResult = (text: string) =>
-    wrapPromptDataBlock({ label: "Child result", text, encoding: "verbatim" });
-  const settlement = [
-    wrapPromptDataBlock({ label: "1. Child task", text: "qa-sidecar" }),
-    "status: ok",
-    childResult(delivered),
-    ...(secondResult ? ["status: ok", childResult(childReply)] : []),
-  ].join("\n");
   const delivery = messageEvent("delivery", "request", {
     role: "user",
-    content: hasFault("private announcement") ? "Continue the OpenClaw runtime event." : settlement,
-    provenance: {
-      kind: "inter_session",
-      sourceChannel: "internal",
-      sourceTool: hasFault("private announcement") ? "subagent_announce" : "subagent_settle",
-      sourceSessionKey: hasFault("another child's delivery")
-        ? "another-child"
-        : child.childSessionKey,
-    },
+    content: [
+      subagentResultText({
+        title: "qa-sidecar",
+        result: delivered,
+        sessionKey: hasFault("another child's delivery") ? "another-child" : child.childSessionKey,
+      }),
+      ...(secondResult
+        ? [
+            subagentResultText({
+              title: "qa-sidecar",
+              result: childReply,
+              sessionKey: "another-child",
+            }),
+          ]
+        : []),
+    ].join("\n"),
+    provenance: hasFault("message from another session")
+      ? { kind: "inter_session", sourceTool: "sessions_send" }
+      : { kind: "internal_system", sourceTool: "exec" },
   });
   const customEntries = withCustomEntries
     ? [
@@ -261,7 +263,7 @@ it.each([
     "other branch",
     "answer only in task",
     "answer only in second child",
-    "private announcement",
+    "message from another session",
     "unrelated public reply",
   ].map((fault) => [fault, "no matching delivered reply"]),
 ])("refuses %s", async (fault, error) => {

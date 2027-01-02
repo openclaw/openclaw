@@ -3,36 +3,30 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import {
-  resolveAdmittedRunActiveAssertion,
-  type AdmittedRunOperatorAuthority,
-} from "../../agents/admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { bindCronManagementGrant } from "../../agents/cron-creator-authority-context.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as hostFileWrite from "../../agents/host-file-write.js";
-import { makeSettledChild } from "../../agents/subagents/announce/subagent-announce.requester-settle-wake.test-support.js";
-import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
-import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
-import { settleRequesterTurnAfterSessionSpawns } from "../../agents/subagents/registry/subagent-registry-requester-yield.js";
 import {
-  createRequesterInitialTransferFixture,
-  markRequesterTurnYieldedWithAuthority,
-} from "../../agents/subagents/registry/subagent-registry-requester-yield.test-support.js";
-import {
-  captureRequesterContinuationCaller,
-  revokeRequesterCronAuthority,
-} from "../../agents/subagents/requester-cron-authority.js";
+  dropCronRight,
+  keepCronRight,
+  resumeCronRight,
+} from "../../agents/paused-turn-cron-right.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { resolveExecApprovalsPath } from "../../infra/exec-approvals-config.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
@@ -74,28 +68,16 @@ installRequesterCronAuthorityTestHooks();
 async function withSuccessor<T>(
   admin: boolean | "channel-owner",
   run: RequesterRun<T>,
-  personalProfileId?: string,
   operatorAuthority?: AdmittedRunOperatorAuthority,
 ) {
   const originalRunId = "original-requester";
-  const requesterTurn = {
-    requesterSessionKey: SESSION,
-    requesterAgentId: "main",
-    requesterTurnRunId: originalRunId,
-  };
-  const child = makeSettledChild({
-    ...requesterTurn,
-    runId: "settled-child",
-    requesterSettleWake: undefined,
-    completion: { required: true, resultText: "Maintenance review complete" },
-  });
-  subagentRuns.set(child.runId, child);
-  const runs = subagentRuns;
-  const transfer = createRequesterInitialTransferFixture(runs);
+  const runId = "successor-requester";
+  const turn = { sessionKey: SESSION, agentId: "main" };
   const requester = createSyntheticPluginRuntimeClient({
     scopes: admin ? ["operator.admin"] : ["operator.write"],
   });
   requester.internal = admin === true ? { controlUiAdmin: true } : {};
+  const personalProfileId = resolvePersonalCronProfileId(operatorAuthority);
   const admitted =
     admin === "channel-owner"
       ? {
@@ -110,64 +92,34 @@ async function withSuccessor<T>(
   await inRun(
     originalRunId,
     admitted && { ...admitted, personalProfileId },
-    () => markRequesterTurnYieldedWithAuthority({ ...requesterTurn, runs, transfer }),
+    () => keepCronRight({ ...turn, runId: originalRunId }),
     operatorAuthority,
   );
-  await settleRequesterTurnAfterSessionSpawns({
-    ...requesterTurn,
-    requesterYielded: true,
-    acceptedSessionSpawns: [
-      {
-        runId: child.runId,
-        childSessionKey: child.childSessionKey,
-        expectsCompletionMessage: true,
-      },
-    ],
-    runs,
-    transfer,
-    schedule: () => {},
-  });
-  const runId = "successor-requester";
-  return await captureRequesterContinuationCaller({
-    requesterSessionKey: SESSION,
-    requesterSessionId: SESSION_ID,
-    requesterAgentId: "main",
-    batch: [expectDefined(runs.get(child.runId), "published requester child")],
-    rearmGeneration: runs.get(child.runId)?.requesterSettleWake?.rearmGeneration,
+  const resumed = resumeCronRight({
+    ...turn,
     runId,
-    isCurrent: () => true,
-  }).run(() =>
-    inRun(
-      runId,
-      admission(runId, createSyntheticPluginRuntimeClient(), child.childSessionKey),
-      async (identity, admittedRun, creator) => {
-        expect(creator?.callerScopedCreation).toBeUndefined();
-        if (admin) {
-          const management = bindCronManagementGrant(runId);
-          expect(management?.managementOnly).toBe(true);
-          if (personalProfileId) {
-            expect(management?.mint("cron.add")).toBeUndefined();
-            expect(() => management?.mint("wake")).toThrow("management-only");
-          } else {
-            expect(() => management?.mint("cron.add")).toThrow("management-only");
-          }
+    resumesRunId: originalRunId,
+    operatorAuthority,
+    readSession: () => loadSessionEntry({ sessionKey: SESSION }),
+  });
+  return await inRun(
+    runId,
+    resumed,
+    async (identity, admittedRun, creator) => {
+      expect(creator?.callerScopedCreation).toBeUndefined();
+      if (admin) {
+        const management = bindCronManagementGrant(runId);
+        expect(management?.managementOnly).toBe(true);
+        if (personalProfileId) {
+          expect(management?.mint("cron.add")).toBeUndefined();
+          expect(() => management?.mint("wake")).toThrow("management-only");
+        } else {
+          expect(() => management?.mint("cron.add")).toThrow("management-only");
         }
-        await mutateSubagentRuns(
-          [child.runId],
-          () => ({
-            value: undefined,
-            postimages: new Map([[child.runId, null]]),
-          }),
-          {
-            runs,
-            context: captureOpenClawStateWorkerContext(),
-            assertCurrent: resolveAdmittedRunActiveAssertion(admittedRun),
-          },
-        );
-        return await run(identity, admittedRun, creator);
-      },
-      operatorAuthority,
-    ),
+      }
+      return await run(identity, admittedRun, creator);
+    },
+    operatorAuthority,
   );
 }
 
@@ -426,7 +378,11 @@ describe("requester continuation persisted automation management", () => {
             clearGatewayContextResolver(admitted);
           }
         },
-        "fixture-operator",
+        createTestOperatorAuthority({
+          profileId: "fixture-operator",
+          canonicalIdentity: { profileId: "fixture-operator" },
+          scopes: admin ? ["operator.admin"] : ["operator.write"],
+        }),
       );
     },
   );
@@ -474,7 +430,6 @@ describe("requester continuation persisted automation management", () => {
             clearGatewayContextResolver(admitted);
           }
         },
-        profileId,
         captured.authority,
       );
     } finally {
@@ -528,7 +483,7 @@ describe("requester continuation persisted automation management", () => {
         using _ = vi.spyOn(hostFileWrite, "writeHostFile").mockImplementation(async (...args) => {
           await originalWriteHostFile(...args);
           if (args[0] === committedPath) {
-            revokeRequesterCronAuthority(SESSION);
+            dropCronRight(SESSION);
           }
         });
         await write(committedPath);
@@ -793,7 +748,7 @@ describe("automation stream exec policy at persistence", () => {
         }
       };
       if (stored) {
-        await withSuccessor(true, exercise, undefined, liveRequester.authority);
+        await withSuccessor(true, exercise, liveRequester.authority);
       } else {
         const runId = "stream-policy-creator";
         await inRun(

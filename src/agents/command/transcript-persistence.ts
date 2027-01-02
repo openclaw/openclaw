@@ -39,7 +39,6 @@ import { buildUsageWithNoCost } from "../stream-message-shared.js";
 
 type TextTurnTranscriptContext = {
   inputProvenance?: InputProvenance;
-  privateCompletion?: true;
   body: string;
   transcriptBody?: string;
   sessionId: string;
@@ -143,7 +142,7 @@ async function persistTextTurnTranscript(
           );
           return prepared
             ? projectAgentHarnessTranscriptMessageForDisplay({
-                hidden: params.privateCompletion === true,
+                hidden: false,
                 inputProvenance,
                 message: prepared,
               })
@@ -176,8 +175,7 @@ async function persistTextTurnTranscript(
           const assistant = message as Parameters<PrepareAssistantTranscriptMessage>[0];
           return projectAgentHarnessTranscriptMessageForDisplay({
             runId: params.runId,
-            hidden: params.privateCompletion === true || persistAssistantUsage,
-            privateCompletion: params.privateCompletion,
+            hidden: persistAssistantUsage,
             inputProvenance,
             message: prepareAssistantTranscriptMessage
               ? prepareAssistantTranscriptMessage(assistant, replyText)

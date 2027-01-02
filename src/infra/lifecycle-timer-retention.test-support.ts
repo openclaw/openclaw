@@ -42,8 +42,6 @@ function sweeperFixture() {
     sweepPendingLifecycle: unexpected,
     completeSubagentRunWithRecovery: unexpected,
     startSubagentAnnounceCleanupFlow: unexpected,
-    resumeRequesterSettleWake: unexpected,
-    resumePendingRequesterSettlements: unexpected,
     callGateway: unexpected,
     cleanupCollectorLaunchResources: unexpected,
     runContextEngineSubagentEnded: unexpected,

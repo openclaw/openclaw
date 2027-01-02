@@ -3,7 +3,6 @@ import { prepareReplyToolAuthorityCallerRead } from "../../agents/harness/host-p
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
 import { prepareSessionResetCleanupGuard } from "../../auto-reply/reply/session-reset-cleanup.js";
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
-import { createCompletionGrantLineageAdmission } from "../../gateway/tool-resolution-completion.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -436,56 +435,5 @@ describe("memory actor effect adapters", () => {
     memorySessionActorOwners.closeDatabase(target);
     expect(() => guard.assertCurrent()).toThrow("closed");
     guard.release();
-  });
-
-  it("checks current requester lineage after a child is reparented", async () => {
-    const f = await effectFixture();
-    const childKey = "agent:main:dashboard:incognito-child";
-    const child = await f.actor.storage!.acquire(childKey, lifetime);
-    const storage = memoryStorage(child.storage!);
-    await storage.commit("session.entry.create", {
-      entry: {
-        sessionId: "child-1",
-        updatedAt: 1,
-        incognito: true,
-        spawnedBy: scope.sessionKey,
-        spawnDepth: 1,
-        inheritedToolPolicyVersion: 1,
-      },
-    });
-    const lineage = f.run(() =>
-      createCompletionGrantLineageAdmission({
-        cfg: {},
-        context: {
-          sessionKey: scope.sessionKey,
-          sessionId: scope.sessionId,
-          modelProvider: "openai",
-          modelId: "test-model",
-          inputProvenance: {
-            kind: "inter_session",
-            sourceSessionKey: childKey,
-            sourceTool: "subagent_announce",
-          },
-          trustedInternalHandoff: {
-            kind: "subagent-completion",
-            sourceSessionKey: childKey,
-            targetSessionKey: scope.sessionKey,
-            targetSessionId: scope.sessionId,
-            provider: "openai",
-            model: "test-model",
-          },
-        },
-      }),
-    );
-    const prepared = await lineage.admission!.prepare();
-    expect(prepared.isCurrent()).toBe(true);
-    await storage.commit("session.entry.patch", {
-      operation: {
-        kind: "fields",
-        patch: { spawnedBy: "agent:main:dashboard:incognito-other" },
-      },
-    });
-    expect(prepared.isCurrent()).toBe(false);
-    expect(() => prepared.current!.assertCurrent([])).toThrow("requester policy");
   });
 });

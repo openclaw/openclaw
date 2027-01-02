@@ -3,10 +3,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { createCompletionHandoff } from "../agents/command/attempt-execution.announce.test-support.js";
 import { prepareConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../agents/conversation-tool-policy-pipeline.js";
-import { getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
@@ -33,6 +32,7 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
         const message = "PROVENANCE_TARGET_read the note";
         const denied = /not found|unknown tool|not available|not allowed|denied/i;
         const workerResults: unknown[] = [];
+        const workerTools = ["read", "ls", "sessions_spawn", "sessions_yield"];
         const helperTask = "PROVENANCE_INCUMBENT_check the note";
         const helperAnswer = randomUUID();
         let helperKey = "";
@@ -62,7 +62,7 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
                 other: {},
                 worker: {
                   workspace: workspaceDir,
-                  tools: { allow: ["read", "ls", "sessions_spawn", "sessions_yield"] },
+                  tools: { allow: workerTools },
                 },
               },
             },
@@ -82,6 +82,9 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
             const output = toolOutput(body);
             if (mode === "helper completion" && !raw.includes(helperAnswer)) {
               if (prompt.includes(helperTask)) {
+                const cfg = structuredClone(getRuntimeConfig());
+                cfg.agents!.entries!.worker!.tools!.allow = [...workerTools, "write"];
+                setRuntimeConfigSnapshot(cfg);
                 return helperAnswer;
               }
               if (prompt.includes(message)) {
@@ -160,16 +163,8 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
               await vi.waitFor(() => expect(workerResults).toHaveLength(3), { timeout: 30_000 });
               expect(helperKey).toMatch(/^agent:worker:subagent:/);
               const cfg = structuredClone(getRuntimeConfig());
-              cfg.agents!.entries!.worker!.tools!.allow!.push("write");
               const sessionKey = String(receipt?.sessionKey);
               const sessionId = entry!.sessionId;
-              const completion = createCompletionHandoff({
-                sourceSessionKey: helperKey,
-                targetSessionKey: sessionKey,
-                targetSessionId: sessionId,
-                provider: "test",
-                model: "model",
-              });
               const available = async () => {
                 const capabilityProfile = await prepareConversationCapabilityProfile({
                   config: cfg,
@@ -178,18 +173,16 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
                   sessionId,
                   modelProvider: "test",
                   modelId: "model",
-                  ...completion,
                 });
-                expect(capabilityProfile.policy.requesterPolicySource).toBe("completion-handoff");
                 return projectConversationToolNames({
                   capabilityProfile,
                   toolNames: ["read", "ls", "write"],
                   warn: () => {},
                 });
               };
-              expect(await available()).toEqual(["read", "ls"]);
+              expect(await available()).toEqual(["read", "ls", "write"]);
               cfg.agents!.entries!.main!.subagents!.delegateToolsWithoutOwnAllowlist = false;
-              expect(await available()).toEqual(["ls"]);
+              expect(await available()).toEqual(["ls", "write"]);
             }
             const [, read, write] = workerResults;
             expect(JSON.stringify(read)).toMatch(mode === "ordinary" ? denied : note);

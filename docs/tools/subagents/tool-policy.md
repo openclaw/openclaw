@@ -26,8 +26,7 @@ Other rules that apply:
 - A child keeps the permissions it had when it was created. After loosening a policy, start a new child.
 - A scheduled or event-triggered run passes its Telegram posting limits to its visible children.
 - A child can get `github_publish` when only the parent's workspace could not publish. The child's own workspace must qualify, and explicit denies still apply.
-- When finished children wake their requester, the requester keeps its usual tool list, but some calls may be refused as not available during a child-completion turn.
-- On the Claude CLI backend, native CLI tools are disabled during those completion turns. See [CLI backends](/gateway/cli-backends#sessions).
+- The turn that reads a finished child's result has no more tools than the turn that started the child. See [Access and tools](/tools/subagents/announce#access-and-tools).
 
 ### Delegate tools to a coding agent
 

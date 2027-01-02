@@ -51,9 +51,11 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import { isSubagentResultInputProvenance } from "../../sessions/input-provenance.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
+import { readUserTurnRequesterOrigin } from "../../sessions/user-turn-transcript-admission.js";
 import { bindUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { shouldDeferFinalTtsText } from "../../tts/captioned-final-eligibility.js";
@@ -76,6 +78,7 @@ import {
   resolveInlineAgentImageAttachments,
 } from "./agent-turn-attachments.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
+import { buildCompletionPrompt } from "./completion-prompt.js";
 import { createAcpDispatchDeliveryCoordinator } from "./dispatch-acp-delivery.js";
 import type {
   AcpDispatchAttemptParams,
@@ -87,6 +90,7 @@ import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
+import { resolveSourceReplyExpectation } from "./source-reply-delivery-mode.js";
 
 const loadDispatchAcpManagerRuntime = createLazyPromise(
   () => import("./dispatch-acp-manager.runtime.js"),
@@ -223,7 +227,9 @@ export async function tryDispatchAcpReplyCore(
     sessionKey: canonicalSessionKey,
     suppressBlockUserDelivery: shouldDeferVisibleTextForTts,
   });
-  const pendingAnswerText = params.ctx.agentText.trim();
+  const isHelperResult = isSubagentResultInputProvenance(params.ctx.InputProvenance);
+  const resultOrigin = isHelperResult ? readUserTurnRequesterOrigin(inputRecorder) : undefined;
+  const pendingAnswerText = isHelperResult ? "" : params.ctx.agentText.trim();
   const persistInput = inputRecorder
     ? async () => {
         await input.withCurrent(() => {});
@@ -488,14 +494,15 @@ export async function tryDispatchAcpReplyCore(
       throw dispatchPolicyError;
     }
     if (
-      (params.toolsAllow !== undefined &&
+      !isHelperResult &&
+      ((params.toolsAllow !== undefined &&
         !params.toolsAllow.some((entry) => normalizeLowercaseStringOrEmpty(entry) === "*")) ||
-      inboundRequesterRestrictsTools({
-        ctx: params.ctx,
-        config: params.cfg,
-        sessionKey: params.sessionKey,
-        userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
-      })
+        inboundRequesterRestrictsTools({
+          ctx: params.ctx,
+          config: params.cfg,
+          sessionKey: params.sessionKey,
+          userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+        }))
     ) {
       auditTerminalOutcome = "blocked";
       throw new AcpRuntimeError(
@@ -599,7 +606,14 @@ export async function tryDispatchAcpReplyCore(
         : text;
     const turnPromptText = withRecentImages(promptText);
     modelPromptText = resolveAcpTurnText({
-      promptText: turnPromptText,
+      promptText: isHelperResult
+        ? buildCompletionPrompt(turnPromptText, {
+            resultRequired:
+              !params.suppressUserDelivery &&
+              resolveSourceReplyExpectation({ ctx: params.ctx, cfg: params.cfg }) ===
+                "result-required",
+          })
+        : turnPromptText,
       sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     });
     const transcript = params.ctx.MediaUnderstandingTranscriptText;
@@ -684,10 +698,11 @@ export async function tryDispatchAcpReplyCore(
         accountId: effectiveDispatchAccountId,
         to: params.ctx.OriginatingTo ?? params.ctx.To,
         threadId: params.ctx.MessageThreadId,
-        senderId: params.ctx.SenderId,
-        senderName: params.ctx.SenderName,
-        senderUsername: params.ctx.SenderUsername,
-        senderE164: params.ctx.SenderE164,
+        senderId: params.ctx.SenderId ?? resultOrigin?.senderId ?? undefined,
+        senderName: params.ctx.SenderName ?? resultOrigin?.senderName ?? undefined,
+        senderUsername: params.ctx.SenderUsername ?? resultOrigin?.senderUsername ?? undefined,
+        senderE164: params.ctx.SenderE164 ?? resultOrigin?.senderE164 ?? undefined,
+        groupId: resultOrigin?.groupId ?? undefined,
       },
       isActive: isTurnActive,
     });

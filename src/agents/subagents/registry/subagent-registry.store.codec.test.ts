@@ -42,22 +42,15 @@ it("encodes restart-safe cleanup without changing the live lease or shared reply
   });
 });
 
-it.each([undefined, "queued-completion"])(
-  "restores in-progress delivery only when the durable queue owns it (%s)",
-  (queueId) => {
-    const entry = createRun({
-      cleanupHandled: true,
-      delivery: { status: "in_progress", queueId },
-    });
-    const row = bindSubagentRunRecord(entry);
-    row.payload_json = JSON.stringify(entry);
+it("owes a result again when an older version was interrupted while sending it", () => {
+  const entry = createRun({ cleanupHandled: true });
+  const row = bindSubagentRunRecord(entry);
+  row.payload_json = JSON.stringify({ ...entry, delivery: { status: "in_progress" } });
 
-    const restored = rowToSubagentRunRecord(row);
-    expect(restored?.delivery?.status).toBe(queueId ? "in_progress" : "pending");
-    expect(restored?.cleanupHandled).toBe(false);
-    expect(entry.delivery?.status).toBe("in_progress");
-  },
-);
+  const restored = rowToSubagentRunRecord(row);
+  expect(restored?.delivery?.status).toBe("pending");
+  expect(restored?.cleanupHandled).toBe(false);
+});
 
 it.each([{ version: 2 }, { snapshot: "x".repeat(65_537) }])(
   "ignores retired operator evidence while preserving stored results",

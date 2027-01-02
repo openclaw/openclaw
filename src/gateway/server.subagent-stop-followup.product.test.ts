@@ -9,6 +9,7 @@ import {
 } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "../agents/subagents/registry/subagent-registry-helpers.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -235,7 +236,7 @@ function startRetirementModel(kind: "active" | "paused" | "delete" | "stop") {
 }
 
 const onlyChildTask = "Hold the only child of a yielded parent until it ends.";
-const resolvedCohortMarker = "ended without a result";
+const stoppedChildMarker = "status: killed";
 
 const awaitedChildTask = "Hold the awaited child of a finished parent turn until it is stopped.";
 
@@ -274,7 +275,7 @@ function startChildModel(
       }
       const isContinuation =
         parentYields && tasks.length === 1
-          ? body.includes(resolvedCohortMarker)
+          ? body.includes(stoppedChildMarker)
           : parentRequestCount > tasks.length;
       if (isContinuation) {
         continuations.push(body);
@@ -432,10 +433,10 @@ it.each([
       await release.promise;
       return reply(finding);
     }
-    if (body.includes("A completed subagent task is ready for parent review.")) {
+    if (body.includes("[Internal task completion event]")) {
       expect(body).toContain(initialAnswer);
       expect(body).toContain(finding);
-      const offersSilence = body.includes("this result changes nothing they need to know");
+      const offersSilence = body.includes("this result changes nothing, reply with exactly");
       return reply(expected ?? (offersSilence ? "NO_REPLY" : "The original check also finished."));
     }
     if (++parentRequests === 1) {
@@ -638,11 +639,10 @@ it.each([
       const child = (await script.children)[0]!;
       await script.childrenStarted;
       await waitForAgent(client, parentRunId);
-      await waitForRun(
-        child.runId,
-        (row) =>
-          row.requesterSettleWake?.requesterYieldBatch === true &&
-          (ending !== "child stop" || row.pauseReason === "sessions_yield"),
+      await waitForRun(child.runId, (row) =>
+        ending === "child stop"
+          ? row.pauseReason === "sessions_yield" && !row.requesterTurnYielded
+          : row.requesterTurnYielded === true,
       );
       if (ending === "child stop" || ending === "active child stop") {
         await abortChild(client, child);
@@ -653,7 +653,7 @@ it.each([
       }
       await waitForRunOrRemoval(
         child.runId,
-        (row) => row.execution.status === "terminal" && row.requesterSettleWake === undefined,
+        (row) => row.execution.status === "terminal" && row.delivery?.status !== "pending",
       );
       if (continuations > 0) {
         await script.continued;
@@ -682,9 +682,7 @@ it.each([
       const child = (await script.children)[0]!;
       await script.childrenStarted;
       await waitForAgent(client, parentRunId);
-      expect(getSubagentRunByRunId(child.runId)?.requesterSettleWake?.requesterYieldBatch).not.toBe(
-        true,
-      );
+      expect(getSubagentRunByRunId(child.runId)?.requesterTurnYielded).not.toBe(true);
       const outputPolls = vi.mocked(announceOutput.readLatestSubagentOutputWithRetry);
       outputPolls.mockClear();
       if (stopped === "child") {
@@ -703,15 +701,19 @@ it.each([
           row.killReconciliation === undefined &&
           row.cleanupHandled === true &&
           typeof row.cleanupCompletedAt === "number" &&
-          row.requesterSettleWake === undefined,
+          row.delivery?.status !== "pending",
       );
       expect(owedControllerInputs(child.runId), "the stopped child owes nothing").toEqual([]);
       const notices = script.continuations();
       expect(notices).toHaveLength(expectedNotices);
       for (const notice of notices) {
         expect(notice).toContain(
-          `ended without a result: 1 stopped, killed, or deleted before finishing (${awaitedChildTask})`,
+          JSON.stringify(wrapPromptDataBlock({ label: "task", text: awaitedChildTask })).slice(
+            1,
+            -1,
+          ),
         );
+        expect(notice).toContain(stoppedChildMarker);
         expect(notice).toContain("(no output)");
       }
     });
@@ -740,10 +742,7 @@ it("confirms a stopped child's kill without losing either of two overlapping con
       await script.childrenStarted;
       await waitForAgent(client, parentRunId);
       for (const child of children) {
-        await waitForRun(
-          child.runId,
-          (row) => row.requesterSettleWake?.requesterYieldBatch === true,
-        );
+        await waitForRun(child.runId, (row) => row.requesterTurnYielded === true);
       }
       const [held] = children;
       const readGate = createEnteredGate();
@@ -775,7 +774,7 @@ it("confirms a stopped child's kill without losing either of two overlapping con
           (row) =>
             row.execution.status === "terminal" &&
             row.killReconciliation === undefined &&
-            row.requesterSettleWake === undefined,
+            row.delivery?.status !== "pending",
         );
       }
       await Promise.allSettled(confirmations.mock.results.map((result) => result.value));
@@ -893,7 +892,7 @@ it.each(["session", "exact run"] as const)(
       await waitForAgent(client, child!.runId);
       await waitForRunOrRemoval(
         child!.runId,
-        (row) => row.cleanupCompletedAt !== undefined && !row.requesterSettleWake,
+        (row) => row.cleanupCompletedAt !== undefined && row.delivery?.status !== "pending",
       );
       await client.request("chat.send", {
         sessionKey: child!.sessionKey,
@@ -916,7 +915,7 @@ it("retires a yielded parent's wait without stopping its only interactive child"
     const [child] = await script.children;
     await script.childrenStarted;
     await waitForAgent(client, parentRunId);
-    await waitForRun(child!.runId, (row) => row.requesterSettleWake?.requesterYieldBatch === true);
+    await waitForRun(child!.runId, (row) => row.requesterTurnYielded === true);
     try {
       await expect(
         client.request("sessions.abort", { key: `agent:main:${parentRunId}` }),
@@ -925,13 +924,13 @@ it("retires a yielded parent's wait without stopping its only interactive child"
         "running sub-agent",
       );
       expect(getSubagentRunByRunId(child!.runId)?.execution.status).toBe("running");
-      expect(getSubagentRunByRunId(child!.runId)?.requesterSettleWake).toBeUndefined();
+      expect(getSubagentRunByRunId(child!.runId)?.requesterTurnYielded).toBeUndefined();
     } finally {
       await abortChild(client, child!);
     }
     await waitForRunOrRemoval(
       child!.runId,
-      (row) => row.execution.status === "terminal" && !row.requesterSettleWake,
+      (row) => row.execution.status === "terminal" && row.delivery?.status !== "pending",
     );
     expect(script.continuations()).toEqual([]);
   });

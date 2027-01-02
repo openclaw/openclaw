@@ -13,7 +13,7 @@ import {
 import { buildEmbeddedRunPayloads } from "../embedded-agent-runner/run/payloads.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import {
-  isOptionalTopLevelSettleWake,
+  isOptionalSubagentResultTurn,
   resolveCommandReplyExpectation,
   resolveReplyExpectation,
 } from "../reply-completion.js";
@@ -61,7 +61,7 @@ export function resolveCliSourceReplyMirror(params: {
 export function prepareCliRunTerminalReply(context: PreparedCliRunContext, output: CliOutput) {
   const rawText = output.rawFinalText ?? output.rawText ?? output.text;
   const prepared =
-    isOptionalTopLevelSettleWake(context.params) && endsWithSilentReplyLine(rawText)
+    isOptionalSubagentResultTurn(context.params) && endsWithSilentReplyLine(rawText)
       ? { text: "", terminalReply: { disposition: "silent" as const } }
       : prepareAgentRunTerminalReply({ rawText });
   const earlierParts =

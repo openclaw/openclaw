@@ -232,7 +232,6 @@ export async function buildDynamicTools(
           }
         : {}),
       inputProvenance: params.inputProvenance,
-      trustedInternalHandoff: params.trustedInternalHandoff,
       allowGatewaySubagentBinding:
         params.allowGatewaySubagentBinding || isForcedPrivateQaCodexRuntime(),
       sessionKey: input.sandboxSessionKey,
@@ -269,7 +268,6 @@ export async function buildDynamicTools(
       modelApi: params.model.api,
       modelContextWindowTokens: params.contextTokenBudget ?? params.model.contextWindow,
       getToolResultMaxBytes: input.getToolResultMaxBytes,
-      delegationCapability: params.delegationCapability,
       suppressManagedWebSearch: false,
       webFetchHostnameAllowlistRef,
       hookChannelId: resolveCodexAppServerHookChannelId(params, input.sandboxSessionKey),

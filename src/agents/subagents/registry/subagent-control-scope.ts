@@ -1,13 +1,10 @@
-import { resolveSubagentLabel } from "../../../auto-reply/reply/subagents-utils.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   execRequestMatches,
   type ExecRequestIdentity,
   type ExecRequestOwner,
 } from "../../../infra/exec-request-context.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { isSystemEventStoreCurrent } from "../../../infra/system-event-ownership.js";
 import {
   isSubagentSessionKey,
@@ -34,7 +31,6 @@ import { captureSubagentListReadContext, type SubagentListReadContext } from "./
 import { readPendingSubagentResults } from "./subagent-pending-results.js";
 import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import {
-  getCurrentSubagentRunOwner,
   getRecordedSubagentReadChildAgentId,
   getSubagentRunsForRequesterSession,
   subagentRuns,
@@ -53,10 +49,8 @@ import {
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { getSubagentControlRunsSnapshotForRead } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { createRequesterSettleWakeMatcher } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
 import {
-  isSameSubagentRun,
   isSameSubagentRunOwner,
   getSubagentRunRuntimeKey,
   recordLatestSubagentRun,
@@ -115,29 +109,6 @@ export async function prepareSessionSubagentKillSelection(params: {
       !ownsRoot(entry)
     ) {
       continue;
-    }
-    const assertCurrent = () => {
-      params.assertCurrent?.();
-      const current = getCurrentSubagentRunOwner(subagentRuns, entry);
-      if (
-        !current ||
-        !ownsRoot(current) ||
-        current.execution.status !== "terminal" ||
-        current.execution.suppressSessionEffects !== true ||
-        isSubagentPausedByYield(current)
-      ) {
-        throw new Error("Subagent completion changed during session cleanup; retry.");
-      }
-    };
-    try {
-      const { retireSubagentObligations } = await import("./subagent-registry.js");
-      assertCurrent();
-      await retireSubagentObligations(entry, assertCurrent, { requesterNotified: true });
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
-      }
-      preparationErrors.push(`${resolveSubagentLabel(entry)}: ${formatErrorMessage(error)}`);
     }
     runs.delete(entry.runId);
   }
@@ -274,31 +245,9 @@ export function captureExecRequestSubagentSelection(params: {
         turnIds.add(turnRunId);
       }
     }
-    const requesterRuns = listSubagentRunsForRequester(admittedController.controllerSessionKey, {
-      requesterAgentId: admittedController.controllerAgentId,
-    });
-    const runsById = new Map(
-      requesterRuns
-        .filter((entry) =>
-          isSameSubagentRun(
-            getLatestLiveSubagentRunByChildSessionKey(
-              entry.childSessionKey,
-              undefined,
-              entry.childAgentId,
-            ),
-            entry,
-          ),
-        )
-        .map((entry) => [entry.runId, entry]),
-    );
-    const matchesWake = createRequesterSettleWakeMatcher({
-      requesterSessionKey: admittedController.controllerSessionKey,
-      requesterAgentId: admittedController.controllerAgentId,
-      runsById,
-    });
     for (const runId of turnIds) {
       for (const entry of controlled) {
-        if (hasRequesterTurn(entry, runId) || matchesWake(entry, runId)) {
+        if (hasRequesterTurn(entry, runId)) {
           capture(entry, admittedController);
         }
       }

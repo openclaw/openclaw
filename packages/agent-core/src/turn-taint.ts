@@ -65,7 +65,8 @@ export function createTurnTaintReader() {
   let overlappingResults: Map<string, string> | undefined;
   return (message: AgentMessage): boolean | undefined => {
     if (message.role === "user") {
-      return asOptionalRecord(Reflect.get(message, "provenance"))?.mcpTask === true;
+      const provenance = asOptionalRecord(Reflect.get(message, "provenance"));
+      return provenance?.mcpTask === true || provenance?.turnTainted === true;
     }
     if (messageTaintsTurn(message)) {
       return true;

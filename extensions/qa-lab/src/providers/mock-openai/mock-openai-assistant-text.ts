@@ -35,6 +35,7 @@ import {
   extractAllRequestTexts,
   extractCurrentImageRequest,
   parseToolOutputJson,
+  resolveMockSubagentTurn,
 } from "./mock-openai-input.js";
 import { resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
@@ -48,10 +49,7 @@ import {
 } from "./mock-openai-tooling.js";
 
 function readCompletedImageGenerationMediaPath(prompt: string): string | undefined {
-  const eventStart = Math.max(
-    prompt.lastIndexOf("[Internal task completion event]"),
-    prompt.lastIndexOf("A background task completed."),
-  );
+  const eventStart = prompt.lastIndexOf("[Internal task completion event]");
   if (eventStart < 0) {
     return undefined;
   }
@@ -62,7 +60,8 @@ function readCompletedImageGenerationMediaPath(prompt: string): string | undefin
   ) {
     return undefined;
   }
-  return /^MEDIA:\s*([^\r\n]+)$/im.exec(completionEvent)?.[1]?.trim() || undefined;
+  const path = /^\d+\. type=image .*\bpath=("(?:[^"\\]|\\.)*")$/mu.exec(completionEvent)?.[1];
+  return path ? String(JSON.parse(path)) : undefined;
 }
 
 export const QA_COMPACTION_RETRY_FINAL_MARKER = "Protocol note: replay unsafe after write.";
@@ -354,6 +353,12 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   const forkCompletion = readForkedContextCompletion(input);
   if (forkCompletion) {
     return forkCompletion;
+  }
+  const subagentResults = resolveMockSubagentTurn(input)
+    ?.results.map(({ result }) => result)
+    .filter(Boolean);
+  if (subagentResults?.length) {
+    return subagentResults.join("\n");
   }
   if (/forked subagent context qa check/i.test(splitMockConversationContext(prompt).current)) {
     return "Waiting for the forked child to recover the visible code.";

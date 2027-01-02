@@ -15,7 +15,6 @@ import {
   resolveSubagentChildAuthority,
 } from "./subagent-child-owner-match.js";
 import {
-  isDeliverySuspended,
   isSubagentDeliveryClosed,
   isSubagentRetirementSettled,
   keepsUndeliveredSubagentResult,
@@ -488,12 +487,9 @@ export function createSubagentSweepContext(
       entry.cleanupCompletedAt === undefined &&
       options.isTerminalTailActive(entry)) ||
     isSubagentPausedByYield(entry) ||
-    entry.delivery?.status === "in_progress" ||
     (entry.delivery?.status === "pending" &&
       entry.suppressCompletionDelivery !== true &&
-      (entry.delivery.disposition === "session_queued" ||
-        entry.expectsCompletionMessage === true ||
-        entry.delivery.payload !== undefined));
+      entry.expectsCompletionMessage === true);
 
   function isCleanupCurrent(
     current: SubagentRunRecord | undefined,
@@ -574,10 +570,6 @@ function hasSettledCleanupObligations(entry: SubagentRunRecord): boolean {
     typeof entry.execution.endedAt === "number" &&
     (entry.retireAfterSettle !== true || isSubagentRetirementSettled(entry)) &&
     (subagentRuns.isCompletionAuthorityRetired(entry) ||
-      (!entry.killIntent && !entry.killReconciliation && !entry.requesterSettleWake)) &&
-    (!entry.requesterSettleWake?.requesterYieldBatch ||
-      (authority.requesterAgentId !== undefined &&
-        !listAgentIds(getRuntimeConfig()).includes(authority.requesterAgentId))) &&
-    !isDeliverySuspended(entry)
+      (!entry.killIntent && !entry.killReconciliation))
   );
 }

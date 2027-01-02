@@ -149,7 +149,7 @@ async function prepareAdmittedAgentSession(
     }),
   });
   const isSystemGatewayRun = effectiveBootstrapContextRunKind === "cron";
-  const visibleRequest = !isSystemGatewayRun && !params.request.internalEvents?.length;
+  const visibleRequest = !isSystemGatewayRun;
   const mainSessionKey = resolveAgentMainSessionKey({ cfg, agentId: canonicalSessionAgentId });
   params.assertCurrent?.();
   return {

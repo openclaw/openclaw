@@ -1,7 +1,6 @@
 import { onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   beginSessionEffect,
@@ -175,7 +174,7 @@ export function createVisibleExecution() {
   return execution;
 }
 
-export function bindFollowupCompletion(execution: ReturnType<typeof createExecution>) {
+export function bindSourceRegistration(execution: ReturnType<typeof createExecution>) {
   const { params } = execution;
   const sessionKey = "agent:main:followup-owner";
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
@@ -212,23 +211,4 @@ export function bindFollowupCompletion(execution: ReturnType<typeof createExecut
       rpcSourceTesting.delete(params.runId);
     }
   });
-  const custody = new AbortController();
-  const owner = SessionFollowupCompletion.bind({
-    runId: params.runId,
-    requesterSessionKey: "agent:main:requester",
-    requesterSessionId: "requester-session",
-    requesterAgentId: "main",
-    targetAgentId: "main",
-    targetSessionKey: sessionKey,
-    custody: {
-      signal: custody.signal,
-      assertCurrent: () => custody.signal.throwIfAborted(),
-      run: (work) => work(),
-      runWithRequester: (work) => work(),
-      release: () => custody.abort(),
-    },
-  });
-  owner.markAccepted(params.runId);
-  params.prepared.followupCompletion = owner;
-  return owner;
 }

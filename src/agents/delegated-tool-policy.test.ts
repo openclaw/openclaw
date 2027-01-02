@@ -14,7 +14,6 @@ import {
 import {
   createDelegatedToolExecutionAssertion,
   projectConversationToolNames,
-  resolveConversationToolPolicies,
 } from "./conversation-tool-policy-pipeline.js";
 import {
   captureDelegatedToolPolicyAssertion,
@@ -26,8 +25,6 @@ import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { delegatedWorker } from "./test-helpers/delegated-worker.js";
 import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
-import { createToolPolicyMatcher } from "./tool-policy-match.js";
-import { attachToolAllowlistIntersection } from "./tool-policy.js";
 
 const requester = "agent:front:main";
 const child = "agent:worker:dashboard:task";
@@ -84,69 +81,6 @@ it("retains the immediate worker ceiling after its config broadens and the grant
       "apply_patch",
     ]),
   ).toEqual(["write"]);
-});
-
-it("bounds nested completion by the captured tools when the grant is active or revoked", () => {
-  const { cfg, store } = savedChain(["read", "sessions_spawn"]);
-  const offered = () =>
-    project(completionProfile(cfg, helper, child, "child-id", store), ["read", "exec"]);
-  expect(offered()).toEqual(["read", "exec"]);
-  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
-  expect(offered()).toEqual(["read"]);
-  cfg.agents!.entries!.front!.subagents!.delegateToolsTo = ["worker"];
-  store[helper]!.delegatedToolPolicy!.requesterAllow = [];
-  expect(offered()).toEqual([]);
-  const { inheritedToolPolicy } = resolveConversationToolPolicies({
-    capabilityProfile: completionProfile(cfg, helper, child, "child-id", store),
-    additionalInheritedAllow: ["message"],
-  });
-  expect(createToolPolicyMatcher(inheritedToolPolicy)("message")).toBe(false);
-});
-
-it("admits a source-bound reply from a captured requester while keeping explicit denies", () => {
-  const { cfg, store } = savedChain(["sessions_spawn"]);
-  const completion = () => completionProfile(cfg, child, requester, "parent-id", store);
-  const completionTools = (capabilityProfile = completion()) => {
-    const { inheritedToolPolicy } = resolveConversationToolPolicies({
-      capabilityProfile,
-      additionalInheritedAllow: ["message"],
-    });
-    return ["sessions_spawn", "message", "exec"].filter(
-      createToolPolicyMatcher(inheritedToolPolicy),
-    );
-  };
-  const turn = completion();
-  expect(() => select({ config: cfg, floor: prepareFloor(turn) })).toThrow(
-    "couldn't start with the requested tools",
-  );
-  const saved = turn.policy.inheritedToolPolicy!.allow!;
-  const allowed = attachToolAllowlistIntersection(
-    [...saved, "message"],
-    [saved, ["sessions_spawn", "message"]],
-  );
-  const inheritedToolPolicy = { ...turn.policy.inheritedToolPolicy, allow: allowed };
-  expect(completionTools({ ...turn, policy: { ...turn.policy, inheritedToolPolicy } })).toEqual([
-    "sessions_spawn",
-    "message",
-  ]);
-  expect(createToolPolicyMatcher(inheritedToolPolicy)("message")).toBe(false);
-  store[child]!.delegatedToolPolicy!.requesterDeny.push("message");
-  expect(completionTools()).toEqual(["sessions_spawn"]);
-});
-
-it("keeps legacy completion allowlists under the original deny-only grant", () => {
-  const cfg = config();
-  const legacyHelper = "agent:worker:subagent:legacy";
-  const rows = descendantStore(legacyHelper, entry().delegatedToolPolicy, {
-    spawnDepth: 2,
-    inheritedToolAllow: ["read", "sessions_spawn"],
-  });
-  const target = { ...rows[child]!, inheritedToolAllow: ["sessions_spawn"] };
-  const resumed = completionProfile(cfg, legacyHelper, child, "child-id", {
-    ...rows,
-    [child]: target,
-  });
-  expect(resumed.policy.inheritedToolPolicy?.allow).toEqual(["read", "sessions_spawn"]);
 });
 
 it("waives only the requester’s local tool lists for an admitted worker", () => {
@@ -272,35 +206,6 @@ function descendantStore(
     [child]: entry(),
     [sessionKey]: { ...entry(), spawnedBy: child, delegatedToolPolicy, ...extra },
   };
-}
-function completionProfile(
-  cfg: OpenClawConfig,
-  source: string,
-  target: string,
-  sessionId: string,
-  store: RequesterParams["preparedSessionCapabilityStore"],
-) {
-  return resolveProfile({
-    config: cfg,
-    sessionKey: target,
-    sessionId,
-    modelProvider: "test",
-    modelId: "model",
-    preparedSessionCapabilityStore: store,
-    inputProvenance: {
-      kind: "inter_session",
-      sourceSessionKey: source,
-      sourceTool: "subagent_announce",
-    },
-    trustedInternalHandoff: {
-      kind: "subagent-completion",
-      sourceSessionKey: source,
-      targetSessionKey: target,
-      targetSessionId: sessionId,
-      provider: "test",
-      model: "model",
-    },
-  });
 }
 
 describe("native tool delegation", () => {
@@ -468,27 +373,6 @@ describe("native tool delegation", () => {
     });
   });
 
-  it("completion restores the full requester snapshot even after its local policy changes", () => {
-    const cfg = config();
-    cfg.agents!.entries!.front!.tools = { deny: ["write", "web_fetch"] };
-    const resumed = completionProfile(cfg, child, requester, "parent-id", { [child]: entry() });
-    const result = resumed.policy;
-    expect(result.requesterPolicySource).toBe("completion-handoff");
-    expect(result.inheritedToolPolicy).toEqual({ deny: fullDeny });
-    expect(select({ config: cfg, floor: prepareFloor(resumed) })?.deny).toEqual(fullDeny);
-  });
-
-  it("refuses a new delegation when completion replays the requester's tool denials", () => {
-    const cfg = config();
-    const resumed = completionProfile(cfg, child, requester, "parent-id", {
-      [child]: entry(["exec*", "group:fs"]),
-    });
-    const floor = prepareFloor(resumed);
-    expect(() => select({ config: cfg, floor })).toThrow("couldn't start with the requested tools");
-    cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
-    expect(select({ config: cfg, floor })).toBeUndefined();
-  });
-
   it("does not apply the floor to external child requests or ACP lineage", () => {
     const external = resolve(config(), { senderId: "visitor" });
     expect(external.inheritedToolPolicy).toEqual({ deny: fullDeny });
@@ -537,11 +421,8 @@ describe("native tool delegation", () => {
         preparedSessionCapabilityStore: store,
       });
     expect(childPolicy().inheritedToolPolicy?.deny).not.toContain("exec");
-    const completion = () => completionProfile(cfg, grandchild, child, "child-id", store).policy;
-    expect(completion().inheritedToolPolicy?.deny).not.toContain("exec");
     cfg.agents!.entries!.front!.subagents!.delegateToolsTo = [];
     expect(childPolicy().inheritedToolPolicy?.deny).toContain("exec");
-    expect(completion().inheritedToolPolicy?.deny).toContain("exec");
   });
 
   it("keeps a grantee helper's new allow ceiling while preserving its root exception", () => {

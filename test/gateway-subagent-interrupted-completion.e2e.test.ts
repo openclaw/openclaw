@@ -26,10 +26,10 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-const INTERRUPTED_STATUS = "The Gateway restarted without confirming this subagent's result.";
+const INTERRUPTED_STATUS = "A Gateway restart interrupted this subagent before it finished.";
 const PARENT_REPLY = "PARENT_RECEIVED_INTERRUPTED_CHILD";
 const KEY_LOG_LINES =
-  /orphaned-run-interrupted|HANDOFF_PREPARATION_HELD|Subagent completion direct announce failed|Pending input ownership ended/u;
+  /orphaned-run-interrupted|HANDOFF_PREPARATION_HELD|is still waiting|Pending input ownership ended/u;
 
 it.skipIf(process.platform === "win32")(
   "retries an interrupted child's completion after a failed handoff and reaches the parent once",
@@ -187,9 +187,9 @@ it.skipIf(process.platform === "win32")(
       try {
         return db
           .prepare(
-            "SELECT state, consumed_event_id IS NOT NULL AS consumed FROM session_pending_inputs WHERE session_key = ? AND idempotency_key LIKE ?",
+            "SELECT state, consumed_event_id IS NOT NULL AS consumed FROM session_pending_inputs WHERE session_key = ? AND idempotency_key = ?",
           )
-          .get(rootKey, `announce:v1:${childKey}:%`);
+          .get(rootKey, `subagent:${String(readChildRun().runId)}`);
       } finally {
         db.close();
       }
@@ -255,7 +255,7 @@ it.skipIf(process.platform === "win32")(
         expect(readChildRun()).toMatchObject({
           endedReason: "gateway-restart",
           execution: { status: "terminal" },
-          delivery: { status: "pending", requesterDelivery: { state: "waiting" } },
+          delivery: { status: "pending" },
         });
         expect(readCompletionInput()).toEqual({ state: "queued", consumed: 0 });
         expect(completionRequests).toHaveLength(0);
@@ -294,9 +294,7 @@ it.skipIf(process.platform === "win32")(
               event.type === "message" &&
               isRecord(event.message) &&
               event.message.role === "user" &&
-              isRecord(event.message.provenance) &&
-              event.message.provenance.sourceSessionKey === childKey &&
-              event.message.provenance.sourceTool === "subagent_announce",
+              event.message.idempotencyKey === `subagent:${String(readChildRun().runId)}`,
           ).length,
           parentReplies: history.messages.filter(
             (message) =>
@@ -317,10 +315,7 @@ it.skipIf(process.platform === "win32")(
           proof(`gateway: ${line}`);
         }
         expect(outcome).toEqual({
-          delivery: expect.objectContaining({
-            status: "delivered",
-            requesterDelivery: expect.objectContaining({ state: "consumed" }),
-          }),
+          delivery: expect.objectContaining({ status: "delivered" }),
           completionRequests: ["interrupted"],
           parentTurnsFromChild: 1,
           parentReplies: 1,

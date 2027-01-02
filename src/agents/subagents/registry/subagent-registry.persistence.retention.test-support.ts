@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
-import { saveSubagentRegistryToSqlite } from "./subagent-registry-state.fixture.test-support.js";
+import {
+  editStoredSubagentRun,
+  saveSubagentRegistryToSqlite,
+} from "./subagent-registry-state.fixture.test-support.js";
 
 export function registerSubagentDismissedRetentionCases({
   getRegistry,
@@ -28,14 +31,13 @@ export function registerSubagentDismissedRetentionCases({
         outcome: { status: "ok" },
         expectsCompletionMessage: true,
         completion: { required: true, resultText: "done", capturedAt: now - 8 * 60_000 },
-        delivery: {
-          status: "discarded",
-          dismissedAt: now - 6 * 60_000,
-        },
         cleanupHandled: true,
         cleanupCompletedAt: now - 6 * 60_000,
       });
       saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+      editStoredSubagentRun(run.runId, (stored) => {
+        stored.delivery = { status: "discarded", dismissedAt: now - 6 * 60_000 };
+      });
 
       await mod.initSubagentRegistry();
       await mod.testing.sweepOnceForTests();

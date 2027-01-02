@@ -55,6 +55,7 @@ type GuestGatewayOptions = {
   tools?: OpenClawConfig["tools"];
   mediaModels?: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["mediaModels"];
   session?: OpenClawConfig["session"];
+  messages?: OpenClawConfig["messages"];
   worktreeMaxCount?: OpenClawConfig["worktreeMaxCount"];
   onInvitedEvent?: (event: GatewayEvent) => void;
   onSenderEvent?: (event: GatewayEvent) => void;
@@ -232,6 +233,7 @@ async function startInvitedGuestGateway(
       },
       plugins: plugins ?? { slots: { memory: "none" } },
       session: options.approvalOwnership ? { dmScope: "main" as const } : options.session,
+      messages: options.messages,
       tools: options.tools ?? {
         profile: "minimal",
         alsoAllow: [

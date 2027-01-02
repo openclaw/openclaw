@@ -484,7 +484,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
     blindPrompt: params.run.blindPrompt,
     agentDir: params.run.agentDir,
     config,
-    trustedInternalHandoff: params.run.trustedInternalHandoff,
     scheduledToolPolicy,
     ...(job
       ? {

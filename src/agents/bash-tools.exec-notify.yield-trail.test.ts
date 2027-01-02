@@ -157,6 +157,7 @@ it("stops holding the chat when the result's turn cannot start, and still delive
     let stored: owedStore.Owed | undefined;
     vi.spyOn(owedStore, "owe").mockImplementation(async (owed) => {
       stored = owed;
+      return true;
     });
     vi.spyOn(owedStore, "readPendingOwed").mockImplementation(async () => stored);
     enqueue.mockReset();

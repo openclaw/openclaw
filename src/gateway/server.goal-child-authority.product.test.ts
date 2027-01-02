@@ -49,7 +49,10 @@ type Reply = { recipient: string; sessionKey: unknown; payload: unknown };
 const scopes: Array<"operator.read" | "operator.write"> = ["operator.read", "operator.write"];
 const cases = [
   { label: "allowed return preserves scope and recipient through two hidden nudges", gate: "none" },
-  { label: "role revocation after child commit blocks final Goal enqueue", gate: "enqueue" },
+  {
+    label: "role revocation after the child's result was read blocks final Goal enqueue",
+    gate: "enqueue",
+  },
   { label: "profile reassignment after enqueue blocks continuation dispatch", gate: "dispatch" },
 ] as const;
 
@@ -455,16 +458,11 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
           if (!entry) {
             return;
           }
-          if (entry.requesterSettleWake?.requesterYieldBatch && !entry.requesterTurnRunId) {
+          if (entry.requesterTurnYielded) {
             scenario.yielded.resolve();
           }
-          if (entry.cleanupCompletedAt !== undefined && !entry.requesterSettleWake) {
+          if (entry.cleanupCompletedAt !== undefined) {
             scenario.committed.resolve();
-          }
-          if (entry.delivery?.status === "suspended") {
-            scenario.failed.reject(
-              new Error("Child delivery suspended: " + entry.delivery.lastError),
-            );
           }
         });
         const readEntry = sessionEntryReads.readSessionEntryReadOnlyInWorker;
@@ -474,14 +472,11 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
                 .spyOn(sessionEntryReads, "readSessionEntryReadOnlyInWorker")
                 .mockImplementation(async (...args) => {
                   const result = await readEntry(...args);
-                  const entry = child();
                   if (
                     !scenario.readHeld &&
                     args[0].sessionKey === scenario.sessionKey &&
                     args[0].agentId === undefined &&
                     scenario.parentCalls === 4 &&
-                    entry?.cleanupCompletedAt !== undefined &&
-                    !entry.requesterSettleWake &&
                     !hasGoalCustody()
                   ) {
                     scenario.readHeld = true;
@@ -547,9 +542,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
           scenario.childRelease.resolve();
           if (scenario.gate !== "none") {
             await wait(scenario.held.promise);
-            await wait(
-              Promise.all([scenario.committed.promise, scenario.requesterDelivered.promise]),
-            );
+            await wait(scenario.requesterDelivered.promise);
             expect(scenario.parentCalls).toBe(4);
             expect(
               hasGoalCustody(),
@@ -642,7 +635,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             { provenance: { kind: "external_user" } },
             {
               display: false,
-              provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+              provenance: { kind: "internal_system", sourceTool: "exec" },
             },
           ]);
           expect(JSON.stringify(userMessages[1])).toContain(scenario.childResult);

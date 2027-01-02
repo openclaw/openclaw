@@ -284,7 +284,7 @@ Automations created in Codex can keep the app access of the thread that created 
 
   </Accordion>
   <Accordion title="Subagent and Discord delivery">
-    A finished child does not resume an isolated automation turn. To act on child results, spawn with `collect: true` and collect them with `agents_wait` before ending the turn. Fire-and-forget is fine when the child's output is the deliverable.
+    A finished child can join an isolated automation turn that is still working, but it does not resume one that has ended. To act on child results, spawn with `collect: true` and collect them with `agents_wait` before ending the turn. Fire-and-forget is fine when the child's output is the deliverable.
 
     Delivery sends the final child output. With `delivery.mode: "none"`, it is recorded but not sent. If a child returns only `NO_REPLY` and [missing-answer recovery](/tools/subagents/announce#announce) finds nothing, the automation fails.
 

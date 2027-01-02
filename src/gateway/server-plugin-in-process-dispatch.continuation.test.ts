@@ -139,7 +139,6 @@ describe("typed in-process agent continuation authorization", () => {
                   invalidateGatewayDeviceRevocation(context, "owner-followup-device", "operator");
                 }
                 const pending = prepareSessionsSendFollowup({
-                  runId: "owner-followup",
                   requesterAgentId: "main",
                   requesterSessionKey,
                   targetAgentId: "main",
@@ -157,17 +156,17 @@ describe("typed in-process agent continuation authorization", () => {
                   return;
                 }
                 const request = await pending;
-                assert(request, "Expected owner followup custody");
+                assert(request, "Expected owner followup access");
                 try {
-                  expect(() => request.custody.assertCurrent()).not.toThrow();
+                  expect(() => request.assertCurrent()).not.toThrow();
                   if (boundary === "revoked after admission") {
                     invalidateGatewayDeviceRevocation(context, "owner-followup-device", "operator");
-                    expect(() => request.custody.assertCurrent()).not.toThrow();
+                    expect(() => request.assertCurrent()).not.toThrow();
                   }
                 } finally {
-                  request.custody.release();
+                  request.release();
                 }
-                expect(() => request.custody.assertCurrent()).toThrow();
+                expect(() => request.assertCurrent()).toThrow();
               },
             ),
         );
@@ -416,136 +415,44 @@ describe("typed in-process agent continuation authorization", () => {
       }),
   );
 
-  it.each(["sessions_send", "subagent_announce"] as const)(
-    "preserves GitHub identity access after %s admits a write-only continuation",
-    async (sourceTool) => {
-      const owner = createOperatorClient({
-        profileName: "continuation-owner",
-        scopes: ["operator.read", "operator.write"],
-      });
-      const readResult = { effective: { credentialState: "available", refreshState: "idle" } };
-      const readHandler = vi.fn(({ client, respond }: GatewayRequestHandlerOptions) => {
-        expect(client?.connect.scopes).toEqual(["operator.read"]);
-        expect(client?.authenticatedUserProfile?.profileId).toBe(
-          owner.authenticatedUserProfile!.profileId,
-        );
-        respond(true, readResult);
-      });
-      const context = createContext([
-        ["tools.github.status", "operator.read", "sessions", readHandler],
-      ]);
-      const runId = `continuation-${sourceTool}`;
-      startTurn.mockImplementation(async ({ principal, io }) => {
-        expect(principal.connect.scopes).toEqual(["operator.write"]);
-        io.emitAcceptance([true, { runId, status: "accepted" }, undefined]);
-        const result = await withGatewayToolCallerIdentity(
-          { agentId: "main", sessionKey: "agent:main:continuation" },
-          () => createGitHubIdentityStatusTool().execute("identity-status", {}),
-        );
-        expect(result.details).toEqual(readResult);
-        io.emitFinal([true, { runId, status: "ok" }, undefined]);
-      });
-      const params = {
-        message: "Continue the delegated task",
-        idempotencyKey: runId,
-        inputProvenance: {
-          kind: "inter_session" as const,
-          sourceSessionKey: "agent:main:child",
-          sourceTool,
-        },
-      };
-      await expect(
-        inScope({ client: owner, context }, async () => {
-          if (sourceTool === "sessions_send") {
-            return await callAgent(params, true);
-          }
-          const { runAnnounceAgentCall } =
-            await import("../agents/subagents/announce/subagent-announce-completion-delivery.js");
-          return await runAnnounceAgentCall({
-            agentParams: params,
-            expectFinal: true,
-            isExecutionAllowed: () => true,
-            resolveGatewayContext: () => context,
-          });
-        }),
-      ).resolves.toEqual({ runId, status: "ok" });
-    },
-  );
-
-  it.each(["finished invocation", "revoked source"] as const)(
-    "retains admitted policy and checks provenance after the spawning tool ends: %s",
-    async (state) => {
-      const { runAnnounceAgentCall } =
-        await import("../agents/subagents/announce/subagent-announce-completion-delivery.js");
-      const { client: owner, context, run } = createOperatorScope("settle-owner");
-      const sourceSignal = new AbortController();
-      const source = await operatorCapture.prepareGatewayOperatorRunAuthority({
-        client: owner,
-        context,
-        sourceAuthority: {
-          signal: sourceSignal.signal,
-          assertCurrent: () => sourceSignal.signal.throwIfAborted(),
-        },
-      });
-      assert(source, "expected original operator authority");
-      const runId = "announce:owned-settle-wake";
-      const result = { runId, status: "ok" };
-      startTurn.mockImplementation(async ({ principal, io }) => {
-        expect(principal.connect.scopes).toEqual(["operator.write"]);
-        expect(principal.internal.operatorRunAuthority).toBe(source.authority);
-        io.emitAcceptance([true, { runId, status: "accepted" }, undefined]);
-        io.emitFinal([true, result, undefined]);
-      });
-      try {
-        if (state === "revoked source") {
-          sourceSignal.abort(new Error("original operator source revoked"));
-        }
-        const dispatch = run(() =>
-          withGatewayToolCallerIdentity(
-            {
-              agentId: "main",
-              sessionKey: "agent:main:requester",
-              operationalRunInstance: createOperationalRunInstanceRef("finished-spawner"),
-              receiptAuthority: () => {
-                throw new Error("agent tool caller authority is no longer active");
-              },
-              operatorAuthority: source.authority,
-            },
-            () => {
-              const announce = () =>
-                runAnnounceAgentCall({
-                  agentParams: {
-                    message: "Continue after the children settled",
-                    idempotencyKey: runId,
-                    inputProvenance: {
-                      kind: "inter_session",
-                      sourceSessionKey: "agent:main:child",
-                      sourceTool: "subagent_settle",
-                    },
-                  },
-                  settleWakeSourceSessionKeys: ["agent:main:child"],
-                  expectFinal: true,
-                  isExecutionAllowed: () => true,
-                  resolveGatewayContext: () => context,
-                });
-              if (state !== "finished invocation") {
-                return announce();
-              }
-              const ready = createDeferredCore();
-              return withOperatorToolGatewayAuthority(
-                { scopes: source.authority.scopes, operatorRunAuthority: source.authority },
-                async () => ({ pending: ready.promise.then(announce) }),
-              ).then(({ pending }) => {
-                ready.resolve();
-                return pending;
-              });
-            },
-          ),
-        );
-        await expect(dispatch).resolves.toEqual(result);
-      } finally {
-        source.release();
-      }
-    },
-  );
+  it("preserves GitHub identity access after sessions_send admits a write-only continuation", async () => {
+    const owner = createOperatorClient({
+      profileName: "continuation-owner",
+      scopes: ["operator.read", "operator.write"],
+    });
+    const readResult = { effective: { credentialState: "available", refreshState: "idle" } };
+    const readHandler = vi.fn(({ client, respond }: GatewayRequestHandlerOptions) => {
+      expect(client?.connect.scopes).toEqual(["operator.read"]);
+      expect(client?.authenticatedUserProfile?.profileId).toBe(
+        owner.authenticatedUserProfile!.profileId,
+      );
+      respond(true, readResult);
+    });
+    const context = createContext([
+      ["tools.github.status", "operator.read", "sessions", readHandler],
+    ]);
+    const runId = "continuation-sessions-send";
+    startTurn.mockImplementation(async ({ principal, io }) => {
+      expect(principal.connect.scopes).toEqual(["operator.write"]);
+      io.emitAcceptance([true, { runId, status: "accepted" }, undefined]);
+      const result = await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: "agent:main:continuation" },
+        () => createGitHubIdentityStatusTool().execute("identity-status", {}),
+      );
+      expect(result.details).toEqual(readResult);
+      io.emitFinal([true, { runId, status: "ok" }, undefined]);
+    });
+    const params = {
+      message: "Continue the delegated task",
+      idempotencyKey: runId,
+      inputProvenance: {
+        kind: "inter_session" as const,
+        sourceSessionKey: "agent:main:child",
+        sourceTool: "sessions_send",
+      },
+    };
+    await expect(
+      inScope({ client: owner, context }, () => callAgent(params, true)),
+    ).resolves.toEqual({ runId, status: "ok" });
+  });
 });

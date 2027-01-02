@@ -14,7 +14,7 @@ import type { FollowupRun, ReplyMessageInjectionTarget } from "./session-control
 import { beginReplyMessageInjectionTarget } from "./session-controller.message-injection.js";
 import type { prepareReplyMessageContinuation } from "./session-controller.message-join.js";
 
-export const route = { provider: "openai", model: "synthetic-model" };
+const route = { provider: "openai", model: "synthetic-model" };
 
 export async function prepareJoinSession(
   workspaceDir: string,

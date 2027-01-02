@@ -8,13 +8,8 @@ export function createAgentRunModelSelectionHandler(params: {
   resolveGatewayContext?: GatewayContextResolver;
   cfg: OpenClawConfig;
   cfgForAgent?: OpenClawConfig;
-  trustedInternalHandoff?: { provider: string; model: string };
 }): (selection: { provider: string; model: string }) => void {
-  return ({ provider, model }) => {
-    if (params.trustedInternalHandoff) {
-      params.trustedInternalHandoff.provider = provider.trim().toLowerCase();
-      params.trustedInternalHandoff.model = model.trim();
-    }
+  return ({ provider }) => {
     updateChatRunProvider({
       runId: params.runId,
       resolveGatewayContext: params.resolveGatewayContext,

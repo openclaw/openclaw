@@ -62,11 +62,7 @@ export async function hasAvailableCodexAuth(params: {
 export function resolveCodexNativeSearchActivation(
   params: Omit<
     WebSearchToolPolicyParams,
-    | "sessionId"
-    | "inputProvenance"
-    | "trustedInternalHandoff"
-    | "scheduledToolPolicy"
-    | "runtimeToolAllowlist"
+    "sessionId" | "inputProvenance" | "scheduledToolPolicy" | "runtimeToolAllowlist"
   > &
     Parameters<typeof hasAvailableCodexAuth>[0] & { modelApi?: string },
 ) {

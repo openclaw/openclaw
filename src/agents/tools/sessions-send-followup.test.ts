@@ -3,22 +3,13 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import type { PreparedSessionMutationFacts } from "../../gateway/session-sharing-policy.js";
 import { rolePolicyConfig, sharingPolicyClient } from "../../gateway/session-sharing.test-utils.js";
-import { chatRef } from "../../sessions/chat-ref.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { expectCollected } from "../../test-utils/retention.js";
-import {
-  readFollowupRequest,
-  SessionFollowupCompletion,
-} from "../subagents/completion/session-followup-completion.js";
-import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
+import * as subagentRegistry from "../subagents/registry/subagent-registry.js";
+import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js";
-import {
-  dispatchSessionsSendFollowup,
-  startSessionsSendFollowup,
-} from "./sessions-send-followup.js";
-import { startSessionsSendReplyFlow } from "./sessions-send-reply-flow.js";
+import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import * as sendDelivery from "./sessions-send-tool.delivery.js";
-vi.mock("./sessions-send-reply-flow.js", () => ({ startSessionsSendReplyFlow: vi.fn() }));
 const mocks = vi.hoisted(() => ({
   config: vi.fn<() => OpenClawConfig>(),
   client: vi.fn<() => GatewayClient | null>(),
@@ -34,7 +25,8 @@ vi.mock("../../gateway/server-plugin-in-process-dispatch.js", () => ({
 vi.mock("../../gateway/session-sharing-preparation.js", () => ({
   prepareSessionMutationFacts: mocks.prepare,
 }));
-vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
+vi.mock("../../plugins/runtime/gateway-request-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/runtime/gateway-request-scope.js")>()),
   getPluginRuntimeGatewayRequestScope: () => ({ client: mocks.client() }),
 }));
 vi.mock("../../state/user-channel-identity-operations.js", () => ({
@@ -48,15 +40,15 @@ vi.mock("./gateway-caller-context.js", () => ({
     assertCurrent: () => {},
   }),
 }));
+const runId = "followup";
 const input = {
-  runId: "followup",
   requesterAgentId: "main",
   requesterSessionKey: "agent:main:requester",
   targetAgentId: "main",
   targetSessionKey: "agent:main:worker",
 };
 const facts = new Map<string, PreparedSessionMutationFacts>();
-const active: FollowupRequest[] = [];
+const active: NonNullable<Awaited<ReturnType<typeof prepareSessionsSendFollowup>>>[] = [];
 const storageOwner = { agentId: "main", storePath: "/synthetic/agent.sqlite" };
 const storageTarget = (canonicalKey: string) => ({
   ...storageOwner,
@@ -107,8 +99,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const request of active.splice(0)) {
-    request.completion?.close();
-    request.custody.release();
+    request.release();
   }
   vi.clearAllMocks();
 });
@@ -124,72 +115,86 @@ function target() {
   return facts.get(input.targetSessionKey)!;
 }
 describe("followup retained session authorization", () => {
-  it("retains exact requester incarnation and route when an accepted start loses its ACK", async () => {
-    const request = await prepare();
-    const completion = SessionFollowupCompletion.bind(request);
-    const close = vi.spyOn(completion, "close");
-    const callGateway = vi.fn(async () => {
-      expect(readFollowupRequest(input.runId, input.targetSessionKey)).toBe(request);
-      completion.markAccepted(input.runId);
-      request.completion = completion;
+  it("registers the owed reply with its exact requester when an accepted start loses its ACK", async () => {
+    const runWithRequester = vi.fn((work: () => unknown) => work());
+    mocks.capture.mockResolvedValue({
+      assertCurrent: () => {},
+      signal: new AbortController().signal,
+      release: mocks.release,
+      requesterOrigin: { sessionKey: input.requesterSessionKey, senderId: "owner" },
+      run: (work: () => unknown) => work(),
+      runWithRequester,
+    });
+    const register = vi.spyOn(subagentRegistry, "registerSubagentRun").mockResolvedValue(undefined);
+    const callGateway = vi.fn(async (request: { onAccepted?: (payload: unknown) => void }) => {
+      request.onAccepted?.({ status: "accepted", runId });
       throw new Error("accepted but transport ACK lost");
     });
-    const { runId, ...keys } = input;
     const requesterSession = { sessionId: "requester-id", lifecycleRevision: "requester-revision" };
-    const replyContext = {
-      ...keys,
-      callGateway,
-      displayKey: input.targetSessionKey,
-      replyTimeoutMs: 30000,
-      replyMode: "one-way" as const,
-      requesterSession,
-      requesterDeliveryGeneration: chatRef({
-        ...storageOwner,
-        sessionKey: input.requesterSessionKey,
-      }),
-      requesterOrigin: {
-        channel: "telegram",
-        to: "chat-123",
-        accountId: "account-1",
-        threadId: "thread-7",
-      },
-      requesterChannel: "telegram",
+    const requesterOrigin = {
+      channel: "telegram",
+      to: "chat-123",
+      accountId: "account-1",
+      threadId: "thread-7",
     };
-    const result = await startSessionsSendFollowup(
-      request,
-      {
-        cfg: mocks.config(),
-        callGateway,
-        runId,
-        sessionKey: input.targetSessionKey,
-        sessionStoreTarget: storageTarget(input.targetSessionKey),
-        sendParams: {
-          agentId: "main",
-          message: "followup",
-          sourceReplyDeliveryMode: "message_tool_only",
-          inputProvenance: { kind: "inter_session", sourceSessionKey: input.requesterSessionKey },
+    try {
+      const result = await dispatchSessionsSendFollowup(
+        {
+          cfg: mocks.config(),
+          callGateway: callGateway as unknown as AgentToolGatewayRequestCaller,
+          runId,
+          sessionKey: input.targetSessionKey,
+          sessionStoreTarget: storageTarget(input.targetSessionKey),
+          sendParams: {
+            agentId: "main",
+            message: "followup",
+            sourceReplyDeliveryMode: "message_tool_only",
+            inputProvenance: { kind: "inter_session", sourceSessionKey: input.requesterSessionKey },
+          },
         },
-      },
-      replyContext,
-    );
-    expect(result.start).toMatchObject({
-      ok: false,
-      result: { details: { sentBeforeError: true } },
-    });
-    expect(callGateway).toHaveBeenCalledTimes(1);
-    expect(startSessionsSendReplyFlow).toHaveBeenCalledTimes(1);
-    expect(startSessionsSendReplyFlow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        ...replyContext,
-        completion,
-        runId,
-        skip: false,
-        notifyRequesterOnWaitFailure: true,
-      }),
-    );
-    expect(close).not.toHaveBeenCalled();
-    expect(completion.accepted).toBe(true);
-    completion.assertExecutionCurrent(input.runId);
+        {
+          ...input,
+          callGateway: callGateway as unknown as AgentToolGatewayRequestCaller,
+          displayKey: input.targetSessionKey,
+          replyTimeoutMs: 30000,
+          replyMode: "one-way",
+          requesterSession,
+          requesterOrigin,
+          requesterChannel: "telegram",
+        },
+        {
+          message: "followup",
+          ownChild: true,
+          requesterSessionKey: input.requesterSessionKey,
+          requesterAgentId: "main",
+          supervised: true,
+        },
+      );
+      expect(result.start).toMatchObject({ ok: true, runId, targetDisposition: "queued" });
+      expect(callGateway).toHaveBeenCalledTimes(1);
+      expect(register).not.toHaveBeenCalled();
+      expect(mocks.release).not.toHaveBeenCalled();
+      await result.heldReply!.register!();
+      expect(runWithRequester).toHaveBeenCalledTimes(1);
+      expect(register.mock.calls.map(([run]) => run)).toEqual([
+        expect.objectContaining({
+          runId,
+          childSessionKey: input.targetSessionKey,
+          requesterSessionKey: input.requesterSessionKey,
+          requesterAgentId: "main",
+          requesterOrigin,
+          completionTarget: "parent",
+          expectsCompletionMessage: true,
+          completionRequesterSessionId: requesterSession.sessionId,
+          completionRequesterLifecycleRevision: requesterSession.lifecycleRevision,
+        }),
+      ]);
+      result.heldReply!.release();
+      expect(mocks.release).toHaveBeenCalledTimes(1);
+      expect(() => result.heldReply!.register!()).toThrow("custody was released");
+    } finally {
+      register.mockRestore();
+    }
   });
 
   it("drops dispatch inputs when the retained child admission closes", async () => {
@@ -211,7 +216,7 @@ describe("followup retained session authorization", () => {
           callGateway: async () => {
             throw new Error("Unexpected transport call");
           },
-          runId: input.runId,
+          runId,
           sessionKey: input.targetSessionKey,
           sessionStoreTarget: storageTarget(input.targetSessionKey),
           sendParams: {
@@ -234,7 +239,7 @@ describe("followup retained session authorization", () => {
           {
             message: "followup",
             ownChild: true,
-            nativeChild: true,
+            supervised: true,
             requesterSessionKey: input.requesterSessionKey,
             requesterAgentId: "main",
             requesterTurnRunId: "requester-turn",
@@ -257,15 +262,14 @@ describe("followup retained session authorization", () => {
     const request = await prepare();
     target().membership = new Set();
     sessionChanges.emit({ sessionKey: input.targetSessionKey });
-    expect(request.custody.signal.aborted).toBe(false);
-    expect(() => request.custody.assertCurrent()).not.toThrow();
+    expect(() => request.assertCurrent()).not.toThrow();
   });
 
   it("refuses delivery to an archived conversation", async () => {
     const request = await prepare();
     target().target!.entry.archivedAt = 2;
     sessionChanges.emit({ sessionKey: input.targetSessionKey });
-    expect(() => request.custody.assertCurrent()).toThrow("Followup conversation changed.");
+    expect(() => request.assertCurrent()).toThrow("Followup conversation changed.");
   });
   it("refuses missing captured authority rather than selecting a System caller", async () => {
     mocks.capture.mockReturnValue(undefined);

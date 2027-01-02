@@ -105,7 +105,7 @@ function createPluginToolPermissionHandler(params: {
       return denyTool("OpenClaw denied an unnamed native tool.");
     }
     const discoveryOnly = run.cliToolAvailability?.discovery?.includes(toolName) === true;
-    if (!discoveryOnly && !isCliNativeToolCallable(run, toolName, params.context.backendResolved)) {
+    if (!discoveryOnly && !isCliNativeToolCallable(run, toolName)) {
       return denyTool(`OpenClaw denied native tool ${toolName}: it is unavailable to this run.`);
     }
 

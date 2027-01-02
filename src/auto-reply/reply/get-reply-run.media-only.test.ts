@@ -54,7 +54,6 @@ import {
   holdSessionControllerSourceWithdrawal,
   reserveSessionControllerSource,
 } from "../../sessions/session-controller.mailbox.js";
-import * as sessionNativeRuntime from "../../sessions/session-controller.native-runtime.js";
 import * as sessionQueries from "../../sessions/session-controller.queries.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
@@ -128,11 +127,6 @@ vi.mock("../../agents/embedded-agent.runtime.js", async (importOriginal) => ({
   abortEmbeddedAgentRun: vi.fn().mockReturnValue(false),
 
   resolveActiveEmbeddedRunSessionIdBySessionFile: vi.fn().mockReturnValue(undefined),
-}));
-
-vi.mock("../../sessions/session-controller.native-runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../sessions/session-controller.native-runtime.js")>()),
-  waitForSessionRunEnd: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("../../sessions/session-controller.queries.js", async (importOriginal) => ({
@@ -1739,7 +1733,6 @@ describe("runPreparedReply media-only handling", () => {
     }
 
     expect(runtime.abortEmbeddedAgentRun).not.toHaveBeenCalled();
-    expect(sessionNativeRuntime.waitForSessionRunEnd).not.toHaveBeenCalled();
     expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
   });
   it("refreshes goal context after interrupt admission waits", async () => {
@@ -2284,7 +2277,6 @@ describe("runPreparedReply media-only handling", () => {
       expect(call.shouldSteer).toBe(false);
       expect(call.resolvedQueue.mode).toBe("interrupt");
       expect(embeddedAgentRuntime.abortEmbeddedAgentRun).not.toHaveBeenCalled();
-      expect(sessionNativeRuntime.waitForSessionRunEnd).not.toHaveBeenCalled();
     } else {
       expect(call.followupRun.currentInboundEventKind).toBe(kind);
       expect(call.followupRun.abortSignal).toBe(

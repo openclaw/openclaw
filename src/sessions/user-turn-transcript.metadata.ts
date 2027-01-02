@@ -87,6 +87,7 @@ export function buildPersistedUserTurnMetadata(
     : undefined;
   return {
     ...(requesterOrigin ? { requesterOrigin } : {}),
+    ...(input.runId ? { runId: input.runId } : {}),
     ...(input.subagentCompletions?.length
       ? { subagentCompletions: input.subagentCompletions.map((completion) => ({ ...completion })) }
       : {}),

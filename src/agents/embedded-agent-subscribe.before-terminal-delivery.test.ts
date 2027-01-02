@@ -9,7 +9,6 @@ import {
   emitAssistantTextDelta,
   emitToolRun,
 } from "./embedded-agent-subscribe.e2e-harness.js";
-import { taskCompletionEvents } from "./subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { textAssistant, textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
 
@@ -142,11 +141,11 @@ function payloads(subscription: ReturnType<typeof setup>["subscription"]) {
 }
 
 const attachment = { path: "/tmp/generated.opus", mimeType: "audio/ogg", name: "generated.opus" };
-const internalEvents = taskCompletionEvents({
-  source: "music_generation",
-  mediaUrls: [attachment.path],
-  attachments: [attachment],
-});
+const generatedResult = {
+  details: {
+    media: { mediaUrls: [attachment.path], attachments: [attachment], trustedLocalMedia: true },
+  },
+};
 const generatedMedia = {
   mediaUrls: ["/tmp/generated.opus"],
   attachments: [{ ...attachment, trustedLocalMedia: true }],
@@ -207,9 +206,10 @@ it.each(["synchronous", "deferred"] as const)(
   "preserves media ownership after %s delivery failures",
   async (kind) => {
     const deferred = kind === "deferred";
+    const toolName = deferred ? "music_generate" : "tts";
     const h = setup({
       deferred,
-      ...(deferred ? { internalEvents } : { builtinToolNames: new Set(["tts"]) }),
+      builtinToolNames: new Set([toolName]),
       onBlockReply: () => {
         const error = new Error("delivery failed");
         if (deferred) {
@@ -218,10 +218,8 @@ it.each(["synchronous", "deferred"] as const)(
         throw error;
       },
     });
-    if (!deferred) {
-      h.tool("tts", voiceResult);
-      await h.drain();
-    }
+    h.tool(toolName, deferred ? generatedResult : voiceResult);
+    await h.drain();
     const media = deferred ? generatedMedia : voiceMedia;
     expect(h.subscription.getPendingToolMediaReply()).toEqual(media);
     if (deferred) {
@@ -378,10 +376,13 @@ it("preserves the undelivered prefix when a deferred answer extends it", async (
 it("preserves deferred media and reasoning while superseding obsolete captions", async () => {
   const h = setup({
     deferred: true,
-    internalEvents,
+    builtinToolNames: new Set(["music_generate"]),
     blockReplyBreak: "text_end",
     reasoningMode: "on",
   });
+  h.tool("music_generate", generatedResult);
+  await h.drain();
+  h.onAgentEvent.mockClear();
   const media = answer("Obsolete caption.\nMEDIA:/tmp/generated.opus", "toolUse", "final_answer");
   const progress = "Checking current state.";
   const thinking = "Checking the generated track.";

@@ -1,228 +1,89 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
-import { getRuntimeConfig } from "../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import type { GatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store.types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
-import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
-import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import {
   getGatewayToolCallerIdentity,
-  readRetainedRequesterToolCaller,
   resolveGatewayToolOperatorSelection,
 } from "./gateway-caller-context.js";
-import {
-  callAgentToolGatewayRequest,
-  runWithGatewayToolContinuationContext,
-} from "./in-process-gateway.js";
+import { runWithGatewayToolContinuationContext } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
 import { resolveSessionsSendReply, sendReplyResult } from "./sessions-send-helpers.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import type { SessionsSendStart } from "./sessions-send-tool.delivery.js";
+import type { AgentStepSession } from "./sessions-send-tool.types.js";
 import { jsonResult } from "./tool-results.js";
 const log = createSubsystemLogger("agents/sessions-send");
 
-export function startSessionsSendReplyFlow(
-  params: Parameters<typeof runSessionsSendA2AFlow>[0] & {
-    skip: boolean;
-    completion?: FollowupRequest["completion"];
-  },
+type HeldReply = {
+  observeRun: Parameters<typeof waitForAgentRunReply>[0]["callGateway"];
+  assertCurrent: () => void;
+  register?: () => Promise<void>;
+  release: () => void;
+};
+
+function startSessionsSendReplyFlow(
+  params: Parameters<typeof runSessionsSendA2AFlow>[0],
+  held: DisposableStack,
+  heldReply?: HeldReply,
 ) {
-  if (params.skip) {
-    return Promise.resolve();
-  }
-  const { completion } = params;
-  const continueOwned = async <T>(run: () => Promise<T>) =>
-    params.replyMode === "self"
-      ? runWithGatewayToolContinuationContext(run, {
-          retainRequester: true,
-          agentId: params.requesterAgentId,
-        })
-      : completion
-        ? completion.request.custody.runWithRequester(run)
-        : runWithGatewayToolContinuationContext(run, { agentId: params.requesterAgentId });
   const run = async () => {
-    const settledReply = params.reply ?? (await completion?.take());
-    const requesterCompletion = params.replyMode === "self" ? undefined : completion;
-    const deliverRequesterReply: Parameters<
-      typeof runSessionsSendA2AFlow
-    >[0]["deliverRequesterReply"] = requesterCompletion
-      ? async ({ message, extraSystemPrompt }) => {
-          const {
-            runAnnounceAgentCall,
-            isGatewayAgentRunPending,
-            resolvePrivateCompletionDeliveryResult,
-          } = await import("../subagents/announce/subagent-announce-completion-delivery.js");
-          requesterCompletion.assertCurrent();
-          const request = requesterCompletion.request;
-          const idempotencyKey = `announce:sessions-send:${request.runId}:completion`;
-          const timeoutMs = resolveSubagentAnnounceTimeoutMs(getRuntimeConfig());
-          let accepted = false;
-          const inputProvenance = {
-            kind: "inter_session" as const,
-            sourceSessionKey: request.targetSessionKey,
-            sourceTool: "subagent_announce",
-            sourceRole: "subagent" as const,
-          };
-          const isCurrent = () => {
-            try {
-              request.custody.assertCurrent();
-              return true;
-            } catch {
-              return false;
-            }
-          };
-          const dispatch = () =>
-            runAnnounceAgentCall({
-              agentParams: {
-                message: annotateInterSessionPromptText(message, inputProvenance),
-                ...(extraSystemPrompt !== undefined && { extraSystemPrompt }),
-                agentId: request.requesterAgentId,
-                sessionKey: request.requesterSessionKey,
-                expectedExistingSessionId: request.requesterSessionId,
-                expectedExistingSessionLifecycleRevision:
-                  params.requesterSession?.lifecycleRevision ?? null,
-                idempotencyKey,
-                inputProvenance,
-                deliver: false,
-                sourceReplyDeliveryMode: "message_tool_only",
-                channel: params.requesterOrigin?.channel ?? INTERNAL_MESSAGE_CHANNEL,
-                accountId: params.requesterOrigin?.accountId,
-                to: params.requesterOrigin?.to,
-                threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
-              },
-              privateCompletion: true,
-              agentToolCaller: params.requester ?? readRetainedRequesterToolCaller(),
-              expectFinal: true,
-              onAccepted: (payload) => {
-                const receipt = asOptionalRecord(payload);
-                if (receipt?.runId !== idempotencyKey) {
-                  throw new Error("Private completion acceptance does not identify its input.");
-                }
-                accepted ||= receipt.admissionPending !== true;
-              },
-              signal: request.custody.signal,
-              isExecutionAllowed: isCurrent,
-              isSourceSessionAdmissionAllowed: isCurrent,
-            });
-          const deliver = async () => {
-            let response: unknown;
-            let responseLost = false;
-            try {
-              response = await dispatch();
-            } catch (error) {
-              if (!accepted || isGatewayProtocolResponseError(error)) {
-                throw error;
-              }
-              request.custody.assertCurrent();
-              responseLost = true;
-            }
-            const readReceipt = () => {
-              const receipt = asOptionalRecord(response);
-              if (receipt?.runId !== idempotencyKey) {
-                throw new Error("Private completion response belongs to another input.");
-              }
-              return receipt;
-            };
-            let receipt = responseLost ? undefined : readReceipt();
-            if (responseLost || isGatewayAgentRunPending(receipt)) {
-              const result = await waitForAgentRunReply({
-                runId: idempotencyKey,
-                timeoutMs,
-                untilTerminal: true,
-                callGateway: <T>(options: Parameters<typeof callAgentToolGatewayRequest>[0]) =>
-                  callAgentToolGatewayRequest<T>({
-                    ...options,
-                    signal: options.signal
-                      ? AbortSignal.any([request.custody.signal, options.signal])
-                      : request.custody.signal,
-                    assertDispatchCurrent: () => {
-                      request.custody.assertCurrent();
-                      options.assertDispatchCurrent?.();
-                    },
-                  }),
-              });
-              request.custody.assertCurrent();
-              if (result.status !== "ok") {
-                throw new Error(
-                  result.error ?? `Private requester turn ended with ${result.status}.`,
-                );
-              }
-              response = await dispatch();
-              receipt = readReceipt();
-            }
-            const delivery = resolvePrivateCompletionDeliveryResult(receipt);
-            if (!delivery.delivered) {
-              throw new Error(delivery.error ?? "Private requester input was not processed.");
-            }
-          };
-          const promptedAt = Date.now();
-          await (request.requesterAuthority
-            ? request.requesterAuthority.run(idempotencyKey, deliver)
-            : deliver());
-          const requester = params.requesterDeliveryGeneration;
-          if (requester) {
-            recordSessionParticipantBestEffort({
-              agentId: requester.agentId,
-              sessionKey: requester.sessionKey,
-              storePath: requester.storePath,
-              identity: { type: "agent", id: request.targetAgentId },
-              promptedAt,
-            });
-          }
-        }
-      : undefined;
-    return runSessionsSendA2AFlow({
-      ...params,
-      deliverRequesterReply,
-      reply: settledReply,
-    });
+    const reply =
+      params.reply ??
+      (heldReply &&
+        (await waitForAgentRunReply({
+          runId: params.runId,
+          timeoutMs: Math.min(params.replyTimeoutMs, 60_000),
+          callGateway: heldReply.observeRun,
+          untilTerminal: true,
+        })));
+    await runSessionsSendA2AFlow({ ...params, reply, assertCurrent: heldReply?.assertCurrent });
   };
   const admitted = createDeferredCore();
-  void continueOwned(() => {
-    admitted.resolve();
-    return runWithGatewayDetachedWorkContinuation(
-      () =>
-        runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-          runWithoutOwnedSessionTranscriptWrites(run),
-        ),
-      "session:a2a-send",
-    );
-  })
-    .then(() => completion?.close())
+  void runWithGatewayToolContinuationContext(
+    () => {
+      admitted.resolve();
+      return runWithGatewayDetachedWorkContinuation(
+        () =>
+          runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+            runWithoutOwnedSessionTranscriptWrites(run),
+          ),
+        "session:a2a-send",
+      );
+    },
+    { retainRequester: true, agentId: params.requesterAgentId },
+  )
     .catch((error: unknown) => {
-      completion?.close(error);
       admitted.resolve();
       log.warn("sessions_send reply flow admission failed", {
         runId: params.runId,
         error: formatErrorMessage(error),
       });
-    });
+    })
+    .finally(() => held.dispose());
   return admitted.promise;
 }
 
-type SessionsSendReplyContext = Omit<
+export type SessionsSendReplyContext = Omit<
   Parameters<typeof startSessionsSendReplyFlow>[0],
-  "runId" | "skip" | "completion" | "reply"
->;
+  "runId" | "reply" | "assertCurrent"
+> & {
+  replyMode?: "self" | "one-way";
+  requesterSession?: AgentStepSession;
+};
 
 export function prepareSessionsSendReplyContext(params: {
   callerOwnsCompletion: boolean;
   requesterIsSubagent: boolean;
-  ownedTask: boolean;
   isIsolatedCronRequester: boolean;
   targetIsSubagent: boolean;
   sameSession: boolean;
@@ -261,10 +122,7 @@ export function prepareSessionsSendReplyContext(params: {
         })
       : undefined;
   const taskOwned =
-    params.callerOwnsCompletion ||
-    params.requesterIsSubagent ||
-    params.ownedTask ||
-    params.isIsolatedCronRequester;
+    params.callerOwnsCompletion || params.requesterIsSubagent || params.isIsolatedCronRequester;
   return {
     ...params.context,
     requester,
@@ -282,8 +140,8 @@ export function prepareSessionsSendReplyContext(params: {
 
 export async function finishSessionsSendReply(params: {
   start: SessionsSendStart;
-  completion?: FollowupRequest["completion"];
   registryCompletion: boolean;
+  heldReply?: HeldReply;
   requesterTurnRunId?: string;
   replyContext: SessionsSendReplyContext;
   targetSession: GatewaySessionStoreTargetWithStore;
@@ -299,8 +157,8 @@ export async function finishSessionsSendReply(params: {
 }) {
   const {
     start,
-    completion,
     registryCompletion,
+    heldReply,
     replyContext,
     targetSession,
     cfg,
@@ -310,6 +168,8 @@ export async function finishSessionsSendReply(params: {
     targetIsSubagent,
     isIsolatedCronRequester,
   } = params;
+  using held = new DisposableStack();
+  held.defer(() => heldReply?.release());
   if (!start.ok) {
     return start.result;
   }
@@ -317,8 +177,7 @@ export async function finishSessionsSendReply(params: {
   const delayedDelivery = {
     status:
       registryCompletion ||
-      (start.targetDisposition === "queued" &&
-        (replyContext.replyMode === "self" || (replyContext.replyMode && completion)))
+      (start.targetDisposition === "queued" && (replyContext.replyMode === "self" || heldReply))
         ? "pending"
         : "skipped",
   } as const;
@@ -362,33 +221,41 @@ export async function finishSessionsSendReply(params: {
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
     });
-  const startReplyFlow = (
+  const reportLater = async (
     notifyRequesterOnWaitFailure: boolean,
     reply?: Parameters<typeof startSessionsSendReplyFlow>[0]["reply"],
-  ) =>
-    startSessionsSendReplyFlow({
-      ...replyContext,
-      runId,
-      completion,
-      reply,
-      skip: registryCompletion || delayedDelivery.status === "skipped",
-      targetSessionKey: acceptedTargetSessionKey,
-      displayKey: start.a2aSessionKey ?? replyContext.displayKey,
-      notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
-    });
+  ) => {
+    if (registryCompletion || delayedDelivery.status === "skipped") {
+      return;
+    }
+    if (heldReply?.register) {
+      await heldReply.register();
+      return;
+    }
+    await startSessionsSendReplyFlow(
+      {
+        ...replyContext,
+        runId,
+        reply,
+        targetSessionKey: acceptedTargetSessionKey,
+        displayKey: start.a2aSessionKey ?? replyContext.displayKey,
+        notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
+      },
+      held.move(),
+      heldReply,
+    );
+  };
   const remainingMs = Math.max(0, params.deadlineAtMs - Date.now());
   const result =
     timeoutSeconds === 0 || start.targetDisposition === "steered" || remainingMs === 0
       ? undefined
-      : completion
-        ? await completion.take(remainingMs)
-        : await waitForAgentRunReply({
-            runId,
-            timeoutMs: remainingMs,
-            callGateway: replyContext.callGateway,
-          });
+      : await waitForAgentRunReply({
+          runId,
+          timeoutMs: remainingMs,
+          callGateway: heldReply?.observeRun ?? replyContext.callGateway,
+        });
   if (!result || result.yielded === true || result.status === "pending") {
-    await startReplyFlow(true);
+    await reportLater(true);
     return accepted();
   }
   let acknowledgeInline: (() => Promise<void>) | undefined;
@@ -403,17 +270,14 @@ export async function finishSessionsSendReply(params: {
       await acknowledgeInline();
     }
     if (params.signal?.aborted && delayedDelivery.status === "pending" && !registryCompletion) {
-      await startReplyFlow(true, reply);
-    } else {
-      completion?.close();
+      await reportLater(true, reply);
     }
     return response;
   };
 
   if (result.status === "timeout") {
     if (result.pendingError === true && result.error?.trim()) {
-      completion?.close();
-      await startReplyFlow(targetIsSubagent);
+      await reportLater(targetIsSubagent);
       return jsonResult({
         runId,
         status: "timeout",
@@ -424,8 +288,7 @@ export async function finishSessionsSendReply(params: {
       });
     }
     if (!isTerminalAgentWaitTimeout(result)) {
-      completion?.close();
-      await startReplyFlow(true);
+      await reportLater(true);
       return accepted();
     }
   }

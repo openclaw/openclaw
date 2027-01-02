@@ -1,9 +1,7 @@
-import {
-  requestSessionEntriesCurrentAdmission,
-  requestSessionEntryCurrentAdmission,
-} from "../config/sessions/session-entry-current-admission.worker.js";
+import { requestSessionEntryCurrentAdmission } from "../config/sessions/session-entry-current-admission.worker.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
+import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { SESSION_WATCH_PROVENANCE_EXPLICIT } from "../state/session-watch-cursor-provenance.js";
 import type {
   WorkerOperationHandlers,
@@ -127,20 +125,14 @@ export const sessionStateOperations = {
     if (!isSessionStateWatchAddress(input)) {
       return false;
     }
-    const admit = (stage: "prepare" | "transaction" | "commit") =>
-      requestSessionEntriesCurrentAdmission(input.sessionEntryCurrentSources, {
-        stage,
-        facts: undefined,
-      });
+    const admit = (stage: "transaction" | "commit") =>
+      requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
     const current = readCursor(database.db, input.watcherSessionKey, input.targetSessionKey);
     if (
       current?.watcher_store_path === input.watcherStorePath &&
       (input.provenance !== SESSION_WATCH_PROVENANCE_EXPLICIT ||
         current.provenance === input.provenance)
     ) {
-      if (input.sessionEntryCurrentSources?.length) {
-        admit("prepare");
-      }
       return true;
     }
     admit("transaction");
@@ -177,10 +169,7 @@ export const sessionStateOperations = {
   ) => {
     const { watcherSessionKey, cursors, now } = input;
     const admit = (stage: "transaction" | "commit") =>
-      requestSessionEntriesCurrentAdmission(input.sessionEntryCurrentSources, {
-        stage,
-        facts: undefined,
-      });
+      requestSqliteWorkerOperationAdmission({ stage, facts: undefined });
     context.open();
     admit("transaction");
     return context.write(({ db }) => {

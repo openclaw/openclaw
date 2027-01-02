@@ -161,6 +161,28 @@ describe("Codex subagent native tool policy", () => {
     expect(config).not.toHaveProperty(["agents.enabled"]);
   });
 
+  it.each([true, false])(
+    "turns native delegation off on a result turn only without tools (%s)",
+    async (disableTools) => {
+      const policy = await prepare({
+        sessionKey: "agent:main:main",
+        sessionId: "policy-result-turn",
+        config: {},
+        inputProvenance: {
+          kind: "internal_system",
+          sourceTool: "exec",
+          sourceRole: "subagent",
+        },
+        disableTools,
+      });
+      expect(policy.toolPolicyRestricted).toBe(disableTools);
+      const config = threadConfig(policy);
+      for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
+        expect(config[key]).toBe(disableTools ? false : undefined);
+      }
+    },
+  );
+
   it("preserves native tools when denying audited OpenClaw-only, device, goal, plugin, and session tools", async () => {
     const deny = [
       "agents_wait",

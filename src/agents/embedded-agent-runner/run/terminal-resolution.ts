@@ -45,7 +45,7 @@ import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
   isHostMissingReplyNoticeText,
-  isOptionalTopLevelSettleWake,
+  isOptionalSubagentResultTurn,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -197,11 +197,11 @@ export async function resolveEmbeddedRunTerminal(input: {
   const terminalPendingYield =
     !attempt.yieldDetected && settledBatch?.terminatedAtPendingYield === true;
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
-  const quietSettleWake =
-    isOptionalTopLevelSettleWake(runParams) &&
+  const quietResultTurn =
+    isOptionalSubagentResultTurn(runParams) &&
     (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
   const emptyAssistantReplyIsSilent =
-    quietSettleWake ||
+    quietResultTurn ||
     shouldTreatEmptyAssistantReplyAsSilent({
       terminalReplyExpectation: replyExpectation,
       ...terminalFacts,
@@ -432,7 +432,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
     intentionalTerminalCompletion: intentionalTerminalCompletion
-      ? terminalPendingYield && !quietSettleWake
+      ? terminalPendingYield && !quietResultTurn
         ? "pending-yield"
         : "tool-batch"
       : undefined,

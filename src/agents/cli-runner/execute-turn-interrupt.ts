@@ -63,7 +63,7 @@ export function createCliTurnInterruptRequest() {
 
 export function createCliYieldTurnEnd(
   turnInterrupt: ReturnType<typeof createCliTurnInterruptRequest>,
-  options: { isOptionalSettleWake?: () => boolean } = {},
+  options: { isOptionalResultTurn?: () => boolean } = {},
 ) {
   let yielded = false;
   let deliveredForInput = false;
@@ -86,7 +86,7 @@ export function createCliYieldTurnEnd(
       pendingAfterSourceReply ||=
         call.outcome === "completed" &&
         isResumingAlreadyPendingSessionsYieldResult(toolName, call.result) &&
-        (deliveredForInput || options.isOptionalSettleWake?.() === true);
+        (deliveredForInput || options.isOptionalResultTurn?.() === true);
     },
     onToolResult(toolName: string, isError: boolean | undefined) {
       if (isError || stripOpenClawMcpToolPrefix(toolName) !== "sessions_yield") {

@@ -47,7 +47,7 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import {
-  isCompletionReportInputProvenance,
+  isSubagentResultInputProvenance,
   isHostGeneratedInputProvenance,
   normalizeInputProvenance,
 } from "../sessions/input-provenance.js";
@@ -690,10 +690,11 @@ async function readHandoffOrigin(
   }
   const inputIndex = findTurnInputIndex(branch, end);
   const input = branch[inputIndex];
-  if (
-    input?.type !== "message" ||
-    !isCompletionReportInputProvenance(Reflect.get(input.message, "provenance"))
-  ) {
+  const provenance =
+    input?.type === "message"
+      ? normalizeInputProvenance(Reflect.get(input.message, "provenance"))
+      : undefined;
+  if (!isSubagentResultInputProvenance(provenance)) {
     const inputAt = readPersonInputAt(input);
     return inputAt === undefined ? undefined : { inputAt, continued: false };
   }

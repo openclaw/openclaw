@@ -20,7 +20,7 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import * as completion from "./session-restart-resume-custody.js";
 import { acceptRestartResumeReceipt } from "./session-restart-resume-failure.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
-import { pendingYieldWake } from "./session-restart-resume.lifecycle.test-support.js";
+import { pausedRequesterTurn } from "./session-restart-resume.lifecycle.test-support.js";
 import * as authority from "./session-sharing-authorization-async.js";
 
 it("reports execution and delivery when an accepted restart input later fails", async ({
@@ -223,7 +223,7 @@ it(
     }),
 );
 
-it("uses one slot for shared child custody while independent recovery proceeds", ({ signal }) =>
+it("prepares shared child custody once while independent recovery proceeds", ({ signal }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
@@ -244,51 +244,28 @@ it("uses one slot for shared child custody while independent recovery proceeds",
         requesterSessionKey: key(requesterRun),
         childSessionKey: key(childRun),
         pauseReason: "sessions_yield",
-        requesterSettleWake: pendingYieldWake(requesterRun, childRun),
+        ...pausedRequesterTurn(requesterRun),
       });
     });
     for (const child of children) {
       subagentRuns.set(child.runId, child);
     }
-    const held = createDeferredCore();
     const prepared = new Set<string>();
-    const independent = createDeferredCore();
-    const childrenWaiting = createDeferredCore();
-    const childKeys = new Set(children.map(({ childSessionKey }) => childSessionKey));
-    let childChecks = 0;
+    const prepare = completion.prepareRestartCompletionCustody;
     using _ = vi
       .spyOn(completion, "prepareRestartCompletionCustody")
-      .mockImplementation(async ({ signal: admissionSignal }, { entries }) => {
-        const sessionKey = expectDefined(entries[0], "custody fixture session").sessionKey;
+      .mockImplementation((params, store) => {
+        const sessionKey = expectDefined(store.entries[0], "custody fixture session").sessionKey;
         expect(prepared.has(sessionKey)).toBe(false);
         prepared.add(sessionKey);
-        if (childKeys.has(sessionKey)) {
-          if (++childChecks === childKeys.size) {
-            childrenWaiting.resolve();
-          }
-          await racePromiseWithAbortSignal(held.promise, admissionSignal);
-        } else if (sessionKey === key("independent")) {
-          independent.resolve();
-        }
-        return {
-          assertCurrent: () => admissionSignal.throwIfAborted(),
-          ownsInput: () => false,
-          resume: () => {},
-        };
+        return prepare(params, store);
       });
     const context = createContext([], () => cfg);
-    const boot = resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
     try {
-      await withinTest(Promise.all([childrenWaiting.promise, independent.promise]), signal);
-      expect(childChecks).toBe(2);
+      await resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
     } finally {
-      held.resolve();
-      try {
-        await boot;
-      } finally {
-        for (const child of children) {
-          subagentRuns.delete(child.runId);
-        }
+      for (const child of children) {
+        subagentRuns.delete(child.runId);
       }
     }
     expect(prepared.size).toBe(names.length);

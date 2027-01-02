@@ -65,8 +65,6 @@ type SettledTurnSource = GoalTurn & {
   result: EmbeddedAgentRunResult;
   admittedGoalId?: string;
 };
-type SettledCommand = { runId: string; result: EmbeddedAgentRunResult; succeeded: boolean };
-type GoalCommand = { sessionKey: string; runId?: string; input?: SessionControllerInput };
 type ParkedGoal = {
   turn: GoalTurn;
   queuedInputs?: WeakSet<SessionControllerInput>;
@@ -74,16 +72,13 @@ type ParkedGoal = {
   holds: DisposableStack;
   drop: () => void;
   onTakeover: (event: ReplyTakeover) => void;
-  settled: Map<string, SettledCommand>;
 };
 
-const { goalStarters, parkedGoals, commandInputs, resultRuns } = resolveGlobalSingleton(
+const { goalStarters, parkedGoals } = resolveGlobalSingleton(
   Symbol.for("openclaw.goalContinuation"),
   () => ({
     goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
     parkedGoals: new Map<string, Set<ParkedGoal>>(),
-    commandInputs: new WeakSet<SessionControllerInput>(),
-    resultRuns: new Map<string, Set<GoalCommand>>(),
   }),
 );
 
@@ -256,7 +251,6 @@ export function hasQueuedGoalTurn(
     agentId,
     (input) =>
       isWaitingForegroundDirectTurn(input) ||
-      commandInputs.has(input) ||
       (decision === "complete" && input.resolvingControl === "serialized"),
     collect,
   );
@@ -425,17 +419,12 @@ function parkGoal(
       if (
         !direct ||
         direct.some(
-          (input) =>
-            !commandInputs.has(input) &&
-            (input.protocolRunId
-              ? !hasCommandRun(parked, input.protocolRunId)
-              : input.sourceAdapter?.projectSessionActive !== false),
+          (input) => input.protocolRunId || input.sourceAdapter?.projectSessionActive !== false,
         )
       ) {
         dropIfCurrent(parked);
       }
     },
-    settled: new Map(),
   };
   const goals = parkedGoals.get(params.sessionKey) ?? new Set<ParkedGoal>();
   goals.add(parked);
@@ -477,41 +466,6 @@ function matchesOwner({ turn }: ParkedGoal, owner: GoalOwner) {
     owner.storePath === turn.physicalStorePath ||
     owner.physicalStorePath === turn.storePath
   );
-}
-
-function commandRunKey(sessionKey: string, runId: string) {
-  return JSON.stringify([sessionKey, runId]);
-}
-
-function hasCommandRun(parked: ParkedGoal, runId: string, owner?: GoalOwner) {
-  const commands = resultRuns.get(commandRunKey(parked.turn.sessionKey, runId));
-  if (!commands) {
-    return false;
-  }
-  for (const command of commands) {
-    const target = command.input?.target;
-    const physical = target?.physicalStorePath;
-    if (
-      target &&
-      !matchesOwner(parked, {
-        agentId: target.agentId,
-        storePath: target.storeScope,
-        physicalStorePath: physical,
-      })
-    ) {
-      continue;
-    }
-    if (
-      !owner ||
-      matchesOwner(parked, owner) ||
-      (physical &&
-        owner.storePath === target.storeScope &&
-        matchesOwner(parked, { agentId: owner.agentId, storePath: physical }))
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function findParkedGoal(
@@ -646,11 +600,7 @@ export function dropParkedGoal(sessionKey: string, owner?: GoalOwner): void {
   findParkedGoal(sessionKey, (goal) => !owner || matchesOwner(goal, owner))?.drop();
 }
 
-async function maybeContinueGoal(
-  params: SettledTurnSource,
-  drain = false,
-  parkedGoalId?: string,
-): Promise<boolean> {
+async function maybeContinueGoal(params: SettledTurnSource): Promise<boolean> {
   const { result, ...turn } = params;
   const { base } = turn;
   if (
@@ -661,14 +611,14 @@ async function maybeContinueGoal(
   ) {
     return false;
   }
-  return continueGoal(turn, { ready: endedWithNothingPending(result), drain, parkedGoalId });
+  return continueGoal(turn, endedWithNothingPending(result));
 }
 
 async function continueGoal(
   params: GoalTurn,
-  options: { ready: boolean; drain: boolean; parkedGoalId?: string; withdrawal?: ParkedGoal },
+  ready: boolean,
+  withdrawal?: ParkedGoal,
 ): Promise<boolean> {
-  const { drain, parkedGoalId, withdrawal } = options;
   const { base } = params;
   const entry = await readSessionEntryReadOnlyInWorker(
     { storePath: params.storePath, sessionKey: params.sessionKey },
@@ -678,10 +628,10 @@ async function continueGoal(
   const goal = entry?.goal;
   if (
     !goal ||
-    (parkedGoalId && goal.id !== parkedGoalId) ||
     !isSourceCurrent(params) ||
     (withdrawal &&
-      !matchesSessionGeneration({ ...params.expectedSession, exact: "transcript" }, entry))
+      (goal.id !== withdrawal.goalId ||
+        !matchesSessionGeneration({ ...params.expectedSession, exact: "transcript" }, entry)))
   ) {
     if (withdrawal) {
       dropIfCurrent(withdrawal);
@@ -694,13 +644,12 @@ async function continueGoal(
       input.progressCardRefresh ||
       isWaitingForegroundDirectTurn(input) ||
       ((!input.claim?.operation || input.claim.pendingReplyTakeovers) &&
-        !commandInputs.has(input) &&
         input.taskTurnKind !== "direct")
     ) {
       (queuedInputs ??= []).push(input);
     }
   };
-  if (!options.ready || (await hasPendingWork(params, rememberQueue))) {
+  if (!ready || (await hasPendingWork(params, rememberQueue))) {
     if (withdrawal) {
       watchQueuedInputs(withdrawal, queuedInputs);
     } else if (isSourceCurrent(params)) {
@@ -745,52 +694,8 @@ async function continueGoal(
       summaryLine: "goal-continuation",
       messageId: ["goal", continuation.sessionId, goal.id, params.sourceRunId].join(":"),
     },
-    drain,
+    withdrawal !== undefined,
   );
-}
-
-export function recordGoalCommandSettlement(
-  params: SettledCommand & GoalOwner & { sessionKey?: string },
-): void {
-  const parked = params.sessionKey
-    ? findParkedGoal(params.sessionKey, (goal) => hasCommandRun(goal, params.runId, params))
-    : undefined;
-  if (!parked) {
-    return;
-  }
-  parked.settled.set(params.runId, {
-    runId: params.runId,
-    result: params.result,
-    succeeded: params.succeeded,
-  });
-}
-
-export async function deliverGoalCommandResult<T>(
-  command: GoalCommand,
-  deliver: () => Promise<T>,
-): Promise<T> {
-  const key = command.runId && commandRunKey(command.sessionKey, command.runId);
-  if (key) {
-    const commands = resultRuns.get(key) ?? new Set<GoalCommand>();
-    commands.add(command);
-    resultRuns.set(key, commands);
-  }
-  if (command.input) {
-    commandInputs.add(command.input);
-  }
-  try {
-    return await deliver();
-  } finally {
-    if (key) {
-      const commands = resultRuns.get(key);
-      if (commands?.delete(command) && !commands.size) {
-        resultRuns.delete(key);
-      }
-    }
-    if (command.input) {
-      commandInputs.delete(command.input);
-    }
-  }
 }
 
 export async function resumeGoalAfterWithdrawal(
@@ -816,50 +721,10 @@ async function recheckParkedGoal(parked: ParkedGoal): Promise<void> {
     return;
   }
   try {
-    await continueGoal(turn, {
-      ready: true,
-      drain: true,
-      parkedGoalId: parked.goalId,
-      withdrawal: parked,
-    });
+    await continueGoal(turn, true, parked);
   } catch (error) {
     dropIfCurrent(parked);
     throw error;
-  }
-}
-
-export async function resumeParkedGoal(
-  sessionKey: string,
-  runIds: string | readonly string[],
-  owner?: GoalOwner,
-): Promise<void> {
-  const candidates = new Set(typeof runIds === "string" ? [runIds] : runIds);
-  const parked = findParkedGoal(
-    sessionKey,
-    (goal) =>
-      (!owner || matchesOwner(goal, owner)) &&
-      [...goal.settled.keys()].some((runId) => candidates.has(runId)),
-  );
-  const settled =
-    parked && [...parked.settled.values()].findLast((result) => candidates.has(result.runId));
-  if (!parked || !settled) {
-    return;
-  }
-  for (const runId of candidates) {
-    parked.settled.delete(runId);
-  }
-  if (!settled.succeeded || !endedNormally(settled.result)) {
-    return;
-  }
-  unpark(parked);
-  try {
-    await maybeContinueGoal(
-      { ...parked.turn, result: settled.result, sourceRunId: settled.runId },
-      true,
-      parked.goalId,
-    );
-  } finally {
-    parked.holds.dispose();
   }
 }
 

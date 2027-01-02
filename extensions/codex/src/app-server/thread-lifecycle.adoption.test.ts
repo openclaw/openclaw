@@ -290,7 +290,7 @@ describe("Codex app-server adopted thread lifecycle", () => {
     }
   });
 
-  it.each(["native-tools", "delegation", "host-only-delegation", "runtime identity"] as const)(
+  it.each(["native-tools", "runtime identity"] as const)(
     "preserves expected native ownership when %s would replace its thread",
     async (restriction) => {
       const workspaceDir = path.join(tempDir, "workspace");
@@ -312,9 +312,7 @@ describe("Codex app-server adopted thread lifecycle", () => {
         auth: "host",
         modelRef: { model: nativeModel.model, provider: nativeModel.modelProvider },
       };
-      if (restriction === "delegation" || restriction === "host-only-delegation") {
-        params.delegationCapability = restriction === "delegation" ? "report_only" : "host_only";
-      } else if (restriction === "native-tools") {
+      if (restriction === "native-tools") {
         params.disableTools = true;
       }
       const before = testCodexAppServerBindingStore.read(identity);

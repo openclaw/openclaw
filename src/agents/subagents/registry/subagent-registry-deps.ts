@@ -10,7 +10,7 @@ import { createLazyImportLoader, createLazyPromiseLoader } from "../../../shared
 import { importRuntimeModule } from "../../../shared/runtime-import.js";
 
 const subagentAnnounceLoader = createLazyImportLoader(
-  () => import("../announce/subagent-announce.js"),
+  () => import("../announce/subagent-announce-output.js"),
 );
 const browserCleanupLoader = createLazyImportLoader(
   () => import("../../../browser-lifecycle-cleanup.js"),

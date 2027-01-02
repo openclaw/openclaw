@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
-import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import type { ChannelGroupContext } from "../channels/plugins/types.core.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { mergeSessionOrigin } from "../config/sessions/metadata-projection.js";
@@ -9,29 +8,17 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GroupToolPolicyConfig } from "../config/types.tools.js";
-import {
-  consumeSubagentCompletionToolHandoff,
-  registerSubagentCompletionToolHandoff,
-} from "../gateway/subagent-completion-tool-handoff.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import {
-  prepareAgentHarnessNativeToolPolicies,
-  resolvePluginHarnessToolPolicies,
-} from "./harness/execution-environment.js";
+import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { isOwnerWebChatTurn, resolveRequesterToolPolicies } from "./requester-tool-policy.js";
-import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
-import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { collectExplicitAllowlist } from "./tool-policy.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
-const codex = await loadBundledPluginFacade<{
-  CODEX_NATIVE_TOOL_REQUIREMENTS: readonly string[];
-  CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
-}>({ pluginId: "codex", artifactBasename: "test-api.js" });
 const discord = await loadBundledPluginFacade<{
   resolveDiscordGroupToolPolicy: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
 }>({ pluginId: "discord", artifactBasename: "api.js" });
@@ -121,7 +108,7 @@ describe("resolveRequesterToolPolicies", () => {
 
   function expectInherited(
     result: ReturnType<typeof resolveRequesterToolPolicies>,
-    source: "persisted-child" | "completion-handoff",
+    source: "persisted-child",
     policy: { allow?: string[]; deny?: string[] },
   ) {
     expect(result).toMatchObject({ delegated: true, requesterPolicySource: source });
@@ -163,7 +150,6 @@ describe("resolveRequesterToolPolicies", () => {
         config: cfg,
         sessionKey: visible,
         preparedSessionEntry: { sessionKey: visible, entry: visibleEntry },
-        ...completionHandoffFacts(helper, visible),
       });
     const resolved = await withPreparedSessionCapabilityRead(resolve);
     expect(resolved.delegatedToolPolicy).toMatchObject({
@@ -189,135 +175,6 @@ describe("resolveRequesterToolPolicies", () => {
     expect((await withPreparedSessionCapabilityRead(resolve)).inheritedToolPolicy?.deny).toContain(
       "exec",
     );
-  });
-
-  function completionHandoffFacts(sourceSessionKey: string, targetSessionKey: string) {
-    const targetSessionId = `${targetSessionKey}-session`;
-    return {
-      trustedInternalHandoff: {
-        kind: "subagent-completion" as const,
-        sourceSessionKey,
-        targetSessionKey,
-        targetSessionId,
-        provider: "openai",
-        model: "gpt-test",
-      },
-      sessionId: targetSessionId,
-      modelProvider: "openai",
-      modelId: "gpt-test",
-      inputProvenance: {
-        kind: "inter_session" as const,
-        sourceSessionKey,
-        sourceTool: "subagent_announce",
-      },
-    };
-  }
-
-  it.each([true, false])(
-    "scopes inherited completion policy without changing the child (restricted: %s)",
-    async (restricted) => {
-      const parent = "agent:main:main";
-      const child = "agent:main:subagent:completion";
-      const cfg = config({ tools: { toolsBySender: { "*": {} } } });
-      await writeChild(child, { spawnedBy: parent, inheritedToolDeny: restricted ? ["exec"] : [] });
-      const handoff = completionHandoffFacts(child, parent);
-      const resolve = (sessionKey: string, completion = false) =>
-        withPreparedSessionCapabilityRead(() =>
-          resolvePluginHarnessToolPolicies({
-            config: cfg,
-            agentId: "main",
-            sessionKey,
-            preparedSessionEntry: null,
-            provider: "openai",
-            modelId: "gpt-test",
-            ...(completion ? handoff : {}),
-          }),
-        );
-
-      const owner = await resolve(parent);
-      const completion = await resolve(parent, true);
-      const resumedOwner = await resolve(parent);
-      expect(owner).toMatchObject({ toolPolicyRestricted: false, toolPolicyScope: "conversation" });
-      if (restricted) {
-        expect(completion.runtimePolicies).toContainEqual({ deny: ["exec"] });
-      }
-      expect(completion).toMatchObject({
-        toolPolicyRestricted: restricted,
-        toolPolicyScope: restricted ? "turn" : "conversation",
-      });
-      expect(resumedOwner).toEqual(owner);
-      expect(await resolve(child)).toMatchObject({
-        toolPolicyRestricted: true,
-        toolPolicyScope: "conversation",
-      });
-    },
-  );
-
-  const codexHarness = {
-    id: "codex",
-    label: "Codex",
-    conversationToolPolicySupport: "exact" as const,
-    conversationToolPolicySafeDenyTools: codex.CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
-    conversationToolPolicyNativeTools: codex.CODEX_NATIVE_TOOL_REQUIREMENTS,
-  };
-
-  it("keeps the chat scope and forwards a non-owner's saved denies to Codex", async () => {
-    const sessionKey = "agent:main:main";
-    const child = "agent:main:subagent:helper";
-    await writeChild(child, {
-      spawnedBy: sessionKey,
-      inheritedToolPolicyScope: "conversation",
-      inheritedToolDeny: ["computer", "plugins", "session_project"],
-    });
-    const params = {
-      config: config(),
-      agentId: "main",
-      sessionKey,
-      preparedSessionEntry: null,
-      provider: "openai",
-      senderIsOwner: false,
-      ...completionHandoffFacts(child, sessionKey),
-    };
-    const result = await prepareAgentHarnessNativeToolPolicies(params, codexHarness);
-    expect(result).toMatchObject({ toolPolicyScope: "conversation", toolPolicyRestricted: false });
-    expect(result.safeDeniedToolNames).toEqual(expect.arrayContaining(["computer", "plugins"]));
-    expect(isToolAllowedByPolicies("session_project", result.runtimePolicies)).toBe(false);
-
-    const switched = await prepareAgentHarnessNativeToolPolicies(params, {
-      id: "acp-antigravity",
-      label: "Antigravity",
-      conversationToolPolicySupport: "exact",
-      conversationToolPolicySafeDenyTools: ["read", "exec"],
-    });
-    expect(switched).toMatchObject({ toolPolicyScope: "turn", toolPolicyRestricted: true });
-  });
-
-  it("drops the stored helper scope when the Telegram room adds a restriction", async () => {
-    const sessionKey = "agent:main:telegram:group:dev";
-    const child = "agent:main:subagent:helper";
-    await writeChild(child, {
-      spawnedBy: sessionKey,
-      inheritedToolPolicyScope: "conversation",
-      inheritedToolAllow: [...codex.CODEX_NATIVE_TOOL_REQUIREMENTS, "sessions_spawn"],
-    });
-    const resolve = (channels?: OpenClawConfig["channels"]) =>
-      prepareAgentHarnessNativeToolPolicies(
-        {
-          config: config({ tools: { profile: "coding" }, channels }),
-          agentId: "main",
-          sessionKey,
-          preparedSessionEntry: null,
-          provider: "openai",
-          ...completionHandoffFacts(child, sessionKey),
-        },
-        codexHarness,
-      );
-
-    const before = await resolve();
-    expect(before).toMatchObject({ toolPolicyScope: "conversation", toolPolicyRestricted: false });
-    expect(isToolAllowedByPolicies("sessions_create", before.runtimePolicies)).toBe(false);
-    const after = await resolve({ telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } });
-    expect(after).toMatchObject({ toolPolicyScope: "turn", toolPolicyRestricted: true });
   });
 
   it.each([
@@ -999,113 +856,6 @@ describe("resolveRequesterToolPolicies", () => {
     }
   });
 
-  it.each([
-    "current",
-    "retained channel owner",
-    "revoked",
-    "stale requester",
-    "external sender",
-    "different allow",
-    "different deny",
-    "different source",
-    "missing lineage",
-  ])("resolves a settled batch with %s authority", async (authority) => {
-    const targetSessionKey = "agent:main:main";
-    const sourceSessionKeys = ["agent:main:subagent:first", "agent:main:subagent:second"] as const;
-    for (const [index, sessionKey] of sourceSessionKeys.entries()) {
-      await writeSession(sessionKey, {
-        spawnedBy: targetSessionKey,
-        spawnDepth: 1,
-        inheritedToolPolicyVersion: index === 1 && authority === "missing lineage" ? undefined : 1,
-        inheritedToolAllow:
-          index === 0
-            ? ["read", "exec"]
-            : authority === "different allow"
-              ? ["read"]
-              : ["exec", "read"],
-        inheritedToolDeny:
-          index === 1 && authority === "different deny" ? ["exec", "write"] : ["write"],
-        inheritedToolPolicySource:
-          index === 1 && authority === "different source" ? undefined : "sender",
-      });
-    }
-    let current = true;
-    const registration = {
-      sourceSessionKey: sourceSessionKeys[0],
-      targetSessionKey,
-      targetSessionId: "requester-session",
-      idempotencyKey: "settled-batch",
-      settleBatch: { sourceSessionKeys, isCurrent: () => current },
-    };
-    const consumption = {
-      ...registration,
-      handoffId: registerSubagentCompletionToolHandoff(registration),
-      sourceTool: "subagent_settle",
-      provider: "openai",
-      model: "gpt-test",
-    };
-    const trustedInternalHandoff = consumeSubagentCompletionToolHandoff(consumption);
-    current = authority !== "revoked";
-    const request = {
-      config: config(),
-      sessionKey: targetSessionKey,
-      sessionId:
-        authority === "stale requester" ? "replacement-session" : registration.targetSessionId,
-      ...(authority === "external sender" ? { senderId: "mallory" } : {}),
-      ...(authority === "retained channel owner"
-        ? {
-            senderId: "alice",
-            requesterOrigin: {
-              sessionKey: targetSessionKey,
-              messageProvider: "discord",
-              senderId: "alice",
-            },
-          }
-        : {}),
-      modelProvider: consumption.provider,
-      modelId: consumption.model,
-      inputProvenance: {
-        kind:
-          authority === "external sender" ? ("external_user" as const) : ("inter_session" as const),
-        sourceTool: "subagent_settle",
-        sourceSessionKey: registration.sourceSessionKey,
-      },
-      trustedInternalHandoff,
-    };
-    const result = await resolvePolicy(request);
-    if (authority !== "current" && authority !== "retained channel owner") {
-      expect(result.delegated).toBe(false);
-      expect(result.senderPolicy).toEqual(runtimeDeny);
-      return;
-    }
-    expectInherited(result, "completion-handoff", { allow: ["read", "exec"], deny: ["write"] });
-    expect(result.senderPolicy).toBeUndefined();
-    expect(result.groupPolicy).toBeUndefined();
-    expect(result.inheritedToolPolicySource).toBe("sender");
-
-    const snapshot = prepareReplyToolAuthority({
-      run: {
-        ...request,
-        requesterOrigin: {
-          sessionKey: targetSessionKey,
-          messageProvider: "discord",
-          senderId: "alice",
-        },
-        sessionFile: path.join(tempDir, "requester.jsonl"),
-        workspaceDir: tempDir,
-        provider: consumption.provider,
-        model: consumption.model,
-      },
-    });
-    try {
-      const currentFingerprint = await snapshot.fingerprintAsync();
-      current = false;
-      expect(snapshot.fingerprint()).not.toBe(currentFingerprint);
-    } finally {
-      snapshot.close();
-    }
-  });
-
   it("uses a persisted projection for a spawn-owned dashboard child", async () => {
     const parentSessionKey = "agent:main:main";
     const childSessionKey = "agent:main:dashboard:visible-child";
@@ -1368,153 +1118,4 @@ describe("resolveRequesterToolPolicies", () => {
       expect(admitted.inheritedToolPolicy).toEqual({ deny: ["message"] });
     },
   );
-
-  it("fails closed when a trusted internal handoff has no configuration", () => {
-    expect(() =>
-      resolveRequesterToolPolicies({
-        agentId: "ops",
-        sessionKey: "agent:ops:main",
-        ...completionHandoffFacts("agent:ops:subagent:child", "agent:ops:main"),
-      }),
-    ).toThrow("Trusted internal handoff policy resolution requires configuration.");
-  });
-
-  it("restores a verified completion handoff to a distinct immutable completion owner", async () => {
-    const controllerSessionKey = requester;
-    const completionOwnerSessionKey = "agent:main:main";
-    const childSessionKey = "agent:main:subagent:child";
-    await writeChild(childSessionKey, {
-      spawnedBy: controllerSessionKey,
-      completionOwnerSessionKey,
-      inheritedToolAllow: ["read", "exec"],
-    });
-
-    const handoff = completionHandoffFacts(childSessionKey, completionOwnerSessionKey);
-    const result = await resolvePolicy({
-      config: config({ tools: { toolsBySender: { "id:alice": { deny: ["exec"] } } } }),
-      sessionKey: completionOwnerSessionKey,
-      requesterOrigin: {
-        sessionKey: controllerSessionKey,
-        messageProvider: "discord",
-        senderId: "alice",
-      },
-      ...handoff,
-    });
-
-    expectInherited(result, "completion-handoff", { allow: ["read", "exec"] });
-    expect(result.senderPolicy).toBeUndefined();
-    const controllerResult = await resolvePolicy({ sessionKey: controllerSessionKey, ...handoff });
-    expectCurrentSource(controllerResult);
-  });
-
-  it("uses an unrestricted ACP parent's cap only for the exact one-shot completion", async () => {
-    const child = "agent:main:acp:helper";
-    const cap = {
-      allow: ["apply_patch", "edit", "exec", "process", "read", "write"],
-      deny: ["message"],
-    };
-    const entry = {
-      createdVia: "spawn" as const,
-      lifecycleRevision: "first",
-      spawnedBy: requester,
-      completionOwnerSessionKey: requester,
-      inheritedToolPolicyVersion: 1 as const,
-      inheritedToolAllow: cap.allow,
-      inheritedToolDeny: cap.deny,
-    };
-    await writeSession(child, entry);
-    const facts = completionHandoffFacts(child, requester);
-    const registration = {
-      ...facts.trustedInternalHandoff,
-      sourceSessionId: `${child}-session`,
-      idempotencyKey: "one-shot",
-    };
-    const receipt = consumeSubagentCompletionToolHandoff({
-      ...registration,
-      sourceTool: "subagent_announce",
-      handoffId: registerSubagentCompletionToolHandoff({
-        ...registration,
-        oneShotSourceRevision: entry.lifecycleRevision,
-      }),
-    });
-    if (!receipt) {
-      throw new Error("Expected a consumed completion receipt");
-    }
-    const resolve = (handoff?: TrustedSubagentCompletionHandoff) =>
-      resolvePolicy({ ...facts, sessionKey: requester, trustedInternalHandoff: handoff });
-    expectInherited(await resolve(receipt), "completion-handoff", cap);
-    expectCurrentSource(await resolve());
-    expectCurrentSource(await resolve({ ...receipt, oneShotSourceRevision: undefined }));
-    expectCurrentSource(await resolve({ ...receipt, sourceSessionId: undefined }));
-    expectCurrentSource(await resolvePolicy({ sessionKey: child }));
-    for (const change of [
-      { spawnedBy: "agent:main:another" },
-      { completionOwnerSessionKey: "agent:main:another" },
-      { sessionId: "replacement" },
-      { lifecycleRevision: "reset-with-same-id" },
-      { spawnDepth: 1 },
-      { inheritedToolAllow: [] },
-      { inheritedToolPolicyVersion: undefined },
-      { inheritedToolPolicySource: "sender" as const },
-    ]) {
-      await writeSession(child, { ...entry, ...change });
-      expectCurrentSource(await resolve(receipt));
-    }
-  });
-
-  it("does not treat an ordinary dashboard key as a completion authority", async () => {
-    const childSessionKey = "agent:main:dashboard:operator-thread";
-    await writeSession(childSessionKey, { spawnDepth: 0 });
-
-    const result = await resolvePolicy({
-      sessionKey: "agent:main:main",
-      ...completionHandoffFacts(childSessionKey, "agent:main:main"),
-    });
-
-    expectCurrentSource(result);
-  });
-
-  it.each([
-    ["requester", ["exec"]],
-    ["parent-child resume envelope", ["exec", "read"]],
-  ] as const)("restores the nested completion projection for %s", async (target, deny) => {
-    const parent = "agent:main:subagent:parent-child";
-    const leaf = "agent:main:subagent:leaf";
-    await writeChild(parent, { inheritedToolDeny: ["exec"] });
-    await writeChild(leaf, {
-      spawnedBy: parent,
-      spawnDepth: 2,
-      subagentRole: "leaf",
-      subagentControlScope: "none",
-      inheritedToolDeny: ["exec", "read"],
-    });
-    const sessionKey = target === "requester" ? requester : parent;
-    const result = await resolvePolicy({
-      sessionKey,
-      ...(target === "requester" ? {} : { subagentSessionKey: parent }),
-      ...completionHandoffFacts(leaf, sessionKey),
-    });
-    expectInherited(result, "completion-handoff", { deny: [...deny] });
-  });
-
-  it("fails closed for untrusted or mismatched completion handoffs", async () => {
-    const childSessionKey = "agent:main:subagent:child";
-    await writeChild(childSessionKey);
-    const handoff = completionHandoffFacts(childSessionKey, requester);
-    const resolveHandoff = (sessionKey: string, trusted = true) =>
-      resolveRequesterToolPolicies({
-        config: config(),
-        agentId: "main",
-        sessionKey,
-        ...handoff,
-        trustedInternalHandoff: trusted ? handoff.trustedInternalHandoff : undefined,
-      });
-    const untrusted = resolveHandoff(requester, false);
-    const mismatched = resolveHandoff("agent:main:discord:direct:bob");
-    const mismatchedCompletionOwner = resolveHandoff("agent:main:main");
-
-    expectCurrentPolicy(untrusted);
-    expectCurrentPolicy(mismatched);
-    expectCurrentSource(mismatchedCompletionOwner);
-  });
 });

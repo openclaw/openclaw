@@ -266,7 +266,7 @@ describe("dispatchCronDelivery", () => {
       cleanup: "keep",
       createdAt: params.runStartedAt,
       execution: { status: "terminal", endedAt: params.runStartedAt + 1 },
-      delivery: { status: "in_progress", disposition: "session_queued" },
+      delivery: { status: "pending" },
     };
     descendants.mockImplementation(async (key) =>
       hasDescendantRunAwaitingSettleFromRuns(new Map([[descendant.runId, descendant]]), key),

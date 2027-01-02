@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import type { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+import type { GatewayClient } from "./server-methods/types.js";
 
 const image = createSolidPngBuffer(4, 4, { r: 200, g: 10, b: 10 }).toString("base64");
 const video = Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex").toString(
@@ -13,9 +14,14 @@ const music = Buffer.concat([
 ]).toString("base64");
 const release = Symbol.for("openclaw.test.releaseGeneratedMedia");
 const gatewayContext = Symbol.for("openclaw.test.generatedMediaGatewayContext");
+const gatewayClient = Symbol.for("openclaw.test.generatedMediaGatewayClient");
 
 export function onGenerating(resolve: (finish: () => void) => void) {
   Object.assign(globalThis, { [release]: resolve });
+}
+
+export function capturedGatewayClient(): GatewayClient {
+  return Reflect.get(globalThis, gatewayClient);
 }
 
 type ContextResolver = Parameters<typeof withPluginRuntimeGatewayContextResolver>[0];
@@ -56,8 +62,9 @@ export const generatedMediaGateway = {
       `module.exports = { id: "test-media", register(api) {
             const provider = { id: "test-media", defaultModel: "m", isConfigured: () => true };
             const released = () => new Promise((finish) => globalThis[Symbol.for("${release.description}")](finish));
-            api.registerGatewayMethod("test-media.context", ({ context, respond }) => {
+            api.registerGatewayMethod("test-media.context", ({ client, context, respond }) => {
               globalThis[Symbol.for("${gatewayContext.description}")] = context.resolveGatewayContext;
+              globalThis[Symbol.for("${gatewayClient.description}")] = client;
               respond(true, {});
             }, { scope: "operator.read" });
             api.registerImageGenerationProvider({

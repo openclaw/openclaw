@@ -1,39 +1,31 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
-import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
 
 const { values } = parseArgs({
   options: {
     output: { type: "string" },
     source: { type: "string" },
     fixture: { type: "string" },
-    control: { type: "boolean", default: false },
     allocation: { type: "boolean", default: false },
-    discovery: { type: "boolean", default: false },
   },
 });
-assert(values.output && global.gc, "Pass --output and launch with --expose-gc");
+assert(
+  values.output && values.fixture && global.gc,
+  "Pass --output and --fixture, and launch with --expose-gc",
+);
 assert(path.isAbsolute(values.output), "Output must be an absolute path");
-const stateDir = values.fixture ?? `${values.output}.state`;
-if (!values.fixture) {
-  mkdirSync(stateDir);
-  writeFileSync(path.join(stateDir, "openclaw.json"), "{}\n");
-}
+const stateDir = values.fixture;
 process.env.OPENCLAW_HOME = stateDir;
 process.env.OPENCLAW_STATE_DIR = stateDir;
 process.env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
-const ownerUrl = new URL(
-  values.discovery
-    ? "../../src/gateway/session-restart-resume-discovery.ts"
-    : "../../src/agents/subagents/registry/subagent-registry-read.ts",
-  import.meta.url,
-).href;
+const ownerUrl = new URL("../../src/gateway/session-restart-resume-discovery.ts", import.meta.url)
+  .href;
 let sourceLoaded = false;
 const hook = registerHooks({
   load(url, context, nextLoad) {
@@ -48,41 +40,23 @@ const hook = registerHooks({
     return nextLoad(url, context);
   },
 });
-const { resolveSessionYieldWait } =
-  await import("../../src/agents/subagents/registry/subagent-registry-read.js");
 const { subagentRuns } =
   await import("../../src/agents/subagents/registry/subagent-registry-memory.js");
-const { buildRequesterSettleWakeIdentity } =
-  await import("../../src/agents/subagents/registry/subagent-requester-settle-identity.js");
 const { prepareRestartStores } =
   await import("../../src/gateway/session-restart-resume-discovery.js");
 const { resolveSessionStorePathCore } = await import("../../src/config/sessions/paths.js");
 assert(!values.source || sourceLoaded, "Baseline source was not loaded");
 assert.equal(subagentRuns.size, 0);
-let sessions: Array<{ key: string; entry: InternalSessionEntry }> = Array.from(
-  { length: 10_800 },
-  (_, index) => ({
-    key: `agent:main:dashboard:synthetic-${index}`,
-    entry: {
-      sessionId: `session-${index}`,
-      lifecycleRevision: "synthetic",
-      updatedAt: 1,
-    },
-  }),
+const { listSessionEntriesReadOnly } =
+  await import("../../src/config/sessions/session-accessor.js");
+const sessions = listSessionEntriesReadOnly({ agentId: "main" }, { deferParticipants: true }).map(
+  ({ sessionKey, entry }) => ({ key: sessionKey, entry }),
 );
-if (values.fixture) {
-  const { listSessionEntriesReadOnly } =
-    await import("../../src/config/sessions/session-accessor.js");
-  sessions = listSessionEntriesReadOnly({ agentId: "main" }, { deferParticipants: true }).map(
-    ({ sessionKey, entry }) => ({ key: sessionKey, entry }),
-  );
-  assert(sessions.length >= 10_800, "Fixture must contain at least 10,800 sessions");
-}
+assert(sessions.length >= 10_800, "Fixture must contain at least 10,800 sessions");
 const parents = sessions.filter(({ entry }) => entry.archivedAt === undefined && !entry.incognito);
 assert(parents.length >= 2_150);
 for (let index = 0; index < 4_300; index++) {
   const parent = parents[Math.floor(index / 2)]!;
-  const batchRunIds = [`child-${index - (index % 2)}`, `child-${index - (index % 2) + 1}`];
   const entry: SubagentRunRecord = {
     runId: `child-${index}`,
     childSessionKey: `agent:main:subagent:synthetic-${index}`,
@@ -99,62 +73,34 @@ for (let index = 0; index < 4_300; index++) {
     execution: { status: "terminal", endedAt: 2, outcome: { status: "ok" } },
     completion: { required: true, resultText: "synthetic result", capturedAt: 2 },
     delivery: { status: "pending" },
-    requesterSettleWake: {
-      status: "dispatching",
-      attemptCount: 1,
-      batchRunIds,
-      rearmGeneration: 1,
-      requesterYieldBatch: true,
-      requesterRunId: `parent-${Math.floor(index / 2)}`,
-    },
+    requesterTurnRunId: `parent-${Math.floor(index / 2)}`,
+    requesterTurnYielded: true,
   };
   subagentRuns.set(entry.runId, entry);
-  if (values.discovery) {
-    continue;
-  }
-  parent.entry.status = "killed";
-  parent.entry.endedAt = 3;
-  parent.entry.lastRunId = values.control
-    ? `ordinary-${index}`
-    : buildRequesterSettleWakeIdentity({
-        requesterSessionKey: parent.key,
-        requesterAgentId: "main",
-        batchRunIds,
-        rearmGeneration: 1,
-      }).runId;
-  parent.entry.lifecycleRunId = parent.entry.lastRunId;
 }
-async function classify() {
-  if (values.discovery) {
-    assert(values.fixture, "Discovery requires --fixture");
-    const prepared = await prepareRestartStores(
-      {
-        context: {},
-        signal: new AbortController().signal,
-        log: {
-          warn: (message) => {
-            throw new Error(message);
-          },
+async function discover() {
+  const prepared = await prepareRestartStores(
+    {
+      context: {},
+      signal: new AbortController().signal,
+      log: {
+        warn: (message) => {
+          throw new Error(message);
         },
       },
-      [
-        {
-          agentId: "main",
-          physicalAgentId: "main",
-          storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-        },
-      ],
-    );
-    return prepared?.[0]?.entries.length ?? 0;
-  }
-  let waiting = 0;
-  for (const session of sessions) {
-    waiting += Number(resolveSessionYieldWait(session.key, session.entry, "main") === "waiting");
-  }
-  return waiting;
+    },
+    [
+      {
+        agentId: "main",
+        physicalAgentId: "main",
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+    ],
+  );
+  return prepared?.[0]?.entries.length ?? 0;
 }
 for (let warmup = 0; warmup < 20; warmup++) {
-  await classify();
+  await discover();
 }
 global.gc();
 const inspector = new Session();
@@ -170,10 +116,10 @@ const trials = [];
 for (let trial = 0; trial < 20; trial++) {
   const cpu = process.cpuUsage();
   const start = performance.now();
-  const waiting = await classify();
+  const discovered = await discover();
   const wallMs = performance.now() - start;
   const used = process.cpuUsage(cpu);
-  trials.push({ wallMs, cpuMs: (used.user + used.system) / 1000, waiting });
+  trials.push({ wallMs, cpuMs: (used.user + used.system) / 1000, discovered });
 }
 let sampledBytes: number | undefined;
 if (values.allocation) {
@@ -187,8 +133,6 @@ writeFileSync(
   JSON.stringify({
     source: values.source ?? "candidate",
     fixture: values.fixture,
-    control: values.control,
-    discovery: values.discovery,
     sessions: sessions.length,
     children: subagentRuns.size,
     load: loadavg(),

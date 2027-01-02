@@ -27,18 +27,20 @@ Swarm collectors and ordinary children do not use each other's slots.
 
 ### Delivery backlog
 
-If the model runtime changes during initial preparation of a native child or a parent continuation,
+If the model runtime changes during initial preparation of a native child,
 OpenClaw can make up to three preparation attempts. These attempts keep the
 original timeout and respect Stop. They do not repeat a turn that has started.
 
-If delivery still fails, OpenClaw saves the result in the requester conversation
-when possible instead of scheduling more delivery retries. New work is not blocked.
+If the parent's turn can't start, OpenClaw keeps the saved result and tries again,
+waiting up to a minute between attempts. It also continues after a Gateway
+restart. New work is not blocked. If the turn starts but ends without an answer,
+the chat is told that the helper has finished and that you can ask for its
+result, unless the result was only meant for the parent.
 
 Use `/subagents info <runId>` to check the result and any error.
 `Completion handling: settled` means OpenClaw finished handling the child’s
-result. `Parent input: marked consumed` means the parent recorded the input.
-Neither tells you whether a reply reached the chat. `cleanup: "delete"` and
-session cleanup can remove the run or its transcript.
+result. It doesn't tell you whether a reply reached the chat. `cleanup: "delete"`
+and session cleanup can remove the run or its transcript.
 
 ## Liveness and recovery
 
@@ -82,10 +84,11 @@ include nested sessions. Restoring a session restores only that session and the
 
 After a graceful restart, a crash, or `SIGKILL`, a running sub-agent can resume
 and report back to its parent. If it cannot resume, the parent gets the saved
-result or an interruption notice. ACP and external harnesses follow their own
-restart rules.
+result or a notice that the run was interrupted. The chat of an interrupted local
+sub-agent is saved, so a message to it continues the work. ACP runs are not
+resumed.
 
-An interruption notice shows `status=interrupted; execution=unknown`. For a
+An interruption notice shows `status=interrupted`. For a
 collector, `agents_wait` returns `interrupted`. Ordinary background commands are
 reported as lost, but a `background: true` service can still be polled by id.
 

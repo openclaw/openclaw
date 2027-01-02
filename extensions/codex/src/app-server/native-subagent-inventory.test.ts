@@ -1366,48 +1366,54 @@ describe("native pending assignment inventory through registered monitor admissi
     await next.unregister();
   });
 
-  it.each(["followup", "empty", "blocked"] as const)(
+  it("keeps a finished follow-up while saving it fails and hands it over once it works", async () => {
+    const { f, client, parent } = await startAssignment();
+    await completeInForeground(client);
+    await submitFollowup(client);
+    await client.startTurn("followup-turn");
+    await completeChild(client, "Pending result", "followup-turn");
+    f.deliver.mockRejectedValue(new Error("database is locked"));
+    await parent.unregister();
+    await vi.advanceTimersByTimeAsync(530_000);
+    expect(f.deliver).toHaveBeenCalledTimes(7);
+    expect(await f.assignments()).toMatchObject([{ nativeTurnId: "followup-turn" }]);
+    f.deliver.mockResolvedValue({ delivered: true, path: "direct" });
+    await vi.advanceTimersByTimeAsync(300_000);
+    await f.settle(client);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(f.deliver).toHaveBeenCalledTimes(8);
+    expect(f.deliver.mock.lastCall?.[0].result).toBe("Pending result");
+    expect(await f.assignments()).toEqual([]);
+    expect(await f.submissions()).toEqual([]);
+    parent.closeCaller();
+    client.close();
+  });
+
+  it.each(["empty", "blocked"] as const)(
     "retires terminal give-up without restoring the completion (%s)",
     async (assignment) => {
       const { f, client, parent } = await startAssignment();
-      if (assignment === "followup") {
-        await completeInForeground(client);
-        await submitFollowup(client);
-        await client.startTurn("followup-turn");
-      }
-      const turnId = assignment === "followup" ? "followup-turn" : "child-turn";
       if (assignment !== "empty") {
-        await completeChild(client, "Pending result", turnId);
+        await completeChild(client, "Pending result");
       }
       client.setLoadedThreads([]);
       await client.closeAgent({ method: "item/started" });
       await client.closeAgent({ method: "item/completed" });
       f.deliver.mockResolvedValue({
         delivered: false,
-        path: "direct",
-        error: "Delivery unavailable",
-        ...(assignment === "blocked" ? { recoveryBlocked: true as const } : {}),
+        path: "none",
+        recoveryBlocked: true,
       });
       await parent.unregister();
       await vi.advanceTimersByTimeAsync(530_000);
       const attempts = f.deliver.mock.calls.length;
-      expect(attempts).toBe({ empty: 0, blocked: 1, followup: 7 }[assignment]);
+      expect(attempts).toBe({ empty: 0, blocked: 1 }[assignment]);
       await f.settle(client);
       await vi.advanceTimersByTimeAsync(600_000);
       expect(f.deliver).toHaveBeenCalledTimes(attempts);
       expect(await f.assignments()).toEqual([]);
       expect(await f.submissions()).toEqual([]);
-      const notes = await readVisibleSessionTranscriptMessageEntries(f.identity);
-      expect(notes).toHaveLength(assignment === "empty" ? 0 : 1);
-      if (assignment !== "empty") {
-        expect(notes[0]?.message).toMatchObject({
-          role: "custom",
-          customType: "openclaw.system-note",
-          display: true,
-          content:
-            "OpenClaw couldn’t deliver a background task’s result and has stopped retrying. Check the helper’s chat in Codex. Not sure which one? Ask an admin to check the Gateway logs at the time of this notice.",
-        });
-      }
+      expect(await readVisibleSessionTranscriptMessageEntries(f.identity)).toEqual([]);
       parent.closeCaller();
       client.close();
       f.deliver.mockClear();
@@ -1416,17 +1422,10 @@ describe("native pending assignment inventory through registered monitor admissi
         return { delivered: true, path: "direct" };
       });
       const recoveredClient = createClient();
-      const history = finalHistory(turnId, "Pending result");
-      if (assignment === "followup") {
-        prependHistory(history, threadRead({ turnId: "child-turn", result: "Native result" }));
-      }
-      recoveredClient.setThreadRead("child-thread", history);
+      recoveredClient.setThreadRead("child-thread", finalHistory("child-turn", "Pending result"));
       await f.settle(recoveredClient);
       expect(f.deliver).not.toHaveBeenCalled();
       recoveredClient.close();
-      expect(await readVisibleSessionTranscriptMessageEntries(f.identity)).toHaveLength(
-        assignment === "empty" ? 0 : 1,
-      );
     },
   );
 
@@ -7077,12 +7076,11 @@ describe("native pending assignment inventory through registered monitor admissi
       await completeChild(client, "Result");
       await parent.unregister();
       expect(await f.assignments()).toHaveLength(failure === "lost reply" ? 0 : 1);
-      expect(await readVisibleSessionTranscriptMessageEntries(f.identity)).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(5_000);
       await f.settle(client);
       expect(f.deliver).toHaveBeenCalledOnce();
       expect(await f.assignments()).toEqual([]);
-      expect(await readVisibleSessionTranscriptMessageEntries(f.identity)).toHaveLength(1);
+      expect(await readVisibleSessionTranscriptMessageEntries(f.identity)).toEqual([]);
       client.close();
     },
   );
@@ -7159,6 +7157,7 @@ describe("native pending assignment inventory through registered monitor admissi
     await completeChild(client, "Result");
     await parent.unregister();
     const { client: replacementClient, parent: replacement, history } = await pauseRecovery(f);
+    f.deliver.mockResolvedValue({ delivered: false, path: "none", recoveryBlocked: true });
     await vi.advanceTimersByTimeAsync(600_000);
     expect(await f.assignments()).toEqual([]);
     const attempts = f.deliver.mock.calls.length;

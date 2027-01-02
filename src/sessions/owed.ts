@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ExecExitDelivery } from "../auto-reply/reply/session-event-contract.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
@@ -8,7 +10,6 @@ import { readSessionQueuedInputPage } from "../config/sessions/session-pending-i
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
-  isFinalInputCompletion,
   isMissingOwedExecRequester,
   isRetryableSessionPendingInputEndCause,
   readOwedKind,
@@ -18,8 +19,14 @@ import {
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { parseDiagnosticTraceparent } from "../infra/diagnostic-trace-context.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
+import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type { ChatRef } from "./chat-ref.js";
 import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
+
+const log = createSubsystemLogger("sessions/owed");
 
 type OwedOriginFacts = Readonly<{
   operatorSource?: unknown;
@@ -28,7 +35,41 @@ type OwedOriginFacts = Readonly<{
   sharedRuns?: boolean;
   mcpTask?: true;
   execDelivery?: ExecExitDelivery;
+  subagent?: SubagentOrigin;
 }>;
+
+/** What a finished subagent's result needs after a restart, when its run row may be gone. */
+export type SubagentOrigin = Readonly<{
+  runId: string;
+  childSessionKey: string;
+  label: string;
+  status?: string;
+  /** Generated files the parent should look at. The chat already has them. */
+  media?: readonly MediaFact[];
+  deliveryContext?: DeliveryContext;
+  private?: true;
+  /** The answer may repeat text from the web, so its turn starts with the matching tool limits. */
+  turnTainted?: true;
+}>;
+
+export function readSubagentOrigin(value: unknown): SubagentOrigin | undefined {
+  const saved = asOptionalRecord(value);
+  const runId = normalizeOptionalString(saved?.runId);
+  const childSessionKey = normalizeOptionalString(saved?.childSessionKey);
+  const label = normalizeOptionalString(saved?.label);
+  return runId && childSessionKey && label
+    ? {
+        runId,
+        childSessionKey,
+        label,
+        status: normalizeOptionalString(saved?.status),
+        media: Array.isArray(saved?.media) ? normalizeMediaFacts(saved.media) : undefined,
+        deliveryContext: normalizeDeliveryContext(saved?.deliveryContext ?? undefined),
+        private: saved?.private === true ? true : undefined,
+        turnTainted: saved?.turnTainted === true ? true : undefined,
+      }
+    : undefined;
+}
 
 export type Owed = {
   id: string;
@@ -38,6 +79,9 @@ export type Owed = {
   restartTraceparent?: string;
   originFacts?: OwedOriginFacts;
 };
+
+/** A finished helper's result. */
+export type OwedResult = Owed & { originFacts: { subagent: SubagentOrigin } };
 
 type OwedTarget = Pick<Owed, "id" | "to">;
 
@@ -93,15 +137,17 @@ function readExecWakeTraceparent(json: string | null) {
     : undefined;
 }
 
-export async function owe(item: Owed): Promise<void> {
+/** False if the chat no longer exists, so nobody is left to read the result. */
+export async function owe(item: Owed): Promise<boolean> {
   const opened = await openOwed(item);
   if (!opened) {
-    throw new Error("Owed result has no chat to wait in");
+    log.warn("result dropped: its chat no longer exists", { id: item.id });
+    return false;
   }
   const { store, identity, snapshot } = opened;
   try {
     if (snapshot.existing || snapshot.committed) {
-      return;
+      return true;
     }
     const message = owedMessage(item);
     await store.mutate(
@@ -121,6 +167,7 @@ export async function owe(item: Owed): Promise<void> {
       },
       () => {},
     );
+    return true;
   } finally {
     await store.release();
   }
@@ -252,31 +299,6 @@ export async function withhold(
   }
 }
 
-async function withUnusedInput(
-  item: OwedTarget,
-  run?: (opened: OpenOwed) => Promise<void>,
-): Promise<boolean> {
-  const opened = await openOwed(item, true);
-  if (!opened) {
-    return false;
-  }
-  const { existing, previous, committed } = opened.snapshot;
-  try {
-    if (
-      committed ||
-      existing?.consumed_event_id != null ||
-      existing?.end_cause === "user-stop" ||
-      (previous && isFinalInputCompletion(previous.outcome))
-    ) {
-      return false;
-    }
-    await run?.(opened);
-    return true;
-  } finally {
-    await opened.store.release();
-  }
-}
-
 export async function mayOweAgain(item: OwedTarget): Promise<boolean> {
   const opened = await openOwed(item);
   await opened?.store.release();
@@ -286,12 +308,7 @@ export async function mayOweAgain(item: OwedTarget): Promise<boolean> {
   );
 }
 
-export const isUnusedInput = (item: OwedTarget) => withUnusedInput(item);
-
-export const retireUnusedInput = (item: OwedTarget) =>
-  withUnusedInput(item, (opened) => closeQueued(opened, "restart-unrecoverable", "cancelled"));
-
-export async function shouldWake(chat: ChatRef): Promise<boolean> {
+export async function shouldWake(chat: ChatRef, takenByRunId?: string): Promise<boolean> {
   const entry = await readSessionEntryReadOnlyInWorker({ ...chat });
   if (!entry) {
     return false;
@@ -300,7 +317,13 @@ export async function shouldWake(chat: ChatRef): Promise<boolean> {
   let before: number | undefined;
   do {
     const page = await readSessionQueuedInputPage(scope, { before });
-    if (page.rows.some((row) => readOwedKind(row.message_json) !== undefined)) {
+    if (
+      page.rows.some(
+        (row) =>
+          readOwedKind(row.message_json) !== undefined &&
+          (!takenByRunId || row.run_id === takenByRunId),
+      )
+    ) {
       return true;
     }
     before = page.nextBefore;

@@ -13,9 +13,9 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
 import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
+import { dropCronRight } from "../../agents/paused-turn-cron-right.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
-import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import { copyToolGrant } from "../../agents/tool-policy-shared.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { copyChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -282,7 +282,7 @@ export async function executePreparedReplyRun(
     suppressNextUserMessagePersistence: opts?.suppressNextUserMessagePersistence,
   });
   if (freshChannelCronAuthorityTurn && sessionKey) {
-    revokeRequesterCronAuthority(sessionKey);
+    dropCronRight(sessionKey);
   }
   const currentTurnImages = await traceRunPhase("reply.resolve_current_turn_images", () =>
     resolveCurrentTurnImages({
@@ -396,9 +396,12 @@ export async function executePreparedReplyRun(
     userTurnTranscriptText !== undefined || userTurnMediaForPersistence.length > 0
       ? {
           text: userTurnTranscriptText,
+          ...(opts?.internalEventExecution?.subagentCompletions ? { display: false as const } : {}),
           externalReply: sessionCtx.ExternalReply,
           senderIsOwner: command.senderIsOwner,
           requesterOrigin,
+          subagentCompletions: opts?.internalEventExecution?.subagentCompletions,
+          runId: opts?.internalEventExecution?.subagentCompletions && opts.runId,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
           provenance: inputProvenance ?? readDirectChannelInputProvenance(ctx),
           ...(Object.keys(transport).length > 0 ? { transport } : {}),

@@ -32,9 +32,8 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-import { hasInterruptedCommittedRequesterSettleInput } from "./session-restart-resume-custody.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
-import { pendingYieldWake } from "./session-restart-resume.lifecycle.test-support.js";
+import { pausedRequesterTurn } from "./session-restart-resume.lifecycle.test-support.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 const cfg = { agents: { entries: { main: {} } } };
@@ -557,16 +556,10 @@ it.for(["archived", "done", "killed", "failed", "unset", "child-wake"] as const)
               childSessionKey: "agent:main:subagent:cold-restart-child",
               requesterAgentId: target.agentId,
               requesterSessionKey: target.sessionKey,
-              requesterSettleWake: pendingYieldWake(runId, childRunId),
+              ...pausedRequesterTurn(runId),
             }),
           );
           const scope = { ...target, sessionId };
-          await expect(
-            hasInterruptedCommittedRequesterSettleInput(scope, {
-              status: "done",
-              lastRunId: runId,
-            }),
-          ).resolves.toBe(true);
           await expect(readSessionSubmittedInput(scope, `${runId}:user`)).rejects.toMatchObject({
             code: "TRANSCRIPT_COLD",
           });

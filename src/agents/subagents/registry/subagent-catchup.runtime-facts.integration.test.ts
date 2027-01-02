@@ -169,7 +169,7 @@ it("reads a cold private envelope without changing delivery or processing receip
   expect(agent.prepare("SELECT total_changes() AS count").get()).toEqual(agentWrites);
 });
 
-it.each(["fallback result", "requester final pending", "older generation"])(
+it.each(["fallback result", "older generation"])(
   "exposes the owned result without acknowledging it: %s",
   async (scenario) => {
     setRuntimeConfigSnapshot({ agents: { entries: { main: {}, other: {} } } });
@@ -184,16 +184,6 @@ it.each(["fallback result", "requester final pending", "older generation"])(
           ? { required: true, resultText: null, fallbackResultText: RESULT }
           : completion(),
     });
-    if (scenario === "requester final pending") {
-      child.delivery = { status: "delivered" };
-      child.requesterSettleWake = {
-        status: "pending",
-        attemptCount: 0,
-        requesterYieldBatch: true,
-        rearmGeneration: 1,
-        batchRunIds: ["catchup-original"],
-      };
-    }
     await addSubagentRunForTests(child);
     if (scenario === "older generation") {
       await addSubagentRunForTests(
@@ -268,7 +258,7 @@ it.each(["suppressed", "already delivered"])(
             }
           : {}),
         delivery: {
-          status: delivered ? "delivered" : "failed",
+          status: delivered ? "delivered" : "not_required",
           ...(delivered ? { deliveredAt: Date.now() } : {}),
         },
         suppressCompletionDelivery: disposition === "suppressed",

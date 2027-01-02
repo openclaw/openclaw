@@ -9,6 +9,7 @@ import { generatedMediaGateway, onGenerating } from "./generated-media-gateway.t
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import * as operatorAdmission from "./operator-run-recovery.js";
+import * as sessionSharing from "./session-sharing-authorization-async.js";
 import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 type Gateway = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
@@ -186,33 +187,49 @@ it.for([
   },
 );
 
+function onSignInCheck(beforeRead: () => void) {
+  const read = operatorAdmission.restoreGatewayQueuedOperatorRecovery;
+  return vi
+    .spyOn(operatorAdmission, "restoreGatewayQueuedOperatorRecovery")
+    .mockImplementation(async (...args) => {
+      beforeRead();
+      return await read(...args);
+    });
+}
+
+function onChatAccessCheck(beforeRead: () => void) {
+  const read = sessionSharing.prepareSessionPrincipalRunAuthority;
+  return vi
+    .spyOn(sessionSharing, "prepareSessionPrincipalRunAuthority")
+    .mockImplementation(async (...args) => {
+      beforeRead();
+      return await read(...args);
+    });
+}
+
 it.for([
-  { check: "before the reply starts", failing: 1 },
-  { check: "while the reply is admitted", failing: 2 },
+  { check: "before the reply starts", watch: onSignInCheck },
+  { check: "while the reply is admitted", watch: onChatAccessCheck },
 ])(
   "replies once after access could not be read for a moment $check",
-  async ({ failing }, { signal }) => {
+  async ({ watch }, { signal }) => {
     await withInvitedGuestGateway(
       signal,
       async (gateway) => {
         const { generate, filesIn } = await prepareImages(gateway, signal);
         const later = await generate(gateway.sender, "Later image");
         const requestsBefore = gateway.providerRequests.length;
-        const read = operatorAdmission.captureGatewayOperatorContinuation;
         let reads = 0;
-        const admission = vi
-          .spyOn(operatorAdmission, "captureGatewayOperatorContinuation")
-          .mockImplementation(async (...args) => {
-            reads += 1;
-            if (reads === failing) {
-              throw new GatewayOperatorAccessUnavailableError();
-            }
-            return await read(...args);
-          });
+        const admission = watch(() => {
+          reads += 1;
+          if (reads === 1) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        });
         try {
           later.finish();
           expect(await withinTest(later.result.promise, signal)).toContain("creator note");
-          expect(reads).toBeGreaterThan(failing);
+          expect(reads).toBeGreaterThan(1);
           expect(await filesIn(later.target)).toHaveLength(1);
           expect(gateway.providerRequests).toHaveLength(requestsBefore + 2);
         } finally {
@@ -236,10 +253,10 @@ it.for([
         const { generate } = await prepareImages(gateway, signal);
         const pending = await generate(gateway.sender, "Reset image");
         const requestsBefore = gateway.providerRequests.length;
-        const read = operatorAdmission.captureGatewayOperatorContinuation;
+        const read = operatorAdmission.restoreGatewayQueuedOperatorRecovery;
         let reset = false;
         const admission = vi
-          .spyOn(operatorAdmission, "captureGatewayOperatorContinuation")
+          .spyOn(operatorAdmission, "restoreGatewayQueuedOperatorRecovery")
           .mockImplementation(async (...args) => {
             if (reset) {
               return await read(...args);

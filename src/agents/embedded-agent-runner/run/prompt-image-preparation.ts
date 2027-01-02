@@ -1,5 +1,6 @@
 import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
+import { isSubagentResultInputProvenance } from "../../../sessions/input-provenance.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import { detectAndLoadPromptImages } from "./images.js";
@@ -7,7 +8,13 @@ import type { RunEmbeddedAgentParams } from "./params.js";
 
 type PromptExecutionAttempt = Pick<
   RunEmbeddedAgentParams,
-  "config" | "imageOrder" | "images" | "media" | "userTurnTranscriptRecorder" | "workspaceDir"
+  | "config"
+  | "imageOrder"
+  | "images"
+  | "inputProvenance"
+  | "media"
+  | "userTurnTranscriptRecorder"
+  | "workspaceDir"
 > & { model: { input?: string[] } };
 type PromptImageResult = Awaited<ReturnType<typeof detectAndLoadPromptImages>>;
 
@@ -41,7 +48,7 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   const { attempt } = input;
   const result = await detectAndLoadPromptImages(
     {
-      prompt: input.prompt,
+      prompt: isSubagentResultInputProvenance(attempt.inputProvenance) ? "" : input.prompt,
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,

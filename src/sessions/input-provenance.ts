@@ -23,6 +23,7 @@ export type InputProvenance = {
   runId?: string;
   completedToolCall?: { id: string; result: string };
   mcpTask?: true;
+  turnTainted?: true;
 };
 
 export function isHostGeneratedInputProvenance(provenance: InputProvenance | undefined): boolean {
@@ -54,11 +55,18 @@ export function isExecCompletionInputProvenance(provenance: InputProvenance | un
   return provenance?.kind === "internal_system" && provenance.sourceTool === "exec";
 }
 
-export type HiddenWakeSource = "exec" | "restart";
+export function isSubagentResultInputProvenance(provenance: InputProvenance | undefined): boolean {
+  return isExecCompletionInputProvenance(provenance) && provenance?.sourceRole === "subagent";
+}
+
+export type HiddenWakeSource = "exec" | "restart" | "subagent";
 
 export function readHiddenWakeSource(
   provenance: InputProvenance | undefined,
 ): HiddenWakeSource | undefined {
+  if (isSubagentResultInputProvenance(provenance)) {
+    return "subagent";
+  }
   const sourceTool = provenance?.kind === "internal_system" ? provenance.sourceTool : undefined;
   return sourceTool === "exec" || sourceTool === "restart" ? sourceTool : undefined;
 }
@@ -177,6 +185,9 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
   if (record.mcpTask === true && isExecCompletionInputProvenance(provenance)) {
     provenance.mcpTask = true;
   }
+  if (record.turnTainted === true && isExecCompletionInputProvenance(provenance)) {
+    provenance.turnTainted = true;
+  }
   return provenance;
 }
 
@@ -223,7 +234,7 @@ const AGENT_MEDIATED_COMPLETION_SOURCE_TOOL_SET: ReadonlySet<string> = new Set(
   AGENT_MEDIATED_COMPLETION_SOURCE_TOOLS,
 );
 
-export function isAgentMediatedCompletionSourceTool(value: unknown): boolean {
+function isAgentMediatedCompletionSourceTool(value: unknown): boolean {
   const sourceTool = normalizeOptionalString(value)?.toLowerCase();
   return sourceTool ? AGENT_MEDIATED_COMPLETION_SOURCE_TOOL_SET.has(sourceTool) : false;
 }

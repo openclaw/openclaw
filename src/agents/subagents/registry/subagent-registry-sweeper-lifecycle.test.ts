@@ -8,7 +8,6 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import * as requesterSessions from "../announce/subagent-announce-delivery.runtime.js";
-import * as completionStore from "../completion/subagent-completion-admission.store.js";
 import * as registryPersistence from "./subagent-registry-persistence.js";
 import {
   createArchivedSubagentSweeperRun,
@@ -44,76 +43,43 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("settles a legacy failed result into requester history before session-run retention", async () => {
-  await withSweeperState(async () => {
-    const settledAt = Date.now() - 6 * 60_000;
-    const entry = createArchivedSubagentSweeperRun({
-      spawnMode: "session",
-      cleanup: "keep",
-      archiveAtMs: undefined,
-      cleanupCompletedAt: settledAt,
-      expectsCompletionMessage: true,
-      delivery: { status: "failed", lastError: "completion agent failed" },
-    });
-    const { sweeper, runs, callGateway } = createSubagentSweeperHarness(entry);
-    const settle = vi
-      .spyOn(completionStore, "settleSubagentCompletionInHistory")
-      .mockResolvedValue(false);
-    try {
-      await sweeper.sweepOnce();
-      expect(settle.mock.calls.map(([{ subagent }]) => subagent.runId)).toEqual([entry.runId]);
-      expect(runs.has(entry.runId)).toBe(true);
-      expect(callGateway).not.toHaveBeenCalled();
-    } finally {
-      settle.mockRestore();
-    }
-  });
-});
-
-it("keeps sweeping other runs when one requester transcript is cold", async () => {
+it("keeps sweeping other runs when one session is cold", async () => {
   await withSweeperState(async () => {
     const cold = createArchivedSubagentSweeperRun({
-      runId: "cold-requester-run",
-      childSessionKey: "agent:main:subagent:cold-requester",
-      cleanup: "keep",
-      cleanupCompletedAt: undefined,
-      archiveAtMs: undefined,
-      expectsCompletionMessage: true,
-      delivery: { status: "failed", lastError: "completion agent failed" },
+      runId: "cold-run",
+      childSessionKey: "agent:main:subagent:cold",
     });
     const archived = createArchivedSubagentSweeperRun();
     const { sweeper, runs, callGateway, warn } = createSubagentSweeperHarness(cold);
     runs.set(archived.runId, archived);
-    const settle = vi
-      .spyOn(completionStore, "settleSubagentCompletionInHistory")
-      .mockRejectedValue(new SessionTranscriptColdError("requester-session"));
-    try {
-      await sweeper.runTick();
-      expect(settle).toHaveBeenCalledWith(expect.objectContaining({ subagent: cold }));
-      expect(runs.has(cold.runId)).toBe(true);
-      expect(runs.has(archived.runId)).toBe(false);
-      expect(callGateway).toHaveBeenCalledOnce();
-      expect(warn.mock.calls.map(([message]) => message)).toEqual([
-        "subagent sweep skipped a run; retrying next sweep",
-      ]);
-    } finally {
-      settle.mockRestore();
-    }
+    const readSession = vi.mocked(requesterSessions.loadRequesterSessionEntry);
+    const read = readSession.getMockImplementation()!;
+    readSession.mockImplementation(async (sessionKey, agentId) => {
+      if (sessionKey === cold.childSessionKey) {
+        throw new SessionTranscriptColdError("cold-session");
+      }
+      return read(sessionKey, agentId);
+    });
+
+    await sweeper.runTick();
+
+    expect(runs.has(cold.runId)).toBe(true);
+    expect(runs.has(archived.runId)).toBe(false);
+    expect(callGateway).toHaveBeenCalledOnce();
+    expect(warn.mock.calls.map(([message]) => message)).toEqual([
+      "sessions.delete failed during subagent sweep; keeping run for retry",
+    ]);
   });
 });
 
-it("keeps healthy requester wakes running while registry readback is unavailable", async () => {
+it("keeps cleaning up healthy rows while registry readback is unavailable", async () => {
   await withSweeperState(async () => {
     const uncertain = createArchivedSubagentSweeperRun({
-      runId: "uncertain-requester",
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
+      runId: "uncertain",
+      childSessionKey: "agent:main:subagent:uncertain",
     });
-    const healthy = createArchivedSubagentSweeperRun({
-      runId: "healthy-requester",
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
-    });
-    const { sweeper, runs, resumeRequesterSettleWake, sweepPendingLifecycle } =
-      createSubagentSweeperHarness(uncertain);
+    const healthy = createArchivedSubagentSweeperRun({ runId: "healthy" });
+    const { sweeper, runs, sweepPendingLifecycle } = createSubagentSweeperHarness(uncertain);
     runs.set(healthy.runId, healthy);
     const failure = new registryPersistence.SubagentRegistryWriteError(
       "unknown",
@@ -133,14 +99,11 @@ it("keeps healthy requester wakes running while registry readback is unavailable
         }),
       ).rejects.toBe(failure);
       await sweeper.runTick();
-      expect(resumeRequesterSettleWake.mock.calls.map(([runId]) => runId)).toEqual([healthy.runId]);
+      expect([...runs.keys()]).toEqual([uncertain.runId]);
       expect(sweepPendingLifecycle).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(readback).toHaveBeenCalledTimes(2);
-      expect(resumeRequesterSettleWake.mock.calls.map(([runId]) => runId)).toEqual([
-        healthy.runId,
-        healthy.runId,
-      ]);
+      expect(runs.has(uncertain.runId)).toBe(true);
     } finally {
       await sweeper.reset();
       await restore({ runs });
@@ -186,14 +149,15 @@ it("lets I/O run during a retained backlog and skips owners replaced between bat
   vi.useRealTimers();
   await withSweeperState(async () => {
     const entry = createArchivedSubagentSweeperRun({
-      cleanup: "keep",
-      archiveAtMs: Number.MAX_SAFE_INTEGER,
-      cleanupCompletedAt: 1,
-      delivery: { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" },
-      requesterTurnRunId: "retained-requester",
+      archiveAtMs: undefined,
+      cleanupCompletedAt: undefined,
+      delivery: { status: "pending" },
       expectsCompletionMessage: true,
     });
-    const { sweeper, runs, warn } = createSubagentSweeperHarness(entry);
+    const visit = vi.fn((_run: typeof entry) => true);
+    const { sweeper, runs, warn } = createSubagentSweeperHarness(entry, undefined, {
+      isTerminalTailActive: visit,
+    });
     runs.clear();
     for (let index = 0; index < 1024; index++) {
       runs.set(`run-${index}`, { ...entry, runId: `run-${index}` });
@@ -201,13 +165,10 @@ it("lets I/O run during a retained backlog and skips owners replaced between bat
     let visitedBeforeIo = 0;
     let clockNow = performance.now();
     const clock = vi.spyOn(performance, "now").mockImplementation(() => (clockNow += 5));
-    const settle = vi
-      .spyOn(completionStore, "settleSubagentCompletionInHistory")
-      .mockResolvedValue(false);
     const sweep = sweeper.runTick();
     const io = new Promise<void>((resolve) => {
       setImmediate(() => {
-        visitedBeforeIo = settle.mock.calls.length;
+        visitedBeforeIo = visit.mock.calls.length;
         runs.set("run-1023", { ...entry, runId: "run-1023", generation: 1 });
         resolve();
       });
@@ -216,13 +177,12 @@ it("lets I/O run during a retained backlog and skips owners replaced between bat
       await Promise.all([sweep, io]);
       expect(visitedBeforeIo).toBeGreaterThan(0);
       expect(visitedBeforeIo).toBeLessThan(1024);
-      expect(settle.mock.calls.map(([{ subagent }]) => subagent.runId)).toEqual(
+      expect(visit.mock.calls.map(([run]) => run.runId)).toEqual(
         Array.from({ length: 1023 }, (_, index) => `run-${index}`),
       );
       expect(warn).not.toHaveBeenCalled();
     } finally {
       clock.mockRestore();
-      settle.mockRestore();
     }
   });
 });

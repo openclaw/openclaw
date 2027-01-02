@@ -1,67 +1,52 @@
 ---
-summary: "How a sub-agent reports its result back, what the parent sees, and why sessions_history is preferred"
+summary: "How a sub-agent's result reaches its parent, what the parent sees, and what you see if something goes wrong"
 title: "Sub-agent announce"
 read_when:
   - You are debugging a missing or duplicated completion
-  - You need the fields in the announce context block
+  - You need the fields a parent sees in a result
   - You are reading a child transcript from inside an agent turn
 ---
 
 ## Announce
 
-When a sub-agent finishes, OpenClaw hands its final answer to the agent that
-started it (the requester). The requester reviews it and decides what to tell
-you.
+When a sub-agent finishes, OpenClaw saves its final answer in the chat of the
+agent that started it (the requester). A turn of the requester then reads it and
+decides what to tell you.
 
-- A nested sub-agent reports to its direct parent. If that parent is gone, the result goes to the parent's own requester when available.
-- If the requester is busy, the result waits until it can be accepted. You do not need to send another message.
-- Each result is delivered once.
-- The requester may stay silent (`NO_REPLY`) when there is nothing worth telling you. That is not a failure.
-- Results are routed to the chat the requester's turn came from.
-- If the chat was reset or compacted, results go to its current session. A deleted chat drops them. A full reset also cancels unfinished children. See [Reset a conversation](/tools/subagents/nesting#reset-a-conversation).
-- Runs spawned with `expectsCompletionMessage: false` report nothing.
-- If you write in a finished sub-agent's own chat, the answer stays there. The requester gets it only if it messages that sub-agent while the turn is still running.
-- Finished results survive a Gateway restart and are delivered afterwards.
+- **Saved first:** a saved result survives a Gateway restart and is read once. You do not need to send another message.
+- **Requester busy:** the result waits for the end of the current turn. If it can't be read yet, OpenClaw keeps trying.
+- **Nested sub-agents:** each one reports to its direct parent. If the parent's chat was deleted, the result is dropped.
+- **Reset:** a full reset cancels unfinished children and drops results that are still waiting. After an automatic reset or a compaction, results go to the current session. See [Reset a conversation](/tools/subagents/nesting#reset-a-conversation).
+- **Where the answer goes:** to the chat the requester's turn came from.
+- **Nothing to say:** the requester may stay silent (`NO_REPLY`). A child that ends with only `NO_REPLY` does not wake it, unless it is waiting for that child.
+- **No report wanted:** runs spawned with `expectsCompletionMessage: false` report nothing.
+- **Your own message to a finished sub-agent:** the answer stays in that sub-agent's chat. The requester gets it only if it messages that sub-agent while the turn is still running.
 
 A child that ends without a visible answer reaches the requester as `(no output)`.
 Children should return a meaningful result or say exactly what blocks them.
 
-After `sessions_yield`, each finished child wakes the parent. The wake names the
-siblings still working, so the parent can act on ready results or yield again.
-If the parent already read several results while it was busy, they share one
-wake after its current turn, also after a Gateway restart. If such a wake is
-already queued, results read after that share the next one. That turn answers
-only the requests its results were for. If a covered child's record was already
-deleted, the parent is asked to continue any unfinished work instead. A result
-gets its own wake if the parent has not read it yet, if its answer belongs in a
-different conversation, if another session is waiting for that answer, or if the
-newer results still wait for another child.
-Results only share a wake if the same person started them with the same access.
-If OpenClaw cannot tell, each one gets its own wake.
+Results that finish close together can share one turn if they are short and the
+same person started the children with the same access.
 
-A completion report does not carry the original person's permissions. When the
-completion turn can only use a restricted `message` tool, it can send the result,
-including photos and files, to the original conversation but nowhere else. See
-[message tool access](/tools#configure-access-and-approvals).
+After `sessions_yield`, each finished child wakes the parent. The parent sees which
+children are still working, so it can act on ready results or yield again.
 
-### Child status in requester history
+### Access and tools
 
-If the completion turn cannot run, OpenClaw adds the child's end state to the
-requester's history instead. The parent reads it on its next turn and decides
-what to do.
+The turn that reads a result runs with the access of the person who started the
+child, and with no more tools than the turn that started it. If you tighten a tool
+rule meanwhile, the tighter rule applies. If you loosen one, it applies from the next
+message.
 
-| Status                                                     | Meaning and next step                                                                                                                          |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `completed`                                                | Includes the result, up to 8,000 characters per child and 32,000 per entry. If it was cut, ask a kept child for the rest with `sessions_send`. |
-| `failed`, `timed out`, or `interrupted by Gateway restart` | Resume the child with `sessions_send`, or start a new one.                                                                                     |
-| `killed`                                                   | The child was stopped.                                                                                                                         |
-| `waiting for instructions`                                 | The child is paused. Answer it with `sessions_send`.                                                                                           |
+If that person has lost access, the result is not read. The chat shows that it did
+not run because access was revoked.
 
-The Control UI shows the child's name and end state, such as "Fix the parser
-failed." Repeated updates share one row with a count. A paused child shows "A task
-needs your input." If a completion turn fails before it starts, you get a failure
-notice in the requester's channel. In a direct message you may get the child's
-result as text instead.
+### If the requester cannot answer
+
+If the requester's turn fails for good, the chat gets a short message instead, such
+as: "“Weather check” has finished, but I couldn't write up the result. Ask me for it
+and I'll tell you what it found." The result stays in the chat's history, so asking
+is enough.
 
 ### Private parent completion
 
@@ -93,9 +78,7 @@ This option works only for hidden, native, one-shot runs. It cannot be combined
 with ACP, `collect: true`, `visible: true`, `thread: true`, `mode: "session"`, or
 `expectsCompletionMessage: false`.
 
-Do cleanup that needs a person's permission in the original turn, not in the
-completion turn. For context-only updates, use `sessions_send` with
-`mode: "notify"`.
+For context-only updates, use `sessions_send` with `mode: "notify"`.
 
 <Warning>
 Do not downgrade OpenClaw while private results are pending. Older builds may
@@ -104,19 +87,17 @@ discard them.
 
 ### Announce context
 
-The requester receives each result as an internal event block:
+The requester receives each result with these fields:
 
-| Field          | Source                                                                                             |
-| -------------- | -------------------------------------------------------------------------------------------------- |
-| Source         | `subagent` or `cron`                                                                               |
-| Session ids    | Child session key and id                                                                           |
-| Type           | Announce type and task label                                                                       |
-| Status         | Runtime outcome (`ok`, `error`, `timeout`, or `unknown`), not inferred from the model's text       |
-| Result content | The child's complete final answer for that run. Failed runs report the diagnostic, not reply text. |
-| Follow-up      | Instruction to review the result, continue unfinished work, and report the outcome                 |
+| Field        | Content                                                                                |
+| ------------ | -------------------------------------------------------------------------------------- |
+| Session      | Child session key and id                                                               |
+| Task         | The child's label, task name, or task                                                  |
+| Status       | How the run ended, such as `completed`, `error`, `timeout`, `killed`, or `interrupted` |
+| Child result | The child's final answer. Tool output is never included.                               |
+| Action       | Instruction to review the result, continue unfinished work, and report the outcome     |
 
-Tool output is never included as a result. All results in one block share 160,000
-characters. A larger answer keeps its beginning and a marker that points to
+An answer over 160,000 characters is cut. A marker then points to
 `sessions_history` with the child session key.
 
 After cleanup removes a child session, the **Tasks** inspector can still show its
@@ -125,7 +106,7 @@ administrators.
 
 ### Stats line
 
-Announce blocks end with a stats line, except for private parent completions:
+Results end with a stats line, except for private parent completions:
 
 - Runtime, such as `runtime 5m12s`
 - Token usage (input/output/total), or `tokens unknown`
@@ -138,7 +119,7 @@ When a hidden sub-agent finishes a task, OpenClaw stops its
 [background commands](/gateway/background-process). Visible sessions, sessions
 bound to a conversation, and other tasks in the same chat keep theirs.
 
-The completion lists up to five stopped commands and up to five unread results
+The result lists up to five stopped commands and up to five unread results
 under `Commands left behind`. If a command may still be running, check with
 `process list`.
 

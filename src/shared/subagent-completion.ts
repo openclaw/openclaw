@@ -30,14 +30,7 @@ export function subagentCompletionForOutcome(
   child: { runId: string; sessionKey: string; label?: string },
   status: string | undefined,
 ): SubagentCompletion | undefined {
-  const outcome =
-    status === "killed"
-      ? "killed"
-      : status === "timeout"
-        ? "timeout"
-        : status === "error"
-          ? "failed"
-          : undefined;
+  const outcome = status === "error" ? "failed" : readOutcome(status);
   return outcome || status === "ok" ? { ...child, ...(outcome ? { outcome } : {}) } : undefined;
 }
 

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi, type MockInstance } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { resolveAdmittedRunActiveAssertion } from "../agents/admitted-run-context.js";
@@ -13,7 +14,9 @@ import * as runs from "../agents/embedded-agent-runner/runs.js";
 import type { runEmbeddedAgent as executeEmbeddedAgent } from "../agents/embedded-agent.js";
 import {
   addSubagentRunForTests,
+  getSubagentRunByRunId,
   releaseSubagentRun,
+  resumeSubagentRun,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import {
   withGatewayToolCallerIdentity,
@@ -37,13 +40,16 @@ import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/sess
 import * as sessionReader from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import * as pendingInputWithdrawal from "../config/sessions/session-pending-input-withdrawal.js";
-import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import {
+  publishSystemEventStoreConfig,
+  resolvePhysicalSessionStorePath,
+} from "../config/sessions/session-store-path.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
-import { getSystemEventStorePath } from "../infra/system-event-ownership.js";
 import { getReplyFromConfig as getSdkReply } from "../plugin-sdk/reply-runtime.js";
 import {
+  bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
@@ -532,6 +538,30 @@ export function registerGoalAutomaticContinuationCases(
     const { sessionKey, sessionId, agentId } = scope();
     const runId = randomUUID();
     const childId = randomUUID();
+    const childResult = `First item done ${childId}`;
+    const cfg = getRuntimeConfig();
+    publishSystemEventStoreConfig({
+      ...cfg,
+      session: { ...cfg.session, store: scope().storePath },
+    });
+    onTestFinished(() => publishSystemEventStoreConfig(cfg));
+    const startedAt = Date.now();
+    let resolveGatewayContext: Parameters<typeof bindGatewayContextResolver>[1];
+    const saveChild = (
+      progress: Pick<Parameters<typeof addSubagentRunForTests>[0], "execution" | "completion">,
+    ) =>
+      addSubagentRunForTests({
+        runId: childId,
+        childSessionKey: `agent:main:subagent:${childId}`,
+        requesterSessionKey: sessionKey,
+        requesterAgentId: agentId,
+        requesterStorePath: resolvePhysicalSessionStorePath(scope()),
+        completionRequesterSessionId: sessionId,
+        createdAt: startedAt,
+        expectsCompletionMessage: true,
+        delivery: { status: "pending" },
+        ...progress,
+      });
     const queueDuringTurn = (id: string) =>
       runEmbeddedAgent.mockImplementationOnce(async (params) => {
         await queueMessage(id);
@@ -554,17 +584,8 @@ export function registerGoalAutomaticContinuationCases(
     using _ = vi
       .spyOn(goalContinuation, "enqueueTurnSuccessor")
       .mockImplementationOnce(async (params) => {
-        await addSubagentRunForTests({
-          runId: childId,
-          childSessionKey: `agent:main:subagent:${childId}`,
-          requesterSessionKey: sessionKey,
-          requesterAgentId: agentId,
-          requesterStorePath:
-            getSystemEventStorePath(sessionKey, agentId) ??
-            resolvePhysicalSessionStorePath({ sessionKey, agentId }, getRuntimeConfig()),
-          expectsCompletionMessage: true,
-          execution: { status: "running", startedAt: Date.now() },
-        });
+        resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+        await saveChild({ execution: { status: "running", startedAt } });
         const enqueued = await select(params);
         const response = await runInDetachedAsyncContext(() =>
           rpc("chat.abort", { sessionKey, runId, discardPendingInput: true }),
@@ -594,25 +615,37 @@ export function registerGoalAutomaticContinuationCases(
       expect(saved?.markdown).toBe("Current");
       expect(saved?.revision).toBeGreaterThan(initialRevision);
       expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(0);
+      runEmbeddedAgent.mockImplementationOnce(async (params) => result(params.sessionId));
+      await saveChild({
+        execution: {
+          status: "terminal",
+          startedAt,
+          endedAt: Date.now(),
+          outcome: { status: "ok" },
+        },
+        completion: { required: true, resultText: childResult },
+      });
+      bindGatewayContextResolver(
+        expectDefined(getSubagentRunByRunId(childId), "Missing finished child"),
+        resolveGatewayContext,
+      );
+      resumeSubagentRun(childId);
+      await vi.waitFor(
+        () => expect(getSubagentRunByRunId(childId)?.delivery?.status).toBe("delivered"),
+        { timeout: 10_000 },
+      );
+      await expectDrained();
     } finally {
       await releaseSubagentRun(childId);
     }
-    const wake = randomUUID();
-    await goalContinuation.deliverGoalCommandResult({ sessionKey, runId: wake }, async () =>
-      goalContinuation.recordGoalCommandSettlement({
-        sessionKey,
-        runId: wake,
-        succeeded: true,
-        result: result(sessionId),
-      }),
-    );
-    await goalContinuation.resumeParkedGoal(sessionKey, wake);
-    await expectDrained();
     expect(
       runEmbeddedAgent.mock.calls.slice(3).map(([turn]) => turn.inputProvenance?.sourceTool),
-    ).toEqual(["progress_card_refresh", "session_goal_continue"]);
+    ).toEqual(["progress_card_refresh", "exec", "session_goal_continue"]);
+    expect(runEmbeddedAgent.mock.calls[4]?.[0].prompt).toContain(childResult);
     expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
-    expect(userMessages()).toHaveLength(3);
+    expect(
+      userMessages().filter((message) => asOptionalRecord(message)?.display !== false),
+    ).toHaveLength(3);
   });
 
   it("continues a Goal past a yielded child whose delivery was discarded", async () => {
@@ -624,8 +657,7 @@ export function registerGoalAutomaticContinuationCases(
       expectsCompletionMessage: true,
       execution: { status: "terminal", endedAt: Date.now() },
       pauseReason: "sessions_yield",
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
-      delivery: { status: "discarded", discardReason: "expired" },
+      delivery: { status: "not_required", discardedAt: Date.now() },
     });
     onTestFinished(async () => {
       await releaseSubagentRun(runId);

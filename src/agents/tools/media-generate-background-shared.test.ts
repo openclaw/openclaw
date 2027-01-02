@@ -22,7 +22,6 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createContext as createGatewayContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -35,8 +34,9 @@ import { hasPendingGeneratedMediaTaskForSessionKey } from "../media-generation-a
 import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { createRequesterTranscriptWriter } from "../test-helpers/requester-transcript-writer.test-support.js";
 
-const subagentAnnounceDeliveryMocks = vi.hoisted(() => ({
-  deliverSubagentAnnouncement: vi.fn(),
+const { send, reply } = vi.hoisted(() => ({
+  send: vi.fn(),
+  reply: vi.fn<typeof deliverOwedResult>(),
 }));
 const detachedTaskRuntimeMocks = vi.hoisted(() => ({
   completeOperation: vi.fn(),
@@ -54,7 +54,13 @@ const sessionMocks = vi.hoisted(() => ({
   loadSessionEntry: vi.fn<() => SessionEntry | undefined>(() => undefined),
 }));
 
-vi.mock("../subagents/announce/subagent-announce-delivery.js", () => subagentAnnounceDeliveryMocks);
+// mock-isolation: Tool cases inspect the media handoff without sending to a channel.
+vi.mock("./generated-media-delivery.js", () => ({ sendGeneratedMedia: send }));
+// mock-isolation: Tool cases inspect the owed result without waking a parent.
+vi.mock("../subagents/result.js", () => ({
+  deliverOwedResult: reply,
+  deliverSubagentResult: vi.fn(),
+}));
 // mock-isolation: Keep requester routing fixtures outside the session database.
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryReadOnlyInWorker: async (_scope: unknown, assertCurrent: () => void) => {
@@ -71,8 +77,7 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   },
 }));
 
-import type { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
-import type { SubagentAnnounceDeliveryResult } from "../subagents/announce/subagent-announce-dispatch.js";
+import type { deliverOwedResult } from "../subagents/result.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   createDefaultMediaGenerateBackgroundScheduler,
@@ -106,7 +111,8 @@ it("runs genuinely detached work outside request-scoped async context", async ()
 
 beforeEach(() => {
   resetGeneratedMediaTaskActivityForTests();
-  subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockReset();
+  send.mockReset().mockResolvedValue("sent");
+  reply.mockReset().mockResolvedValue(undefined);
   detachedTaskRuntimeMocks.createOperation.mockClear();
   detachedTaskRuntimeMocks.completeOperation.mockClear();
   detachedTaskRuntimeMocks.failOperation.mockClear();
@@ -203,8 +209,6 @@ describe("media generation detachment admission", () => {
   });
 });
 
-const unavailable = new GatewayOperatorAccessUnavailableError();
-
 it.each([true, false])("needs a Gateway to start a job for an operator: %s", async (operator) => {
   const lifecycle = createImageMediaLifecycle();
   const started = withGatewayToolCallerIdentity(
@@ -225,7 +229,7 @@ it.each([true, false])("needs a Gateway to start a job for an operator: %s", asy
   if (operator) {
     await expect(started).rejects.toThrow("Generation did not start");
   } else {
-    expect(await started).toMatchObject({ requester: undefined });
+    expect(await started).toMatchObject({ requesterFacts: { operatorSource: undefined } });
   }
   expect(detachedTaskRuntimeMocks.createOperation).toHaveBeenCalledTimes(operator ? 0 : 1);
 });
@@ -243,15 +247,12 @@ describe("scheduleMediaGenerationTaskCompletion", () => {
     const completed = createDeferredCore();
     const onWakeFailure = vi.fn();
     const onCrash = vi.fn((error: string) => completed.reject(new Error(error)));
-    subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockImplementationOnce(
-      async (params: { resolveGatewayContext?: () => GatewayRequestContext | undefined }) => {
-        expect(getPluginRuntimeGatewayRequestScope()).toBeUndefined();
-        expect(params.resolveGatewayContext?.()).toBe(gateway);
-        currentGateway = createGatewayContext();
-        expect(params.resolveGatewayContext?.()).toBeUndefined();
-        return { delivered: true, path: "direct" };
-      },
-    );
+    reply.mockImplementationOnce(async (_owed, _parentSessionId, resolveGateway) => {
+      expect(getPluginRuntimeGatewayRequestScope()).toBeUndefined();
+      expect(resolveGateway?.()).toBe(gateway);
+      currentGateway = createGatewayContext();
+      expect(resolveGateway?.()).toBeUndefined();
+    });
 
     scheduleImageCompletion({
       lifecycle: {
@@ -270,7 +271,7 @@ describe("scheduleMediaGenerationTaskCompletion", () => {
     });
     await completed.promise;
 
-    expect(subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement).toHaveBeenCalledOnce();
+    expect(reply).toHaveBeenCalledOnce();
     expect(onWakeFailure).not.toHaveBeenCalled();
     expect(onCrash).not.toHaveBeenCalled();
   });
@@ -592,9 +593,6 @@ describe("createMediaGenerationTaskLifecycle", () => {
   it("pins a missing requester target from session state when the task starts", async () => {
     const original = { channel: "telegram", to: "5866004662", accountId: "bot-1" };
     sessionMocks.loadSessionEntry.mockReturnValue(requesterEntry(original));
-    subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockResolvedValueOnce({
-      delivered: true,
-    });
     const lifecycle = createImageMediaLifecycle();
 
     const handle = await lifecycle.createTaskRun({
@@ -613,9 +611,7 @@ describe("createMediaGenerationTaskLifecycle", () => {
       statusLabel: "completed successfully",
       result: "generated",
     });
-    expectCall(subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement, {
-      completionDirectOrigin: original,
-    });
+    expect(reply.mock.lastCall?.[0].originFacts.subagent.deliveryContext).toEqual(original);
   });
 
   it.each([
@@ -660,114 +656,25 @@ describe("createMediaGenerationTaskLifecycle", () => {
     },
   );
   it.each([
-    {
-      suffix: "abandoned",
-      delivery: {
-        delivered: false,
-        path: "none",
-        reason: "requester_abandoned",
-        error: "requester session abandoned after timeout",
-      },
-      outcome: "permanent_failure",
-      mediaUrls: ["/tmp/proof.png"],
-    },
-    {
-      suffix: "timeout",
-      delivery: { delivered: false, path: "direct", error: "gateway request timeout for agent" },
-      outcome: "permanent_failure",
-      mediaUrls: ["/tmp/proof.png"],
-    },
-  ])(
-    "settles $suffix completion without resending media",
-    async ({ suffix, delivery, outcome, mediaUrls }) => {
-      subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockResolvedValueOnce(delivery);
-      await expect(
-        createImageMediaLifecycle().wakeTaskCompletion({
-          handle: imageHandle(suffix, {
-            requesterOrigin: { channel: "discord", to: "channel:123" },
-          }),
-          status: "ok",
-          statusLabel: "completed successfully",
-          result: "generated",
-          mediaUrls,
-        }),
-      ).resolves.toEqual({ status: outcome });
-    },
-  );
+    ["failed", "permanent_failure"],
+    ["queued", "queued"],
+  ])("starts no reply while the files are %s", async (sent, status) => {
+    send.mockResolvedValue(sent);
+    await expect(
+      createImageMediaLifecycle().wakeTaskCompletion({
+        handle: imageHandle(sent, { requesterOrigin: { channel: "discord", to: "channel:123" } }),
+        status: "ok",
+        statusLabel: "completed successfully",
+        result: "generated",
+        mediaUrls: ["/tmp/proof.png"],
+      }),
+    ).resolves.toEqual({ status });
+    expect(reply).not.toHaveBeenCalled();
+  });
 
-  it.each<{
-    suffix: string;
-    filesSent: boolean;
-    refusals: Error[];
-    runs: number;
-  }>([
-    { suffix: "before-start", filesSent: true, refusals: [new Error("access ended")], runs: 0 },
-    { suffix: "during-start", filesSent: true, refusals: [], runs: 1 },
-    { suffix: "files-not-sent", filesSent: false, refusals: [], runs: 1 },
-    { suffix: "unavailable-once", filesSent: false, refusals: [unavailable], runs: 1 },
-    {
-      suffix: "unavailable",
-      filesSent: true,
-      refusals: Array.from({ length: 20 }, () => unavailable),
-      runs: 0,
-    },
-  ])(
-    "settles a refused reply turn as delivered only after its files were sent: $suffix",
-    async ({ suffix, filesSent, refusals, runs }) => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        const run = vi.fn(async (): Promise<SubagentAnnounceDeliveryResult> => ({
-          delivered: false,
-          path: "none",
-          error: "access ended",
-        }));
-        const pending = [...refusals];
-        subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockImplementationOnce(
-          async ({ runTurn }: Parameters<typeof deliverSubagentAnnouncement>[0]) =>
-            await runTurn?.(run, filesSent),
-        );
-        const woken = createImageMediaLifecycle().wakeTaskCompletion({
-          handle: imageHandle(suffix, {
-            requester: {
-              release: () => {},
-              runWithRequester: async (reply) => {
-                const refusal = pending.shift();
-                if (refusal) {
-                  throw refusal;
-                }
-                return await reply();
-              },
-            },
-          }),
-          status: "ok",
-          statusLabel: "finished",
-          result: "generated",
-          mediaUrls: ["/tmp/proof.png"],
-        });
-        const settled = vi.fn();
-        void woken.finally(settled);
-        while (settled.mock.calls.length === 0) {
-          await vi.runAllTimersAsync();
-          await new Promise((resolve) => {
-            setImmediate(resolve);
-          });
-        }
-        await expect(woken).resolves.toEqual({
-          status: filesSent ? "delivered" : "permanent_failure",
-        });
-        expect(run).toHaveBeenCalledTimes(runs);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it("includes MEDIA directives in music completion wake prompts for session-only delivery", async () => {
+  it("sends generated music to an app-only chat and names it in the reply prompt", async () => {
     setRuntimeConfigSnapshot({});
     const origin = { channel: "webchat", to: "session:dashboard" };
-    subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockResolvedValueOnce({
-      delivered: true,
-    });
     const lifecycle = createMediaGenerationTaskLifecycle("music");
 
     await expect(
@@ -793,25 +700,17 @@ describe("createMediaGenerationTaskLifecycle", () => {
       }),
     ).resolves.toEqual({ status: "delivered" });
 
-    expectCall(subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement, {
-      requesterSessionKey: "agent:main:dashboard:music-session",
-      requesterSessionOrigin: origin,
-      completionDirectOrigin: origin,
+    const path = "/tmp/generated-night-drive.mp3";
+    expectCall(send, {
+      requester: expect.objectContaining({ sessionKey: "agent:main:dashboard:music-session" }),
+      origin,
       sourceTool: "music_generate",
-      bestEffortDeliver: true,
+      files: { [path]: expect.objectContaining({ type: "audio", path }) },
     });
-    const announceParams = subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mock
-      .calls[0]?.[0] as { triggerMessage?: string; internalEvents?: unknown[] } | undefined;
-    expect(announceParams?.triggerMessage).toContain("MEDIA:/tmp/generated-night-drive.mp3");
-    expect(announceParams?.internalEvents).toEqual([
-      expect.objectContaining({
-        mediaUrls: ["/tmp/generated-night-drive.mp3"],
-        attachments: [
-          expect.objectContaining({
-            path: "/tmp/generated-night-drive.mp3",
-          }),
-        ],
-      }),
-    ]);
+    expect(reply.mock.lastCall?.[0]).toMatchObject({
+      to: { sessionKey: "agent:main:dashboard:music-session" },
+      text: expect.stringContaining(`- ${path}`),
+      originFacts: { subagent: { deliveryContext: origin } },
+    });
   });
 });

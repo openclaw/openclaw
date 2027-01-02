@@ -1,26 +1,12 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { labelRuntimeContextText } from "../llm/types.js";
-import {
-  annotateInterSessionPromptText,
-  type InputProvenance,
-} from "../sessions/input-provenance.js";
 import { normalizeAgentRunRouteChange } from "./agent-run-terminal-receipt.js";
 import {
-  formatGeneratedAttachmentLines,
-  mediaUrlsFromGeneratedAttachments,
-  type AgentGeneratedAttachment,
-} from "./generated-attachments.js";
-import {
   AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION,
-  hasGeneratedMediaCompletionEvent,
   type AgentInternalEventSource,
   type AgentInternalEventStatus,
 } from "./internal-event-contract.js";
-import {
-  escapeInternalRuntimeContextDelimiters,
-  type RuntimeContextFragment,
-} from "./internal-runtime-context.js";
+import { escapeInternalRuntimeContextDelimiters } from "./internal-runtime-context.js";
 import { wrapPromptDataBlock } from "./sanitize-for-prompt.js";
 
 type AgentTaskCompletionInternalEvent = {
@@ -33,65 +19,20 @@ type AgentTaskCompletionInternalEvent = {
   status: AgentInternalEventStatus;
   statusLabel: string;
   result: string;
-  noVisibleResult?: boolean;
   modelRouteChange?: string;
-  attachments?: AgentGeneratedAttachment[];
-  mediaUrls?: string[];
   statsLine?: string;
   replyInstruction: string;
 };
 
-type TaskCompletionPromptMode = "plain" | "protected" | "data";
-
 const MAX_TASK_COMPLETION_STATUS_LABEL_CHARS = 500;
 const TASK_COMPLETION_STATUS_LABEL_TRUNCATION_MARKER = "…[truncated]";
 
-const MEDIA_DIRECTIVE_CONTROL_CHARS = new RegExp(String.raw`[\u0000-\u001f\u007f]`, "g");
+const MEDIA_REFERENCE_CONTROL_CHARS = new RegExp(String.raw`[\u0000-\u001f\u007f]`, "g");
 
 export type AgentInternalEvent = AgentTaskCompletionInternalEvent;
 
-export function collectAgentInternalEventMedia(events: AgentInternalEvent[] | undefined): {
-  mediaUrls: string[];
-  attachments: NonNullable<AgentInternalEvent["attachments"]>;
-  trustByUrl: Map<string, boolean>;
-} {
-  const attachmentsByUrl = new Map<string, AgentGeneratedAttachment>();
-  const trustByUrl = new Map<string, boolean>();
-  for (const event of events ?? []) {
-    const generatedMediaEvent = hasGeneratedMediaCompletionEvent([event]);
-    const attachmentByUrl = new Map(
-      (event.attachments ?? []).flatMap((attachment) => {
-        const reference = normalizeOptionalString(
-          attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath,
-        );
-        return reference ? [[reference, attachment] as const] : [];
-      }),
-    );
-    for (const mediaUrl of [
-      ...(event.mediaUrls ?? []),
-      ...mediaUrlsFromGeneratedAttachments(event.attachments),
-    ]) {
-      const normalized = normalizeOptionalString(mediaUrl);
-      if (!normalized) {
-        continue;
-      }
-      const metadata = attachmentByUrl.get(normalized);
-      const existing = attachmentsByUrl.get(normalized);
-      trustByUrl.set(normalized, trustByUrl.get(normalized) === true || generatedMediaEvent);
-      if (!existing || (metadata && Object.keys(existing).length === 0)) {
-        attachmentsByUrl.set(normalized, metadata ?? {});
-      }
-    }
-  }
-  return {
-    mediaUrls: [...attachmentsByUrl.keys()],
-    attachments: [...attachmentsByUrl.values()],
-    trustByUrl,
-  };
-}
-
-function sanitizeSingleLineField(value: string, fallback: string, raw = false): string {
-  const sanitized = (raw ? value : escapeInternalRuntimeContextDelimiters(value))
+function sanitizeSingleLineField(value: string, fallback: string): string {
+  const sanitized = escapeInternalRuntimeContextDelimiters(value)
     .replace(/\r?\n+/g, " ")
     .trim();
   return sanitized || fallback;
@@ -101,10 +42,10 @@ function sanitizeMultilineField(value: string): string {
   return escapeInternalRuntimeContextDelimiters(value).replace(/\r\n/g, "\n").trim();
 }
 
-function sanitizeMediaDirectiveValue(value: string, raw = false): string | null {
-  const sanitized = (raw ? value : escapeInternalRuntimeContextDelimiters(value))
+function sanitizeMediaReference(value: string): string | null {
+  const sanitized = escapeInternalRuntimeContextDelimiters(value)
     .replace(/\r?\n/g, " ")
-    .replace(MEDIA_DIRECTIVE_CONTROL_CHARS, " ")
+    .replace(MEDIA_REFERENCE_CONTROL_CHARS, " ")
     .trim();
   return sanitized || null;
 }
@@ -119,48 +60,13 @@ function formatChildResultDataBlock(value: string): string {
   );
 }
 
-function formatGeneratedMediaDirectiveLines(
-  event: Pick<AgentTaskCompletionInternalEvent, "mediaUrls" | "attachments">,
-  raw = false,
-): string[] {
-  const mediaUrls = Array.from(
-    new Set(
-      [...(event.mediaUrls ?? []), ...mediaUrlsFromGeneratedAttachments(event.attachments)]
-        .map((value) => sanitizeMediaDirectiveValue(value, raw))
-        .filter((value): value is string => value !== null),
-    ),
-  );
-  if (mediaUrls.length === 0) {
-    return [];
-  }
-  return [
-    "Generated media:",
-    ...mediaUrls.map((mediaUrl) => {
-      const reference =
-        mediaUrl.includes('"') || /[`'\\})\],]$/u.test(mediaUrl) ? `"${mediaUrl}"` : mediaUrl;
-      return `MEDIA:${reference}`;
-    }),
-  ];
-}
-
-function backgroundTaskSummary(event: AgentTaskCompletionInternalEvent): string {
-  return event.source === "subagent" && event.status === "unknown"
-    ? "The Gateway could not confirm a background task's outcome."
-    : "A background task completed.";
-}
-
-function formatTaskCompletionEvent(
-  event: AgentTaskCompletionInternalEvent,
-  mode: TaskCompletionPromptMode,
-): string {
-  const singleLine = (value: string, fallback: string) =>
-    sanitizeSingleLineField(value, fallback, mode === "data");
-  const sessionKey = singleLine(event.childSessionKey, "unknown");
-  const sessionId = singleLine(event.childSessionId ?? "unknown", "unknown");
-  const announceType = singleLine(event.announceType, "unknown");
-  const taskLabel = singleLine(event.taskLabel, "unnamed task");
+function formatTaskCompletionEvent(event: AgentTaskCompletionInternalEvent): string {
+  const sessionKey = sanitizeSingleLineField(event.childSessionKey, "unknown");
+  const sessionId = sanitizeSingleLineField(event.childSessionId ?? "unknown", "unknown");
+  const announceType = sanitizeSingleLineField(event.announceType, "unknown");
+  const taskLabel = sanitizeSingleLineField(event.taskLabel, "unnamed task");
   const statusLabel = truncateWithMarker(
-    singleLine(event.statusLabel, event.status),
+    sanitizeSingleLineField(event.statusLabel, event.status),
     MAX_TASK_COMPLETION_STATUS_LABEL_CHARS,
     {
       marker: TASK_COMPLETION_STATUS_LABEL_TRUNCATION_MARKER,
@@ -168,71 +74,32 @@ function formatTaskCompletionEvent(
       trimEnd: true,
     },
   );
-  const result =
-    mode === "data" ? event.result || "(no output)" : formatChildResultDataBlock(event.result);
   const modelRouteChange = normalizeAgentRunRouteChange(event.modelRouteChange);
-  const attachmentLines = formatGeneratedAttachmentLines(event.attachments);
-  const mediaDirectiveLines = formatGeneratedMediaDirectiveLines(event, mode === "data");
-  const lines =
-    mode !== "plain"
-      ? ["[Internal task completion event]"]
-      : [
-          `${backgroundTaskSummary(event)} Use this result to reply to the user in your normal assistant voice.`,
-          "",
-        ];
-  lines.push(
+  const lines = [
+    "[Internal task completion event]",
     `source: ${event.source}`,
     `session_key: ${sessionKey}`,
     `session_id: ${sessionId}`,
     `type: ${announceType}`,
-    `task: ${taskLabel}`,
+    wrapPromptDataBlock({ label: "task", text: taskLabel }),
     `status: ${statusLabel}`,
     "",
-    result,
-  );
+    formatChildResultDataBlock(event.result),
+  ];
   if (modelRouteChange) {
     lines.push("", modelRouteChange);
   }
-  if (attachmentLines.length > 0) {
-    lines.push("", ...attachmentLines);
-  }
-  if (mediaDirectiveLines.length > 0) {
-    lines.push("", ...mediaDirectiveLines);
-  }
   if (event.statsLine?.trim()) {
-    lines.push("", mode === "data" ? event.statsLine : sanitizeMultilineField(event.statsLine));
+    lines.push("", sanitizeMultilineField(event.statsLine));
   }
-  if (mode !== "data") {
-    lines.push(
-      "",
-      mode === "protected" ? "Action:" : "Instruction:",
-      sanitizeMultilineField(event.replyInstruction),
-    );
-  }
+  lines.push("", "Action:", sanitizeMultilineField(event.replyInstruction));
   return lines.join("\n");
-}
-
-export function buildAgentInternalEventContext(
-  events?: AgentInternalEvent[],
-  supplemental: readonly RuntimeContextFragment[] = [],
-): RuntimeContextFragment[] {
-  return [
-    ...(events ?? []).flatMap((event): RuntimeContextFragment[] => [
-      {
-        kind: "runtime-instruction",
-        text: `${backgroundTaskSummary(event)} Keep internal details private and use its result to reply in your normal assistant voice.`,
-      },
-      { kind: "conversation-data", text: formatTaskCompletionEvent(event, "data") },
-      { kind: "runtime-instruction", text: event.replyInstruction },
-    ]),
-    ...supplemental,
-  ];
 }
 
 export function formatAgentInternalEventsForPrompt(events?: AgentInternalEvent[]): string {
   const blocks = (events ?? [])
     .filter((event) => event.type === "task_completion")
-    .map((event) => formatTaskCompletionEvent(event, "protected"));
+    .map((event) => formatTaskCompletionEvent(event));
   if (blocks.length === 0) {
     return "";
   }
@@ -253,63 +120,11 @@ export function formatGeneratedMediaDeliveredForPrompt(mediaUrls: string[]): str
       "[Generated media delivered]",
       "The host already sent this generated media to the original chat:",
       ...mediaUrls.flatMap((mediaUrl) => {
-        const reference = sanitizeMediaDirectiveValue(mediaUrl);
+        const reference = sanitizeMediaReference(mediaUrl);
         return reference ? [`- ${reference}`] : [];
       }),
       "",
       "Do not send these files again. Your reply goes to the same chat after them.",
     ].join("\n"),
   );
-}
-
-function formatAgentInternalEventsForPlainPrompt(events?: AgentInternalEvent[]): string {
-  return (events ?? [])
-    .filter((event) => event.type === "task_completion")
-    .map((event) => formatTaskCompletionEvent(event, "plain"))
-    .join("\n\n---\n\n");
-}
-
-export function resolveInternalEventPromptBody(
-  body: string,
-  events: AgentInternalEvent[] | undefined,
-  inputProvenance?: InputProvenance,
-  retainProvenance = false,
-): string {
-  const rendered = formatAgentInternalEventsForPrompt(events);
-  if (rendered) {
-    for (const carrier of [rendered, annotateInterSessionPromptText(rendered, inputProvenance)]) {
-      if (body === carrier || body.startsWith(`${carrier}\n\n`)) {
-        return [
-          retainProvenance ? carrier.slice(0, -rendered.length).trimEnd() : "",
-          body.slice(carrier.length).trimStart(),
-        ]
-          .filter(Boolean)
-          .join("\n\n");
-      }
-    }
-  }
-  return body;
-}
-
-export function resolveAcpPromptBody(
-  body: string,
-  events: AgentInternalEvent[] | undefined,
-  inputProvenance?: InputProvenance,
-): string {
-  const rendered = formatAgentInternalEventsForPlainPrompt(events);
-  return rendered
-    ? [rendered, resolveInternalEventPromptBody(body, events, inputProvenance, true)]
-        .filter(Boolean)
-        .join("\n\n")
-    : body;
-}
-
-export function resolveInternalEventTranscriptBody(
-  body: string,
-  events: AgentInternalEvent[] | undefined,
-  inputProvenance?: InputProvenance,
-): string {
-  return resolveInternalEventPromptBody(body, events, inputProvenance) === body
-    ? body
-    : resolveAcpPromptBody(body, events, inputProvenance);
 }

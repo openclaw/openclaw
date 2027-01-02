@@ -1,6 +1,7 @@
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { existsSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   afterEach,
   assert,
@@ -14,6 +15,7 @@ import {
 } from "vitest";
 import * as sync from "../../../../test/helpers/promise.js";
 import * as sqlite from "../../../../test/helpers/sqlite-parent-observer.js";
+import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import * as sessions from "../../../config/sessions/session-accessor.js";
@@ -27,13 +29,15 @@ import { resetSystemEventsForTest } from "../../../infra/system-events.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import * as pluginHooks from "../../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { chatRef } from "../../../sessions/chat-ref.js";
+import { readPendingOwed } from "../../../sessions/owed.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import * as lifecycle from "../../../sessions/session-controller.lifecycle.js";
+import * as wakeLoop from "../../../sessions/wake.js";
 import { trackAsyncWork } from "../../../shared/async-work-scope.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
-import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import * as embedded from "../../embedded-agent-runner/runs.js";
 import {
   clearTestEmbeddedRun as detachRun,
@@ -43,15 +47,13 @@ import {
 import { createOpenClawToolsAsync } from "../../openclaw-tools.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import * as records from "../../subagent-test-fixtures.test-helpers.js";
-import {
-  setSubagentAnnounceDeliveryDepsForTest,
-  type SubagentAnnounceDeliveryTestDeps,
-} from "../announce/subagent-announce-overrides.test-support.js";
 import { abortControlledSubagents } from "../cancel-descendants.js";
 import { resolveStoredSubagentCapabilities } from "../spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "../spawn/subagent-session-store.js";
 import { holdQueuedSwarmRun, releaseSwarmRun, reserveSwarmRun } from "../swarm/swarm-scheduler.js";
+import * as dropResults from "./subagent-control-drop-results.js";
 import { killSessionSubagentRuns, killSubagentRunAdmin } from "./subagent-control-kill.js";
+import { joinSubagentProgressDraft } from "./subagent-live-progress.js";
 import { adoptSubagentProgressDraft } from "./subagent-progress-draft.js";
 import {
   childKey,
@@ -738,18 +740,13 @@ describe("subagent progress drafts", () => {
   const yieldCohort = useSubagentProgressCohort(fixture);
 
   const CHILD_RESULT = "Private child result marker.";
-  const DONE = "Done.";
   const stops = { killSessionSubagentRuns, abortControlledSubagents };
 
-  type Dispatch = SubagentAnnounceDeliveryTestDeps["dispatchGatewayMethodInProcess"];
-  type DispatchParams = Parameters<Dispatch>[1];
-
   afterEach(() => {
-    setSubagentAnnounceDeliveryDepsForTest();
     resetSystemEventsForTest();
   });
 
-  async function endRun(runId: string, data: Record<string, unknown> = {}) {
+  function emitEnd(runId: string, data: Record<string, unknown> = {}) {
     fixture.capture.mockResolvedValue(CHILD_RESULT);
     emitAgentEvent({
       runId,
@@ -762,46 +759,54 @@ describe("subagent progress drafts", () => {
         ...data,
       },
     });
+  }
+
+  async function endRun(...args: Parameters<typeof emitEnd>) {
+    emitEnd(...args);
     await fixture.settle();
   }
 
-  function answerWakes(
-    draft: TestDraft,
-    replies: readonly string[],
-    onWake?: (params: DispatchParams) => Promise<void>,
-  ) {
-    const wakes: Array<{ runId: string; retiredBefore: number }> = [];
-    const dispatch: Dispatch = async <T>(...args: Parameters<Dispatch>): Promise<T> => {
-      const [, params, options] = args;
+  function answerWakes(draft: TestDraft, onWake?: (wakeRunId: string) => Promise<void>) {
+    const wakes: Array<{ sourceTurnId?: string; retiredBefore: number }> = [];
+    vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((_text, options) => {
+      const wakeRunId = `requester-wake-${wakes.length + 1}`;
       wakes.push({
-        runId: String(params?.idempotencyKey),
+        sourceTurnId: options.sourceTurnId,
         retiredBefore: draft.retire.mock.calls.length,
       });
-      options?.onExecutionStarted?.();
-      if (wakes.length === 1) {
-        await onWake?.(params);
-      }
-      const terminal = prepareAgentRunTerminalReply({ rawText: replies[wakes.length - 1] ?? "" });
+      const first = wakes.length === 1;
+      const read = async () => {
+        await options.onAdopted?.();
+        const helperRunIds = (options.subagentCompletions ?? []).map(({ runId }) => runId);
+        const leave = joinSubagentProgressDraft(helperRunIds, wakeRunId);
+        if (first) {
+          await onWake?.(wakeRunId);
+        }
+        leave?.();
+        return { status: "completed", executionStarted: true, delivered: true } as const;
+      };
       return {
-        status: "ok",
-        inputProcessingCompleted: true,
-        result: {
-          payloads: terminal.text ? [{ text: terminal.text }] : [],
-          meta: { terminalReply: terminal.terminalReply },
-          ...(terminal.terminalReply.disposition === "silent" && {
-            deliveryStatus: {
-              status: "suppressed",
-              succeeded: true,
-              reason: "no_visible_payload",
-              resultCount: 0,
-            },
-          }),
-        },
-      } as T;
-    };
-    setSubagentAnnounceDeliveryDepsForTest({ dispatchGatewayMethodInProcess: dispatch });
+        id: wakeRunId,
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: read(),
+      };
+    });
     return wakes;
   }
+
+  const keepRequesterBusy = () =>
+    vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation(() => ({
+      id: "requester-busy",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({
+        status: "failed",
+        executionStarted: false,
+        delivered: false,
+        error: "the requester is busy",
+      }),
+    }));
 
   type TestDraft = { push: Mock; retire: Mock };
   const newDraft = (): TestDraft => ({ push: vi.fn(), retire: vi.fn() });
@@ -822,49 +827,23 @@ describe("subagent progress drafts", () => {
     expect(JSON.stringify(draft.push.mock.calls)).not.toContain(CHILD_RESULT);
   }
 
-  it.each([
-    ["a visible answer", DONE, false],
-    ["external NO_REPLY", "NO_REPLY", true],
-    ["internal NO_REPLY", "NO_REPLY", false],
-    ["external empty reply", "", true],
-    ["internal empty reply", "", false],
-  ] as const)("settles the progress card once after %s", async (_name, reply, external) => {
-    const requesterOrigin = external
-      ? { channel: "telegram", to: "12345", accountId: "default" }
-      : undefined;
-    if (requesterOrigin) {
-      const { channel, to, accountId } = requesterOrigin;
-      await sessions.upsertSessionEntryCore(
-        { storePath: storePath(), sessionKey: requesterKey },
-        {
-          delivery: {
-            kind: "external",
-            route: { channel, accountId, target: { to } },
-            context: requesterOrigin,
-            origin: { provider: channel, to, accountId },
-          },
-        },
-      );
-    }
-    const draft = await adoptCohort(["a", "b"], requesterOrigin);
-    const wakes = answerWakes(draft, [reply, reply]);
+  it("settles the progress card once after the requester read every result", async () => {
+    const draft = await adoptCohort(["a", "b"]);
+    const wakes = answerWakes(draft);
 
     await endRun("a");
-    expect(wakes).toEqual([{ runId: expect.any(String), retiredBefore: 0 }]);
+    expect(wakes).toEqual([{ sourceTurnId: "subagent:a", retiredBefore: 0 }]);
     expect(draft.retire).not.toHaveBeenCalled();
 
     await endRun("b");
     expect(wakes).toEqual([
-      { runId: expect.any(String), retiredBefore: 0 },
-      { runId: expect.any(String), retiredBefore: 0 },
+      { sourceTurnId: "subagent:a", retiredBefore: 0 },
+      { sourceTurnId: "subagent:b", retiredBefore: 0 },
     ]);
-    expect(wakes[1]!.runId).not.toBe(wakes[0]!.runId);
     expectCard(draft);
     const persisted = loadSubagentRegistryFromSqlite();
     for (const runId of ["a", "b"]) {
-      const entry = persisted.get(runId);
-      expect(entry?.requesterSettleWake).toBeUndefined();
-      expect(entry).toMatchObject({
+      expect(persisted.get(runId)).toMatchObject({
         delivery: { status: "delivered" },
         completion: { resultText: CHILD_RESULT },
       });
@@ -882,10 +861,10 @@ describe("subagent progress drafts", () => {
 
   it("rejects a delivered cohort without any prior card", async () => {
     const spawns = await yieldCohort("parent-turn", ["a", "b"]);
-    answerWakes(newDraft(), [DONE]);
+    answerWakes(newDraft());
     await endRun("a");
     await endRun("b");
-    expect(subagentRuns.get("b")?.requesterSettleWake).toBeUndefined();
+    expect(subagentRuns.get("b")?.delivery?.status).toBe("delivered");
     const stale = newDraft();
     expect(adoptSubagentProgressDraft(spawns, stale)).toBe(false);
     expect(stale.push).not.toHaveBeenCalled();
@@ -900,12 +879,31 @@ describe("subagent progress drafts", () => {
     "retires the card only when %s commits stop of a completed and a %s child (%s)",
     async (stop, sibling, write) => {
       const draft = await adoptCohort();
-      fixture.wake.mockResolvedValue(false);
-      await endRun("a");
+      const waits = keepRequesterBusy();
+      emitEnd("a");
       if (sibling === "completed") {
-        await endRun("b");
+        emitEnd("b");
       }
-      expect(subagentRuns.get("a")?.requesterSettleWake?.status).toBe("pending");
+      for (const id of sibling === "completed" ? ["a", "b"] : ["a"]) {
+        await vi.waitFor(
+          async () =>
+            expect(
+              await readPendingOwed({
+                id: `subagent:${id}`,
+                to: chatRef({
+                  agentId: "main",
+                  storePath: storePath(),
+                  sessionKey: requesterKey,
+                }),
+                kind: "exec",
+                text: "",
+              }),
+            ).toBeDefined(),
+          { timeout: 10_000 },
+        );
+      }
+      await vi.waitFor(() => expect(waits).toHaveBeenCalled(), { timeout: 10_000 });
+      expect(subagentRuns.get("a")?.delivery?.status).toBe("pending");
       if (write === "rejected") {
         fixture.rejectRegistryWrites(
           (row) => Boolean(row.killIntent) || row.suppressCompletionDelivery === true,
@@ -914,15 +912,186 @@ describe("subagent progress drafts", () => {
       }
 
       const result = await stops[stop](stopParams());
-      await fixture.settle();
 
       expect(result?.status).toBe(write === "rejected" ? "error" : "ok");
-      expectCard(draft, write === "rejected" ? 0 : 1);
+      await vi.waitFor(() => expectCard(draft, write === "rejected" ? 0 : 1));
+      if (write === "rejected") {
+        fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+        answerWakes(draft);
+      }
+      await fixture.settle();
     },
   );
 
+  const STOP_ORDERS = ["the wait for the parent ends", "Stop saves"] as const;
+  function forceStopOrder(first: (typeof STOP_ORDERS)[number]) {
+    const waitEnded = sync.createDeferred();
+    const saved = sync.createDeferred();
+    const wakeForOwed = wakeLoop.wakeForOwed;
+    vi.spyOn(wakeLoop, "wakeForOwed").mockImplementation((owed) => {
+      const receipt = wakeForOwed(owed);
+      void receipt.settled.then(() => waitEnded.resolve());
+      return first === "Stop saves"
+        ? { ...receipt, settled: saved.promise.then(() => receipt.settled) }
+        : receipt;
+    });
+    const drop = dropResults.dropUndeliveredSubagentResults;
+    vi.spyOn(dropResults, "dropUndeliveredSubagentResults").mockImplementation(async (params) => {
+      if (first === "the wait for the parent ends") {
+        await waitEnded.promise;
+        await sleep(500);
+      }
+      try {
+        return await drop(params);
+      } finally {
+        saved.resolve();
+      }
+    });
+  }
+
+  it("does not save a result that Stop took back unread as delivered", async () => {
+    await adoptCohort(["a"]);
+    const turns = keepRequesterBusy();
+    forceStopOrder("the wait for the parent ends");
+    emitEnd("a");
+    await vi.waitFor(() => expect(turns).toHaveBeenCalled(), { timeout: 10_000 });
+
+    expect(await abortControlledSubagents(stopParams())).toMatchObject({
+      status: "ok",
+      unaddedResults: 1,
+    });
+    await fixture.settle();
+
+    expect(turns).toHaveBeenCalledOnce();
+    expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).toBe("not_required");
+  });
+
+  it.each(["before", "after"])(
+    "never saves an unread result as delivered when Stop could not save and the wait ends %s it",
+    async (order) => {
+      const draft = await adoptCohort(["a"]);
+      const turns = keepRequesterBusy();
+      if (order === "before") {
+        forceStopOrder("the wait for the parent ends");
+      }
+      const wake = vi.spyOn(wakeLoop, "wakeForOwed");
+      emitEnd("a");
+      await vi.waitFor(() => expect(turns).toHaveBeenCalled(), { timeout: 10_000 });
+      fixture.rejectRegistryWrites(
+        (row) => Boolean(row.killIntent) || row.suppressCompletionDelivery === true,
+        "stop write rejected",
+      );
+
+      expect(await abortControlledSubagents(stopParams())).toMatchObject({ status: "error" });
+      await wake.mock.results[0]!.value.settled;
+      await sleep(500);
+      expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).toBe("pending");
+      expectCard(draft, 0);
+
+      fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+      expect(await abortControlledSubagents(stopParams())).toMatchObject({
+        status: "ok",
+        unaddedResults: 1,
+      });
+      await fixture.settle();
+      expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).toBe("not_required");
+      expectCard(draft);
+    },
+  );
+
+  async function prepareDeletableHelper() {
+    const scope = {
+      agentId: "main",
+      storePath: storePath(),
+      sessionKey: childKey("a"),
+      sessionId: "a-session",
+    };
+    const deleted: unknown[] = [];
+    fixture.gateway.mockImplementation(async (request) => {
+      if (request.method !== "sessions.delete") {
+        return await new Promise<never>(() => {});
+      }
+      deleted.push(request.params);
+      await sessions.deleteSessionEntryLifecycle({
+        agentId: scope.agentId,
+        storePath: scope.storePath,
+        target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+      return { ok: true };
+    });
+    await yieldCohort("parent-turn", ["a"], undefined, undefined, "delete");
+    await sessions.appendTranscriptMessage(scope, {
+      message: { role: "assistant", content: CHILD_RESULT, stopReason: "stop" },
+    });
+    return {
+      deleted,
+      chat: () => sessions.loadSessionEntry(scope),
+      answer: async () => JSON.stringify(await sessions.loadTranscriptEvents(scope)),
+    };
+  }
+
+  it.each(STOP_ORDERS)(
+    "keeps the chat of a helper whose unread result Stop took back when %s first",
+    async (first) => {
+      const helper = await prepareDeletableHelper();
+      const turns = keepRequesterBusy();
+      forceStopOrder(first);
+      emitEnd("a");
+      await vi.waitFor(() => expect(turns).toHaveBeenCalled(), { timeout: 10_000 });
+
+      const stopped = await abortControlledSubagents(stopParams());
+      await fixture.settle();
+
+      expect(helper.deleted).toEqual([]);
+      expect(helper.chat()).toMatchObject({ sessionId: "a-session" });
+      expect(await helper.answer()).toContain(CHILD_RESULT);
+      expect(stopped).toMatchObject({ status: "ok", unaddedResults: 1 });
+      expect(loadSubagentRegistryFromSqlite().get("a")).toMatchObject({
+        delivery: { status: "not_required", discardedAt: expect.any(Number) },
+        cleanupCompletedAt: expect.any(Number),
+      });
+    },
+  );
+
+  it("deletes the chat of a helper once its result was read", async () => {
+    const helper = await prepareDeletableHelper();
+    expect(await helper.answer()).toContain(CHILD_RESULT);
+    const wakes = answerWakes(newDraft());
+
+    await endRun("a");
+    await vi.waitFor(() => expect(subagentRuns.has("a")).toBe(false), { timeout: 30_000 });
+
+    expect(wakes).toHaveLength(1);
+    expect(helper.deleted).toEqual([expect.objectContaining({ key: childKey("a") })]);
+    expect(helper.chat()).toBeUndefined();
+    expect(await helper.answer()).not.toContain(CHILD_RESULT);
+  });
+
+  it("saves a result as delivered when the turn that read it was cancelled", async () => {
+    await adoptCohort(["a"]);
+    vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation((_text, options) => ({
+      id: "requester-cancelled",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: (async () => {
+        await options.onAdopted?.();
+        return { status: "cancelled", executionStarted: true, delivered: false } as const;
+      })(),
+    }));
+
+    await endRun("a");
+
+    expect(loadSubagentRegistryFromSqlite().get("a")).toMatchObject({
+      delivery: { status: "delivered" },
+      cleanupCompletedAt: expect.any(Number),
+    });
+  });
+
   it("shows a child stopped while its sibling runs as stopped, not failed", async () => {
     const draft = await adoptCohort();
+    answerWakes(draft);
     const native = await admitNativeRun("a", childKey("a"));
     try {
       const result = await killSubagentRunAdmin({
@@ -955,19 +1124,19 @@ describe("subagent progress drafts", () => {
 
       const child = subagentRuns.get("a");
       expect(child).toMatchObject({ killIntent: undefined, execution: { status: "running" } });
-      expect(child?.requesterSettleWake).toBeDefined();
+      expect(child?.requesterTurnYielded).toBe(true);
       expect(draft.retire).not.toHaveBeenCalled();
     } finally {
       detachRun("a-session", handle, childKey("a"));
     }
-    answerWakes(draft, [DONE]);
+    answerWakes(draft);
     await endRun("a");
     expect(draft.retire).toHaveBeenCalledOnce();
   });
 
   it("follows replacement execution until it settles", async () => {
     const draft = await adoptCohort();
-    const wakes = answerWakes(draft, [DONE, DONE]);
+    const wakes = answerWakes(draft);
 
     await endRun("a", { yielded: true, terminalReply: undefined });
     expect(
@@ -999,26 +1168,17 @@ describe("subagent progress drafts", () => {
     await endRun("a-resumed");
     await endRun("b");
     expect(wakes).toEqual([
-      { runId: expect.any(String), retiredBefore: 0 },
-      { runId: expect.any(String), retiredBefore: 0 },
+      { sourceTurnId: "subagent:a-resumed", retiredBefore: 0 },
+      { sourceTurnId: "subagent:b", retiredBefore: 0 },
     ]);
     expectCard(draft);
   });
 
   it("keeps the card through requester re-yield", async () => {
     const draft = await adoptCohort();
-    const wakes = answerWakes(
-      draft,
-      [
-        "Waiting for the follow-up checks.",
-        "Still waiting for the follow-up checks.",
-        "One check is verified.",
-        "Everything is verified.",
-      ],
-      async (params) => {
-        await yieldCohort(String(params?.idempotencyKey), ["c", "d"]);
-      },
-    );
+    const wakes = answerWakes(draft, async (wakeRunId) => {
+      await yieldCohort(wakeRunId, ["c", "d"]);
+    });
 
     await endRun("a");
     await endRun("b");
@@ -1034,7 +1194,7 @@ describe("subagent progress drafts", () => {
     await endRun("d");
     expect(wakes).toHaveLength(4);
     expect(wakes.every((wake) => wake.retiredBefore === 0)).toBe(true);
-    expect(new Set(wakes.map((wake) => wake.runId)).size).toBe(4);
+    expect(new Set(wakes.map((wake) => wake.sourceTurnId)).size).toBe(4);
     expectCard(draft);
   });
 });

@@ -7,9 +7,9 @@ import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
 import * as cliGrants from "../../agents/cli-runner/mcp-grant-context.js";
 import * as cronAuthority from "../../agents/cron-creator-authority-context.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
+import { dropCronRight } from "../../agents/paused-turn-cron-right.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { SandboxContext } from "../../agents/sandbox/types.js";
-import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import type { PreparedSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
 import * as cronTools from "../../agents/tools/cron-tool.js";
 import * as gatewayCaller from "../../agents/tools/gateway-caller-context.js";
@@ -81,7 +81,7 @@ export function installRequesterCronAuthorityTestHooks(
     pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
     cron?.stop();
     await cron?.waitForIdle();
-    revokeRequesterCronAuthority(SESSION);
+    dropCronRight(SESSION);
     await cleanupSessionStateForTest({ stateDir });
     closeOpenClawAgentDatabasesForTest(stateDir);
     runtimeConfig.clearRuntimeConfigSnapshot();
@@ -116,7 +116,10 @@ export type RequesterRun<T> = (
 
 export async function inRun<T>(
   runId: string,
-  admitted: cronAdmission.GatewayCronCreatorAuthorityAdmission | undefined,
+  admitted:
+    | cronAdmission.GatewayCronCreatorAuthorityAdmission
+    | CronCreatorAuthorityCapability
+    | undefined,
   run: RequesterRun<T>,
   operatorAuthority?: runContext.AdmittedRunOperatorAuthority,
   requesterOrigin?: RequesterOrigin,
@@ -156,19 +159,21 @@ export async function inRun<T>(
     if (!admitted) {
       return await execute();
     }
-    const capability = expectDefined(
-      cronAuthority.createCronCreatorAuthorityCapability(
-        runId,
-        admitted.callerOrigin,
-        admitted.managementEntitlement,
-        admitted.isCurrent,
-        undefined,
-        admitted.callerScopedCreation,
-        admitted,
-      ),
-      "admitted cron capability",
-    );
-    admitted.bindRunScope?.(capability);
+    const capability =
+      "signal" in admitted
+        ? admitted
+        : expectDefined(
+            cronAuthority.createCronCreatorAuthorityCapability(
+              runId,
+              admitted.callerOrigin,
+              admitted.managementEntitlement,
+              admitted.isCurrent,
+              undefined,
+              admitted.callerScopedCreation,
+              admitted,
+            ),
+            "admitted cron capability",
+          );
     return await cronAuthority.runWithCronCreatorAuthorityCapability(capability, () =>
       execute(capability),
     );

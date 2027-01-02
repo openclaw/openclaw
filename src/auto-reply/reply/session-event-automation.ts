@@ -60,7 +60,10 @@ export function prepareCronRunContinuationCleanup(
 }
 
 export function resolveSessionEventReplyOptions(
-  options: Pick<SessionEventOptions, "scheduledAutomation" | "replyExpectation">,
+  options: Pick<
+    SessionEventOptions,
+    "scheduledAutomation" | "replyExpectation" | "subagentCompletions" | "timeoutOverrideSeconds"
+  >,
 ): Pick<
   GetReplyOptions,
   | "sourceReplyDeliveryMode"
@@ -71,7 +74,16 @@ export function resolveSessionEventReplyOptions(
   Pick<SessionEventOptions, "replyExpectation"> & { modelOverride?: string } {
   const automation = options.scheduledAutomation;
   if (!automation) {
-    return options.replyExpectation ? { replyExpectation: options.replyExpectation } : {};
+    const { timeoutOverrideSeconds } = options;
+    return options.replyExpectation
+      ? {
+          timeoutOverrideSeconds,
+          replyExpectation: options.replyExpectation,
+          ...(options.replyExpectation === "required" || options.subagentCompletions
+            ? { sourceReplyDeliveryMode: "automatic" as const }
+            : {}),
+        }
+      : { timeoutOverrideSeconds };
   }
   const payload = automation.job.payload;
   return {

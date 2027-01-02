@@ -1,6 +1,7 @@
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import type { PluginHookReplyDispatchResult } from "../../plugins/hook-types.js";
 import { bindReplyDispatchChatOperatorAuthority } from "./acp-same-chat-authority.js";
+import { prepareAcpSubagentResult } from "./acp-subagent-result.js";
 import { acpMediaTitleSources } from "./dispatch-acp-media-title.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
@@ -19,10 +20,14 @@ export function runReplyDispatchHook(
   },
 ) {
   const { hookRunner, params } = state;
+  const event = params.replyOptions?.internalEventExecution;
+  const isResult =
+    state.dispatchKind === "acp" && !options.isTailDispatch && Boolean(event?.subagentCompletions);
   if (
-    !state.allowInboundHandlers ||
+    (!state.allowInboundHandlers && !isResult) ||
     params.replyOptions?.exactToolGrant !== undefined ||
-    admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) ||
+    (!isResult &&
+      admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings)) ||
     !hookRunner?.hasHooks("reply_dispatch", { dispatchKind: state.dispatchKind })
   ) {
     return undefined;
@@ -37,19 +42,21 @@ export function runReplyDispatchHook(
         async () => {
           const shouldSendFullToolDetails = await state.shouldEmitFullVerboseProgressAsync();
           state.assertProgressCurrent();
+          const result = isResult ? await prepareAcpSubagentResult(state) : undefined;
           const publish = params.replyOptions?.onMediaTitleSource;
           let sources: WeakMap<PluginHookReplyDispatchResult, string> | undefined;
-          const result = await hookRunner.runReplyDispatch(
+          const handled = await hookRunner.runReplyDispatch(
             createReplyDispatchEvent({
               ctx: state.ctx,
               runId: params.replyOptions?.runId,
               sessionKey: state.hookSessionKey,
-              toolsAllow: params.replyOptions?.toolsAllow,
+              toolsAllow: result ? result.toolsAllow : params.replyOptions?.toolsAllow,
               images: params.replyOptions?.images,
               inboundAudio: state.inboundAudio,
               sessionTtsAuto: state.sessionTtsAuto,
               ttsChannel: state.deliveryChannel,
-              suppressUserDelivery: state.suppressHookUserDelivery,
+              suppressUserDelivery:
+                state.suppressHookUserDelivery || event?.privateCompletion === true,
               suppressReplyLifecycle: state.suppressHookReplyLifecycle,
               sourceReplyDeliveryMode: state.sourceReplyDeliveryMode,
               shouldRouteToOriginating: state.shouldRouteToOriginating,
@@ -75,12 +82,14 @@ export function runReplyDispatchHook(
                     state.getPreDispatchAbortSignal() ?? params.replyOptions?.abortSignal,
                   onReplyStart: params.replyOptions?.onReplyStart,
                   onAgentRunStart: params.replyOptions?.onAgentRunStart,
-                  onPreparedAgentRunStart: params.replyOptions?.onPreparedAgentRunStart,
+                  onPreparedAgentRunStart:
+                    result?.onPreparedAgentRunStart ?? params.replyOptions?.onPreparedAgentRunStart,
                   turnAdoption: state.turnAdoption,
                   userTurnTranscriptRecorder: params.replyOptions?.userTurnTranscriptRecorder,
                   prepareAssistantTranscriptMessage:
+                    result?.prepareAssistantTranscriptMessage ??
                     params.replyOptions?.prepareAssistantTranscriptMessage,
-                  recordProcessed: state.recordProcessed,
+                  recordProcessed: result?.recordProcessed ?? state.recordProcessed,
                   markIdle: state.markIdle,
                 },
                 {
@@ -101,11 +110,12 @@ export function runReplyDispatchHook(
               );
             },
           );
-          const source = result?.handled && sources?.get(result);
+          await result?.settle();
+          const source = handled?.handled && sources?.get(handled);
           if (source && !signal?.aborted && !params.replyOptions?.abortSignal?.aborted) {
             publish?.(source);
           }
-          return result;
+          return handled;
         },
         state.trackDispatchLifecycleWork,
       );

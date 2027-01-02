@@ -20,13 +20,8 @@ import { testing as cliBackends } from "../src/agents/cli-backends.test-support.
 import {
   buildDefaultTestCliBackend,
   createCliRunnerPrepareFixture,
-  createPersistedCompletionHandoff,
   createTestCliSessionBinding,
 } from "../src/agents/cli-runner.test-helpers.js";
-import {
-  captureCliMcpStartup,
-  readCliMcpReplay,
-} from "../src/agents/cli-runner/completion-mcp-startup.js";
 import {
   closePluginTestAdmissions,
   createExecution,
@@ -54,8 +49,6 @@ import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
 import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
 import { createReadTool } from "../src/agents/sessions/tools/read.js";
-import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
-import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
 import { applyToolPolicyPipeline } from "../src/agents/tool-policy-pipeline.js";
 import { replaceWithEffectiveToolAllowlist } from "../src/agents/tool-policy.js";
 import { ToolSearchRuntime } from "../src/agents/tool-search-runtime.js";
@@ -1617,28 +1610,7 @@ it.each([history, revision, undefined])(
       senderIsOwner: true,
       skillsSnapshot: { prompt: "", skills: [] },
     };
-    const child = createSubagentRunRecord({
-      runId: randomUUID(),
-      completionTarget: "parent",
-      childSessionIdentity: { sessionId: "child" },
-      requesterSessionKey: sessionKey,
-    });
-    subagentRuns.set(child.runId, child);
-    onTestFinished(() => {
-      subagentRuns.delete(child.runId);
-    });
     const capNames = cap ? ["sessions_spawn", cap] : undefined;
-    replaceSessionEntrySync(
-      { storePath: sessionTarget.storePath, sessionKey: child.childSessionKey },
-      {
-        sessionId: "child",
-        updatedAt: 1,
-        spawnedBy: sessionKey,
-        spawnDepth: 1,
-        inheritedToolPolicyVersion: 1,
-        inheritedToolAllow: capNames,
-      },
-    );
     const ordinary = await cli.prepare({ ...common, toolsAllow: capNames });
     onTestFinished(async () => {
       await ordinary.preparedBackend.cleanup?.();
@@ -1647,51 +1619,24 @@ it.each([history, revision, undefined])(
     expect(names).toEqual(expect.arrayContaining(["sessions_spawn", history]));
     expect(names).not.toContain(revision);
     const native = "native-qwen-session";
-    expectDefined(
-      captureCliMcpStartup(
-        ordinary,
-        names.map((name) => "mcp__openclaw__" + name),
-        native,
-      ),
-      "observed startup",
-    )(child);
-    const completion = createPersistedCompletionHandoff(
-      child.childSessionKey,
-      "child",
-      sessionTarget,
-    );
-    const { inputProvenance } = completion;
-    const trustedInternalHandoff = {
-      ...completion.trustedInternalHandoff,
-      provider,
-      model: ordinary.modelId,
-    };
     const entry = {
       sessionId,
       updatedAt: 1,
       systemPromptReport: ordinary.systemPromptReport,
       cliSessionBindings: { [provider]: createTestCliSessionBinding(ordinary, native) },
     };
-    const replay = expectDefined(
-      readCliMcpReplay(trustedInternalHandoff, entry, provider),
-      "private completion",
-    );
-    expect(
-      readCliMcpReplay(trustedInternalHandoff, { ...entry, cliSessionBindings: {} }, provider),
-    ).toBeUndefined();
     const resumed = await cli.prepare({
       ...common,
-      ...replay,
+      toolsAllow: capNames,
       sessionEntry: entry,
       cliSessionBinding: entry.cliSessionBindings[provider],
-      inputProvenance,
-      trustedInternalHandoff,
+      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
       runId: "completion",
     });
     onTestFinished(async () => {
       await resumed.preparedBackend.cleanup?.();
     });
-    expect(resumed.params.cliToolAvailability).toEqual({ native: [], openClaw: names });
+    expect(resumed.systemPromptReport.tools.entries.map(({ name }) => name)).toEqual(names);
     expect(resumed.reusableCliSession).toMatchObject({ sessionId: native });
     for (const turn of [ordinary, resumed]) {
       const grant = expectDefined(turn.preparedBackend.mcpClientGrantCapture, "MCP grant");

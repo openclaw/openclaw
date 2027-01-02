@@ -18,7 +18,7 @@ import {
   resolveSubagentSessionAddress,
 } from "./subagent-child-owner-match.js";
 import {
-  isDeliveryTerminalForRequesterSettle,
+  isSubagentResultSettled,
   projectSubagentRunForMaintenance,
   shouldPreserveSubagentForMaintenance,
 } from "./subagent-delivery-state.js";
@@ -537,8 +537,7 @@ export function countActiveSubagentRunsForSession(
           }
           if (
             hasSubagentRunEnded(entry)
-              ? typeof entry.cleanupCompletedAt !== "number" &&
-                !isDeliveryTerminalForRequesterSettle(entry)
+              ? typeof entry.cleanupCompletedAt !== "number" && !isSubagentResultSettled(entry)
               : isRetainedUnendedSubagentRun(entry, now)
           ) {
             return true;

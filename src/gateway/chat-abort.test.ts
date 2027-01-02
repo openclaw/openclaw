@@ -13,7 +13,6 @@ import {
   isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
-import { SourceOwnerChangedError } from "../agents/subagents/announce/subagent-announce-delivery-retry.js";
 import { emitAgentEvent, onAgentEvent, onAgentRuntimeEvent } from "../infra/agent-events.js";
 import {
   clearAgentRunContext,
@@ -433,12 +432,6 @@ describe("chat run cancel cause", () => {
       reason: createAgentRunRestartAbortError(),
       cause: "restart",
       stopReason: "restart",
-    },
-    {
-      name: "subagent source change",
-      reason: new SourceOwnerChangedError(),
-      cause: "source-changed",
-      stopReason: "aborted",
     },
     { name: "an outside signal", reason: undefined, cause: "external_signal", stopReason: "rpc" },
   ])("logs the $name cause once", ({ reason, cause, stopReason }) => {

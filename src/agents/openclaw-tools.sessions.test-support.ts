@@ -2,10 +2,6 @@ import type { OpenClawConfig } from "../config/config.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { callGatewayMock } from "./openclaw-tools.sessions.mocks.test-support.js";
-import {
-  readFollowupRequest,
-  SessionFollowupCompletion,
-} from "./subagents/completion/session-followup-completion.js";
 import { createSessionsChannelTestRegistry } from "./tools/sessions-channel-fixture.test-support.js";
 import { createSessionsHistoryTool } from "./tools/sessions-history-tool.js";
 import { createSessionsListTool } from "./tools/sessions-list-tool.js";
@@ -60,31 +56,4 @@ export function createSessionsSendGatewayScope() {
   const resolveGatewayContext = () => context;
   context.resolveGatewayContext = resolveGatewayContext;
   return { context, resolveGatewayContext, isWebchatConnect: () => false };
-}
-
-export function mockAcceptedChildFollowup() {
-  callGatewayMock.mockImplementation(async (request: GatewayCall) => {
-    if (request.method !== "agent") {
-      return {};
-    }
-    const { idempotencyKey: runId, sessionKey } = request.params ?? {};
-    if (typeof runId !== "string" || typeof sessionKey !== "string") {
-      throw new Error("Child followup fixture requires the dispatched run and session.");
-    }
-    const followup = readFollowupRequest(runId, sessionKey);
-    if (!followup) {
-      throw new Error("Child followup fixture requires captured requester custody.");
-    }
-    const completion = SessionFollowupCompletion.bind(followup);
-    followup.completion = completion;
-    try {
-      completion.markAccepted(runId);
-      await completion.settle(runId, { status: "ok", terminalReply: { disposition: "empty" } });
-      completion.finishExecution(runId);
-      return { runId, status: "accepted" };
-    } catch (error) {
-      completion.close(error);
-      throw error;
-    }
-  });
 }

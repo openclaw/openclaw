@@ -11,7 +11,6 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type {
   ReplyOperation,
-  SessionControllerEntry,
   EmbeddedAgentQueueHandle,
   EmbeddedRunRegistration,
   EmbeddedRunAttachment,
@@ -60,15 +59,6 @@ export type EmbeddedRunCompletionClaim = {
   settleRegistration: (registration: EmbeddedRunCompletionRegistration | undefined) => void;
 };
 
-export type AbandonedEmbeddedRun = {
-  sessionId: string;
-  runId?: string;
-  sessionKey?: string;
-  sessionFile?: string;
-  abandonedAtMs: number;
-  reason: "timeout";
-};
-
 const EMBEDDED_RUN_STATE_KEY = Symbol.for("openclaw.embeddedRunState");
 
 const embeddedRunState = resolveGlobalSingleton(EMBEDDED_RUN_STATE_KEY, () => ({
@@ -77,7 +67,6 @@ const embeddedRunState = resolveGlobalSingleton(EMBEDDED_RUN_STATE_KEY, () => ({
   completionClaims: new Set<EmbeddedRunCompletionClaim>(),
   runsByFile: new Map<string, ActiveEmbeddedRunAttachment>(),
   prompts: new WeakMap<ActiveEmbeddedRunAttachment, string>(),
-  abandonedRuns: new Map<SessionControllerEntry | string, AbandonedEmbeddedRun>(),
   forcedTerminalSettlements: new WeakMap<EmbeddedAgentQueueHandle, () => Promise<void>>(),
 }));
 
@@ -386,7 +375,6 @@ export function resolveRegisteredEmbeddedRunRecoveryBlocker(
 export const ACTIVE_EMBEDDED_RUNS_BY_FILE = embeddedRunState.runsByFile;
 export const ACTIVE_EMBEDDED_RUN_PROMPTS = embeddedRunState.prompts;
 
-export const ABANDONED_EMBEDDED_RUNS = embeddedRunState.abandonedRuns;
 export const EMBEDDED_RUN_FORCED_TERMINAL_SETTLEMENTS = embeddedRunState.forcedTerminalSettlements;
 
 function evictPriorLifecycleEmbeddedRuns(): void {

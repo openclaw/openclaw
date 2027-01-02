@@ -334,11 +334,11 @@ describe("sweepCronRunSessions", () => {
     expect(readSessionEntries(storePath)).toEqual({ [parentKey]: parent });
 
     child.execution = { status: "terminal", endedAt: now, outcome: { status: "ok" } };
-    child.delivery = { status: "in_progress", disposition: "session_queued" };
+    child.delivery = { status: "pending" };
     await expectSweep(now + 5 * 60_000);
     expect(readSessionEntries(storePath)).toEqual({ [parentKey]: parent });
 
-    child.delivery = { status: "delivered", disposition: "delivered" };
+    child.delivery = { status: "delivered" };
     setRuntimeConfigSnapshot({ agents: { entries: { main: {}, research: {} } } });
     const scope = { agentId: "research", sessionKey: "agent:research:dashboard:worker" };
     const worker = { sessionId: "worker", updatedAt: now, spawnedBy: parentKey };

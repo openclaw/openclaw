@@ -3,7 +3,7 @@ import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
-import { loadSubagentAnnounceModule } from "./subagent-registry-deps.js";
+import { deliverSubagentStallNotice } from "../result.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
@@ -68,8 +68,7 @@ export async function noticeStalledSubagentRuns(params: {
       batch.forEach((entry) => batched.add(getSubagentRunRuntimeKey(entry)));
       try {
         await subagentRuns.runWithCompletionBatchAuthority(batch, async (authority) => {
-          const resolveGatewayContext = getGatewayContextResolver(anchor);
-          if (!authority || !resolveGatewayContext) {
+          if (!authority || !getGatewayContextResolver(anchor)) {
             batch.forEach((entry) => noticed.add(getSubagentRunRuntimeKey(entry)));
             return;
           }
@@ -93,30 +92,8 @@ export async function noticeStalledSubagentRuns(params: {
             ...lines,
             "Inspect: subagents list. Stop: subagents cancel <runId>. This notice is sent once per run.",
           ].join("\n");
-          const deliver = async () => {
-            const delivery = await (
-              await loadSubagentAnnounceModule()
-            ).deliverSubagentStallNotice({
-              requesterSessionKey: first.requesterSessionKey,
-              requesterAgentId: first.requesterAgentId,
-              requesterOrigin: first.requesterOrigin,
-              sourceSessionKey: first.childSessionKey,
-              noticeId: `subagent-stall:${first.runId}`,
-              text,
-              resolveGatewayContext,
-            });
-            if (!delivery.delivered && delivery.path !== "queued") {
-              params.warn("subagent stall notice was not delivered", {
-                runId: first.runId,
-                reason: delivery.reason,
-                error: delivery.error,
-              });
-            }
-          };
           params.runDetached(first.runId, "stall notice", () =>
-            authority.requesterOrigin || authority.runtimePolicySessionKey
-              ? authority.runWithRequester(deliver)
-              : deliver(),
+            deliverSubagentStallNotice(first, text),
           );
         });
       } catch (error) {

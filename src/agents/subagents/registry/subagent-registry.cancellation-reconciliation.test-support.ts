@@ -51,7 +51,7 @@ export function registerCancellationReconciliationTests({
     | "callGateway"
     | "persistRegistryRows"
     | "captureSubagentCompletionReply"
-    | "runSubagentAnnounceFlow"
+    | "deliverSubagentResult"
     | "getAgentRunContext"
     | "hasLiveAgentRunContext"
     | "runSubagentEnded"
@@ -136,7 +136,7 @@ export function registerCancellationReconciliationTests({
         }
       });
       if (!earlierDeadline) {
-        expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+        expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
       }
     },
   );
@@ -205,7 +205,7 @@ export function registerCancellationReconciliationTests({
     expect(retirementWrites).toEqual([[runId]]);
     expect(subagentRuns.has(runId)).toBe(false);
     expect(findRequesterRun(runId)).toBeUndefined();
-    expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
   });
 
   it("uses the kill time when reconciling a yielded run", async () => {

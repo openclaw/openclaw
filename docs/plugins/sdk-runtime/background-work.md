@@ -470,6 +470,7 @@ native child results to the requester:
    `AgentHarnessCompletionScope`, the custody, and an
    `isSourceSessionAdmissionAllowed` callback bound to the assignment and its
    current parent.
+   `delivered: true` means saved for the requester.
 5. After saving the terminal result and settling the first handoff, call
    `completionCustody.settleExecution()` before delivery retries. This permanently
    ends execution.

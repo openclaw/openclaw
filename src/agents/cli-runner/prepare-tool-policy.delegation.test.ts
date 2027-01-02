@@ -5,9 +5,7 @@ import { exactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { createClaudeMcpCliBackend } from "../cli-backends.test-support.js";
 import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { resolveAgentHarnessSessionExecutionRestriction } from "../harness/execution-environment.js";
-import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
-import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -133,50 +131,6 @@ it.each<Overrides>([
 });
 
 const managedNative = ["Agent", "Workflow"];
-const completion: Partial<RunCliAgentParams> = {
-  trustedInternalHandoff: {
-    kind: "subagent-completion",
-    sourceSessionKey: "agent:coder:subagent:child",
-    targetSessionKey: "agent:coder:dashboard:coding",
-    targetSessionId: "coding",
-    provider: "claude-cli",
-    model: "fixture",
-  },
-};
-it("keeps observed MCP names literal on completion instead of expanding write or adding native tools", async () => {
-  const openClaw = ["write", "project_lookup", "sessions_spawn"];
-  const systemPromptReport = buildSystemPromptReport({
-    source: "run",
-    generatedAt: 1,
-    bootstrapMaxChars: 0,
-    systemPrompt: "",
-    skillsPrompt: "",
-    injectedWorkspaceFiles: [],
-    tools: [...openClaw, "newly_listed"].map((name) => ({ name, parameters: { type: "object" } })),
-  });
-  const { params, runtimeToolsAllowPolicy } = await resolveCliRuntimeToolPolicy(
-    makeInput({
-      params: {
-        ...completion,
-        sessionEntry: { ...session, systemPromptReport },
-        cliMcpStartup: { digest: "native", schemaHash: "source", implicit: true },
-        cliToolAvailability: { native: [], openClaw },
-      },
-      resolveManagedNativeTools: () => ["Shell"],
-    }),
-  );
-  expect(params.cliToolAvailability).toEqual({ native: [], openClaw });
-  expect(runtimeToolsAllowPolicy).toBeUndefined();
-  const { mcpGrant } = prepareCliMcpGrant(params, {
-    context: { sessionKey: "agent:coder:dashboard:coding", senderIsOwner: false },
-    tools: systemPromptReport.tools.entries,
-    runtimeToolsAllowPolicy,
-    promptBuildRestrictsTools: false,
-    nativeAuthorityAllowed: false,
-    projectNativeToolAuthority: undefined,
-  });
-  expect(mcpGrant?.context.toolsAllow).toEqual(openClaw);
-});
 function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   return makeInput(
     {
@@ -187,12 +141,8 @@ function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   );
 }
 
-it.each([
-  {},
-  { params: completion },
-  { params: { toolsAllow: intersectSessionEventToolsAllow(["*"], ["*", "read"]) } },
-])(
-  "keeps the operator's managed native tools on ordinary and completion turns: %j",
+it.each([{}, { params: { toolsAllow: intersectSessionEventToolsAllow(["*"], ["*", "read"]) } }])(
+  "keeps the operator's managed native tools on ordinary turns: %j",
   async (overrides) => {
     await expectPolicy(withManagedNative(overrides), { native: managedNative, openClaw: [] }, [
       "*",
@@ -227,7 +177,7 @@ it.each<[string, Overrides, Input]>([
     { backendId: "fixture-cli", params: { execOverrides: { host: "node" } } },
     ordinary,
   ],
-  ["a caller tool cap", { params: { ...completion, toolsAllow: ["read"] } }, ordinary],
+  ["a caller tool cap", { params: { toolsAllow: ["read"] } }, ordinary],
 ])("drops managed native tools for %s", async (_name, overrides, defaults) => {
   const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides, defaults));
   expect(result.params.cliToolAvailability?.native).toEqual([]);

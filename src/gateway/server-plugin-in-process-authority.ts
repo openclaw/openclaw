@@ -59,10 +59,6 @@ import {
   runWithOperatorToolGatewayCleanupContext,
 } from "./server-plugin-runtime-client.js";
 import { createSessionContinuationLifetime } from "./session-continuation-lifetime.js";
-import {
-  cancelSubagentCompletionToolHandoff,
-  registerSubagentCompletionToolHandoff,
-} from "./subagent-completion-tool-handoff.js";
 
 export async function withOperatorToolGatewayAuthority<T>(
   authority: Omit<OperatorToolGatewayAuthority, "signal">,
@@ -385,13 +381,7 @@ export function resolveInProcessGatewayDispatch(
       throw new Error(operatorRefusalText("tool-policy-denies", `call ${method}`));
     }
   }
-  const assertSettleWakeCurrent =
-    method === "agent" ? options?.settleWakeReplay?.assertCurrent : undefined;
-  const isHostOwnedAgentRun =
-    method === "agent" && Boolean(options?.agentRunTracking || assertSettleWakeCurrent);
-  const assertTransferredSettleWakeCurrent =
-    assertSettleWakeCurrent && operatorRunAuthority ? assertSettleWakeCurrent : undefined;
-  assertTransferredSettleWakeCurrent?.();
+  const isHostOwnedAgentRun = method === "agent" && Boolean(options?.agentRunTracking);
   const assertCallerCurrent = composePreparedOnlySessionSource(caller);
   const transfersCreatedInput =
     method === "sessions.create" &&
@@ -407,7 +397,6 @@ export function resolveInProcessGatewayDispatch(
   const assertInvocationCurrent = composeSessionSourceAssertion([
     service?.assertCurrent,
     selection?.assertCurrent,
-    assertSettleWakeCurrent,
     !isHostOwnedAgentRun || !operatorRunAuthority
       ? composeSessionSourceAssertion(
           [inheritedOperatorAuthority?.assertCurrent],
@@ -493,9 +482,6 @@ export function resolveInProcessGatewayDispatch(
   ) {
     throw new Error("Node invoke streaming requires an owner-bound trusted synthetic client.");
   }
-  const delegatedToolPolicyHandoffId = options?.delegatedToolPolicyHandoff
-    ? registerSubagentCompletionToolHandoff(options.delegatedToolPolicyHandoff)
-    : undefined;
   const scopedSystemScopes = resolveSystemScopeCeiling(method, options, scope?.client, caller);
   const selectedScopes =
     selection && operatorRunAuthority && caller?.operatorAuthority
@@ -601,7 +587,6 @@ export function resolveInProcessGatewayDispatch(
     pluginSubagentRequester: options?.pluginSubagentRequester,
     runtimePluginToolGrant: options?.runtimePluginToolGrant,
     pluginSubagentToolsAllow: options?.pluginSubagentToolsAllow,
-    delegatedToolPolicyHandoffId,
     ...(options?.sessionCreation ? { sessionCreation: options.sessionCreation } : {}),
     scopes: requestScopes,
   });
@@ -621,9 +606,7 @@ export function resolveInProcessGatewayDispatch(
       options?.agentRunTracking ||
       options?.pluginSubagentRequester ||
       options?.runtimePluginToolGrant ||
-      options?.pluginSubagentToolsAllow ||
-      options?.delegatedToolPolicyHandoff ||
-      scope?.client?.internal?.delegatedToolPolicyHandoffId
+      options?.pluginSubagentToolsAllow
       ? {
           ...(options?.agentRunTracking ? { agentRunTracking: options.agentRunTracking } : {}),
           ...(pluginRuntimeOwnerId ? { pluginRuntimeOwnerId } : {}),
@@ -632,12 +615,10 @@ export function resolveInProcessGatewayDispatch(
             : {}),
           runtimePluginToolGrant: options?.runtimePluginToolGrant,
           pluginSubagentToolsAllow: options?.pluginSubagentToolsAllow,
-          delegatedToolPolicyHandoffId,
         }
       : undefined,
   );
   if (options?.disableSyntheticClient === true && (!scopedClient || !matchesOperatorSource)) {
-    cancelSubagentCompletionToolHandoff(delegatedToolPolicyHandoffId);
     throw new Error(`In-process gateway dispatch requires a scoped client (method: ${method}).`);
   }
   const useScopedClient =
@@ -680,7 +661,6 @@ export function resolveInProcessGatewayDispatch(
     ...(transfersCreatedInput ? { assertCreatedInputSourceCurrent: assertSourceCurrent } : {}),
     client,
     context,
-    delegatedToolPolicyHandoffId,
     isWebchatConnect,
     parentHttpRequestAuthority:
       useScopedClient &&

@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -48,57 +47,4 @@ export function assertAgentHarnessCompletionScope(
     throw new Error("Harness completion requires a host-issued scope");
   }
   return scope;
-}
-
-type HarnessCompletionSourceAdmission = {
-  scope: AgentHarnessCompletionScope;
-  sourceSessionKey: string;
-  sourceRunId: string;
-  assertCurrent: () => void;
-};
-const sourceAdmissions = resolveGlobalSingleton(
-  Symbol.for("openclaw.harnessCompletionSourceAdmission"),
-  () => new AsyncLocalStorage<HarnessCompletionSourceAdmission>(),
-);
-export async function withAgentHarnessCompletionAdmission<T>(
-  params: {
-    scope: AgentHarnessCompletionScope;
-    sourceSessionKey: string;
-    sourceRunId: string;
-    isSourceCurrent: () => boolean;
-  },
-  operation: () => Promise<T>,
-): Promise<T> {
-  const scope = assertAgentHarnessCompletionScope(params.scope);
-  let active = true;
-  const assertCurrent = () => {
-    if (!active || !params.isSourceCurrent()) {
-      throw new Error("Harness completion source owner retired");
-    }
-  };
-  assertCurrent();
-  try {
-    return await sourceAdmissions.run({ ...params, scope, assertCurrent }, operation);
-  } finally {
-    active = false;
-  }
-}
-export function assertHarnessCompletionSourceAdmission(params: {
-  requesterSessionKey: string;
-  requesterAgentId: string;
-  sourceSessionKey: string;
-  sourceRunId: string;
-}): () => void {
-  const admission = sourceAdmissions.getStore();
-  if (
-    !admission ||
-    admission.scope.requesterSessionKey !== params.requesterSessionKey ||
-    admission.scope.requesterAgentId !== params.requesterAgentId ||
-    admission.sourceSessionKey !== params.sourceSessionKey ||
-    admission.sourceRunId !== params.sourceRunId
-  ) {
-    throw new Error("Harness completion requires exact host-issued source admission");
-  }
-  admission.assertCurrent();
-  return admission.assertCurrent;
 }

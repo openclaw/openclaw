@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -450,6 +450,13 @@ it.each([
         await finishRequester();
       }
       if (laterTurn) {
+        await vi.waitFor(
+          () =>
+            expect(getSubagentRunByRunId(bootstrap.runId)?.delivery?.status ?? "delivered").toBe(
+              "delivered",
+            ),
+          { timeout: 20_000 },
+        );
         const later = await gateway.client.request<{ runId: string }>("chat.send", {
           sessionKey: requesterKey,
           message: "An unrelated later request.",

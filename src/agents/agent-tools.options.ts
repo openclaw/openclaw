@@ -17,14 +17,12 @@ import type {
   AgentRunChannelContext,
 } from "./command/execution-context.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
-import type { DelegationCapability } from "./delegation-capability.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ModelAuthMode } from "./model-auth.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
 import type { OpenClawToolsOptions, OpenClawSharedToolsOptions } from "./openclaw-tools.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { SpawnedToolContext } from "./spawned-context.js";
-import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import type { OpenClawCodingToolConstructionPlan } from "./tool-catalog.js";
 import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.js";
 import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
@@ -59,7 +57,6 @@ export type OpenClawCodingToolsOptions = {
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   abortSignal?: AbortSignal;
   emitBeforeToolCallDiagnostics?: boolean;
-  delegationCapability?: DelegationCapability;
   modelApi?: string;
   modelBaseUrl?: string;
   modelParams?: Record<string, unknown>;
@@ -89,7 +86,6 @@ export type OpenClawCodingToolsOptions = {
   conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
   conversationToolPolicy?: GroupToolPolicyConfig;
   inputProvenance?: InputProvenance;
-  trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
 } & OpenClawSharedToolsOptions &
   Omit<ModelAwareToolContext, "requesterAgentIdOverride"> &
   AgentRunClientContext &
@@ -120,7 +116,6 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   sessionEventToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
-  childToolPolicyScope?: () => "conversation" | "restricted-conversation" | undefined;
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: () => boolean;
   runWaitsForJobs?: true;

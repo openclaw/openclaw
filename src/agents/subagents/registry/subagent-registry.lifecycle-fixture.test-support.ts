@@ -42,7 +42,6 @@ type GatewayAgentRequestParams = {
     sourceSessionKey?: string;
     sourceTool?: string;
   };
-  internalEvents?: Array<{ status?: string; statusLabel?: string; result?: string }>;
 };
 
 export type GatewayRequest = Omit<CallGatewayOptions, "params"> & {

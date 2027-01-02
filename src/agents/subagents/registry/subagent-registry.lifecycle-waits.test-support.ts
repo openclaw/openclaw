@@ -1,4 +1,4 @@
-import { expect, onTestFinished, vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
@@ -9,37 +9,32 @@ const flushAsync = () => vi.dynamicImportSettled();
 const findRun = (requester: string, runId: string) =>
   mod.listSubagentRunsForRequester(requester).find((run) => run.runId === runId);
 
-export function createLifecycleAgentCallWaits(
-  requesterSessionKey: string,
-  getAgentCallCount: () => number,
-) {
-  let agentCallObserved = createDeferred();
+export function createParentWakeWaits(getWakeCount: () => number) {
+  let wakeObserved = createDeferred();
   const settleRootWork = observeRootWork();
   let pendingRootWork = Promise.resolve();
   return {
-    notifyAgentCall() {
-      agentCallObserved.resolve();
-      agentCallObserved = createDeferred();
+    notifyWake() {
+      wakeObserved.resolve();
+      wakeObserved = createDeferred();
     },
-    async waitForAgentCallCount(expectedCount: number) {
+    async waitForWakeCount(expectedCount: number) {
       await vi.advanceTimersByTimeAsync(0);
       const entered = async () => {
-        while (getAgentCallCount() < expectedCount) {
-          await agentCallObserved.promise;
+        while (getWakeCount() < expectedCount) {
+          await wakeObserved.promise;
         }
       };
       pendingRootWork = pendingRootWork.then(() => settleRootWork(true));
       await Promise.race([entered(), pendingRootWork]);
-      if (getAgentCallCount() >= expectedCount) {
+      if (getWakeCount() >= expectedCount) {
         return;
       }
-      throw new Error(`expected ${expectedCount} agent call(s), got ${getAgentCallCount()}`);
+      throw new Error(`expected ${expectedCount} parent wake(s), got ${getWakeCount()}`);
     },
-    async waitForCleanupHandledFalse(runId: string) {
-      await pendingRootWork;
-      const run = findRun(requesterSessionKey, runId);
-      expect(run).toMatchObject({ cleanupHandled: false, delivery: { status: "pending" } });
-      expect(Boolean(run?.delivery?.payload)).toBe(true);
+    async flushOwnedWork() {
+      await flushAsync();
+      await settleRootWork(true);
     },
     async settle() {
       try {
@@ -75,25 +70,12 @@ export function createLifecycleWaits(requesterSessionKey: string) {
     }
   };
 
-  const waitForDeliveredCleanup = async (
-    runId: string,
-    options?: { allowPendingRequesterSettleWake?: boolean },
-  ) => {
+  const waitForDeliveredCleanup = async (runId: string) => {
     await waitForRun(
       runId,
-      (run) =>
-        run.delivery?.status === "delivered" &&
-        typeof run.cleanupCompletedAt === "number" &&
-        (options?.allowPendingRequesterSettleWake === true ||
-          run.requesterSettleWake === undefined),
+      (run) => run.delivery?.status === "delivered" && typeof run.cleanupCompletedAt === "number",
     );
   };
 
-  return {
-    flushAsync,
-    waitForRun,
-    waitForDeliveredCleanup,
-    waitForFrozenResultText: (runId: string, expectedText: string) =>
-      waitForRun(runId, (run) => run.completion?.resultText === expectedText),
-  };
+  return { flushAsync, waitForRun, waitForDeliveredCleanup };
 }

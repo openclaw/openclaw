@@ -37,7 +37,7 @@ scenario:
     - contributing/help/testing.md
   codeRefs:
     - src/agents/requester-tool-policy.ts
-    - src/agents/subagents/announce/subagent-announce-delivery.ts
+    - src/agents/subagents/result.ts
     - src/agents/subagents/spawn/subagent-capabilities.ts
     - src/agents/tools/sessions-yield-tool.ts
   execution:

@@ -19,7 +19,12 @@ import {
   explainQueryPlan,
 } from "../../../test-utils/sqlite-query-plan.test-support.js";
 import {
+  hasOutstandingSubagentCompletion,
+  isSubagentResultSettled,
+} from "./subagent-delivery-state.js";
+import {
   createSubagentStoreRunFixture as createRun,
+  editStoredSubagentRun,
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryChangesToSqlite,
   saveSubagentRegistryToSqlite,
@@ -71,11 +76,6 @@ function writePayload(runId: string, payload: string) {
     .run(payload, runId);
 }
 
-type ReleasedRetireShape = {
-  requesterSettleWake?: Record<string, unknown>;
-  retireAfterRequesterTurn?: boolean;
-};
-
 function reopen() {
   closeOpenClawStateDatabaseForTest();
   return openOpenClawStateDatabase();
@@ -126,9 +126,8 @@ describe("subagent registry sqlite store", () => {
     const runs = (
       [
         { status: "delivered", deliveredAt: 300 },
-        { status: "suspended", suspendedAt: 300, suspendedReason: "permanent_failure" },
-        { status: "discarded", discardedAt: 300, discardReason: "expired" },
-        { status: "failed", lastError: "requester deleted" },
+        { status: "not_required", discardedAt: 300 },
+        { status: "pending" },
       ] as const
     ).map((delivery) =>
       createRun({ runId: `removal-${delivery.status}`, requesterAgentId: "main", delivery }),
@@ -149,13 +148,13 @@ describe("subagent registry sqlite store", () => {
       }),
     ).toThrow("rollback removal");
     expect(readFacts()).toEqual([]);
-    expect(loadSubagentRegistryFromSqlite().size).toBe(36);
+    expect(loadSubagentRegistryFromSqlite().size).toBe(35);
     runOpenClawStateWriteTransaction((database) =>
       writeSubagentRunValuesInDatabase(database, [], ids),
     );
     reopen();
     expect(loadSubagentRegistryFromSqlite().size).toBe(0);
-    expect(readFacts()).toHaveLength(36);
+    expect(readFacts()).toHaveLength(35);
     expect(
       readFacts()
         .filter((row) => String(row.run_id).startsWith("removal-"))
@@ -163,9 +162,8 @@ describe("subagent registry sqlite store", () => {
     ).toEqual(
       [
         { runId: "removal-delivered", outcome: "delivered", deliveredAt: 300 },
-        { runId: "removal-discarded", outcome: "discarded", reason: "expired" },
-        { runId: "removal-failed", outcome: "discarded", lastError: "requester deleted" },
-        { runId: "removal-suspended", outcome: "suspended", reason: "permanent_failure" },
+        { runId: "removal-not_required", outcome: "discarded", previousStatus: "not_required" },
+        { runId: "removal-pending", outcome: "discarded", previousStatus: "pending" },
       ].map((fact) => expect.objectContaining(fact)),
     );
   });
@@ -300,14 +298,8 @@ describe("subagent registry sqlite store", () => {
       completionTarget: "parent",
       completionRequesterSessionId: "original-parent",
       controllerSessionKey: "agent:main:controller",
-      requesterSettleWake: {
-        status: "dispatching",
-        attemptCount: 1,
-        batchRunIds: ["run-one", "public-run"],
-        requesterYieldBatch: true,
-        rearmGeneration: 2,
-        yieldedFinalDeliverable: true,
-      },
+      requesterTurnRunId: "paused-parent",
+      requesterTurnYielded: true,
       completion: {
         required: true,
         resultText: "private marker",
@@ -318,8 +310,6 @@ describe("subagent registry sqlite store", () => {
         },
       },
     });
-    run.delivery!.status = "suspended";
-    run.delivery!.suspendedReason = "expiry";
     run.execution.outcome = { status: "ok", error: "private outcome" };
     const publicRun = createRun({
       runId: "public-run",
@@ -327,7 +317,10 @@ describe("subagent registry sqlite store", () => {
     });
     saveRuns(run, publicRun);
     const original = loadSubagentRegistryFromSqlite().get(run.runId)!;
-    expect(original.requesterSettleWake).toEqual(run.requesterSettleWake);
+    expect(original).toMatchObject({
+      requesterTurnRunId: "paused-parent",
+      requesterTurnYielded: true,
+    });
     const stored = readPayload(run.runId) as { payload_json: string };
     expect(JSON.parse(stored.payload_json)).toEqual({ parentCompletion: original });
     expect(isReleasedSubagentRunRecord(JSON.parse(stored.payload_json))).toBe(false);
@@ -345,14 +338,13 @@ describe("subagent registry sqlite store", () => {
         endedAt: 250,
         outcome: { status: "ok" },
       },
-      delivery: { status: "suspended" },
+      delivery: { status: "pending" },
     });
     expect(readCompact().get(run.runId)?.execution.outcome).not.toHaveProperty("error");
-    expect(readCompact().get(run.runId)?.delivery).not.toHaveProperty("suspendedReason");
     expect(readCompact().get(run.runId)).not.toHaveProperty("task");
     expect(readCompact().get(run.runId)).not.toHaveProperty("completion");
     expect([...readCompact(["agent:main:controller"]).values()]).toMatchObject([
-      { runId: run.runId, delivery: { status: "suspended" } },
+      { runId: run.runId, delivery: { status: "pending" } },
     ]);
     const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(database.db);
     const releasedRows = executeSqliteQuerySync(
@@ -406,16 +398,7 @@ describe("subagent registry sqlite store", () => {
   });
 
   it("trims compact identities without changing stored identities", () => {
-    const run = createRun({
-      delivery: {
-        status: "pending",
-        requesterDelivery: {
-          state: "consumed",
-          runId: "requester-continuation",
-          at: 300,
-        },
-      },
-    });
+    const run = createRun();
     saveRuns(run);
     const database = openOpenClawStateDatabase();
     database.db
@@ -439,58 +422,46 @@ describe("subagent registry sqlite store", () => {
     { disposition: "visible", text: "restart-visible", modelRouteChange: "route changed" },
     { disposition: "empty" },
   ] as const)(
-    "restores $disposition terminal reply in completion and pending delivery after restart",
+    "restores $disposition terminal reply of a pending result after restart",
     (terminalReply) => {
       const resultText = terminalReply.disposition === "visible" ? terminalReply.text : null;
       const base = createRun();
       const run = createRun({
         completion: { ...base.completion!, resultText, terminalReply },
-        delivery: {
-          status: "pending",
-          payload: { ...base.delivery!.payload!, terminalReply },
-        },
       });
 
       saveRuns(run);
       reopen();
       const restored = loadSubagentRegistryFromSqlite().get(run.runId);
       expect(restored?.completion).toMatchObject({ terminalReply, resultText });
-      expect(restored?.delivery).toMatchObject({
-        status: "pending",
-        payload: { terminalReply },
-      });
+      expect(restored?.delivery).toMatchObject({ status: "pending" });
     },
   );
 
   it("preserves legacy retained results until Doctor promotes canonical completion state", async () => {
-    const expectCanonical = (record: SubagentRunRecord | undefined) => {
-      expect(record?.completion).toMatchObject({
-        required: true,
-        resultText: "NO_REPLY",
-        fallbackResultText: "legacy retained result",
-      });
-      for (const field of ["frozenResultText", "fallbackFrozenResultText"]) {
-        expect(record?.delivery?.payload).not.toHaveProperty(field);
-      }
+    const canonical = {
+      required: true,
+      resultText: "NO_REPLY",
+      fallbackResultText: "legacy retained result",
     };
-    const base = createRun();
-    const run = createRun({
-      completion: { required: true, resultText: "NO_REPLY" },
-      delivery: {
+    const run = createRun({ completion: { required: true, resultText: "NO_REPLY" } });
+    saveRuns(run);
+    editStoredSubagentRun(run.runId, (payload) => {
+      payload.delivery = {
         status: "suspended",
         suspendedAt: 300,
         suspendedReason: "permanent_failure",
         payload: {
-          ...base.delivery!.payload!,
+          requesterSessionKey: run.requesterSessionKey,
+          requesterDisplayKey: run.requesterDisplayKey,
+          childSessionKey: run.childSessionKey,
+          childRunId: run.runId,
+          task: run.task,
           frozenResultText: "NO_REPLY",
           fallbackFrozenResultText: "legacy retained result",
-        } as NonNullable<SubagentRunRecord["delivery"]>["payload"] & {
-          frozenResultText: string;
-          fallbackFrozenResultText: string;
         },
-      },
+      };
     });
-    saveRuns(run);
     const before = readPayload(run.runId);
     openOpenClawStateDatabase()
       .db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
@@ -501,11 +472,12 @@ describe("subagent registry sqlite store", () => {
     closeOpenClawStateDatabaseForTest();
     expect(repairOpenClawStateDatabaseSchema().warnings).toEqual([]);
 
-    expectCanonical(loadSubagentRegistryFromSqlite().get(run.runId));
+    expect(loadSubagentRegistryFromSqlite().get(run.runId)?.completion).toMatchObject(canonical);
     const stored = readPayload(run.runId) as { payload_json: string };
-    expectCanonical(JSON.parse(stored.payload_json));
+    expect(JSON.parse(stored.payload_json).completion).toMatchObject(canonical);
+    expect(stored.payload_json).not.toMatch(/frozenResultText/i);
     closeOpenClawStateDatabaseForTest();
-    expectCanonical(loadSubagentRegistryFromSqlite().get(run.runId));
+    expect(loadSubagentRegistryFromSqlite().get(run.runId)?.completion).toMatchObject(canonical);
   });
 
   it.each(["expired", "task-missing"] as const)(
@@ -522,38 +494,80 @@ describe("subagent registry sqlite store", () => {
       saveRuns(createRun({ runId: "old", childSessionKey: "agent:main:subagent:old" }));
       writePayload("old", legacy);
       const runs = loadSubagentRegistryFromSqlite(reopen());
+      const { requesterSettleWake: _, ...kept } = JSON.parse(legacy);
+      expect(runs.get("old")).not.toHaveProperty("requesterSettleWake");
       expect(runs.get("old")).toMatchObject({
-        ...JSON.parse(legacy),
+        ...kept,
         pauseReason: undefined,
         waitForMessage: undefined,
-        requesterSettleWake: undefined,
+        delivery: { status: "not_required", discardedAt: 300 },
+        suppressCompletionDelivery: true,
       });
       saveSubagentRegistryToSqlite(runs);
       expect(loadSubagentRegistryFromSqlite(reopen())).toEqual(runs);
     },
   );
 
-  it("upgrades v2026.11.10 retire intent from either location to the row fact", () => {
-    const fromWake = createRun({
-      runId: "run-wake-retire",
-      requesterSettleWake: { status: "pending", attemptCount: 0 },
+  it.each([
+    ["suspended", { status: "suspended", suspendedAt: 300 }, { status: "pending" }],
+    ["queued", { status: "in_progress", queueId: "queue-1" }, { status: "pending" }],
+    ["failed but unfinished", { status: "failed", lastError: "offline" }, { status: "pending" }],
+    [
+      "announced",
+      { status: "pending", announcedAt: 300 },
+      { status: "delivered", deliveredAt: 300 },
+    ],
+    [
+      "consumed",
+      { status: "pending", requesterDelivery: { state: "consumed", runId: "parent", at: 300 } },
+      { status: "delivered" },
+    ],
+  ])("reads an old %s result", (_name, oldDelivery, delivery) => {
+    const run = createRun();
+    saveRuns(run);
+    editStoredSubagentRun(run.runId, (payload) => {
+      payload.delivery = oldDelivery;
     });
+
+    const runs = loadSubagentRegistryFromSqlite(reopen());
+    expect(runs.get(run.runId)).toMatchObject({ delivery, completion: run.completion });
+    saveSubagentRegistryToSqlite(runs);
+    expect(loadSubagentRegistryFromSqlite(reopen())).toEqual(runs);
+  });
+
+  it("keeps the paused parent of an old result", () => {
+    const run = createRun();
+    saveRuns(run);
+    editStoredSubagentRun(run.runId, (payload) => {
+      payload.requesterSettleWake = {
+        status: "pending",
+        attemptCount: 0,
+        requesterYieldBatch: true,
+        requesterRunId: "paused-parent",
+      };
+    });
+
+    const restored = loadSubagentRegistryFromSqlite(reopen()).get(run.runId);
+    expect(restored).toMatchObject({
+      requesterTurnRunId: "paused-parent",
+      requesterTurnYielded: true,
+      delivery: { status: "pending" },
+    });
+    expect(restored).not.toHaveProperty("requesterSettleWake");
+  });
+
+  it("upgrades v2026.11.10 retire intent from either location to the row fact", () => {
+    const fromWake = createRun({ runId: "run-wake-retire" });
     const fromTurn = createRun({
       runId: "run-turn-retire",
       childSessionKey: "agent:main:subagent:two",
       requesterTurnRunId: "requester-turn",
     });
     saveRuns(fromWake, fromTurn);
-    const writeReleasedShape = (runId: string, edit: (payload: ReleasedRetireShape) => void) => {
-      const stored = readPayload(runId) as { payload_json: string };
-      const payload = JSON.parse(stored.payload_json);
-      edit(payload);
-      writePayload(runId, JSON.stringify(payload));
-    };
-    writeReleasedShape(fromWake.runId, (payload) => {
-      payload.requesterSettleWake!.retireAfterSettle = true;
+    editStoredSubagentRun(fromWake.runId, (payload) => {
+      payload.requesterSettleWake = { status: "pending", attemptCount: 0, retireAfterSettle: true };
     });
-    writeReleasedShape(fromTurn.runId, (payload) => {
+    editStoredSubagentRun(fromTurn.runId, (payload) => {
       payload.retireAfterRequesterTurn = true;
     });
     reopen();
@@ -562,11 +576,11 @@ describe("subagent registry sqlite store", () => {
     const wakeRow = restored.get(fromWake.runId)!;
     const turnRow = restored.get(fromTurn.runId)!;
     expect(wakeRow.retireAfterSettle).toBe(true);
-    expect(wakeRow.requesterSettleWake).toEqual({ status: "pending", attemptCount: 0 });
-    expect(wakeRow.delivery).toEqual(fromWake.delivery);
+    expect(wakeRow).not.toHaveProperty("requesterSettleWake");
+    expect(wakeRow.delivery).toMatchObject({ status: "pending" });
     expect(turnRow.retireAfterSettle).toBe(true);
     expect(turnRow).not.toHaveProperty("retireAfterRequesterTurn");
-    expect(turnRow.delivery).toEqual(fromTurn.delivery);
+    expect(turnRow.delivery).toMatchObject({ status: "pending" });
 
     saveSubagentRegistryToSqlite(restored);
     reopen();
@@ -574,7 +588,7 @@ describe("subagent registry sqlite store", () => {
       const stored = JSON.parse((readPayload(runId) as { payload_json: string }).payload_json);
       expect(stored.retireAfterSettle).toBe(true);
       expect(stored).not.toHaveProperty("retireAfterRequesterTurn");
-      expect(stored.requesterSettleWake ?? {}).not.toHaveProperty("retireAfterSettle");
+      expect(stored).not.toHaveProperty("requesterSettleWake");
     }
   });
 
@@ -601,13 +615,16 @@ describe("subagent registry sqlite store", () => {
       task: marker,
       execution: { status: "terminal", outcome: { status: "ok", error: marker } },
       completion: { required: true, resultText: marker },
-      delivery: { status: "pending", lastError: marker },
+      delivery: { status: "pending" },
     });
     saveRuns(run);
     const payload = bindSubagentRunRecord(run)
       .payload_json.replace('"execution":', '"execution":{"status":"invalid"},"execution":')
       .replace('"completion":', '"completion":{"required":false},"completion":')
-      .replace('"delivery":', '"delivery":{"status":"failed"},"delivery":')
+      .replace(
+        '"delivery":',
+        `"delivery":{"status":"failed","lastError":${JSON.stringify(marker)}},"delivery":`,
+      )
       .replace(
         '"parentCompletion":',
         '"parentCompletion":{"completionTarget":"parent"},"parentCompletion":',
@@ -657,7 +674,7 @@ describe("subagent registry sqlite store", () => {
     const run = createRun({
       expectsCompletionMessage: false,
       completion: { required: false },
-      delivery: { status: "not_required", announcedAt: 300 },
+      delivery: { status: "not_required" },
     });
     saveRuns(run);
 
@@ -670,11 +687,8 @@ describe("subagent registry sqlite store", () => {
     );
 
     const restoredRun = loadSubagentRegistryFromSqlite().get(run.runId)!;
-    expect(restoredRun.delivery).toMatchObject({
-      status: "not_required",
-      announcedAt: 300,
-      deliveredAt: 300,
-    });
+    expect(isSubagentResultSettled(restoredRun)).toBe(true);
+    expect(hasOutstandingSubagentCompletion(restoredRun)).toBe(false);
   });
 
   it("loads explicit controller rows and null-controller requester fallbacks", async () => {

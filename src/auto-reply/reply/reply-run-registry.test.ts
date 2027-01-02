@@ -34,7 +34,7 @@ import {
 import { captureCurrentReplyMessageInjectionTarget as captureInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { ownerContext } from "../../sessions/session-controller.owner-context.js";
 import * as controllerQueries from "../../sessions/session-controller.queries.js";
-import { waitForReplyRunEndBySessionId } from "../../sessions/session-controller.settlement.js";
+import { waitForReplyRunEndBySessionId } from "../../sessions/session-controller.run-end.test-support.js";
 import {
   isReplyRunEvidenceStale,
   markReplyOperationExecutionStarted,

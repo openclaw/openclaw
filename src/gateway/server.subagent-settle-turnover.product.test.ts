@@ -11,7 +11,6 @@ import { readRequestText } from "../../test/helpers/gateway-integration-fixtures
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import {
   getSubagentRunByRunId,
@@ -128,11 +127,7 @@ async function startModel(markerPath: string, ending: Revocation) {
   const firstSettleQueued = createDeferred();
   const allowEffect = createDeferred();
   const settleAccepted = createDeferred<string | undefined>();
-  const control: {
-    firstWake?: { sessionKey: string; runId: string; message: string; answers: string[] };
-  } = {};
-  const receivedAnswers: Array<{ answer: string; runId: string | undefined }> = [];
-  let turnoverWakes = 0;
+  const receivedAnswers: string[] = [];
   let acceptedWakeInput: Item[] | undefined;
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const raw = await readRequestText(request);
@@ -171,22 +166,13 @@ async function startModel(markerPath: string, ending: Revocation) {
     if (raw.includes(RUNNER)) {
       const added = newInputText(input, acceptedWakeInput);
       const answers = deliveredLeafAnswers(added, leaves);
-      const firstWake = control.firstWake;
-      const operation = firstWake && getSessionControllerOperation(firstWake.sessionKey);
-      const runId = operation && getAttachedBackend(operation)?.runId;
-      receivedAnswers.push(...answers.map((answer) => ({ answer, runId })));
-      if (
-        firstWake &&
-        added.some((text) => text.includes(firstWake.message)) &&
-        firstWake.answers.every((answer) => answers.includes(answer))
-      ) {
-        settleAccepted.resolve(runId);
-        if (runId !== firstWake.runId) {
-          reply("RUNNER-DONE");
-          return;
-        }
-        turnoverWakes += 1;
+      receivedAnswers.push(...answers);
+      if (answers.length > 0 && !acceptedWakeInput) {
         acceptedWakeInput = input;
+        const operation = getSessionControllerOperation(
+          (await runnerSpawned.promise).childSessionKey,
+        );
+        settleAccepted.resolve(operation && getAttachedBackend(operation)?.runId);
         await allowEffect.promise;
         if (ending === "model error") {
           response.writeHead(400, { "Content-Type": "application/json" });
@@ -253,8 +239,6 @@ async function startModel(markerPath: string, ending: Revocation) {
   });
   return {
     url: `${server.baseUrl}/v1`,
-    control,
-    turnoverWakes: () => turnoverWakes,
     receivedAnswers,
     runnerSpawned: runnerSpawned.promise,
     leafSpawned: leafSpawned.promise,
@@ -294,7 +278,7 @@ afterEach(async () => {
 });
 
 it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
-  "a runner's settle wake survives a queued follow-up turnover; revocation after acceptance: %s",
+  "a runner reads its helpers' results once despite a queued follow-up turnover; revocation after acceptance: %s",
   { timeout: 120_000 },
   (revocation, { signal }) =>
     fixture.run(async () => {
@@ -360,46 +344,21 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           "busy runner session",
         );
         model.releaseLeaf();
-        const settleRun = await untilPublished(signal, () =>
-          [...subagentRuns.values()].find(
-            (run) =>
-              run.childSessionKey === runner.childSessionKey &&
-              run.runId.startsWith("announce:requester-settle:"),
-          ),
-        );
+        for (const leaf of revocation === "none" ? leaves.slice(0, -1) : leaves) {
+          await untilPublished(signal, () => getSubagentRunByRunId(leaf.runId)?.execution.outcome);
+        }
         model.firstSettleQueued();
         await send(ROOT_FOLLOWUP);
         expect(await within(model.secondFollowupReceipt)).toMatchObject({
           status: "accepted",
           targetDisposition: "queued",
         });
-        model.control.firstWake = await untilPublished(signal, () => {
-          const batch = leaves.flatMap((leaf, index) => {
-            const row = getSubagentRunByRunId(leaf.runId);
-            const delivery = row?.delivery?.requesterDelivery;
-            const prepared = row?.requesterSettleWake?.privateInput;
-            return delivery?.state === "waiting" &&
-              delivery.runId === settleRun.runId &&
-              delivery.blockingRunId &&
-              prepared?.runId === settleRun.runId
-              ? [{ prepared, answer: LEAF_ANSWERS[index]! }]
-              : [];
-          });
-          const first = batch[0];
-          return first
-            ? {
-                runId: first.prepared.runId,
-                message: first.prepared.message,
-                sessionKey: runner.childSessionKey,
-                answers: batch.map((item) => item.answer),
-              }
-            : undefined;
-        });
         model.allowFollowupReply();
         await wait(followup.runId);
 
-        expect(await within(model.settleAccepted), "provider run for the first queued wake").toBe(
-          settleRun.runId,
+        const settleRunId = expectDefined(
+          await within(model.settleAccepted),
+          "run that reads the first leaf results",
         );
         for (const leaf of leaves) {
           await untilPublished(signal, () => getSubagentRunByRunId(leaf.runId)?.execution.outcome);
@@ -416,60 +375,43 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           });
         }
         model.allowEffect();
-        expect(["ok", "error"]).toContain((await wait(settleRun.runId)).status);
+        expect(["ok", "error"]).toContain((await wait(settleRunId)).status);
         const requiresDelivery = revocation === "none" || revocation === "model error";
-        const expectedAnswers: typeof model.receivedAnswers = [];
-        for (const [index, leaf] of leaves.entries()) {
+        for (const leaf of leaves) {
           const row = await untilPublished(signal, () => {
             const current = getSubagentRunByRunId(leaf.runId);
-            return current && (!current.requesterSettleWake || !requiresDelivery)
+            return current && (current.delivery?.status !== "pending" || !requiresDelivery)
               ? current
               : undefined;
           });
           expect(row.execution.outcome).toMatchObject({ status: "ok" });
           if (requiresDelivery) {
-            const delivery = row.delivery?.requesterDelivery;
-            expect(row.delivery).toMatchObject({
-              status: "delivered",
-              requesterDelivery: {
-                state: "consumed",
-                runId: expect.stringMatching(/^announce:requester-settle:/),
-              },
-            });
-            if (revocation === "none" && index === leaves.length - 1) {
-              expect(delivery?.runId).not.toBe(settleRun.runId);
-            }
-            expectedAnswers.push({ answer: LEAF_ANSWERS[index]!, runId: delivery?.runId });
+            expect(row.delivery?.status).toBe("delivered");
           }
         }
         await within(captureSessionControllerSettlement({ target }) ?? Promise.resolve());
         if (requiresDelivery) {
           expect(
-            model.receivedAnswers.toSorted((a, b) => a.answer.localeCompare(b.answer)),
+            model.receivedAnswers.toSorted(),
             "complete provider deliveries after runner settlement",
-          ).toEqual(expectedAnswers);
+          ).toEqual(LEAF_ANSWERS);
         } else {
-          const answers = model.receivedAnswers.map(({ answer }) => answer);
-          expect(answers, "duplicate child delivery after revocation").toEqual([
-            ...new Set(answers),
+          expect(model.receivedAnswers, "duplicate child delivery after revocation").toEqual([
+            ...new Set(model.receivedAnswers),
           ]);
         }
         if (revocation === "none") {
           await waitForDiagnosticEventsDrained();
-          const harness = expectDefined(harnesses.get(settleRun.runId), "queued wake harness");
-          const run = expectDefined(completed.get(settleRun.runId), "queued wake run");
-          const queuedChildren = leaves.filter(
-            (_, index) => expectedAnswers[index]?.runId === settleRun.runId,
+          const harness = expectDefined(
+            harnesses.get(settleRunId),
+            "harness that reads the results",
           );
-          expect(queuedChildren.map((child) => completed.get(child.runId))).toContainEqual(
-            expect.objectContaining({
-              traceId: harness.traceId,
-              spanId: expectDefined(harness.parentSpanId, "wake harness parent"),
-            }),
-          );
-          expect(run).toMatchObject({
+          for (const leaf of leaves) {
+            expect(completed.get(leaf.runId)?.traceId).toBe(harness.traceId);
+          }
+          expect(completed.get(settleRunId)).toMatchObject({
             traceId: harness.traceId,
-            parentSpanId: expectDefined(harness.spanId, "wake harness span"),
+            parentSpanId: expectDefined(harness.spanId, "harness span"),
           });
         }
         const history = await gateway.client.request<{ messages: Array<{ customType?: string }> }>(
@@ -477,13 +419,11 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
           { sessionKey: runner.childSessionKey },
         );
         expect({
-          turnoverWakes: model.turnoverWakes(),
           effectWritten: existsSync(markerPath),
           failedReplies: history.messages.filter(
             (message) => message.customType === "run-failed-before-reply",
           ).length,
         }).toEqual({
-          turnoverWakes: 1,
           effectWritten: revocation === "none",
           failedReplies: revocation === "model error" ? 1 : 0,
         });

@@ -28,7 +28,6 @@ vi.mock("../agents/embedded-agent.runtime.js", async (importOriginal) => ({
   resolveActiveSessionRunId: vi.fn().mockReturnValue(undefined),
   isSessionRunActive: vi.fn().mockReturnValue(false),
   isSessionNativeAttemptStreaming: vi.fn().mockReturnValue(false),
-  waitForSessionRunEnd: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("../agents/prepared-model-catalog.js", () => ({

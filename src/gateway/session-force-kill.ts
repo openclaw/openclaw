@@ -8,10 +8,7 @@ import {
 } from "../agents/subagents/registry/subagent-control-drop-results.js";
 import { killAllControlledSubagentRuns } from "../agents/subagents/registry/subagent-control-kill.js";
 import { resolveSubagentControllerIdentity } from "../agents/subagents/registry/subagent-control-scope.js";
-import {
-  hasRequesterWakeForRun,
-  resolveSessionYieldedRequesterRunId,
-} from "../agents/subagents/registry/subagent-registry-read.js";
+import { resolveSessionYieldedRequesterRunId } from "../agents/subagents/registry/subagent-registry-read.js";
 import { hasRequesterTurn } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey } from "../agents/subagents/registry/subagent-run-generation.js";
 import { collectSessionSubagentTree } from "../agents/subagents/registry/subagent-session-tree.js";
@@ -240,10 +237,7 @@ function forceKillAdmittedSession(params: {
         tree.roots
           .filter(
             (entry) =>
-              entry.requesterSessionKey === sessionKey &&
-              (entry.requesterSettleWake?.requesterRunId
-                ? hasRequesterWakeForRun(entry, yieldedRunId)
-                : hasRequesterTurn(entry, yieldedRunId)),
+              entry.requesterSessionKey === sessionKey && hasRequesterTurn(entry, yieldedRunId),
           )
           .map(getSubagentRunRuntimeKey),
       )

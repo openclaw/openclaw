@@ -980,7 +980,6 @@ it.for(["caller cancellation", "reclamation"] as const)(
                 abortActiveSession: tracker.abortActiveSession,
                 activeSession: session,
                 attempt: { ...fixture.attempt, onAttemptTimeout: controls.onAttemptTimeout },
-                getQueueHandle: () => prepared?.queueHandle,
                 isProbeSession: false,
                 log: { warn: () => {} },
                 runAbortController: fixture.controller,

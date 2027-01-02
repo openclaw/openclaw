@@ -1,15 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import { resolveExactSubagentCompletionEvent } from "../../agents/subagents/announce/subagent-announce-handoff.js";
-import {
-  readFollowupRequest,
-  readFollowupSuccessor,
-  SessionFollowupCompletion,
-} from "../../agents/subagents/completion/session-followup-completion.js";
-import type {
-  FollowupCompletionOwner,
-  FollowupSuccessor,
-} from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
@@ -23,23 +12,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isAcpSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-import {
-  getRpcSourceForGateway,
-  getRpcSourceIdentity,
-  getRpcSourceLifecycleGeneration,
-  isRpcSourceRegistered,
-  type RpcSourceAdapter,
-  type RpcSourceIdentity,
-  type RpcSourceRef,
-} from "../../sessions/session-controller.rpc-sources.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { registerPluginSubagentRunFromGateway } from "../server-methods/agent-subagent-registration.js";
 import { prepareParentSubagentResume } from "../session-subagent-resume.js";
-import { consumeSubagentCompletionToolHandoff } from "../subagent-completion-tool-handoff.js";
 import { formatForLog } from "../ws-log.js";
-import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
-import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import type { AgentTurnContext, AgentTurnPrincipal } from "./types.js";
 
 export function resolveGatewayPluginSubagentToolPolicy(client: AgentTurnPrincipal | null) {
@@ -78,24 +55,7 @@ export async function prepareGatewaySubagentRun(params: {
   reactivateSubagent: boolean;
   adoptParentResume?: () => Promise<SubagentRunRecord>;
   registerPluginSubagent?: () => Promise<void>;
-  followupCompletion?: FollowupCompletionOwner;
-  followupSuccessor?: FollowupSuccessor;
 }> {
-  const followupSuccessor = params.resolvedSessionKey
-    ? readFollowupSuccessor(params.runId, params.resolvedSessionKey)
-    : undefined;
-  if (followupSuccessor) {
-    params.assertResumeAdmissionCurrent();
-    await followupSuccessor.owner.prepareSuccessor(followupSuccessor);
-    params.assertResumeAdmissionCurrent();
-    followupSuccessor.assertCurrent();
-    return {
-      pluginSubagent: false,
-      reactivateSubagent: false,
-      followupCompletion: followupSuccessor.owner,
-      followupSuccessor,
-    };
-  }
   const resume = readInProcessSubagentResume(params.client?.internal);
   if (resume) {
     return {
@@ -115,32 +75,10 @@ export async function prepareGatewaySubagentRun(params: {
     };
   }
   const sessionKey = params.resolvedSessionKey?.trim();
-  const request = sessionKey ? readFollowupRequest(params.runId, sessionKey) : undefined;
-  if (request) {
-    if (request.requesterSessionKey !== params.inputProvenance?.sourceSessionKey) {
-      throw new Error("Follow-up requester does not match its completion custody.");
-    }
-    const completion = SessionFollowupCompletion.bind(request, params.assertResumeAdmissionCurrent);
-    request.completion = completion;
-    return {
-      pluginSubagent: false,
-      reactivateSubagent: false,
-      followupCompletion: completion,
-    };
-  }
   const internalOwner = params.client?.internal?.agentRunTracking;
   const interSession = params.inputProvenance?.kind === "inter_session";
   const pluginSubagent = Boolean(
-    !params.isOneShotModelRun &&
-    sessionKey &&
-    (interSession
-      ? params.inputProvenance?.sourceTool === "subagent_settle" &&
-        getLatestLiveSubagentRunByChildSessionKey(
-          sessionKey,
-          (entry) => entry.pauseReason === "sessions_yield",
-          params.activeSessionAgentId,
-        )
-      : internalOwner === "plugin_subagent"),
+    !params.isOneShotModelRun && sessionKey && !interSession && internalOwner === "plugin_subagent",
   );
   params.assertResumeAdmissionCurrent();
   const registerPluginSubagent =
@@ -218,66 +156,6 @@ export function settleUnstartedGatewayParentResume(
   }, "subagents:unstarted-resume");
 }
 
-export async function settleUnstartedGatewayFollowup(params: {
-  completion: FollowupCompletionOwner | undefined;
-  runId: string;
-  admittedRunEntry: RpcSourceRef | undefined;
-  admittedRunIdentity:
-    | (Pick<RpcSourceAdapter, "operationalRunInstance"> &
-        Pick<RpcSourceIdentity, "sessionKey"> & {
-          controller: Pick<AbortController, "signal" | "abort">;
-          lifecycleGeneration?: string;
-        })
-    | undefined;
-  context: Pick<AgentTurnContext, "logGateway" | "resolveGatewayContext">;
-  isIncognito?: boolean;
-  outcome: AgentRunTerminalOutcome;
-}): Promise<void> {
-  const completion = params.completion;
-  if (!completion?.ownsExecution(params.runId)) {
-    return;
-  }
-  try {
-    await completion.settle(
-      params.runId,
-      { ...params.outcome, endedAt: params.outcome.endedAt ?? Date.now() },
-      () => {
-        const current =
-          params.admittedRunEntry && isRpcSourceRegistered(params.admittedRunEntry)
-            ? params.admittedRunEntry
-            : getRpcSourceForGateway(
-                params.runId,
-                params.context.resolveGatewayContext,
-                params.admittedRunEntry?.input.target,
-              );
-        const admitted = params.admittedRunIdentity;
-        const ownsRegistration =
-          current === params.admittedRunEntry &&
-          admitted &&
-          current?.input.abortSignal === admitted.controller.signal &&
-          current.adapter.operationalRunInstance === admitted.operationalRunInstance &&
-          getRpcSourceLifecycleGeneration(current) === admitted.lifecycleGeneration &&
-          getRpcSourceIdentity(current).sessionKey === admitted.sessionKey;
-        if (
-          current &&
-          !ownsRegistration &&
-          (current === params.admittedRunEntry ||
-            getRpcSourceIdentity(current).sessionKey === completion.request.targetSessionKey)
-        ) {
-          throw new Error("Follow-up admission was replaced before cleanup.");
-        }
-      },
-    );
-  } catch (error) {
-    completion.close(error);
-    createAgentRunDiagnostics(
-      completion.request.targetSessionKey,
-      params.isIncognito,
-      params.context.logGateway,
-    ).warning(`failed to settle unstarted follow-up ${params.runId}`)(error);
-  }
-}
-
 export function resolveRegisteredSubagentTimeoutSeconds(params: {
   sessionKey?: string;
   agentId?: string;
@@ -300,40 +178,4 @@ export function resolveRegisteredSubagentTimeoutSeconds(params: {
       params.admittedSessionEntry?.lifecycleRevision &&
     authority?.status !== "mismatch";
   return inherits ? (registeredRun.runTimeoutSeconds ?? 0) : undefined;
-}
-
-export function consumeGatewaySubagentCompletionToolHandoff(
-  params: Pick<
-    PrepareAgentRunDispatchParams,
-    | "request"
-    | "client"
-    | "providerOverride"
-    | "modelOverride"
-    | "resolvedSessionKey"
-    | "getAdmittedSessionId"
-  >,
-  inputProvenance: InputProvenance | undefined,
-  resolvedRuntime: { provider: string; model: string },
-) {
-  const completionEvent = resolveExactSubagentCompletionEvent({
-    inputProvenance,
-    internalEvents: params.request.internalEvents,
-  });
-  return params.providerOverride === undefined && params.modelOverride === undefined
-    ? consumeSubagentCompletionToolHandoff({
-        handoffId: params.client?.internal?.delegatedToolPolicyHandoffId,
-        sourceTool: inputProvenance?.sourceTool,
-        sourceSessionKey:
-          inputProvenance?.kind === "inter_session" &&
-          inputProvenance.sourceTool === "subagent_settle"
-            ? inputProvenance.sourceSessionKey
-            : completionEvent?.childSessionKey,
-        sourceSessionId: completionEvent?.childSessionId,
-        targetSessionKey: params.resolvedSessionKey,
-        targetSessionId: params.getAdmittedSessionId(),
-        idempotencyKey: params.request.idempotencyKey,
-        provider: resolvedRuntime.provider,
-        model: resolvedRuntime.model,
-      })
-    : undefined;
 }

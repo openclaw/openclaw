@@ -10,6 +10,7 @@ import {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
+import { helpersAwaitedByTurn } from "../agents/subagents/registry/subagent-registry-read.js";
 import {
   resetSubagentRegistryForTests,
   testing,
@@ -28,7 +29,12 @@ const realHoldMs = Number(process.env.OPENCLAW_TEST_REQUESTER_HOLD_MS ?? 0);
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
-it.each(["ends", "yields", "yields after cleanup"] as const)(
+it.each([
+  "ends",
+  "yields",
+  "yields after cleanup",
+  "fails, while another turn that is gone waited",
+] as const)(
   "retains an expired child behind a live requester until it %s",
   { timeout: realHoldMs + 120_000 },
   async (ending) => {
@@ -36,6 +42,7 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
     const releaseChild = createDeferred();
     const held = createDeferred();
     const cleanedCohort = ending === "yields after cleanup";
+    const fails = ending === "fails, while another turn that is gone waited";
     let spawned = 0;
     let completionCalls = 0;
     let completionPrompt = "";
@@ -70,7 +77,12 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
           } else {
             held.resolve();
             await release.promise;
-            if (ending !== "ends") {
+            if (fails) {
+              response.writeHead(400, { "content-type": "application/json" });
+              response.end(
+                JSON.stringify({ error: { message: "Bad input", type: "invalid_request_error" } }),
+              );
+            } else if (ending !== "ends") {
               writeToolCall(response, "sessions_yield", {});
             } else {
               reply("Requester work finished.");
@@ -133,7 +145,7 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
                   delivery:
                     index === 0
                       ? { status: "delivered" as const }
-                      : { status: "discarded" as const, discardReason: "expired" as const },
+                      : { status: "not_required" as const },
                 },
               ]),
             ),
@@ -144,13 +156,10 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
         const running = cohort()[0]!;
         expect(running.execution.status).toBe("running");
         release.resolve();
-        await vi.waitUntil(
-          () => subagentRuns.get(running.runId)?.requesterSettleWake?.requesterYieldBatch === true,
-          { timeout: 15_000 },
-        );
-        expect(subagentRuns.get(running.runId)?.requesterSettleWake?.batchRunIds).toEqual([
-          running.runId,
-        ]);
+        await vi.waitUntil(() => subagentRuns.get(running.runId)?.requesterTurnYielded === true, {
+          timeout: 15_000,
+        });
+        expect(helpersAwaitedByTurn(parent.runId).map((run) => run.runId)).toEqual([running.runId]);
         releaseChild.resolve();
         await vi.waitUntil(
           () => subagentRuns.get(running.runId)?.delivery?.status === "delivered",
@@ -171,16 +180,13 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
       const child = () =>
         [...subagentRuns.values()].find((run) => run.requesterTurnRunId === parent.runId);
       await vi.waitUntil(
-        () =>
-          child()?.execution.status === "terminal" &&
-          child()?.delivery?.requesterDelivery?.state === "waiting",
+        () => child()?.execution.status === "terminal" && child()?.delivery?.status === "pending",
         { timeout: 15_000 },
       );
       const runId = child()!.runId;
       await gateway.client.request("agent.wait", { runId, timeoutMs: 30_000 });
       await vi.waitUntil(() => !hasLiveAgentRunContext(runId), { timeout: 10_000 });
       expect(child()?.execution.outcome?.status).toBe("ok");
-      expect(child()?.delivery?.requesterDelivery?.blockingRunId).toBe(parent.runId);
       if (realHoldMs) {
         console.log(
           JSON.stringify({
@@ -213,12 +219,43 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
       await testing.sweepOnceForTests();
       expect(subagentRuns.get(runId)?.delivery?.status).toBe("pending");
       expect(completionCalls).toBe(0);
+      if (fails) {
+        await mutateSubagentRuns([runId], (rows) => ({
+          value: undefined,
+          postimages: new Map([
+            [
+              runId,
+              {
+                ...rows.get(runId)!,
+                requesterTurnRunId: "gone-turn",
+                requesterTurnYielded: true,
+              },
+            ],
+          ]),
+        }));
+      }
       release.resolve();
-      await vi.waitUntil(() => subagentRuns.get(runId)?.delivery?.status === "delivered", {
-        timeout: 30_000,
-      });
+      await vi.waitUntil(
+        async () => {
+          await testing.sweepOnceForTests();
+          return subagentRuns.get(runId)?.delivery?.status === "delivered";
+        },
+        { timeout: 30_000, interval: 500 },
+      );
       await testing.sweepOnceForTests();
       await vi.waitUntil(() => completionCalls === 1, { timeout: 15_000 });
+      if (fails) {
+        const later = await gateway.client.request<{ runId: string }>("chat.send", {
+          sessionKey: "main",
+          message: "Anything else?",
+          idempotencyKey: randomUUID(),
+          deliver: false,
+        });
+        await gateway.client.request("agent.wait", { runId: later.runId, timeoutMs: 30_000 });
+        await testing.sweepOnceForTests();
+        expect(completionPrompt).toContain("Anything else?");
+        expect(completionPrompt.split("Internal task completion event")).toHaveLength(2);
+      }
       const history = await gateway.client.request<{
         messages: Array<{ subagentCompletions?: unknown[]; customType?: string }>;
       }>("chat.history", { sessionKey: "main", limit: 100 });
@@ -230,10 +267,10 @@ it.each(["ends", "yields", "yields after cleanup"] as const)(
         history.messages.some(
           (message) =>
             message.customType === "subagent-delivery-delayed" ||
-            message.customType === "run-failed-before-reply",
+            (!fails && message.customType === "run-failed-before-reply"),
         ),
       ).toBe(false);
-      expect(completionCalls).toBe(1);
+      expect(completionCalls).toBe(fails ? 2 : 1);
       console.log(JSON.stringify({ stage: "delivered-once", ending, runId, realHoldMs }));
     } finally {
       release.resolve();

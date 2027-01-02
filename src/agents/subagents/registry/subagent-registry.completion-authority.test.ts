@@ -1,11 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
-import { createMessageReceiptFromOutboundResults } from "../../../channels/message/receipt.js";
-import type { ChannelPlugin } from "../../../channels/plugins/types.public.js";
+import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import * as config from "../../../config/config.js";
 import {
-  appendTranscriptMessage,
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
@@ -28,7 +25,6 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../../../infra/agent-run-registry.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
-import { getActivePluginRegistry, setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
   getGatewayContextLifetime,
   getPluginRuntimeGatewayRequestScope,
@@ -36,17 +32,9 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
-import {
-  createChannelTestPluginBase,
-  createTestRegistry,
-} from "../../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
-import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
-import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
-import { setSubagentAnnounceDeliveryDepsForTest } from "../announce/subagent-announce-overrides.test-support.js";
-import * as announce from "../announce/subagent-announce.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
@@ -60,7 +48,12 @@ import {
 import { registerSubagentRun, replaceSubagentRunAfterSteerCore } from "./subagent-registry.js";
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
 import { registerSubagentRegistrationOwnershipTests } from "./subagent-registry.registration-ownership.test-support.js";
-import { registerRequesterAutomationCustodyTests } from "./subagent-registry.requester-automation-custody.test-support.js";
+import {
+  channelOwnerAuthority,
+  registerFromTurn,
+  registerRequesterAutomationCustodyTests,
+  watchParentTurns,
+} from "./subagent-registry.requester-automation-custody.test-support.js";
 import { registerRequesterIdentityTests } from "./subagent-registry.requester-identity.test-support.js";
 import {
   releaseSubagentRun,
@@ -303,11 +296,13 @@ describe("registered completion source custody", () => {
     },
   );
 
-  it("delivers registered completion at the final outbound adapter", async ({ signal }) => {
+  it("delivers a registered child's result to its parent and settles the run afterwards", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const cfg = useConfig({ session: { store: state.path("sessions.json") } });
+      const cfg = useConfig({
+        session: { store: state.path("sessions.json") },
+        commands: { ownerAllowFrom: ["discord:111"] },
+      });
       const requesterSessionKey = "agent:main:discord:dm:registered-completion";
-      const runtimePolicySessionKey = "agent:main:discord:default:direct:registered-completion";
       const childSessionKey = "agent:main:subagent:registered-final-delivery";
       const runId = "registered-final-delivery";
       const content = "Acknowledged child result";
@@ -320,154 +315,58 @@ describe("registered completion source custody", () => {
           { sessionId, updatedAt: Date.now() },
         );
       }
-      const { context, client } = operatorFixture("registered-final-delivery");
-      context.getRuntimeConfig = () => cfg;
       const terminal = createDeferredCore<unknown>();
-      const sendGate = createEnteredGate();
-      const flowCompleted = createDeferredCore<announce.SubagentAnnounceFlowOutcome>();
-      let announcement: ReturnType<typeof announce.runSubagentAnnounceFlow> | undefined;
-      const actualAnnounce = announce.runSubagentAnnounceFlow;
-      const announceSpy = vi
-        .spyOn(announce, "runSubagentAnnounceFlow")
-        .mockImplementation((params) => {
-          announcement = actualAnnounce(params);
-          void announcement.then(flowCompleted.resolve, flowCompleted.reject);
-          return announcement;
-        });
-      const received: string[] = [];
-      const sendText = vi.fn(async ({ text }: { text: string }) => {
-        received.push(text);
-        return {
-          messageId: "registered-completion-result",
-          receipt: createMessageReceiptFromOutboundResults({
-            results: [{ channel: "discord", messageId: "registered-completion-result" }],
-            kind: "text",
-          }),
-        };
-      });
-      const channel = {
-        ...createChannelTestPluginBase({ id: "discord" }),
-        message: {
-          id: "discord",
-          send: {
-            lifecycle: {
-              beforeSendAttempt: sendGate.wait,
-            },
-            text: sendText,
-          },
-        },
-      } satisfies ChannelPlugin;
-      const previousRegistry = getActivePluginRegistry();
-      const admittedPolicyKeys: Array<string | undefined> = [];
-      setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "discord", source: "test", plugin: channel }]),
-      );
-      setSubagentAnnounceDeliveryDepsForTest({
-        dispatchGatewayMethodInProcess: vi.fn(async (_method, _params, options) => {
-          admittedPolicyKeys.push(options?.agentToolCaller?.runtimePolicySessionKey);
-          return {
-            status: "ok",
-            result: { payloads: [{ text: content }], meta: { durationMs: 1 } },
-          };
-        }),
-      });
       vi.mocked(callGateway).mockReturnValue(terminal.promise);
+      const reading = createDeferredCore();
+      const turns = watchParentTurns(() => reading.promise);
       const settleRoots = observeRootWork();
-      const failures: unknown[] = [];
       try {
-        await inGateway({ client, context, resolveGatewayContext: () => context }, () =>
-          withGatewayToolCallerIdentity(
-            {
-              agentId: "main",
-              sessionKey: requesterSessionKey,
-              runtimePolicySessionKey,
-              gatewayContextResolver: () => context,
-            },
-            () =>
-              registerSubagentRun(
-                registration(runId, {
-                  childSessionKey,
-                  sessionEntry: { sessionId: "completion-child" },
-                  requesterSessionKey,
-                  requesterAgentId: "main",
-                  requesterOrigin: { channel: "discord", to: "dm:registered-completion" },
-                  gatewayContextResolver: () => context,
-                }),
-              ),
-          ),
-        );
+        await registerFromTurn({
+          context: createContext([], () => cfg),
+          authority: channelOwnerAuthority(cfg, {
+            channelId: "discord",
+            accountId: "default",
+            senderId: "111",
+          }),
+          registration: registration(runId, {
+            childSessionKey,
+            sessionEntry: { sessionId: "completion-child" },
+            requesterSessionKey,
+            requesterAgentId: "main",
+            requesterOrigin: { channel: "discord", to: "dm:registered-completion" },
+          }),
+        });
         const entry = expectDefined(subagentRuns.get(runId), "acknowledged registration");
         expect(loadSubagentRegistryFromSqlite().get(runId)).toMatchObject({
           childSessionKey,
           execution: { status: "running" },
         });
-        await appendTranscriptMessage(
-          {
-            storePath: cfg.session.store,
-            sessionKey: childSessionKey,
-            sessionId: "completion-child",
-            agentId: "main",
-          },
-          {
-            message: {
-              role: "assistant",
-              content: [{ type: "text", text: content }],
-              stopReason: "stop",
-              __openclaw: { runId },
-            },
-          },
-        );
+        expect(turns).toEqual([]);
         terminal.resolve({
           status: "ok",
           startedAt: entry.createdAt,
           endedAt: Date.now(),
           terminalReply: { disposition: "visible", text: content },
         });
-        await withinTest(
-          awaitGateBeforeSettlement(
-            sendGate.entered,
-            flowCompleted.promise,
-            "Registered completion did not reach its final outbound adapter",
-          ),
-          signal,
-        );
-        expect(received).toEqual([]);
-        expect(subagentRuns.get(runId)?.execution.status).toBe("terminal");
-        sendGate.release();
-        await withinTest(flowCompleted.promise, signal);
+        await vi.waitFor(() => expect(turns).toHaveLength(1), { timeout: 10_000 });
+        expect(turns[0]!.text).toContain(content);
+        expect(turns[0]!.target.sessionKey).toBe(requesterSessionKey);
+        expect(loadSubagentRegistryFromSqlite().get(runId)).toMatchObject({
+          execution: { status: "terminal" },
+          delivery: { status: "pending" },
+        });
+        reading.resolve();
         await settleSubagentRegistryPersistenceWork(() => settleRoots(true));
-        const stored = expectDefined(
-          loadSubagentRegistryFromSqlite().get(runId),
-          "retained result",
-        );
-        expect(received).toEqual([content]);
-        expect(admittedPolicyKeys).toEqual([runtimePolicySessionKey]);
-        expect(sendText).toHaveBeenCalledOnce();
-        expect(stored.delivery?.status).toBe("delivered");
+        expect(loadSubagentRegistryFromSqlite().get(runId)?.delivery?.status).toBe("delivered");
+        expect(turns).toHaveLength(1);
         expect(
           loadSessionEntry({ storePath: cfg.session.store, sessionKey: childSessionKey }),
         ).toMatchObject({ sessionId: "completion-child" });
-      } catch (error) {
-        failures.push(error);
       } finally {
         terminal.resolve({ status: "pending" });
-        sendGate.release();
-        const settled = await Promise.allSettled([announcement]);
-        failures.push(
-          ...settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
-        );
-        try {
-          await settleSubagentRegistryPersistenceWork(() => settleRoots());
-        } catch (error) {
-          failures.push(error);
-        }
+        reading.resolve();
+        await settleSubagentRegistryPersistenceWork(() => settleRoots());
         await resetSubagentRegistryForTests({ persist: false });
-        announceSpy.mockRestore();
-        setSubagentAnnounceDeliveryDepsForTest();
-        setActivePluginRegistry(previousRegistry ?? createTestRegistry());
-      }
-      if (failures.length > 0) {
-        throw new AggregateError(failures, "Registered completion delivery proof failed");
       }
     });
   });
@@ -757,13 +656,11 @@ describe("registered completion source custody", () => {
           await updateRun(entry.runId, (draft) => {
             draft.execution = { status: "terminal", endedAt: 1, outcome: { status: "ok" } };
             draft.cleanupCompletedAt = 1;
-            draft.requesterSettleWake = { status: "pending", attemptCount: 0 };
           });
           await updateRun(entry.runId, (draft) => {
             if (ending === "settle") {
               draft.requesterTurnRunId = undefined;
             }
-            draft.requesterSettleWake = undefined;
             draft.delivery = {
               status: ending === "settle" ? "delivered" : "not_required",
             };
@@ -854,7 +751,6 @@ describe("registered completion source custody", () => {
               previousRunId: entry.runId,
               nextRunId: "successor",
               expected: entry,
-              preserveRequesterSettleWake: true,
             }),
           ).toBe(true);
           expect(subagentRuns.get("successor")?.childAgentId).toBe("research");

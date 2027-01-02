@@ -4,7 +4,6 @@ import { computeBackoffSchedule, sleepWithAbort } from "@openclaw/retry";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composePreparedOnlySessionSource,
@@ -18,13 +17,13 @@ import {
 } from "../../config/sessions/transcript-target-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   clearAgentRunContext,
   getAgentRunLifecycleGeneration,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -47,7 +46,6 @@ import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
   clearGeneratedMediaTaskActivity,
   createMediaGenerationOperation,
-  findMediaGenerationOperation,
   isMediaGenerationOperationCurrent,
   registerGeneratedMediaTaskActivity,
   updateMediaGenerationOperation,
@@ -62,14 +60,11 @@ import { hasRequesterSender } from "../requester-origin.js";
 import { tryResolveSubagentRequesterAgentId } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { resolveAnnounceOrigin } from "../subagents/announce/subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "../subagents/announce/subagent-requester-store-key.js";
-import {
-  getGatewayToolCallerIdentity,
-  resolveGatewayToolCallerSteerEligible,
-} from "./gateway-caller-context.js";
+import { captureRequesterLimits } from "../subagents/registry/subagent-requester-limits.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   hasMediaGenerationCustodyObligation,
   retainBlockedMediaCompletion,
-  retainFailedMediaNotice,
   wakeMediaGenerationTaskCompletion,
   type MediaGenerationCompletionWakeOutcome,
   type MediaGenerationTaskHandle,
@@ -299,37 +294,11 @@ async function createMediaGenerationTaskRun(
       ? captureOpenClawStateWorkerContext()
       : undefined;
     const input = params.inputProvenance;
-    let requestedThreadOrigin: MediaGenerationTaskHandle["requestedThreadOrigin"] =
-      params.inboundEventKind === "user_request" && input?.kind === "external_user"
+    const requestedThreadOrigin =
+      input?.kind === "internal_system" ||
+      (params.inboundEventKind === "user_request" && input?.kind === "external_user")
         ? params.requesterOrigin
         : undefined;
-    if (
-      requesterTranscript &&
-      input?.kind === "inter_session" &&
-      input.sourceTool === params.toolName &&
-      input.sourceSessionKey?.startsWith(params.toolName + ":")
-    ) {
-      requestedThreadOrigin = "private";
-      const source = findMediaGenerationOperation(
-        input.sourceSessionKey.slice(params.toolName.length + 1),
-      );
-      if (
-        source?.boundReplyOrigin &&
-        source.requesterSessionKey === sessionKey &&
-        source.requesterAgentId === params.requesterAgentId &&
-        source.requesterStorePath === requesterTranscript.storePath &&
-        matchesSessionGeneration(
-          {
-            exact: "transcript",
-            sessionId: source.requesterSessionId,
-            lifecycleRevision: source.requesterLifecycleRevision,
-          },
-          entry,
-        )
-      ) {
-        requestedThreadOrigin = source.boundReplyOrigin;
-      }
-    }
     const task = createMediaGenerationOperation({
       taskId: runId,
       status: "running",
@@ -345,6 +314,15 @@ async function createMediaGenerationTaskRun(
       task: params.prompt,
       progressSummary: params.queuedProgressSummary,
     });
+    const requesterFacts = requesterTranscript && {
+      operatorSource: captureOrdinaryOperatorRecoverySource(requester?.operatorAuthority),
+      sourcePolicy: await captureRequesterLimits(
+        requesterTranscript.agentId,
+        requesterTranscript.sessionKey,
+        requester?.operatorAuthority,
+      ),
+    };
+    assertCurrent();
     const detach = Boolean(requesterTranscript) && shouldDetachMediaGenerationTask(sessionKey);
     const handle = {
       taskId: task.taskId,
@@ -352,15 +330,6 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
-      steeringOrigin:
-        params.toolName === "image_generate" &&
-        input?.kind === "external_user" &&
-        caller?.sessionKey === canonicalKey &&
-        caller.agentId === agentId &&
-        caller.requesterOrigin?.sessionKey === canonicalKey &&
-        resolveGatewayToolCallerSteerEligible(caller)
-          ? caller.requesterOrigin
-          : undefined,
       requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,
@@ -379,13 +348,12 @@ async function createMediaGenerationTaskRun(
             })
           : undefined,
       resolveGatewayContext,
-      requester,
+      requesterFacts,
       taskLabel: params.prompt,
     };
     touchMediaGenerationTaskRunContext(handle);
     return handle;
   } catch (error) {
-    requester?.release();
     assertCurrent();
     log.warn("Failed to admit media generation", {
       sessionKey,
@@ -394,6 +362,8 @@ async function createMediaGenerationTaskRun(
       error,
     });
     return null;
+  } finally {
+    requester?.release();
   }
 }
 
@@ -413,7 +383,6 @@ function recordMediaGenerationTaskProgress(params: RecordMediaGenerationTaskProg
 function clearMediaGenerationTaskRunContext(handle: MediaGenerationTaskHandle): void {
   clearGeneratedMediaTaskActivity(handle.runId);
   clearAgentRunContext(handle.runId);
-  handle.requester?.release();
 }
 
 export function createDefaultMediaGenerateBackgroundScheduler(params: {
@@ -488,13 +457,6 @@ export function scheduleMediaGenerationTaskCompletion(params: {
         }
       } catch (wakeError) {
         reportFailure(`${params.toolName} failure wake failed`, { error: wakeError });
-        if (isOperatorAuthorityUnavailable(wakeError)) {
-          try {
-            await retainFailedMediaNotice(params.handle, params.toolName);
-          } catch (retainError) {
-            reportFailure(`${params.toolName} failure notice failed`, { error: retainError });
-          }
-        }
       }
       params.lifecycle.failTaskRun({ handle: params.handle });
       return;

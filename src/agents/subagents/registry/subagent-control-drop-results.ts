@@ -2,15 +2,10 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import {
-  listPendingSubagentHistorySaveRunIds,
-  waitForSubagentHistorySaves,
-} from "../completion/subagent-completion-admission.store.js";
-import {
-  captureSubagentControllerInputWithdrawal,
-  cancelClaimedSubagentControllerInputs,
-  hasSubagentControllerInput,
-} from "./subagent-controller-inputs.js";
-import { hasPendingRequesterDelivery, pendingLateExecRunId } from "./subagent-delivery-state.js";
+  isSubagentDeliveryClosed,
+  pendingLateExecRunId,
+  resultsBeingRead,
+} from "./subagent-delivery-state.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { createSubagentRetirementBatch } from "./subagent-registry-persistence.js";
 import { retireSubagentObligations } from "./subagent-registry.js";
@@ -18,15 +13,16 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import type { SubagentStopMark } from "./subagent-stop-mark.js";
 
-type Withdrawal = ReturnType<typeof captureSubagentControllerInputWithdrawal>;
-
 export function isUndeliveredSubagentResult(entry: SubagentRunRecord): boolean {
   return (
     entry.execution.status === "terminal" &&
-    entry.cleanupCompletedAt === undefined &&
+    (entry.cleanupCompletedAt === undefined || entry.killReconciliation !== undefined) &&
     !isSubagentPausedByYield(entry) &&
     !pendingLateExecRunId(entry) &&
-    hasPendingRequesterDelivery(entry)
+    entry.expectsCompletionMessage !== false &&
+    !isSubagentDeliveryClosed(entry) &&
+    !resultsBeingRead.has(entry.runId) &&
+    (entry.delivery?.status ?? "pending") === "pending"
   );
 }
 
@@ -36,91 +32,40 @@ export function listUndeliveredSubagentResults(mark: SubagentStopMark): Subagent
   );
 }
 
-function listCoveredHistorySaveRunIds(
-  mark: SubagentStopMark,
-  priorRunIds: Iterable<string>,
-): string[] {
-  const runIds = new Set(priorRunIds);
-  for (const runId of listPendingSubagentHistorySaveRunIds()) {
-    const entry = subagentRuns.get(runId);
-    if (entry && mark.covers(entry)) {
-      runIds.add(runId);
-    }
-  }
-  return [...runIds];
-}
-
-export function holdWaitingSubagentResults(params: {
+/** Takes back the finished results that Stop covers. Returns how many of its own the chat misses. */
+export async function dropUndeliveredSubagentResults(params: {
   mark: SubagentStopMark;
   dropErrors: Map<string, string>;
-  unstoppable: Set<string>;
+  unstoppable: ReadonlySet<string>;
+  onCancelled?: (entry: SubagentRunRecord) => void;
   assertCurrent?: () => void;
-}) {
-  const listWaiting = () =>
-    listUndeliveredSubagentResults(params.mark).filter(
-      (entry) => !entry.requesterSettleWake && !params.unstoppable.has(entry.runId),
-    );
-  const withdrawals = new Map<string, NonNullable<Withdrawal>>();
-  for (const entry of listWaiting()) {
-    const withdrawal = captureSubagentControllerInputWithdrawal(entry);
-    if (withdrawal) {
-      withdrawals.set(entry.runId, withdrawal);
+}): Promise<number> {
+  const retirementBatch = createSubagentRetirementBatch(captureOpenClawStateWorkerContext());
+  let dropped = 0;
+  const results = await Promise.allSettled(
+    listUndeliveredSubagentResults(params.mark)
+      .filter((entry) => !params.unstoppable.has(entry.runId))
+      .map(async (entry) => {
+        try {
+          const missed = await retireSubagentObligations(entry, () => params.assertCurrent?.(), {
+            dropResult: true,
+            keepUndeliveredResult: true,
+            retirementBatch,
+          });
+          if (missed) {
+            params.onCancelled?.(entry);
+            dropped += params.mark.isRoot(entry) ? 1 : 0;
+          }
+        } catch (error) {
+          params.dropErrors.set(entry.runId, formatErrorMessage(error));
+          throw error;
+        }
+      }),
+  );
+  for (const result of results) {
+    if (result.status === "rejected" && hasSqliteWorkerOutcomeUnknown(result.reason)) {
+      throw result.reason;
     }
   }
-  return {
-    release() {
-      for (const withdrawal of withdrawals.values()) {
-        withdrawal.release();
-      }
-      withdrawals.clear();
-    },
-    async drop(onSaveWait?: (save: Promise<unknown>) => void) {
-      const undelivered = listUndeliveredSubagentResults(params.mark);
-      const retirementBatch = createSubagentRetirementBatch(captureOpenClawStateWorkerContext());
-      let dropped = 0;
-      const results = await Promise.allSettled(
-        listWaiting().map(async (entry) => {
-          const withdrawal = withdrawals.get(entry.runId);
-          withdrawals.delete(entry.runId);
-          try {
-            params.assertCurrent?.();
-            const retired = await retireSubagentObligations(entry, () => params.assertCurrent?.(), {
-              requesterNotified: true,
-              retirePendingDelivery: true,
-              keepUndeliveredResult: true,
-              retirementBatch,
-              withdrawal,
-            });
-            if (retired && params.mark.isRoot(entry)) {
-              dropped += 1;
-            }
-          } catch (error) {
-            params.dropErrors.set(entry.runId, formatErrorMessage(error));
-            throw error;
-          }
-        }),
-      );
-      for (const result of results) {
-        if (result.status === "rejected" && hasSqliteWorkerOutcomeUnknown(result.reason)) {
-          throw result.reason;
-        }
-      }
-      await waitForSubagentHistorySaves(
-        listCoveredHistorySaveRunIds(
-          params.mark,
-          undelivered.map((entry) => entry.runId),
-        ),
-        onSaveWait,
-      );
-      const claimed = listWaiting().filter(hasSubagentControllerInput);
-      if (claimed.length > 0) {
-        params.assertCurrent?.();
-        await cancelClaimedSubagentControllerInputs(claimed);
-        for (const entry of claimed.filter(hasSubagentControllerInput)) {
-          params.unstoppable.add(entry.runId);
-        }
-      }
-      return dropped;
-    },
-  };
+  return dropped;
 }

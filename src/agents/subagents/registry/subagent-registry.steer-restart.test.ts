@@ -120,17 +120,13 @@ vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importO
   ),
 }));
 
-const announceSpy = vi.fn(
-  async (_params: unknown): Promise<"delivered" | "undelivered"> => "delivered",
-);
+const announceSpy = vi.fn<typeof import("../result.js").deliverSubagentResult>(async () => {});
 const runSubagentEndedHookMock = vi.fn(async (_eventValue?: unknown, _ctx?: unknown) => {});
 const emitSessionLifecycleEventMock = vi.hoisted(() => vi.fn());
 const removeInternalSessionEffectsSessionMock = vi.fn(async (_target?: unknown) => {});
 
 function announcementCount(runId: string) {
-  return announceSpy.mock.calls.filter(
-    ([params]) => (params as { childRunId?: string } | undefined)?.childRunId === runId,
-  ).length;
+  return announceSpy.mock.calls.filter(([run]) => run.runId === runId).length;
 }
 
 const requireRecord = createRequireRecord("record", "expected-label");
@@ -154,7 +150,7 @@ function requireSubagentEndedHookCall(runId: string): {
 
 function expectOnlyAnnouncement(runId: string) {
   expect(announceSpy).toHaveBeenCalledTimes(1);
-  expect(announceSpy.mock.calls[0]?.[0]).toMatchObject({ childRunId: runId });
+  expect(announceSpy.mock.calls[0]?.[0]).toMatchObject({ runId });
 }
 
 const noopContextEngine = {
@@ -163,9 +159,13 @@ const noopContextEngine = {
   assemble: async () => ({ messages: [], estimatedTokens: 0 }),
   compact: async () => ({ ok: true, compacted: false }),
 } satisfies ContextEngine;
-vi.mock("../announce/subagent-announce.js", () => ({
+vi.mock("../announce/subagent-announce-output.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../announce/subagent-announce-output.js")>()),
   captureSubagentCompletionReply: vi.fn(async () => undefined),
-  runSubagentAnnounceFlow: announceSpy,
+}));
+vi.mock("../result.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../result.js")>()),
+  deliverSubagentResult: announceSpy,
 }));
 
 vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
@@ -236,7 +236,7 @@ describe("subagent registry steer restarts", () => {
 
   const createDeferredAnnounce = () => {
     const entered = createDeferred();
-    const delivery = createDeferred<"delivered" | "undelivered">();
+    const delivery = createDeferred();
     announceSpy.mockImplementationOnce(() => {
       entered.resolve();
       return delivery.promise;
@@ -411,7 +411,7 @@ describe("subagent registry steer restarts", () => {
       await announce.entered;
       expect(announceSpy).toHaveBeenCalledTimes(1);
       expect(runSubagentEndedHookMock).not.toHaveBeenCalled();
-      announce.resolve("delivered");
+      announce.resolve();
       await settleSubagentRegistryPersistenceWork();
       expect(runSubagentEndedHookMock).toHaveBeenCalledTimes(1);
       const hookCall = requireSubagentEndedHookCall("run-completion-delayed");
@@ -421,7 +421,7 @@ describe("subagent registry steer restarts", () => {
       expect(hookCall.ctx.runId).toBe("run-completion-delayed");
       expect(hookCall.ctx.requesterSessionKey).toBe(MAIN_REQUESTER_SESSION_KEY);
     } finally {
-      announce.resolve("delivered");
+      announce.resolve();
     }
   });
 
@@ -438,7 +438,7 @@ describe("subagent registry steer restarts", () => {
       emitLifecycleEnd("run-persistent-session");
       await announce.entered;
       expect(runSubagentEndedHookMock).not.toHaveBeenCalled();
-      announce.resolve("delivered");
+      announce.resolve();
       await settleSubagentRegistryPersistenceWork();
       expect(runSubagentEndedHookMock).not.toHaveBeenCalled();
       const run = listMainRuns()[0];
@@ -446,7 +446,7 @@ describe("subagent registry steer restarts", () => {
       expect(run?.cleanupCompletedAt).toBeTypeOf("number");
       expect(run?.endedHookEmittedAt).toBeUndefined();
     } finally {
-      announce.resolve("delivered");
+      announce.resolve();
     }
   });
 
@@ -469,24 +469,7 @@ describe("subagent registry steer restarts", () => {
       draft.cleanupCompletedAt = endedAt;
       draft.cleanupHandled = true;
       draft.archiveAtMs = endedAt;
-      draft.delivery = {
-        status: "suspended",
-        enqueuedAt: endedAt,
-        deliveredAt: endedAt,
-        announcedAt: endedAt,
-        lastDropReason: "sink_unavailable",
-        lastError: "gateway request timeout for agent",
-        payload: {
-          childRunId: draft.runId,
-          childSessionKey: draft.childSessionKey,
-          requesterSessionKey: draft.requesterSessionKey,
-          requesterDisplayKey: draft.requesterDisplayKey,
-          task: draft.task,
-          endedAt,
-        },
-        suspendedAt: endedAt,
-        suspendedReason: "expiry",
-      };
+      draft.delivery = { status: "delivered", deliveredAt: endedAt };
     });
 
     const run = await replaceRunAfterSteer({
@@ -621,17 +604,7 @@ describe("subagent registry steer restarts", () => {
     expect(run.completion).toMatchObject({ resultText: "early answer", capturedAt: 1234 });
   });
 
-  it("retries deferred parent cleanup after a descendant announces", async () => {
-    let parentAttempts = 0;
-    announceSpy.mockImplementation(async (params: unknown) => {
-      const typed = params as { childRunId?: string };
-      if (typed.childRunId === "run-parent") {
-        parentAttempts += 1;
-        return parentAttempts >= 2 ? "delivered" : "undelivered";
-      }
-      return "delivered";
-    });
-
+  it("reports a finished parent only after its descendant has reported", async () => {
     await registerRun({
       runId: "run-parent",
       childSessionKey: "agent:main:subagent:parent",
@@ -652,12 +625,12 @@ describe("subagent registry steer restarts", () => {
       emitLifecycleEnd("run-parent");
       await parentPublished;
       await settleRootWork(true);
-      expect(announcementCount("run-parent")).toBe(1);
+      expect(announcementCount("run-parent")).toBe(0);
 
       emitLifecycleEnd("run-child");
       await childPublished;
       await settleRootWork(true);
-      expect(announcementCount("run-parent")).toBe(2);
+      expect(announcementCount("run-parent")).toBe(1);
       expect(announcementCount("run-child")).toBe(1);
     } finally {
       await settleRootWork();
@@ -775,13 +748,8 @@ describe("subagent registry steer restarts", () => {
         for (const runId of batchRunIds) {
           await updateRun(runId, (draft) => {
             draft.execution.lifecycleGeneration = "previous-gateway";
-            draft.requesterSettleWake = {
-              status: "pending",
-              attemptCount: 0,
-              batchRunIds,
-              rearmGeneration: 1,
-              requesterYieldBatch: true,
-            };
+            draft.requesterTurnRunId = "paused-parent";
+            draft.requesterTurnYielded = true;
           });
         }
 
@@ -799,7 +767,10 @@ describe("subagent registry steer restarts", () => {
         expect(runs.map((run) => run.runId).toSorted()).toEqual(resumedIds);
         for (const run of runs) {
           expect(run.execution.status).toBe("running");
-          expect(run.requesterSettleWake?.batchRunIds).toEqual(resumedIds);
+          expect(run).toMatchObject({
+            requesterTurnRunId: "paused-parent",
+            requesterTurnYielded: true,
+          });
         }
       } finally {
         await settleRootWork();
@@ -812,7 +783,7 @@ describe("subagent registry steer restarts", () => {
         await keepForRestartResume();
         await expectRefusedResume(
           "run-interrupted",
-          expect.stringContaining("The Gateway restarted"),
+          expect.stringContaining("A Gateway restart interrupted this subagent"),
           settleRootWork,
         );
       } finally {

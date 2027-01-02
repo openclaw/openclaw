@@ -425,13 +425,8 @@ if (yieldReadSources.length) {
       pauseReason: index === 2 ? undefined : "sessions_yield",
       waitForMessage: index === 1 || index === 2 ? undefined : true,
       completion: { required: true },
-      requesterSettleWake: {
-        status: "pending",
-        attemptCount: 0,
-        requesterYieldBatch: true,
-        requesterRunId: `synthetic-interrupted-${index}`,
-        batchRunIds: [childId],
-      },
+      requesterTurnRunId: `synthetic-interrupted-${index}`,
+      requesterTurnYielded: true,
     } satisfies SubagentRunRecord;
     subagentRuns.set(childId, child);
     if (index === 1) {
@@ -443,11 +438,7 @@ if (yieldReadSources.length) {
         completionRequesterSessionId: childId,
         completionRequesterLifecycleRevision: childId,
         waitForMessage: true,
-        requesterSettleWake: {
-          ...child.requesterSettleWake,
-          requesterRunId: childId,
-          batchRunIds: ["synthetic-grandchild"],
-        },
+        requesterTurnRunId: childId,
       };
       subagentRuns.set(grandchild.runId, grandchild);
       subagentRuns.retireCompletionAuthority(grandchild);

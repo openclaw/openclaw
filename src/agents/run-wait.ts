@@ -162,6 +162,8 @@ export async function waitForAgentRun(params: {
   timeoutMs: number;
   callGateway?: GatewayCaller;
   signal?: AbortSignal;
+  /** Follows a run that paused for helpers or commands to the turn that continues it. */
+  resumed?: true;
 }): Promise<AgentWaitResult> {
   const timeoutMs = resolveRunWaitTimeoutMs(params.timeoutMs);
   try {
@@ -170,6 +172,7 @@ export async function waitForAgentRun(params: {
       params: {
         runId: params.runId,
         timeoutMs,
+        ...(params.resumed ? { resumed: true } : {}),
       },
       timeoutMs: addTimerTimeoutGraceMs(timeoutMs, 2_000),
       ...(params.signal ? { signal: params.signal } : {}),
@@ -179,7 +182,7 @@ export async function waitForAgentRun(params: {
       rawStatus === "timeout" || rawStatus === "pending" || rawStatus === "error"
         ? rawStatus
         : "ok";
-    const runId = params.runId;
+    const runId = typeof wait?.runId === "string" ? wait.runId : params.runId;
     const receipt = normalizeAgentRunTerminalReceipt(wait?.terminalReceipt);
     const stopReason = typeof wait?.stopReason === "string" ? wait.stopReason : undefined;
     const terminalOutcome = buildAgentRunTerminalOutcomeFromWaitResult({ ...wait, status });
@@ -192,6 +195,7 @@ export async function waitForAgentRun(params: {
             error: terminalOutcome?.error,
           });
     return {
+      runId,
       status: normalized.status,
       error: normalized.error,
       startedAt: typeof wait?.startedAt === "number" ? wait.startedAt : undefined,
@@ -205,6 +209,7 @@ export async function waitForAgentRun(params: {
       terminalReply: normalizeAgentRunTerminalReplySnapshot(wait?.terminalReply),
       sourceReplyDelivered:
         receipt?.runId === runId && receipt.sourceReplyDelivered === true ? true : undefined,
+      payloads: Array.isArray(wait?.payloads) ? wait.payloads : undefined,
     };
   } catch (err) {
     return normalizeAgentWaitError(err);
@@ -225,12 +230,16 @@ export async function waitForAgentRunReply(params: {
   runId: string;
   timeoutMs: number;
   callGateway?: GatewayCaller;
+  resumed?: true;
+  signal?: AbortSignal;
   untilTerminal?: true;
 }): Promise<AgentWaitResult & { replyText?: string }> {
   const scopeSignal = getAsyncWorkSignal();
   const signal = params.untilTerminal
-    ? AbortSignal.any([getGatewayRestartDrainSignal(), ...(scopeSignal ? [scopeSignal] : [])])
-    : undefined;
+    ? AbortSignal.any(
+        [getGatewayRestartDrainSignal(), scopeSignal, params.signal].filter((s) => s !== undefined),
+      )
+    : params.signal;
   let wait: AgentWaitResult;
   for (;;) {
     signal?.throwIfAborted();

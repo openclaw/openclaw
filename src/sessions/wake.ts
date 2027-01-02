@@ -20,6 +20,7 @@ import {
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import {
   runWithChildDiagnosticTraceContext,
@@ -80,8 +81,24 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
-  onStartFailed?: () => void;
+  options?: Pick<
+    SessionEventOptions,
+    | "deliver"
+    | "deliveryContext"
+    | "media"
+    | "onAdopted"
+    | "onCompleted"
+    | "privateCompletion"
+    | "replyExpectation"
+    | "resumesRunId"
+    | "subagentCompletions"
+    | "timeoutOverrideSeconds"
+    | "turnTainted"
+    | "unansweredText"
+  >;
+  onUnread?: (stopped: boolean) => void;
+  /** The saved result as it should read now that its turn is about to start. */
+  revise?: (saved: Owed) => Owed;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -97,7 +114,7 @@ type OwedWakeReceipt = {
 type Part = {
   withdrawn: boolean;
   settled: Deferred<boolean>;
-  onStartFailed?: () => void;
+  onUnread?: (stopped: boolean) => void;
 };
 class TurnDeferredError extends Error {}
 type Waiting = Omit<OwedWake, "admit"> & {
@@ -113,7 +130,7 @@ type Waiting = Omit<OwedWake, "admit"> & {
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
   cancelTurn?: () => boolean;
-  saving?: Promise<void>;
+  saving?: Promise<boolean>;
   outcome?: SessionEventOutcome;
 };
 
@@ -142,16 +159,17 @@ const log = createSubsystemLogger("sessions/wake");
 const loopsByGateway = new WeakMap<AbortSignal, Map<string, Waiting[]>>();
 
 export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
+  const { to } = wake.owed;
   const key = JSON.stringify([
-    wake.owed.to.storePath,
-    wake.owed.to.agentId,
-    wake.owed.to.sessionKey,
+    resolveSqliteTargetFromSessionStorePath(to.storePath, { agentId: to.agentId }).path,
+    to.agentId,
+    to.sessionKey,
     wake.requester,
   ]);
   const part: Part = {
     withdrawn: false,
     settled: createDeferredCore(),
-    onStartFailed: wake.onStartFailed,
+    onUnread: wake.onUnread,
   };
   const gateway = getGatewayRestartDrainSignal();
   const loops = loopsByGateway.get(gateway) ?? new Map<string, Waiting[]>();
@@ -230,7 +248,7 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
       for (const item of waiting) {
         item.taken = false;
         if (!(error instanceof TurnDeferredError)) {
-          item.parts.forEach((part) => part.onStartFailed?.());
+          item.parts.forEach((part) => part.onUnread?.(false));
         }
       }
       // Once the wait stops growing, the reason has been logged often enough.
@@ -256,7 +274,8 @@ async function saveOwed(item: Waiting): Promise<void> {
 }
 
 async function oweAgain(item: Waiting): Promise<boolean> {
-  const again = item.outcome && afterFailedTurn(item.owed, item.outcome);
+  const again =
+    item.outcome && !item.options?.subagentCompletions && afterFailedTurn(item.owed, item.outcome);
   const allowed = again && (await mayOweAgain(item.owed));
   item.outcome = undefined;
   if (!again || !allowed || isStopped(item)) {
@@ -377,7 +396,8 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
     finish(waiting, item, answered);
     return false;
   }
-  item.owed = stored ?? item.owed;
+  const owed = stored ?? item.owed;
+  item.owed = item.revise?.(owed) ?? owed;
   return true;
 }
 
@@ -474,6 +494,27 @@ async function gather(
     );
     head.owed = combined;
     head.admits = admits;
+    const shared = [head, ...others].flatMap(({ options }) => options ?? []);
+    if (shared.length > 0) {
+      head.options = {
+        ...head.options,
+        media: shared.flatMap(({ media }) => media ?? []),
+        onAdopted: async (runId) => {
+          for (const options of shared) {
+            await options.onAdopted?.(runId);
+          }
+        },
+        onCompleted: (result) => {
+          for (const options of shared) {
+            options.onCompleted?.(result);
+          }
+        },
+        subagentCompletions:
+          head.options?.subagentCompletions &&
+          shared.flatMap((options) => options.subagentCompletions ?? []),
+        unansweredText: shared.flatMap((options) => options.unansweredText ?? []).join("\n"),
+      };
+    }
     for (const item of others) {
       head.parts.push(...item.parts);
       item.releaseRequest();
@@ -489,6 +530,9 @@ const turnKey = ({ owed, options, standIn, model }: Waiting) =>
     model,
     standIn || isSubagentSessionKey(owed.to.sessionKey) ? owed.originFacts?.sourceRunId : undefined,
     options?.resumesRunId,
+    options?.privateCompletion,
+    options?.replyExpectation,
+    options?.turnTainted,
     owed.originFacts?.mcpTask,
     owed.originFacts?.sourcePolicy,
     owed.originFacts?.execDelivery,
@@ -599,6 +643,7 @@ async function end(
     await withhold(item.owed, cause, disposition);
   }
   if (cause === "user-stop") {
+    item.parts.forEach((part) => part.onUnread?.(true));
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {
     log.warn(

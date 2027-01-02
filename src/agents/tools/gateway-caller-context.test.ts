@@ -88,7 +88,7 @@ describe("gateway caller context wrapper", () => {
     await withCaller(
       { operationalRunInstance: runInstance("watch-stop"), approvalSignals: [stop.signal] },
       async () => {
-        const prepared = await prepareGatewayToolCallerAssertion();
+        const prepared = prepareGatewayToolCallerAssertion();
         try {
           prepared.assertCurrent?.();
           stop.abort(new Error("synthetic Stop"));

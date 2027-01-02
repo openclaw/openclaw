@@ -18,6 +18,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as webMedia from "../../media/web-media.js";
 import type { MusicGenerationProvider } from "../../music-generation/provider-types.js";
 import * as musicGenerationRuntime from "../../music-generation/runtime.js";
@@ -190,6 +191,7 @@ function expectMusicGenerateTool(
 }
 
 beforeEach(() => {
+  setRuntimeConfigSnapshot({});
   listMusicGenerationProvidersMock.mockReturnValue([]);
   [
     musicGenerationRuntimeMocks.generateMusic,
@@ -301,9 +303,6 @@ it("keeps provider lyrics and generated attachment metadata from becoming delive
   });
   const text = textOf(result);
   const details = detailsOf(result);
-  const attachments = details.attachments as NonNullable<
-    NonNullable<Parameters<typeof formatAgentInternalEventsForPrompt>[0]>[number]["attachments"]
-  >;
   const immediate = parseGeneratedReply(text);
 
   expect(immediate.mediaUrls ?? []).toEqual([]);
@@ -321,14 +320,12 @@ it("keeps provider lyrics and generated attachment metadata from becoming delive
       status: "ok",
       statusLabel: "completed successfully",
       result: text,
-      attachments,
-      mediaUrls: ["/tmp/operator-approved-song.mp3"],
       replyInstruction: "Deliver the generated song.",
     },
   ]);
   const delivered = parseGeneratedReply(detached);
 
-  expect(delivered.mediaUrls).toEqual(["/tmp/operator-approved-song.mp3"]);
+  expect(delivered.mediaUrls ?? []).toEqual([]);
   expect(delivered.replyToId).toBeUndefined();
   expect(delivered.audioAsVoice).toBeUndefined();
 });

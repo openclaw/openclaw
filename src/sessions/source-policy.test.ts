@@ -50,6 +50,10 @@ it("allows no tools when the saved limits cannot be read", () => {
   expect(restoreSourcePolicy({ toolsAllow: 1 }, undefined, SESSION_KEY).toolsAllow).toEqual([]);
 });
 
+it("allows no tools when nobody signed in and no limits were saved", () => {
+  expect(restoreSourcePolicy(undefined, undefined, SESSION_KEY, true).toolsAllow).toEqual([]);
+});
+
 it("names the signed-in person when nothing was saved, and only then", () =>
   withOpenClawTestState({}, async () => {
     const { id } = ensureProfileForEmail("bob@example.com");

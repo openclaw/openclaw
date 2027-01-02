@@ -46,10 +46,6 @@ export function createCodingToolsGatewayCaller(params: {
     config: options?.config,
     capabilityProfile,
   });
-  const settleBatch =
-    capabilityProfile.policy.requesterPolicySource === "completion-handoff"
-      ? options?.trustedInternalHandoff?.settleBatch
-      : undefined;
   const identity =
     options && agentId && sessionKey?.trim()
       ? {
@@ -86,9 +82,6 @@ export function createCodingToolsGatewayCaller(params: {
             : {}),
           ...(options.requesterModel ? { sessionEventModel: options.requesterModel } : {}),
           sessionEventCwd: options.sandbox?.enabled ? undefined : options.cwd,
-          receiptAdmissions: settleBatch?.receiptAdmission
-            ? [settleBatch.receiptAdmission]
-            : undefined,
           assertToolAllowed: (toolName: string) => {
             if (
               !isConversationToolAllowed(

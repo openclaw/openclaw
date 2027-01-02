@@ -202,16 +202,12 @@ export function writeChildSession(
   });
 }
 
-export function createOrphanedRequiredDelivery(
-  status: "pending" | "suspended" | "in_progress",
-): SubagentRunRecord {
+export function createOrphanedRequiredDelivery(id: string): SubagentRunRecord {
   const now = Date.now();
-  const runId = `run-orphan-${status}-delivery`;
-  const childSessionKey = `agent:main:subagent:orphan-${status}-delivery`;
-  const terminalReply = { disposition: "visible" as const, text: "durable final reply" };
+  const runId = `run-orphan-${id}-delivery`;
   return createSubagentRunRecord({
     runId,
-    childSessionKey,
+    childSessionKey: `agent:main:subagent:orphan-${id}-delivery`,
     task: "deliver after restart",
     childSessionIdentity: { sessionId: `sess-${runId}` },
     cleanup: "delete",
@@ -225,27 +221,9 @@ export function createOrphanedRequiredDelivery(
       required: true,
       resultText: "canonical final reply",
       capturedAt: now,
-      terminalReply,
+      terminalReply: { disposition: "visible", text: "durable final reply" },
     },
-    delivery: {
-      status,
-      ...(status === "suspended" ? { suspendedAt: now, suspendedReason: "expiry" as const } : {}),
-      ...(status === "in_progress"
-        ? { disposition: "session_queued" as const, queueId: "queue-1" }
-        : {}),
-      payload: {
-        requesterSessionKey: "agent:main:main",
-        requesterDisplayKey: "main",
-        childSessionKey,
-        childRunId: runId,
-        task: "deliver after restart",
-        startedAt: now - 50,
-        endedAt: now,
-        outcome: { status: "ok" },
-        expectsCompletionMessage: true,
-        terminalReply,
-      },
-    },
+    delivery: { status: "pending" },
   });
 }
 

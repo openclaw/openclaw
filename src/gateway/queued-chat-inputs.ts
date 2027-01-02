@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget } from "../agents/bash-tools.exec-notify.js";
+import { wakeForResultOf, wakeForSubagentResult } from "../agents/subagents/result.js";
 import { readExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type {
   ScriptWakeOrigin,
@@ -47,6 +48,7 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { readSubagentOrigin, type Owed } from "../sessions/owed.js";
 import { readReplyRecipient } from "../sessions/reply-recipient.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { captureSourcePolicy } from "../sessions/source-policy.js";
@@ -634,7 +636,9 @@ export async function continueSessionQueuedInputs(
     const owedText = message.content;
     const originFacts = asOptionalRecord(asOptionalRecord(message)?.originFacts);
     const owedSource = originFacts?.operatorSource;
+    const subagent = readSubagentOrigin(originFacts?.subagent);
     if (
+      !subagent &&
       isOwedExecOutputForRetirement(message) &&
       typeof owedText === "string" &&
       isMissingOwedExecRequester(owedSource) &&
@@ -665,6 +669,24 @@ export async function continueSessionQueuedInputs(
     let awaitingAdmission = true;
     let recoveringScriptWake = false;
     try {
+      if (subagent && owedKind && typeof owedText === "string") {
+        const owed: Owed = {
+          id: row.idempotency_key,
+          to: chatRef(target),
+          kind: owedKind,
+          text: owedText,
+          originFacts: {
+            operatorSource: owedSource ? decodeQueuedOperatorRecoverySource(owedSource) : undefined,
+            sourcePolicy: originFacts?.sourcePolicy,
+            sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+            subagent,
+          },
+        };
+        owedResults.push(
+          wakeForSubagentResult(owed, subagent, target.sessionId, context.resolveGatewayContext),
+        );
+        return undefined;
+      }
       if (owedKind && typeof owedText === "string") {
         const requester = JSON.stringify(owedSource) ?? "";
         const sourcePolicy = originFacts?.sourcePolicy;
@@ -731,12 +753,6 @@ export async function continueSessionQueuedInputs(
         return await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
           recoverScriptWake(context, target, row, scriptWake, text, options.signal, assertCurrent),
         );
-      }
-      if (
-        message.provenance?.kind === "inter_session" &&
-        message.provenance.sourceTool === "subagent_settle"
-      ) {
-        throw new Error("Queued helper result requires its original delivery owner");
       }
       if (
         message.provenance?.kind === "inter_session" &&
@@ -1085,7 +1101,12 @@ export async function continueSessionQueuedInputs(
       return { error, retryScriptWake: false };
     });
     for (const result of owedResults.splice(0)) {
-      wakeForOwed(result);
+      const helper = result.owed.originFacts?.subagent;
+      if (helper) {
+        wakeForResultOf(helper.runId, result);
+      } else {
+        wakeForOwed(result);
+      }
     }
     return failure;
   };

@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
@@ -15,6 +16,8 @@ import {
   stageActivePluginRegistry,
 } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { owe } from "../sessions/owed.js";
 import {
   authorizeCanonicalUserChannelIdentity,
   changeCanonicalUserChannelIdentity,
@@ -592,6 +595,31 @@ it.for([
       },
     ),
 );
+
+it("still reports the chat's own refused turn while another result waits", ({ signal }) =>
+  withRefusedResume(
+    {
+      sessionKey: MAIN,
+      source: none,
+      entry: { activeWriterRunId: "interrupted" },
+      marker: { sourceRunId: "interrupted" },
+      signal,
+    },
+    async ({ restart, transcript }) => {
+      await owe({
+        id: "waiting-result",
+        to: chatRef({
+          agentId: "main",
+          sessionKey: MAIN,
+          storePath: resolveDefaultSessionStorePath("main"),
+        }),
+        kind: "exec",
+        text: "A command finished.",
+      });
+      await restart();
+      expect(await transcript()).toContain("did not resume this run");
+    },
+  ));
 
 it("sends one note per refused turn when shutdown saved no run id", ({ signal }) =>
   withRefusedResume(

@@ -26,6 +26,7 @@ import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GatewayRestartResumeWindow } from "../infra/gateway-boot-lifecycle.js";
 import { retryAsync, type RetryOptions } from "../infra/retry.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -61,15 +62,10 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
   context: Pick<GatewayRequestContext, "restartResumeWindows">;
 };
 
-function hasPendingRequesterChild(sessionKey: string): boolean {
+function hasOpenRequesterChild(sessionKey: string): boolean {
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-    if (
-      child.requesterSettleWake ||
-      (child.lateExecCompletion?.pendingMessage !== undefined &&
-        !child.lateExecCompletion.settled) ||
-      child.delivery?.status === "pending" ||
-      child.delivery?.status === "in_progress"
-    ) {
+    const status = child.delivery?.status;
+    if (status === "pending" || (status === "delivered" && !child.cleanupCompletedAt)) {
       return true;
     }
   }
@@ -144,7 +140,7 @@ async function prepareRestartStore(
           signal,
           sessionKeys: [
             ...orphanedKeys,
-            ...[...listSubagentRequesterSessionKeys()].filter(hasPendingRequesterChild),
+            ...[...listSubagentRequesterSessionKeys()].filter(hasOpenRequesterChild),
           ],
           select: ({ sessionKey, entry }) => {
             if (orphanedKeys.has(sessionKey)) {
@@ -157,8 +153,10 @@ async function prepareRestartStore(
             return Boolean(
               entry.resumeAfterRestart ||
               entry.mainRestartRecovery ||
-              (entry.lifecycleRunId && entry.status === undefined) ||
-              hasPendingRequesterChild(sessionKey),
+              (entry.status === undefined &&
+                (entry.lifecycleRunId ||
+                  (orphanedKeys.has(sessionKey) && isSubagentSessionKey(sessionKey)))) ||
+              hasOpenRequesterChild(sessionKey),
             );
           },
         },
@@ -217,25 +215,31 @@ export function resolveStartupRestartMarker(
     skip,
     windows,
     retained,
+    hasUnreadInput,
   }: {
     parked: ReturnType<typeof resolveSessionYieldWait>;
     skip: ReturnType<typeof restartResumeSkipReason>;
     windows: PreparedRestartStore["windows"];
     retained?: SubagentRunRecord;
+    hasUnreadInput?: boolean;
   },
 ) {
+  const unstartedRun =
+    skip === "subagent" && hasUnreadInput && !selected.lifecycleRunId ? retained?.runId : undefined;
+  const runId = selected.lifecycleRunId ?? unstartedRun;
   const orphanedRun =
     (!parked || parked === "resume") &&
-    selected.lifecycleRunId &&
+    runId &&
     sameRunAsSnapshot &&
     selected.status === undefined &&
     (!skip ||
+      unstartedRun ||
       (skip === "subagent" &&
         retained !== undefined &&
         isRestartRecoveryPending(selected, { runId: retained.runId }))) &&
-    !hasAgentRunContextExecutionOwner(selected.lifecycleRunId) &&
+    !hasAgentRunContextExecutionOwner(runId) &&
     (!selected.activeWriterRunId || !hasAgentRunContextExecutionOwner(selected.activeWriterRunId))
-      ? selected.lifecycleRunId
+      ? runId
       : undefined;
   const stale =
     Boolean(selected.resumeAfterRestart || orphanedRun || parked || selected.mainRestartRecovery) &&
@@ -262,11 +266,10 @@ export function resolveStartupRestartMarker(
   ) {
     return { orphanedRun, marker: undefined, reason: "reply-completed" };
   }
+  const startedAt = unstartedRun ? retained?.createdAt : selected.startedAt;
   const inCrashWindow = windows?.some(
     (window) =>
-      selected.startedAt !== undefined &&
-      selected.startedAt >= window.startedAt &&
-      selected.startedAt < window.endedAt,
+      startedAt !== undefined && startedAt >= window.startedAt && startedAt < window.endedAt,
   );
   const crashed =
     !retained && inCrashWindow && hasAdmittedRestartSource(admitted, orphanedRun)

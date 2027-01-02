@@ -294,10 +294,7 @@ export async function startOrResumeThread(
         }),
       );
     }
-    const stageBindingReplacement = (
-      operation: string,
-      reason: "tools" | "runtime" = "runtime",
-    ) => {
+    const stageBindingReplacement = (operation: string) => {
       const current = binding;
       if (!current?.threadId) {
         return;
@@ -305,30 +302,19 @@ export async function startOrResumeThread(
       assertReplacementAllowed(operation);
       assert();
       binding = undefined;
-      if (
-        reason === "tools" &&
-        params.params.trustedInternalHandoff?.kind === "subagent-completion"
-      ) {
-        preserveExistingBinding = true;
-        return;
-      }
       replacementPredecessor = current;
     };
     const rotateStaleBinding = (
       current: CodexAppServerThreadBinding,
       changed: string,
-      reason: "tools" | "runtime",
       details?: Record<string, unknown>,
     ) => {
       embeddedAgentLog.info(`codex app-server ${changed} changed; starting a new thread`, {
         threadId: current.threadId,
         ...details,
       });
-      stageBindingReplacement(`changing ${changed}`, reason);
+      stageBindingReplacement(`changing ${changed}`);
     };
-    const transientDelegationRestriction =
-      params.params.delegationCapability === "report_only" ||
-      params.params.delegationCapability === "host_only";
     const persistentWebSearchRestriction =
       params.webSearchAllowed === false && params.persistentWebSearchAllowed === false;
     const transientNativeToolRestriction = isTransientCodexRestrictedTurn(
@@ -341,7 +327,6 @@ export async function startOrResumeThread(
       params.ephemeral === true ||
       transientNativeToolRestriction ||
       transientWebSearchRestriction ||
-      transientDelegationRestriction ||
       (!ringZeroActive &&
         params.nativeProviderWebSearchSupport === "unknown" &&
         !binding?.threadId);
@@ -353,10 +338,7 @@ export async function startOrResumeThread(
         stageBindingReplacement,
         releaseRetainedThread: (threadId, assertCurrent) =>
           releaseRetainedThread(threadId, initialBoundClientId, assertCurrent, "resume"),
-        transientRestriction:
-          transientDelegationRestriction ||
-          transientNativeToolRestriction ||
-          transientWebSearchRestriction,
+        transientRestriction: transientNativeToolRestriction || transientWebSearchRestriction,
       });
       return publishCodexThreadInferenceBinding(params, resumed);
     }
@@ -392,7 +374,7 @@ export async function startOrResumeThread(
           binding: binding.appServerRuntimeFingerprint,
         })
       ) {
-        rotateStaleBinding(binding, "runtime identity", "runtime", {
+        rotateStaleBinding(binding, "runtime identity", {
           connectionClass: params.appServer.connectionClass,
         });
       } else if (
@@ -420,7 +402,7 @@ export async function startOrResumeThread(
       !restrictedToolSurface &&
       binding.nativeToolPolicyRestricted === true
     ) {
-      stageBindingReplacement("rotating a host-policy-restricted thread binding", "tools");
+      stageBindingReplacement("rotating a host-policy-restricted thread binding");
     }
     if (binding?.threadId && (transientNativeToolRestriction || transientWebSearchRestriction)) {
       assertReplacementAllowed("starting a turn-restricted thread");
@@ -480,18 +462,18 @@ export async function startOrResumeThread(
     if (configuredMcpOwnershipChanged && binding?.threadId) {
       const predecessorBinding = binding;
       preserveExistingBinding = false;
-      stageBindingReplacement("changing configured MCP ownership", "tools");
+      stageBindingReplacement("changing configured MCP ownership");
       embeddedAgentLog.debug(
         "codex app-server configured MCP ownership changed; starting a new thread",
         { threadId: predecessorBinding.threadId },
       );
     }
     if (binding?.restrictedThreadConfigFingerprint && params.nativeCodeModeEnabled !== false) {
-      stageBindingReplacement("rotating a native-tool-disabled thread binding", "tools");
+      stageBindingReplacement("rotating a native-tool-disabled thread binding");
     }
     if (binding?.threadId && params.nativeCodeModeEnabled === false && !ringZeroActive) {
       if (!binding.restrictedThreadConfigFingerprint) {
-        stageBindingReplacement("transitioning an unattested restricted binding", "tools");
+        stageBindingReplacement("transitioning an unattested restricted binding");
       } else {
         restrictedResumeCandidate = true;
       }
@@ -516,7 +498,7 @@ export async function startOrResumeThread(
         );
         preserveExistingBinding = true;
       } else {
-        rotateStaleBinding(binding, "MCP config", "tools");
+        rotateStaleBinding(binding, "MCP config");
       }
       binding = undefined;
     }
@@ -548,16 +530,8 @@ export async function startOrResumeThread(
         );
         preserveExistingBinding = true;
       } else {
-        rotateStaleBinding(binding, "web search config", "tools");
+        rotateStaleBinding(binding, "web search config");
       }
-      binding = undefined;
-    }
-    if (binding?.threadId && transientDelegationRestriction) {
-      assertReplacementAllowed("starting a delegation-restricted turn");
-      embeddedAgentLog.debug(
-        "codex app-server delegation restricted for turn; starting transient thread",
-        { threadId: binding.threadId },
-      );
       binding = undefined;
     }
     const verifiedRenewal =
@@ -582,12 +556,12 @@ export async function startOrResumeThread(
           nextLegacy: compareManaged ? undefined : legacyUserMcpServersFingerprint,
         })
       ) {
-        rotateStaleBinding(binding, "user MCP config", "tools");
+        rotateStaleBinding(binding, "user MCP config");
       } else if (
         binding.networkProxyConfigFingerprint !== networkProxyConfigFingerprint ||
         binding.networkProxyProfileName !== params.appServer.networkProxy?.profileName
       ) {
-        rotateStaleBinding(binding, "network proxy config", "runtime");
+        rotateStaleBinding(binding, "network proxy config");
       } else if (
         isCodexPluginThreadBindingStale({
           codexPluginsEnabled: params.pluginThreadConfig?.enabled ?? false,
@@ -597,14 +571,14 @@ export async function startOrResumeThread(
           hasBindingPolicyContext: Boolean(binding.pluginAppPolicyContext),
         })
       ) {
-        rotateStaleBinding(binding, "plugin app config", "tools");
+        rotateStaleBinding(binding, "plugin app config");
       } else if (
         binding.dynamicToolsFingerprint &&
         params.dynamicTools.length > 0 &&
         binding.dynamicToolsContainDeferred !== dynamicToolsContainDeferred &&
         (binding.dynamicToolsContainDeferred !== undefined || !dynamicToolsContainDeferred)
       ) {
-        rotateStaleBinding(binding, "dynamic tool loading", "tools");
+        rotateStaleBinding(binding, "dynamic tool loading");
       }
     }
     if (binding?.threadId && (binding.contextEngine || contextEngineBinding)) {
@@ -620,7 +594,7 @@ export async function startOrResumeThread(
           buildLoadedPluginThreadConfig,
         );
         retainBackgroundPredecessor = backgroundRetentionReason === "retained";
-        rotateStaleBinding(binding, "context-engine binding", "runtime", {
+        rotateStaleBinding(binding, "context-engine binding", {
           backgroundRetentionReason,
           engineId: contextEngineBinding?.engineId,
           previousEngineId: binding.contextEngine?.engineId,
@@ -659,7 +633,7 @@ export async function startOrResumeThread(
             },
           );
         } else {
-          rotateStaleBinding(binding, "dynamic tool catalog", "tools");
+          rotateStaleBinding(binding, "dynamic tool catalog");
         }
       } else {
         if (verifiedRenewal && mcpOAuthFingerprint) {
@@ -703,7 +677,6 @@ export async function startOrResumeThread(
             incognito
               ? "rotating an unavailable ephemeral thread binding"
               : "rotating a stale plugin app binding",
-            incognito ? "runtime" : "tools",
           );
         } else {
           const resumeBinding = binding;

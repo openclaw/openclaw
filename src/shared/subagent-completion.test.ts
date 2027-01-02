@@ -15,6 +15,10 @@ describe("subagentCompletionForOutcome", () => {
       ...child,
       outcome: "killed",
     });
+    expect(subagentCompletionForOutcome(child, "interrupted")).toEqual({
+      ...child,
+      outcome: "interrupted",
+    });
     expect(subagentCompletionForOutcome(child, "unknown")).toBeUndefined();
   });
 });

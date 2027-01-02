@@ -14,9 +14,9 @@ import {
   currentRun,
   holdAnnouncementCommand,
   installEndedHook,
+  markExecutionComplete,
   registerSuccessor,
   storedAnnouncement,
-  suspendRun,
   updateRun,
 } from "./subagent-announcement.test-support.js";
 import * as registryDeps from "./subagent-registry-deps.js";
@@ -27,7 +27,6 @@ import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixtur
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { resumeSubagentRun, prepareSubagentSessionCleanupRevocation } from "./subagent-registry.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
-import { testing } from "./subagent-registry.test-helpers.js";
 
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
 
@@ -69,11 +68,15 @@ it.each(["keep", "delete"] as const)("settles registered quiet %s completion", a
   });
   completeRegistered(run);
   await fixture.settle();
-  expect(storedAnnouncement(runId)).toMatchObject({
-    cleanupCompletedAt: expect.any(Number),
-    execution: { status: "terminal", outcome: { status: "ok" } },
-    delivery: { status: "not_required" },
-  });
+  if (cleanup === "keep") {
+    expect(storedAnnouncement(runId)).toMatchObject({
+      cleanupCompletedAt: expect.any(Number),
+      execution: { status: "terminal", outcome: { status: "ok" } },
+      delivery: { status: "not_required" },
+    });
+  } else {
+    expect(storedAnnouncement(runId)).toBeUndefined();
+  }
   expect(fixture.announce).not.toHaveBeenCalled();
   expect(deleted).toHaveLength(cleanup === "delete" ? 1 : 0);
   if (cleanup === "delete") {
@@ -123,7 +126,6 @@ it("retains registered cleanup admission behind a durable write while a successo
     await ready.promise;
     expect(currentRun(run.runId)?.cleanupHandled).not.toBe(true);
     expect(storedAnnouncement(run.runId)?.cleanupHandled).not.toBe(true);
-    expect(fixture.wake).not.toHaveBeenCalled();
     resumeSubagentRun(run.runId);
     registration = registerSuccessor(entry, "new child generation", {
       runId: `${run.runId}-successor`,
@@ -133,7 +135,6 @@ it("retains registered cleanup admission behind a durable write while a successo
     await predecessor;
     await registration;
     await fixture.settle();
-    expect(fixture.wake).toHaveBeenCalledOnce();
     expect(storedAnnouncement(run.runId)).toMatchObject({
       cleanupCompletedAt: expect.any(Number),
       execution: { status: "terminal", suppressSessionEffects: true },
@@ -152,11 +153,9 @@ it("retains registered cleanup admission behind a durable write while a successo
 
 it("refuses cleanup before capture when its database is closed", async () => {
   const joinWork = observeRootWork();
-  const run = await registerCompletion("sealed-cleanup-start", { holdForRequester: true });
-  completeRegistered(run);
-  await joinWork(true);
-  await fixture.settle();
+  const run = await registerCompletion("sealed-cleanup-start", { expectsCompletionMessage: true });
   await updateRun(run.runId, (draft) => {
+    markExecutionComplete(draft);
     draft.suppressCompletionDelivery = true;
   });
   const entry = currentRun(run.runId)!;
@@ -173,7 +172,6 @@ it("refuses cleanup before capture when its database is closed", async () => {
     await closing;
     expect(entry.cleanupHandled).not.toBe(true);
     expect(storedAnnouncement(run.runId)).toEqual(before);
-    expect(fixture.wake).not.toHaveBeenCalled();
     start.mockRestore();
     resumeSubagentRun(run.runId);
     await joinWork(true);
@@ -188,9 +186,9 @@ it("refuses cleanup before capture when its database is closed", async () => {
 });
 
 it.each(["current", "revoked", "source switched", "yielded"] as const)(
-  "uses current authority for an ended hook after legacy delivery settlement (%s)",
+  "uses current authority for an ended hook after its result was delivered (%s)",
   async (change) => {
-    const runId = "suspended-announcement-hook";
+    const runId = "delivered-announcement-hook";
     const waitResult = createDeferredCore<Record<string, unknown>>();
     const waitStarted = createDeferredCore();
     if (change === "yielded") {
@@ -203,8 +201,12 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
         return await waitResult.promise;
       });
     }
-    const { childSessionKey } = await registerCompletion(runId, { holdForRequester: true });
+    const { childSessionKey } = await registerCompletion(runId, {
+      expectsCompletionMessage: true,
+    });
     await updateRun(runId, (draft) => {
+      markExecutionComplete(draft);
+      draft.delivery = { status: "delivered", deliveredAt: Date.now() };
       draft.retainAttachmentsOnKeep = true;
     });
     const registeredEntry = currentRun(runId);
@@ -212,15 +214,6 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
     if (change === "yielded") {
       await waitStarted.promise;
     }
-
-    const settleCompletion = observeRootWork();
-    try {
-      completeRegistered({ runId, childSessionKey }, "Suspended synthetic result.");
-    } finally {
-      await settleCompletion();
-    }
-
-    await fixture.settle();
 
     const originalSource = captureOpenClawStateWorkerContext();
     const replacementDir = path.join(fixture.stateDir, "replacement-state");
@@ -230,7 +223,6 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
       });
     }
     let pausedRecord: ReturnType<typeof currentRun>;
-    await suspendRun(runId);
     const ended = vi.fn(async () => {});
     const registry = installEndedHook(ended);
     const ready = createDeferredCore();
@@ -242,11 +234,7 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
         await release.promise;
         return registry;
       });
-    const sweeping = testing.sweepOnceForTests();
-    const sweepOutcome = sweeping.then(
-      () => ({ completed: true as const }),
-      (error: unknown) => ({ completed: false as const, error }),
-    );
+    resumeSubagentRun(runId);
     try {
       await ready.promise;
 
@@ -278,7 +266,6 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
         expect(storedAnnouncement(runId)?.pauseReason).toBe("sessions_yield");
       }
       release.resolve();
-      const outcome = await sweepOutcome;
       await fixture.settle().catch(async (error: unknown) => {
         if (change !== "source switched" || !(error instanceof AggregateError)) {
           throw error;
@@ -294,18 +281,10 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
       });
       expect(ended).toHaveBeenCalledTimes(change === "current" ? 1 : 0);
       if (change === "source switched") {
-        if (!outcome.completed) {
-          expect(outcome.error).toMatchObject({
-            message: "Queued registry write lost its original database",
-          });
-        }
         expect(loadSubagentRegistryFromSqlite().has(runId)).toBe(false);
-      } else {
-        expect(outcome).toEqual({ completed: true });
-        if (change === "yielded") {
-          expect(currentRun(runId)).toEqual(pausedRecord);
-          expect(storedAnnouncement(runId)?.pauseReason).toBe("sessions_yield");
-        }
+      } else if (change === "yielded") {
+        expect(currentRun(runId)).toEqual(pausedRecord);
+        expect(storedAnnouncement(runId)?.pauseReason).toBe("sessions_yield");
       }
       if (change !== "yielded") {
         expect(currentRun(runId)?.delivery?.status).toBe("delivered");
@@ -317,11 +296,7 @@ it.each(["current", "revoked", "source switched", "yielded"] as const)(
       waitResult.resolve({ status: "pending" });
       release.resolve();
       preparingHook.mockRestore();
-      try {
-        await Promise.allSettled([sweeping]);
-      } finally {
-        setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
-      }
+      setTestEnvValue("OPENCLAW_STATE_DIR", fixture.stateDir);
     }
   },
 );

@@ -136,13 +136,8 @@ test("projects only an exact requester cohort and wake-armed command as separate
     expect(row()).not.toHaveProperty("yieldWaitReasons");
     const armedChild: typeof child = {
       ...child,
-      requesterSettleWake: {
-        status: "pending" as const,
-        attemptCount: 0,
-        batchRunIds: [child.runId],
-        requesterRunId: entry.lifecycleRunId,
-        requesterYieldBatch: true,
-      },
+      requesterTurnRunId: entry.lifecycleRunId,
+      requesterTurnYielded: true,
     };
     subagentRuns.set(child.runId, armedChild);
     expect(row().yieldWaitReasons).toEqual(["children"]);
@@ -163,7 +158,7 @@ test("projects only an exact requester cohort and wake-armed command as separate
       waitingForBackgroundProcess: true,
       yieldWaitReasons: ["children", "background-command"],
     });
-    subagentRuns.set(child.runId, { ...armedChild, requesterSettleWake: undefined });
+    subagentRuns.set(child.runId, { ...armedChild, requesterTurnYielded: undefined });
     expect(row().yieldWaitReasons).toEqual(["background-command"]);
     subagentRuns.delete(child.runId);
     expect(row().goalRunState).toBe("waiting");

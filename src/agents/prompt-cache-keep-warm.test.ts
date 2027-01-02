@@ -350,7 +350,7 @@ it("forgets the unused summary of a removed chat", async () => {
 describe("keep-warm eligibility", () => {
   const report = {
     tail: "handoff",
-    inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+    inputProvenance: { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
   } as const;
   const person = { runId: "run-person" } as const;
   const scheduledJob = {
@@ -598,17 +598,8 @@ describe("keep-warm eligibility", () => {
           ? {}
           : params.batchYielded
             ? {
-                requesterSettleWake: {
-                  status: "pending" as const,
-                  attemptCount: 0,
-                  batchRunIds: (params.children ?? []).flatMap((other, otherIndex) =>
-                    other.delegation === child.delegation
-                      ? [`child-${params.sessionId}-${otherIndex}`]
-                      : [],
-                  ),
-                  requesterYieldBatch: true as const,
-                  requesterRunId: delegations[child.delegation]!.runId,
-                },
+                requesterTurnRunId: delegations[child.delegation]!.runId,
+                requesterTurnYielded: true as const,
               }
             : { requesterTurnRunId: delegations[child.delegation]!.runId }),
         ...(child.reported

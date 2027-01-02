@@ -34,7 +34,6 @@ describe("canResolveScheduledConfiguredMcpCreatorAuthority", () => {
     ["non-owner", { senderIsOwner: false }],
     ["external sender", { senderId: "sender-1" }],
     ["input provenance", { inputProvenance: { kind: "external_user" } }],
-    ["trusted handoff", { trustedInternalHandoff: { kind: "completion" } }],
     ["spawn lineage", { spawnedBy: "agent:main:parent" }],
     ["scheduled policy", { scheduledToolPolicy: { version: 1 } }],
     ["no static configured MCP", { hasStaticConfiguredMcp: false }],

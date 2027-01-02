@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
-import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { waitForSessionRunEnd } from "../../sessions/session-controller.run-end.test-support.js";
 import {
   buildPersistedUserTurnMessage,
   createUserTurnTranscriptRecorder,

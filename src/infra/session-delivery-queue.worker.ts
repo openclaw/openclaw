@@ -1,5 +1,3 @@
-import { computeBackoff } from "../../packages/retry/src/index.js";
-import type { subagentCompletionDeliveryOperations } from "../agents/subagents/completion/subagent-completion-admission.worker.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import type {
   WorkerOperationHandlers,
@@ -251,16 +249,6 @@ export const sessionDeliveryOperations = {
         retryCount,
         ...(releaseAttemptOwnership === true ? { deliveryStartedAt: undefined } : {}),
         lastAttemptAt: now,
-        ...(entry.kind === "agentTurn" && entry.owner?.kind === "subagent_completion"
-          ? {
-              availableAt:
-                now +
-                computeBackoff(
-                  { initialMs: 15_000, factor: 2, maxMs: 5 * 60_000, jitter: 0.2 },
-                  retryCount,
-                ),
-            }
-          : {}),
         lastError: error,
       };
     });
@@ -292,5 +280,4 @@ export const sessionDeliveryOperations = {
   },
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;
 
-export type SessionDeliveryWorkerOperations = WorkerOperations<typeof sessionDeliveryOperations> &
-  WorkerOperations<typeof subagentCompletionDeliveryOperations>;
+export type SessionDeliveryWorkerOperations = WorkerOperations<typeof sessionDeliveryOperations>;

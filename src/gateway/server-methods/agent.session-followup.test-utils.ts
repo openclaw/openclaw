@@ -2,18 +2,14 @@ import path from "node:path";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import * as announceDelivery from "../../agents/subagents/announce/subagent-announce-delivery.js";
+import { readSubagentRunAnnounceResult } from "../../agents/subagents/announce/subagent-announce-output.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
 import {
   getSubagentRunByRunId,
-  initSubagentRegistry,
   resumeSubagentRun,
   registerSubagentRun,
 } from "../../agents/subagents/registry/subagent-registry.js";
-import {
-  settleSubagentRegistryPersistenceWork,
-  writeSubagentSessionEntry,
-} from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
+import { settleSubagentRegistryPersistenceWork } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import {
   addSubagentRunForTests,
   getSubagentRunByChildSessionKey,
@@ -27,10 +23,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { resolveAgentRunExpiresAtMs } from "../chat-abort.js";
-import {
-  seedReleasedYieldedSubagentRun,
-  withPluginSubagentTestState,
-} from "./agent.spawned-child.test-support.js";
+import { withPluginSubagentTestState } from "./agent.spawned-child.test-support.js";
 import {
   backendGatewayClient,
   describe0AfterEach0,
@@ -89,19 +82,6 @@ describe("gateway agent follow-up activity", () => {
     },
     { label: "reset child uses the agent default", budget: 90, priorRevision: "retired-revision" },
     { label: "unbound unlimited registration", budget: 0, missingIdentity: true },
-    {
-      label: "v2026.9.6 persisted unlimited nested settle wake",
-      budget: 0,
-      persisted: true,
-      sourceTool: "subagent_settle",
-      configuredTimeout: 1200,
-    },
-    {
-      label: "v2026.9.6 persisted finite nested settle wake",
-      budget: 90,
-      persisted: true,
-      sourceTool: "subagent_settle",
-    },
     { label: "initial unlimited registration", budget: 0, register: true },
     { label: "initial finite registration", budget: 90, register: true },
     { label: "recreated unlimited registration", budget: 0, register: true, recreate: true },
@@ -130,7 +110,6 @@ describe("gateway agent follow-up activity", () => {
       priorSessionId,
       priorRevision,
       missingIdentity,
-      persisted,
       register,
       recreate,
       unversioned,
@@ -153,7 +132,7 @@ describe("gateway agent follow-up activity", () => {
         mocks.loadConfigReturn = cfg;
         const previousRunId = "previous-review";
         const runId = "continued-review";
-        if (!unregistered && !register && !persisted) {
+        if (!unregistered && !register) {
           await addSubagentRunForTests({
             runId: previousRunId,
             runTimeoutSeconds: budget,
@@ -206,32 +185,6 @@ describe("gateway agent follow-up activity", () => {
           entry: currentEntry,
           canonicalKey: childSessionKey,
         }));
-        if (persisted) {
-          await writeSubagentSessionEntry({
-            stateDir: root,
-            agentId: "main",
-            sessionKey: childSessionKey,
-            defaultSessionId: currentEntry.sessionId,
-            lifecycleRevision: currentEntry.lifecycleRevision,
-          });
-          seedReleasedYieldedSubagentRun({
-            previousRunId,
-            childSessionKey,
-            requesterSessionKey,
-            storePath,
-            budget,
-          });
-          expect(await getSubagentRunByChildSessionKey(childSessionKey)).toBeNull();
-          await initSubagentRegistry();
-          expect(await getSubagentRunByChildSessionKey(childSessionKey)).toMatchObject({
-            runId: previousRunId,
-            runTimeoutSeconds: budget,
-            pauseReason: "sessions_yield",
-          });
-          expect(await getSubagentRunByChildSessionKey(childSessionKey)).not.toHaveProperty(
-            "childSessionIdentity",
-          );
-        }
         if (register) {
           await registerSubagentRun({
             runId: previousRunId,
@@ -304,7 +257,6 @@ describe("gateway agent follow-up activity", () => {
             priorSessionId ||
             priorRevision ||
             missingIdentity ||
-            persisted ||
             recreate ||
             revise
               ? undefined
@@ -336,21 +288,7 @@ describe("gateway agent follow-up activity", () => {
           await terminal.promise;
           expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, { status: "ok" });
         }
-        if (persisted) {
-          expect(await getSubagentRunByChildSessionKey(childSessionKey)).toMatchObject({
-            runId,
-            taskRunId: previousRunId,
-            runTimeoutSeconds: budget,
-            generation: 2,
-            requesterSessionKey,
-            execution: { status: "running" },
-          });
-          expect(await getSubagentRunByChildSessionKey(childSessionKey)).not.toHaveProperty(
-            "childSessionIdentity",
-          );
-        } else {
-          expect(await getSubagentRunByChildSessionKey(childSessionKey)).toEqual(previousRun);
-        }
+        expect(await getSubagentRunByChildSessionKey(childSessionKey)).toEqual(previousRun);
       });
     },
   );
@@ -370,9 +308,6 @@ describe("gateway agent completed-child delivery", () => {
         const reads = await vi.importActual<
           typeof import("../../agents/subagents/registry/subagent-registry-read.js")
         >("../../agents/subagents/registry/subagent-registry-read.js");
-        const announce = await vi.importActual<
-          typeof import("../../agents/subagents/announce/subagent-announce.js")
-        >("../../agents/subagents/announce/subagent-announce.js");
         mocks.getLatestSubagentRunByChildSessionKey.mockImplementation(
           reads.getLatestSubagentRunByChildSessionKey,
         );
@@ -456,15 +391,15 @@ describe("gateway agent completed-child delivery", () => {
             }
           }
         });
-        mocks.registryAnnounce.mockImplementation(async (params) => {
-          try {
-            return await announce.runSubagentAnnounceFlow(params);
-          } finally {
-            (params.childRunId === firstRunId
-              ? firstAnnounceFinished
-              : secondAnnounceFinished
-            ).resolve();
+        const handoffs: { runId: string; task: string; text?: string }[] = [];
+        mocks.deliverSubagentResult.mockImplementation(async (run) => {
+          const { text } = await readSubagentRunAnnounceResult(run);
+          if (run.runId === firstRunId && boundary === "delivery admission") {
+            paused.resolve();
+            await release.promise;
           }
+          handoffs.push({ runId: run.runId, task: run.task, text });
+          (run.runId === firstRunId ? firstAnnounceFinished : secondAnnounceFinished).resolve();
         });
         const transcript = vi
           .spyOn(sessionAccessor, "findTranscriptEvent")
@@ -492,24 +427,6 @@ describe("gateway agent completed-child delivery", () => {
                   __openclaw: { runId: match.runId },
                 },
               },
-            };
-          });
-        const handoffs: Parameters<typeof announceDelivery.deliverSubagentAnnouncement>[0][] = [];
-        const deliver = vi
-          .spyOn(announceDelivery, "deliverSubagentAnnouncement")
-          .mockImplementation(async (params) => {
-            if (params.sourceRunId === firstRunId && boundary === "delivery admission") {
-              paused.resolve();
-              await release.promise;
-            }
-            if (params.isSourceSessionEffectsAllowed?.() === false) {
-              return { delivered: false, path: "none", reason: "source_owner_changed" };
-            }
-            handoffs.push(params);
-            return {
-              delivered: true,
-              path: "direct",
-              deliveredAt: Date.now(),
             };
           });
         const provider = createDeferred<{
@@ -563,12 +480,7 @@ describe("gateway agent completed-child delivery", () => {
           });
           release.resolve();
           await withinTest(firstAnnounceFinished.promise, signal);
-          expect(handoffs).toHaveLength(1);
-          expect(handoffs[0]).toMatchObject({
-            sourceRunId: firstRunId,
-            directIdempotencyKey: `announce:v1:${childSessionKey}:${firstRunId}`,
-            internalEvents: [{ taskLabel: "First task", status: "ok", result: "FIRST_ONLY" }],
-          });
+          expect(handoffs).toEqual([{ runId: firstRunId, task: "First task", text: "FIRST_ONLY" }]);
           await withinTest(receipts.get(firstRunId)!.promise, signal);
           expect(getSubagentRunByRunId(firstRunId)?.delivery).toMatchObject({
             status: "delivered",
@@ -597,10 +509,10 @@ describe("gateway agent completed-child delivery", () => {
           await withinTest(secondAnnounceFinished.promise, signal);
           await withinTest(receipts.get(secondRunId)!.promise, signal);
           expect(handoffs).toHaveLength(2);
-          expect(handoffs[1]).toMatchObject({
-            sourceRunId: secondRunId,
-            directIdempotencyKey: `announce:v1:${childSessionKey}:${secondRunId}`,
-            internalEvents: [{ taskLabel: "Second task", status: "ok", result: "SECOND_ONLY" }],
+          expect(handoffs[1]).toEqual({
+            runId: secondRunId,
+            task: "Second task",
+            text: "SECOND_ONLY",
           });
           expect(getSubagentRunByRunId(secondRunId)?.delivery).toMatchObject({
             status: "delivered",
@@ -626,7 +538,6 @@ describe("gateway agent completed-child delivery", () => {
           await resetSubagentRegistryForTests({ persist: false });
           unsubscribe();
           transcript.mockRestore();
-          deliver.mockRestore();
           mocks.getLatestSubagentRunByChildSessionKey.mockReset();
           mocks.replaceSubagentRunAfterSteer.mockReset();
         }

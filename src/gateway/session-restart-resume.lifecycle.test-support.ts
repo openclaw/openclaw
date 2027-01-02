@@ -28,14 +28,8 @@ export async function persistYieldedRun(
   }
 }
 
-export function pendingYieldWake(requesterRunId: string, childRunId: string) {
-  return {
-    status: "pending" as const,
-    attemptCount: 0,
-    requesterYieldBatch: true as const,
-    requesterRunId,
-    batchRunIds: [childRunId],
-  };
+export function pausedRequesterTurn(requesterTurnRunId: string) {
+  return { requesterTurnRunId, requesterTurnYielded: true as const };
 }
 
 export function spyOnResumeSources(id: string) {

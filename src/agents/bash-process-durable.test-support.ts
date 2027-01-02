@@ -102,7 +102,7 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
-import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
+import { describeReadyEndedSubagentCommands } from "./subagents/registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
@@ -1170,7 +1170,7 @@ void it("reports a restored follow-up exit without calling a polled result unrea
       });
       await initializeDurableProcesses();
       const run = subagentRuns.get(task.runId)!;
-      const { text } = await readChildCompletionFindings([run], () => run);
+      const text = describeReadyEndedSubagentCommands(run);
       assert.match(text ?? "", /code 7/);
       assert.doesNotMatch(text ?? "", /never received/);
     } finally {

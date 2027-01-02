@@ -10,7 +10,6 @@ import { validateToolExecutionParams } from "../agents/agent-tools.execution-val
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { withAgentQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
-import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../agents/tool-operation-identity.js";
 import {
@@ -158,12 +157,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
   const [
     { executeMcpLoopbackToolCall, handleMcpJsonRpc },
     { resolveMcpLoopbackScopedTools },
-    { assertCompletionGrantLineage, createCompletionGrantLineageAdmission },
     { createMcpLoopbackToolSearchSurface },
   ] = await Promise.all([
     import("./mcp-http.handlers.js"),
     import("./mcp-http.runtime.js"),
-    import("./tool-resolution-completion.js"),
     import("./mcp-http.tool-search.js"),
   ]);
   const ownerToken = crypto.randomBytes(32).toString("hex");
@@ -302,20 +299,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
         }
         const cfg = getRuntimeConfig();
         const requestContext = resolveMcpRequestContext(req, cfg, auth);
-        await withPreparedSessionCapabilityRead(
-          () => {
-            assertCompletionGrantLineage({ cfg, context: requestContext });
-            return handlePreparedRequest();
-          },
-          { retain: true },
-        );
+        await handlePreparedRequest();
         async function handlePreparedRequest() {
-          const lineage = createCompletionGrantLineageAdmission({ cfg, context: requestContext });
           const authorizeToolCall = () =>
             !work.isClosing &&
             getActiveMcpLoopbackRuntime()?.ownerToken === ownerToken &&
-            (boundClientGrant?.isCurrent() ?? true) &&
-            lineage.isCurrent();
+            (boundClientGrant?.isCurrent() ?? true);
           const harnessEntry = isAgentHarnessSessionKey(requestContext.sessionKey)
             ? await readResolvedSessionEntryInWorker({ cfg, sessionKey: requestContext.sessionKey })
             : undefined;
@@ -349,7 +338,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             const callerIdentity = boundClientGrant
               ? createAdmittedGatewayToolCallerIdentity({
                   admittedRunContext: boundClientGrant.admittedRunContext,
-                  receiptAdmission: lineage.admission,
                   approvalSignals: boundClientGrant.abortSignal && [boundClientGrant.abortSignal],
                   mintCronRequesterGrant:
                     phase === "execution" ? boundClientGrant.mintCronRequesterGrant : undefined,

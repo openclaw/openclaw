@@ -89,8 +89,6 @@ import { MessageToolSchema } from "./message-tool-schema.js";
 import { resolveExecutingMessageSendFinal } from "./message-tool-send-final.js";
 import { prepareMessageSendRun, startMessageSendRun } from "./message-tool-send-run.js";
 import {
-  enforceSourceReplyOnlyMessageAction,
-  enforceSourceReplyOnlyTextDirectives,
   enforceTrustedTurnExplicitAccount,
   resolveSourceReplySinkDeliveryMode,
 } from "./message-tool-source-policy.js";
@@ -327,21 +325,6 @@ function* createMessageToolSteps(
         },
       );
       assertActionCurrent();
-      if (options?.sourceReplyOnly) {
-        decisions.runBoundary(() =>
-          enforceSourceReplyOnlyMessageAction({
-            action,
-            args: params,
-            currentChannelProvider: effectiveCurrentChannel.currentChannelProvider,
-            currentChannelId: effectiveCurrentChannel.currentChannelId,
-            currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
-            currentThreadTs,
-            currentMessageId: options.currentMessageId,
-            currentAccountId: agentAccountId,
-            trustedTurnContext,
-          }),
-        );
-      }
       const requestedSourceReplyFinal =
         typeof params.final === "boolean" ? params.final : undefined;
       const sourceReplyFinal =
@@ -354,9 +337,6 @@ function* createMessageToolSteps(
         params,
         options?.agentSessionKey,
       );
-      if (options?.sourceReplyOnly) {
-        decisions.runBoundary(() => enforceSourceReplyOnlyTextDirectives(params));
-      }
 
       if (
         suppressedVisiblePayloadReason &&

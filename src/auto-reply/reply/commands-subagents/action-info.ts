@@ -97,10 +97,6 @@ export async function handleSubagentsInfoAction(
           : "n/a";
       const taskText = sanitizeRunStatusText(run.task) || "n/a";
       const progressText = sanitizeRunStatusText(run.completion?.resultText);
-      const taskSummaryText = sanitizeRunStatusText(
-        run.delivery?.lastError ?? run.delivery?.discardedPayloadSummary?.lastError,
-        { errorContext: true },
-      );
 
       const status = resolveSubagentDisplayStatus(
         run,
@@ -132,17 +128,10 @@ export async function handleSubagentsInfoAction(
         run.cleanupHandled ? "Cleanup handled: yes" : undefined,
         `Outcome: ${outcome}`,
         progressText ? `Progress: ${progressText}` : undefined,
-        taskSummaryText ? `Task summary: ${taskSummaryText}` : undefined,
         outcomeError ? `Task error: ${outcomeError}` : undefined,
         delivery
           ? `Completion handling: ${delivery.status === "delivered" ? "settled" : delivery.status}`
           : undefined,
-        delivery?.requesterDelivery?.state === "consumed"
-          ? "Parent input: marked consumed"
-          : delivery?.requesterDelivery?.state === "waiting" && delivery.status !== "discarded"
-            ? "Parent input: waiting"
-            : undefined,
-        delivery?.discardReason ? `Delivery disposition: ${delivery.discardReason}` : undefined,
         delivery?.discardedAt
           ? `Delivery retired: ${formatTimestampWithAge(delivery.discardedAt)}`
           : undefined,

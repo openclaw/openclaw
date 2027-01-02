@@ -12,7 +12,6 @@ import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
-import { isCronSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
@@ -29,7 +28,6 @@ import {
   entryMatchesAutoFallbackPrimaryProbe,
   markAutoFallbackPrimaryProbe,
 } from "../agent-scope.js";
-import { isExplicitCliSelection } from "../embedded-agent-runner/run-entry-runtime.js";
 import { buildRunEntryTerminal } from "../embedded-agent-runner/run-entry-terminal.js";
 import {
   runEmbeddedAgentEntry,
@@ -56,7 +54,6 @@ import {
 import { resolveSessionSpeedModelRef } from "../session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import { measureAgentStartup } from "../startup-timing.js";
-import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { normalizeThinkingCatalogProviders } from "../thinking-runtime.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
@@ -375,17 +372,6 @@ async function runCommandAttempts(
   // point at a CLI even when the configured primary selects the API, or vice versa.
   const resolveAuthProfileId = (...candidate: Parameters<typeof resolveAttemptSelection>) =>
     resolveCommandAuthProfileSelection(resolveAttemptSelection(...candidate))?.id;
-  const parentChatCompletion =
-    params.opts.trustedInternalHandoff?.kind === "subagent-completion" &&
-    params.preserveUserFacingSessionModelState &&
-    !params.opts.privateCompletion &&
-    !params.suppressVisibleSessionEffects &&
-    !params.opts.modelRun &&
-    params.opts.promptMode !== "none" &&
-    !params.prepared.isSubagentLane &&
-    !isCronSessionKey(sessionKey) &&
-    !isSubagentSessionFromEntry(sessionKey ?? "", sessionEntry) &&
-    !hasExplicitRunOverride;
   for (;;) {
     try {
       liveSwitchMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
@@ -402,27 +388,12 @@ async function runCommandAttempts(
           entry: sessionEntryForAttempt,
           cfg,
         });
-      const modelSelectionLocked =
-        Boolean(recoveryModel) ||
-        isModelSelectionLocked(sessionEntry) ||
-        (parentChatCompletion &&
-          isExplicitCliSelection({
-            config: cfg,
-            agentId: sessionAgentId,
-            provider,
-            model,
-            modelOverrideSource: storedModelOverrideSource,
-            runtimeOverrideSource: sessionEntryForAttempt?.agentRuntimeOverrideSource,
-            authProfileId: resolveAuthProfileId(provider, model),
-            sessionRuntimeOverride: resolveRuntimeOverride(provider),
-            pinnedHarnessId,
-          }));
+      const modelSelectionLocked = Boolean(recoveryModel) || isModelSelectionLocked(sessionEntry);
       const effectiveFallbacksOverride = resolveEffectiveModelFallbacks({
         cfg,
         agentId: sessionAgentId,
         sessionKey,
         selectedModel: { provider, model },
-        selectionContext: parentChatCompletion ? "chat" : undefined,
         modelSelectionLocked,
         modelFallbacksOverride: params.opts.modelFallbacksOverride,
         hasSessionModelOverride:
@@ -440,7 +411,6 @@ async function runCommandAttempts(
       const fallbackResult = await runEmbeddedAgentEntry<AgentAttemptResult>({
         preparedRunAdmission: params.preparedRunAdmission,
         goalUsage,
-        ...(params.opts.privateCompletion === true ? { privateCompletion: true as const } : {}),
         modelResolve: {
           prompt: body,
           images: params.opts.images,

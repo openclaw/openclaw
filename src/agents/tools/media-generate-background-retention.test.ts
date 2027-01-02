@@ -14,7 +14,6 @@ import * as entryReader from "../../config/sessions/session-entry-read-runtime.j
 import * as transcript from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
-import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import * as sessionDelivery from "../../infra/session-delivery-queue-storage.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -31,7 +30,7 @@ import {
 } from "../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
 import { findDuplicateGuardImageGenerationTaskForSession as findDuplicate } from "../media-generation-task-status.js";
-import * as announceDelivery from "../subagents/announce/subagent-announce-delivery.js";
+import * as subagentResult from "../subagents/result.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
@@ -102,13 +101,6 @@ function deleteRequester(scope: Awaited<ReturnType<typeof requester>>["scope"]) 
     ...scope,
     archiveTranscript: false,
     target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
-  });
-}
-
-function successfulDelivery() {
-  return vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockResolvedValue({
-    delivered: true,
-    path: "direct",
   });
 }
 
@@ -248,54 +240,6 @@ it.each([
     }
   });
 });
-it.each([
-  { reply: "could not read access", unreadable: true, replaced: false, lines: 1 },
-  { reply: "was refused or partly sent", unreadable: false, replaced: false, lines: 0 },
-  { reply: "belongs to a replaced session", unreadable: true, replaced: true, lines: 0 },
-])("records a failed generation when its reply $reply: $lines", async (scenario) => {
-  await withOpenClawTestState({ prefix: "media-failure-" }, async (state) => {
-    const { scope } = await requester(state);
-    vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockImplementation(async () => {
-      if (scenario.unreadable) {
-        throw new GatewayOperatorAccessUnavailableError();
-      }
-      return { delivered: false, path: "direct", error: "synthetic refusal" };
-    });
-    const lifecycle = createMediaGenerationTaskLifecycle("image");
-    const handle = await lifecycle.createTaskRun({
-      sessionKey,
-      requesterAgentId: "main",
-      prompt: "a synthetic lighthouse",
-      requesterOrigin: { channel: "webchat" },
-    });
-    assert(handle);
-    await scheduleCompletion({
-      lifecycle,
-      handle,
-      run: async () => {
-        if (scenario.replaced) {
-          await replaceSessionEntry(scope, {
-            sessionId: "replacement-requester",
-            lifecycleRevision: "replacement-lifecycle",
-            updatedAt: Date.now(),
-          });
-        }
-        throw new Error("synthetic provider detail");
-      },
-    })();
-    expect(hasPending(sessionKey, "main")).toBe(false);
-    const events = [
-      ...(await loadTranscriptEvents({ ...scope, sessionId })),
-      ...(await loadTranscriptEvents({ ...scope, sessionId: "replacement-requester" })),
-    ];
-    const messages = events.filter((event) => isRecord(event) && event.type === "message");
-    expect(messages).toHaveLength(scenario.lines);
-    const text = JSON.stringify(messages);
-    expect(text.includes("failed: no finished file arrived.")).toBe(scenario.lines === 1);
-    expect(text).not.toContain("synthetic provider detail");
-  });
-});
-
 it("preserves peer ownership through the durable transcript", async () => {
   await withOpenClawTestState({ prefix: "media-shared-main-" }, async (state) => {
     const runKey = "agent:main:main";
@@ -342,7 +286,7 @@ it("preserves peer ownership through the durable transcript", async () => {
         requesterSessionKey: key,
       });
     }
-    const deliver = successfulDelivery();
+    const reply = vi.spyOn(subagentResult, "deliverOwedResult").mockResolvedValue();
     await expect(
       lifecycle.wakeTaskCompletion({
         handle: first,
@@ -351,14 +295,12 @@ it("preserves peer ownership through the durable transcript", async () => {
         result: "generated",
       }),
     ).resolves.toEqual({ status: "delivered" });
-    expect(deliver.mock.lastCall?.[0]).toMatchObject({
-      requesterSessionKey: firstKey,
-      targetRequesterSessionKey: runKey,
-      preparedRequester: { binding: { sessionKey: runKey, sessionId } },
-      requesterSessionOrigin: firstOrigin,
-      completionDirectOrigin: firstOrigin,
-      directOrigin: firstOrigin,
+    const [owed, parentSessionId] = reply.mock.lastCall ?? [];
+    expect(owed).toMatchObject({
+      to: { sessionKey: runKey },
+      originFacts: { subagent: { deliveryContext: firstOrigin } },
     });
+    expect(parentSessionId).toBe(sessionId);
   });
 });
 

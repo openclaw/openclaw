@@ -5,7 +5,7 @@ import {
   waitForSessionRunIdle,
 } from "../../sessions/session-controller.js";
 import { resolveActiveSessionRunId } from "../../sessions/session-controller.queries.js";
-import { waitForReplyRunEndBySessionId } from "../../sessions/session-controller.settlement.js";
+import { waitForReplyRunEndBySessionId } from "../../sessions/session-controller.run-end.test-support.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 
 export function registerReplyOperationRekeyCases() {

@@ -101,7 +101,7 @@ export function registerForcedCollectorCompletionSettlementTests({
 }: RegistryTestContext<
   | "entries"
   | "callGateway"
-  | "runSubagentAnnounceFlow"
+  | "deliverSubagentResult"
   | "persistRegistryRows"
   | "loadSessionEntry"
   | "readSessionCurrent"
@@ -243,7 +243,7 @@ export function registerForcedCollectorCompletionSettlementTests({
     expect(entry?.collectorCompletion?.status).toBe("done");
     expect(entry?.pauseReason).toBeUndefined();
     expect(entry?.collectorCompletion?.structured).toEqual({ answer: 42 });
-    expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+    expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -300,7 +300,7 @@ export function registerForcedCollectorCompletionSettlementTests({
       expect(entry?.execution.outcome?.status).toBe(kind === "blocked" ? "error" : "timeout");
       expect(entry?.collectorCompletion?.status).toBe(kind === "blocked" ? "failed" : "timeout");
       expect(entry?.pauseReason).toBeUndefined();
-      expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
     },
   );
 }
@@ -313,7 +313,7 @@ export function registerPendingAbortSettlementTests({
   mockAgentWait,
   mockPendingAgentWait,
   holdChildExecution,
-}: RegistryTestContext<"entries" | "runSubagentAnnounceFlow"> &
+}: RegistryTestContext<"entries" | "deliverSubagentResult"> &
   RequesterLookup & {
     getLifecycleHandler: () => (
       event: Pick<AgentEventPayload, "runId" | "stream" | "data">,
@@ -390,7 +390,7 @@ export function registerPendingAbortSettlementTests({
         expect(run?.execution.outcome?.status).not.toBe(
           source === "lifecycle yield" ? "error" : "timeout",
         );
-        expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+        expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
       } finally {
         waitResult.resolve({ status: "pending" });
         releaseExecution();
@@ -410,7 +410,7 @@ export function registerTimeoutSuccessAnnouncementTest({
   holdChildExecution,
   getLifecycleHandler,
   settleLifecycle,
-}: RegistryTestContext<"persistRegistryRows" | "runSubagentAnnounceFlow"> &
+}: RegistryTestContext<"persistRegistryRows" | "deliverSubagentResult"> &
   RequesterLookup & {
     mockPendingAgentWait: () => void;
     holdChildExecution: (
@@ -456,7 +456,7 @@ export function registerTimeoutSuccessAnnouncementTest({
         expect(findRequesterRun("run-timeout-then-ok")?.killReconciliation).toBeDefined(),
       );
 
-      expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalled();
+      expect(mocks.deliverSubagentResult).not.toHaveBeenCalled();
 
       lifecycleHandler?.({
         runId: "run-timeout-then-ok",
@@ -490,17 +490,20 @@ export function registerTimeoutSuccessAnnouncementTest({
       releaseExecution();
       await operation.ownerSettlement;
       await waitForFast(() => {
-        expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+        expect(mocks.deliverSubagentResult).toHaveBeenCalledTimes(1);
       });
-      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledWith(
+      expect(mocks.deliverSubagentResult).toHaveBeenCalledWith(
         expect.objectContaining({
-          childRunId: "run-timeout-then-ok",
-          outcome: expect.objectContaining({ status: "ok", endedAt: 1_250 }),
+          runId: "run-timeout-then-ok",
+          execution: expect.objectContaining({
+            outcome: expect.objectContaining({ status: "ok", endedAt: 1_250 }),
+          }),
         }),
+        undefined,
       );
 
       await mod.testing.sweepOnceForTests();
-      expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+      expect(mocks.deliverSubagentResult).toHaveBeenCalledTimes(1);
     } finally {
       releaseExecution();
       operation.complete();

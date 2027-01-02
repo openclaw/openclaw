@@ -163,6 +163,32 @@ describe("native completion delivery ownership", () => {
     }
   });
 
+  it("does not hand a saved result over again when the child's turn becomes known later", async () => {
+    const assignmentStore = storeFixture();
+    const { client, runtime, monitor, owner } = await monitorFixture(undefined, {
+      historyOwner: nativeHistoryOwner(),
+      assignmentStore,
+    });
+    await notifyChildStarted(client);
+    await owner.unregister();
+    await client.completeNative({ result: "Done." });
+    await vi.waitFor(() => expect(assignmentStore.consume).toHaveBeenCalledOnce());
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        announceId: "codex-native:parent-thread:child-thread:succeeded",
+        result: "Done.",
+      }),
+    );
+
+    await client.startTurn("late-turn");
+    await client.notify(completedChild("late-turn", "Done."));
+    client.setThreadRead("child-thread", threadRead({ turnId: "late-turn", result: "Done." }));
+    await monitor.reconcileChildThread("child-thread");
+    const next = await registerParent(monitor, undefined, undefined, nativeHistoryOwner());
+    await next.unregister();
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledOnce();
+  });
+
   it("defers completion when turn/started races ahead of the turn/start response", async () => {
     const { client, runtime, owner } = await monitorFixture();
     await client.startTurn("parent-turn", { threadId: "parent-thread" });

@@ -1,4 +1,5 @@
-import { assert, onTestFinished, vi } from "vitest";
+import { assert, vi } from "vitest";
+import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { callGateway } from "../../../gateway/call.js";
 import { WRITE_SCOPE } from "../../../gateway/method-scopes.js";
@@ -65,15 +66,22 @@ export const updateRun = (runId: string, edit: (draft: SubagentRunRecord) => voi
     return { value: undefined, postimages: new Map([[runId, next]]) };
   });
 
-export const suspendRun = (runId: string) =>
-  updateRun(runId, (draft) => {
-    draft.delivery = {
-      ...draft.delivery,
-      status: "suspended",
-      suspendedAt: Date.now() - 8 * 24 * 60 * 60_000,
-      suspendedReason: "expiry",
-    };
-  });
+export const stubRequesterTurns = () =>
+  vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockImplementation(() => ({
+    id: "requester-turn",
+    cancel: () => false,
+    accepted: Promise.resolve({ ok: true }),
+    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+  }));
+
+export function markExecutionComplete(entry: SubagentRunRecord) {
+  entry.execution = {
+    ...entry.execution,
+    status: "terminal",
+    endedAt: Date.now(),
+    outcome: { status: "ok" },
+  };
+}
 
 export const registerSuccessor = (
   run: SubagentRunRecord,
@@ -100,9 +108,9 @@ export function announcementFixture(
         Registration,
         "cleanup" | "expectsCompletionMessage" | "requesterSessionKey" | "childSessionKey"
       >
-    > & { holdForRequester?: boolean } = {},
+    > = {},
   ) => {
-    const { holdForRequester, childSessionKey: requestedChildKey, ...overrides } = options;
+    const { childSessionKey: requestedChildKey, ...overrides } = options;
     const write = writeChildSession.bind(null, fixture.stateDir);
     const canonicalChildKey = `agent:main:subagent:${runId}`;
     const childSessionKey = requestedChildKey ?? canonicalChildKey;
@@ -142,13 +150,6 @@ export function announcementFixture(
         sendNotice: () => Promise.reject(new Error("fixture sends no notices")),
       };
       gatewayContextResolver = () => context;
-    } else {
-      fixture.wake.mockResolvedValue(false);
-      if (holdForRequester) {
-        const { holdLiveRequesterTurns } =
-          await import("./subagent-requester-turn-liveness.test-support.js");
-        onTestFinished(holdLiveRequesterTurns("held-requester-turn").restore);
-      }
     }
     await registerSubagentRun({
       ...registrationDefaults,
@@ -156,10 +157,7 @@ export function announcementFixture(
       childSessionKey,
       sessionEntry,
       task: "finish ordinary cleanup",
-      expectsCompletionMessage: delivery || holdForRequester === true,
-      ...(holdForRequester
-        ? { completionTarget: "parent", requesterTurnRunId: "held-requester-turn" }
-        : {}),
+      expectsCompletionMessage: delivery,
       ...(gatewayContextResolver ? { gatewayContextResolver } : {}),
       ...overrides,
     });

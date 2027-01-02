@@ -10,7 +10,6 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
-import { resolveGatewayOwnerOnlyToolDenylist } from "../security/dangerous-tools.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { applyCodeModeCatalog, buildCodeModeCatalogPrompt } from "./code-mode.js";
@@ -105,6 +104,7 @@ it.each([false, true])(
       sessionId: "wake-probe-session",
       agentChannel: "webchat",
     };
+    const inputProvenance = { kind: "internal_system" as const, sourceTool: "exec" };
     try {
       const resolve = (operator: boolean) =>
         withPluginRuntimeRegistryScope(builder.registry, () =>
@@ -116,13 +116,7 @@ it.each([false, true])(
               requesterSenderId: operator ? "operator" : undefined,
               clientCaps: operator ? ["ui-commands", "inline-widgets"] : undefined,
               assertInvocationCurrent: operator ? () => {} : undefined,
-              inputProvenance: operator
-                ? undefined
-                : {
-                    kind: "inter_session",
-                    sourceChannel: "internal",
-                    sourceTool: "subagent_announce",
-                  },
+              inputProvenance: operator ? undefined : inputProvenance,
             },
           }),
         );
@@ -152,26 +146,6 @@ it.each([false, true])(
         );
       }
 
-      const childSessionKey = "agent:main:subagent:wake-probe-child";
-      await replaceSessionEntry(
-        { agentId: "main", sessionKey: childSessionKey, storePath: store },
-        {
-          sessionId: "wake-probe-child",
-          updatedAt: 1,
-          spawnedBy: options.agentSessionKey,
-          spawnDepth: subagent ? 2 : 1,
-          subagentRole: "orchestrator",
-          subagentControlScope: "children",
-          inheritedToolPolicyVersion: 1,
-          inheritedToolAllow: [],
-          inheritedToolDeny: resolveGatewayOwnerOnlyToolDenylist(),
-        },
-      );
-      const inputProvenance = {
-        kind: "inter_session" as const,
-        sourceSessionKey: childSessionKey,
-        sourceTool: "subagent_announce",
-      };
       const profile = await prepareConversationCapabilityProfile({
         config,
         sessionKey: options.agentSessionKey,
@@ -180,17 +154,7 @@ it.each([false, true])(
         modelProvider: "openai",
         modelId: "gpt-5.4",
         inputProvenance,
-        trustedInternalHandoff: {
-          kind: "subagent-completion",
-          sourceSessionKey: childSessionKey,
-          sourceSessionId: "wake-probe-child",
-          targetSessionKey: options.agentSessionKey,
-          targetSessionId: options.sessionId,
-          provider: "openai",
-          model: "gpt-5.4",
-        },
       });
-      expect(profile.policy.requesterPolicySource).toBe("completion-handoff");
       const operatorProfile = await prepareConversationCapabilityProfile({
         config,
         sessionKey: options.agentSessionKey,
@@ -242,9 +206,7 @@ it.each([false, true])(
           .find((entry) => entry.name === "intent")!
           .execute("completion-intent", {});
         expect(refused.details).toMatchObject({ gated: true });
-        expect(JSON.stringify(refused.content)).toContain(
-          "intent is not available during a child-completion turn",
-        );
+        expect(JSON.stringify(refused.content)).toContain("needs the Gateway owner's authority");
         expect(intentExecutions).toBe(1);
       }
     } finally {

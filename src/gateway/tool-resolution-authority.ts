@@ -49,11 +49,7 @@ export async function resolveGatewayRequesterToolPolicies(
     | "senderUsername"
     | "senderE164"
     | "inputProvenance"
-    | "trustedInternalHandoff"
     | "runId"
-    | "sessionId"
-    | "modelProvider"
-    | "modelId"
     | "scheduledToolPolicy"
   > & {
     cfg: OpenClawConfig;
@@ -67,7 +63,7 @@ export async function resolveGatewayRequesterToolPolicies(
   },
 ) {
   const isOwnerInternalSession = options.embeddedRunPolicy && isInternalOwnerRequester(params);
-  const policies = await withPreparedSessionCapabilityRead(() =>
+  return await withPreparedSessionCapabilityRead(() =>
     resolveRequesterToolPolicies({
       config: params.cfg,
       requesterOrigin: params.requesterOrigin,
@@ -88,11 +84,7 @@ export async function resolveGatewayRequesterToolPolicies(
       senderUsername: params.senderUsername,
       senderE164: params.senderE164,
       inputProvenance: params.inputProvenance,
-      trustedInternalHandoff: params.trustedInternalHandoff,
       runId: params.runId,
-      sessionId: params.sessionId,
-      modelProvider: params.modelProvider,
-      modelId: params.modelId,
       senderPolicyMode: params.scheduledToolPolicy
         ? "never"
         : options.embeddedRunPolicy
@@ -106,10 +98,6 @@ export async function resolveGatewayRequesterToolPolicies(
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     }),
   );
-  if (params.trustedInternalHandoff && policies.requesterPolicySource !== "completion-handoff") {
-    throw new Error("CLI completion tool grant no longer matches its requester policy");
-  }
-  return policies;
 }
 
 export function captureGatewayToolResolutionAuthority(

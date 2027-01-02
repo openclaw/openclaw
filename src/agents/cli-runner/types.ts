@@ -48,8 +48,6 @@ export type ClaudeCliForkHistory = {
   throughCheckpointId: string;
 };
 
-export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
-
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
 export type CliExecutionTarget =
@@ -66,7 +64,6 @@ type CliSessionRetryParams = {
 export type RunCliAgentParams = Pick<
   RunEmbeddedAgentParams,
   | "conversationToolPolicy"
-  | "trustedInternalHandoff"
   | "trigger"
   | "finalizePromptForResolvedTools"
   | "currentInboundContext"
@@ -124,7 +121,6 @@ export type RunCliAgentParams = Pick<
   provider: string;
   extraSystemPromptStatic?: string;
   cliSessionBindingFacts?: CliSessionBindingFacts;
-  cliMcpStartup?: CliMcpStartup;
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
   /** Clear a stored binding only after preparation checked the child's transcript root. */
@@ -261,7 +257,6 @@ export type PreparedCliRunContext = {
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
   toolNames?: readonly string[];
-  cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,
     "args" | "skillCommands"

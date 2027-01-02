@@ -77,10 +77,12 @@ export async function withHeldMediaGenerationResult(
       released.resolve();
       expect(await settlement.wait(count)).toEqual(Array(count).fill("succeeded"));
     });
-  } finally {
+  } catch (error) {
     released.resolve();
-    await settlement.wait(tasks.createOperation.mock.calls.length);
+    throw error;
   }
+  released.resolve();
+  await settlement.wait(tasks.createOperation.mock.calls.length);
 }
 
 export function defineMediaGenerationCancellationTests(

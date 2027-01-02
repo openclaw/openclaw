@@ -8,6 +8,7 @@ import {
 import { recordAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import { setGatewayDedupeEntry } from "../gateway/agent-turn/agent-job.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { recordResumedAgentRunReply } from "../infra/resumed-agent-run-replies.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { runLocalAgentCliTurn } from "./agent-local-turn.js";
 
@@ -73,10 +74,10 @@ it.each(["ok", "error"])("reports the yielded follow-up in plain mode (%s)", asy
     lifecycle(child.runId, child.childSessionKey, "end");
     lifecycle(runId, sessionKey, "start");
     lifecycle(runId, sessionKey, status === "ok" ? "end" : "error");
-    const payload =
-      status === "ok"
-        ? { status, result: { payloads: [{ text: "Final answer" }] } }
-        : { status, error: "Request rejected" };
+    const payload = status === "ok" ? { status } : { status, error: "Request rejected" };
+    if (status === "ok") {
+      recordResumedAgentRunReply(runId, [{ text: "Final answer" }]);
+    }
     setGatewayDedupeEntry({
       dedupe: new Map(),
       key: `agent:${runId}`,

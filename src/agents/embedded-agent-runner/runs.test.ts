@@ -66,11 +66,9 @@ import {
   captureEmbeddedRunDrainTarget,
   type EmbeddedAgentQueueHandle,
   isEmbeddedAgentRunHandleActive,
-  markActiveEmbeddedRunAbandoned,
   prepareEmbeddedAgentRunCompletionClaim,
   resolveActiveEmbeddedRunOwner,
   resolveActiveEmbeddedRunOwnerByRunId,
-  resolveEmbeddedRunAbandonment,
   attachActiveEmbeddedRun as setDetachedEmbeddedRun,
 } from "./runs.js";
 import {
@@ -95,12 +93,6 @@ function activate(handle = createRunHandle(), key?: string, file?: string) {
 function unused(...mocks: unknown[]) {
   for (const mock of mocks) {
     expect(mock).not.toHaveBeenCalled();
-  }
-}
-
-function expectAbandonment(expected: "timeout" | undefined) {
-  for (const identity of [{ sessionId }, { sessionKey }]) {
-    expect(resolveEmbeddedRunAbandonment(identity)).toBe(expected);
   }
 }
 
@@ -351,26 +343,6 @@ describe("embedded run ownership", () => {
     expect(abortEmbeddedAgentRun(undefined, { mode: "compacting", reason: "restart" })).toBe(false);
     expect(operation.result).toMatchObject({ kind: "failed", code: "run_failed" });
     unused(abort);
-  });
-
-  it("tracks timeout abandonment by session id and key until a new run starts", () => {
-    const sessionFile = "/tmp/abandoned-session.jsonl";
-    const timeout = { sessionKey, reason: "timeout" } as const;
-    const handle = activate(createRunHandle(), sessionKey, sessionFile);
-    expect(markActiveEmbeddedRunAbandoned({ ...timeout, sessionId, handle, sessionFile })).toBe(
-      true,
-    );
-    expectAbandonment("timeout");
-    const next = createRunHandle();
-    clearActiveEmbeddedRun(sessionId, handle, sessionKey, sessionFile);
-    setActiveEmbeddedRun("next", next, sessionKey, sessionFile);
-    expectAbandonment(undefined);
-    expect(markActiveEmbeddedRunAbandoned({ ...timeout, sessionId: "next", handle: next })).toBe(
-      true,
-    );
-    clearActiveEmbeddedRun("next", next, sessionKey, sessionFile);
-    setActiveEmbeddedRun("third", createRunHandle(), sessionKey);
-    expect(resolveEmbeddedRunAbandonment({ sessionKey })).toBeUndefined();
   });
 
   it("revokes prepared claims on abort", () => {

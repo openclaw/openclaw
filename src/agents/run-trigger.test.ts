@@ -16,7 +16,6 @@ describe("resolveModelCallUrgency", () => {
     ["inter-session input", { trigger: "user", inputProvenance: { kind: "inter_session" } }],
     ["internal input", { trigger: "user", inputProvenance: { kind: "internal_system" } }],
     ["spawned work", { trigger: "user", spawnedBy: "agent:parent:main" }],
-    ["trusted handoff", { trigger: "user", trustedInternalHandoff: true }],
   ] as const)("keeps %s at normal urgency", (_name, provenance) => {
     expect(resolveModelCallUrgency(provenance)).toBe("normal");
   });

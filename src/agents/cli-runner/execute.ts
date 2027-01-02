@@ -12,6 +12,7 @@ import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
+import { isSubagentResultInputProvenance } from "../../sessions/input-provenance.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   readRunOperatorAuthority,
@@ -44,7 +45,6 @@ import {
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
-import { cliMcpCatalogDigest } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
@@ -160,16 +160,6 @@ export async function executePreparedCliRun(
       ? backend.resumeArgs.map((entry) => entry.replaceAll("{sessionId}", resolvedSessionId))
       : undefined;
   const useResume = resumeArgs !== undefined;
-  if (
-    params.cliMcpStartup &&
-    (!useResume ||
-      params.forkCliSessionOnResume ||
-      !localProcess ||
-      cliMcpCatalogDigest(resolvedSessionId, context.systemPromptReport) !==
-        params.cliMcpStartup.digest)
-  ) {
-    throw new Error("Cannot resume the CLI requester in its original native session");
-  }
   const resendSystemPromptForSoftResume = context.reusableCliSession.mode === "reuse-with-drift";
   let systemPromptFile: Awaited<ReturnType<typeof writeCliSystemPromptFile>> | undefined;
 
@@ -246,13 +236,16 @@ export async function executePreparedCliRun(
   const sentForkHandoff =
     handoff &&
     (usePluginOwnedExecution ? promptContext?.prependContext : prompt)?.includes(handoff);
+  const imagePrompt = isSubagentResultInputProvenance(params.inputProvenance)
+    ? ""
+    : params.imagePrompt;
   if (
     nodePlacement &&
     (params.images?.length ||
       (params.mediaImageLayout
         ? params.mediaImageLayout.slots.length > 0
         : hasHydratableMediaImages(params.media)) ||
-      (params.imagePrompt && detectImageReferences(params.imagePrompt).length > 0))
+      (imagePrompt && detectImageReferences(imagePrompt).length > 0))
   ) {
     throw new Error("paired-node Claude CLI sessions do not support attachments or images");
   }
@@ -263,7 +256,7 @@ export async function executePreparedCliRun(
     backend,
     escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
     geminiImageReferences: isBundledGeminiCliBackend(backendResolved),
-    imagePrompt: params.imagePrompt,
+    imagePrompt,
     workspaceDir: context.workspaceDir,
     agentId: params.agentId,
     config: params.config,

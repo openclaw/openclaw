@@ -177,12 +177,12 @@ flow:
           value:
             lambda:
               async: true
-              expr: "(async () => { const { events } = await readQaSessionTranscriptEvents(env, emptyRun.requesterSessionKey); const statusEntries = events.filter((event) => (event.customType === 'subagent-completion' || JSON.stringify(event).includes('[Internal task completion event]')) && JSON.stringify(event).includes(emptyRun.childSessionKey)); const removedRows = events.filter((event) => event.customType === 'run-failed-before-reply' || (event.display === true && String(event.customType ?? '').startsWith('subagent-'))); return { statusEntries, removedRows }; })()"
+              expr: "(async () => { const { events } = await readQaSessionTranscriptEvents(env, emptyRun.requesterSessionKey); const statusEntries = events.filter((event) => JSON.stringify(event).includes('[Internal task completion event]') && JSON.stringify(event).includes(emptyRun.childSessionKey)); const removedRows = events.filter((event) => event.customType === 'run-failed-before-reply' || (event.display === true && String(event.customType ?? '').startsWith('subagent-'))); return { statusEntries, removedRows }; })()"
         - set: parentHistory
           value:
             expr: "await readParentHistory()"
         - assert:
-            expr: "parentHistory.statusEntries.length === 1 && parentHistory.statusEntries[0].display === false && parentHistory.removedRows.length === 0"
+            expr: "parentHistory.statusEntries.length === 1 && parentHistory.statusEntries[0].message?.display === false && parentHistory.removedRows.length === 0"
             message:
               expr: "`parent history did not hold exactly one hidden child status entry without failure or dump rows: ${JSON.stringify(parentHistory)}`"
         - set: postCompletionRequestCursor

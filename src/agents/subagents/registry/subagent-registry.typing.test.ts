@@ -23,11 +23,10 @@ import {
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { startRequesterWaitTypingSafely } from "./subagent-registry-typing.js";
 import { operatorFixture } from "./subagent-registry.completed-followup-authority.test-support.js";
-import { adoptSubagentRunForRequesterTurn, registerSubagentRun } from "./subagent-registry.js";
+import { registerSubagentRun } from "./subagent-registry.js";
 import { resetSubagentRegistryForTests } from "./subagent-registry.test-helpers.js";
 
 vi.mock("../../../gateway/call.js", { spy: true });
@@ -278,7 +277,7 @@ it.each([
   });
 });
 
-it.each(["adopted", "yielded", "spawned after rebind"] as const)(
+it.each(["yielded", "spawned after rebind"] as const)(
   "starts requester wait typing when a %s worker owes the requester",
   async (trigger) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -331,20 +330,7 @@ it.each(["adopted", "yielded", "spawned after rebind"] as const)(
         expect(sends).toEqual([]);
 
         await upsertSessionEntryCore(scope, route(target));
-        if (trigger === "adopted") {
-          const expected = subagentRuns.get("worker")!;
-          await withPluginRuntimeGatewayRequestScope(
-            { ...fixture, isWebchatConnect: () => false },
-            () =>
-              adoptSubagentRunForRequesterTurn({
-                expected,
-                requesterSessionKey,
-                requesterAgentId: "main",
-                requesterTurnRunId: "steer-turn",
-                assertCurrent: () => {},
-              }),
-          );
-        } else if (trigger === "yielded") {
+        if (trigger === "yielded") {
           const claim = createRequesterYieldCallback({
             requesterSessionKey,
             requesterAgentId: "main",

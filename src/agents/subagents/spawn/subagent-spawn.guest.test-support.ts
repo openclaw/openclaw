@@ -11,19 +11,18 @@ import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/g
 import { normalizeAcceptedSessionSpawnResult as acceptedSpawn } from "../../accepted-session-spawn.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent.js";
-import { buildAgentInternalEventContext, type AgentInternalEvent } from "../../internal-events.js";
-import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
+import { captureOperatorModelPolicySnapshot } from "../../operator-model-policy.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   resolveGatewayToolOperatorSelection,
   withGatewayToolCallerIdentity,
 } from "../../tools/gateway-caller-context.js";
 import { resolveSessionReadToolContext } from "../../tools/sessions-helpers.js";
-import { runSubagentAnnounceFlow } from "../announce/subagent-announce.js";
 import {
   activateSubagentRegistry,
   settleRequesterAfterSessionSpawns,
 } from "../registry/subagent-registry.js";
+import { deliverSubagentResult } from "../result.js";
 import { admitEmbeddedRun, recordFinal } from "./subagent-spawn.boundary-run.test-support.js";
 import {
   collectFailure,
@@ -87,32 +86,35 @@ export function registerGuestSpawnCases(
       const { runtime } = await options.createBoundGateway(bound);
       vi.mocked(runtime.lifecycle.waitForAgent).mockRestore();
       await activateSubagentRegistry(bound.resolveGatewayContext);
-      const nativeAnnounce = await vi.importActual<
-        typeof import("../announce/subagent-announce.js")
-      >("../announce/subagent-announce.js");
-      const delivered = createDeferred<Awaited<ReturnType<typeof runSubagentAnnounceFlow>>>();
-      vi.mocked(runSubagentAnnounceFlow).mockImplementation((params) => {
-        const result = nativeAnnounce.runSubagentAnnounceFlow(params);
+      const native = await vi.importActual<typeof import("../result.js")>("../result.js");
+      const delivered = createDeferred();
+      vi.mocked(deliverSubagentResult).mockImplementation((...args) => {
+        const result = native.deliverSubagentResult(...args);
         void result.then(delivered.resolve, delivered.reject);
         return result;
       });
       const started = createDeferred();
       const modelResult = createDeferred<EmbeddedAgentRunResult>();
-      const parentTurns: { prompt: string; internalEvents?: AgentInternalEvent[] }[] = [];
+      const parentTurns: string[] = [];
       let childReads: unknown;
       options.runEmbeddedAgent.mockImplementation(async (params) => {
         const admitted = await admitEmbeddedRun(params);
         const authority = readAdmittedRunOperatorAuthority(admitted);
         expect(authority?.profileId).toBe(source.authority.profileId);
         expect(authority?.scopes).toEqual(scopes);
-        expect(authority?.modelPolicy).toBe(modelPolicy);
+        const parentTurn = params.sessionKey === bound.parentSessionKey;
+        expect(captureOperatorModelPolicySnapshot(authority?.modelPolicy)).toEqual(
+          expectDefined(captureOperatorModelPolicySnapshot(modelPolicy), "guest model policy"),
+        );
+        expect(authority?.modelPolicy?.allows({ provider: "custom", model: "test-model" })).toBe(
+          true,
+        );
         expect(authority?.modelPolicy?.allows({ provider: "custom", model: "forbidden" })).toBe(
           false,
         );
         await params.onExecutionStarted?.();
-        const parentTurn = params.sessionKey === bound.parentSessionKey;
         if (parentTurn) {
-          parentTurns.push({ prompt: params.prompt, internalEvents: params.internalEvents });
+          parentTurns.push(params.prompt);
         } else {
           childReads = await withPluginRuntimeGatewayRequestScope(
             {
@@ -183,13 +185,10 @@ export function registerGuestSpawnCases(
         bound.parent.cleanup();
         source.closeRequest();
         modelResult.resolve(visibleResult("guest child complete"));
-        expect(await withinTest(delivered.promise, signal)).toBe("delivered");
+        await withinTest(delivered.promise, signal);
         expect(parentTurns).toHaveLength(1);
-        expect(parentTurns[0]?.prompt).toContain(RUNTIME_EVENT_USER_PROMPT);
-        expect(buildAgentInternalEventContext(parentTurns[0]?.internalEvents)).toContainEqual({
-          kind: "conversation-data",
-          text: expect.stringContaining("guest child complete"),
-        });
+        expect(parentTurns[0]).toContain("[Internal task completion event]");
+        expect(parentTurns[0]).toContain("guest child complete");
       });
       modelResult.resolve(visibleResult("guest child complete"));
       failures.push(...(await options.closeBoundGateway(bound, runtime, childRunId)));

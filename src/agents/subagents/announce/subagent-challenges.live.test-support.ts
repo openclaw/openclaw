@@ -474,11 +474,7 @@ export async function runWithLiveSubagentGateway(
               buildSubagentRunReadIndexFromRuns({ runs }).countPendingDescendantRuns(sessionKey) ===
                 0 &&
               listDescendantRunsForRequesterFromRuns(runs, sessionKey).every(
-                (run) =>
-                  !run.requesterSettleWake ||
-                  run.delivery?.status === "failed" ||
-                  run.delivery?.status === "discarded" ||
-                  run.delivery?.status === "suspended",
+                (run) => run.delivery?.status !== "pending",
               )
             ) {
               completed.resolve();

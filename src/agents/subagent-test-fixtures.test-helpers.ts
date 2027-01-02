@@ -21,12 +21,6 @@ export function isSubagentRegistryWriteCommand(
   return command.type === "subagents.persistChanges";
 }
 
-export function isSubagentCompletionMutation(
-  command: Parameters<DomainScope["execute"]>[0],
-): command is Extract<WorkerCommand, { type: "sessionDelivery.mutateSubagentCompletion" }> {
-  return command.type === "sessionDelivery.mutateSubagentCompletion";
-}
-
 type GatewayRequest = { method?: string };
 type GatewayResponse<TRequest, TResult> =
   | TResult
@@ -232,32 +226,6 @@ function createTaskCompletionEvent(
 export const taskCompletionEvents = (overrides: Partial<TaskCompletionEvent> = {}) => [
   createTaskCompletionEvent(overrides),
 ];
-
-export const musicCompletionEvents = (overrides: Partial<TaskCompletionEvent> = {}) =>
-  taskCompletionEvents({
-    source: "music_generation",
-    childSessionKey: "music_generate:task-123",
-    childSessionId: "task-123",
-    announceType: "music generation task",
-    taskLabel: "night-drive synthwave",
-    result: "Generated 1 track.\nMEDIA:/tmp/generated-night-drive.mp3",
-    mediaUrls: ["/tmp/generated-night-drive.mp3"],
-    replyInstruction: "Deliver the generated music.",
-    ...overrides,
-  });
-
-export const imageCompletionEvents = (overrides: Partial<TaskCompletionEvent> = {}) =>
-  taskCompletionEvents({
-    source: "image_generation",
-    childSessionKey: "image_generate:task-123",
-    childSessionId: "task-123",
-    announceType: "image generation task",
-    taskLabel: "daily media",
-    result: "Generated 1 image.\nMEDIA:/tmp/generated-daily.png",
-    mediaUrls: ["/tmp/generated-daily.png"],
-    replyInstruction: "Deliver the generated image through the requester run.",
-    ...overrides,
-  });
 
 export const waitForFast = <T>(callback: () => T | Promise<T>) =>
   vi.waitFor(callback, { timeout: 1_000, interval: 1 });

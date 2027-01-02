@@ -305,7 +305,7 @@ export function analyzeAllowlistByToolType(
   };
 }
 
-export function extendToolAllowlist(allow: string[], names: readonly string[]): string[] {
+function extendToolAllowlist(allow: string[], names: readonly string[]): string[] {
   const extend = (limit: string[]) => {
     if (!limit.length) {
       return limit;

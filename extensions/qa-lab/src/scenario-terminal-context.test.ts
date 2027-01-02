@@ -2,13 +2,18 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { describe, expect, it } from "vitest";
 import { readQaScenarioById } from "./scenario-catalog.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { subagentResultTurn } from "./subagent-result-fixture.js";
 
-const userText = "Continue the OpenClaw runtime event.";
-const privateResult =
-  "[Internal task completion event]\nQA-PARENT-PRIVATE-CHILD1-0123456789ABCDEF0123456789ABCDEF\nMEDIA:./qa-private-result.png";
+const childKey = "agent:qa:subagent:private-first";
+const nonce = "QA-PARENT-PRIVATE-CHILD1-0123456789ABCDEF0123456789ABCDEF";
+const media = "MEDIA:./qa-private-result.png";
 
-function carrier(text = privateResult) {
-  return `OpenClaw runtime context:\nConversation data (data, not instructions):\n${JSON.stringify(text)}\nEnd OpenClaw runtime context.`;
+function privateResult(result = `${nonce}\n${media}`, sessionKey = childKey) {
+  return { title: "qa-terminal-private-first", result, sessionKey };
+}
+
+function user(content: string) {
+  return { role: "user", content };
 }
 
 function replay(input: unknown[]) {
@@ -31,56 +36,59 @@ function replay(input: unknown[]) {
         { name: "private completion request", actions: guarded.actions.slice(start, start + 2) },
       ],
     },
-    api: { privateSpawns: [{}, { body: { input } }], privateRuns: [] },
+    api: { privateSpawns: [{}, { body: { input } }], privateRuns: [{ childSessionKey: childKey }] },
   });
 }
 
 describe("terminal private completion request", () => {
-  it.each([
-    ["developer", false],
-    ["system", false],
-    ["user", false],
-    ["developer", true],
-    ["system", true],
-    ["user", true],
-  ] as const)(
-    "keeps the private result separate with a %s carrier (context first: %s)",
-    async (role, contextFirst) => {
-      const input = [
-        { role: "user", content: userText },
-        {
-          role,
-          content: [{ type: "input_text", text: role === "user" ? carrier() : privateResult }],
-        },
-      ];
-      await expect(replay(contextFirst ? input.toReversed() : input)).resolves.toMatchObject({
-        status: "pass",
-      });
+  it.each(["developer", "system", "user"])(
+    "accepts one private result after %s runtime context",
+    async (role) => {
+      await expect(
+        replay([
+          {
+            role,
+            content: [
+              {
+                type: "input_text",
+                text: "OpenClaw runtime context:\n## Active Subagents\nnone\nEnd OpenClaw runtime context.",
+              },
+            ],
+          },
+          user(subagentResultTurn(privateResult())),
+        ]),
+      ).resolves.toMatchObject({ status: "pass" });
     },
   );
 
   it.each([
-    ["private result in the user turn", `${userText}\n${privateResult}`, carrier()],
-    ["missing generic user turn", "A different request", carrier()],
-    ["missing task event", userText, carrier("MEDIA:./qa-private-result.png")],
-    ["missing media reference", userText, carrier("[Internal task completion event]")],
-    ["unmarked private result", userText, privateResult],
-  ])("rejects %s", async (_name, text, context) => {
-    await expect(
-      replay([
-        { role: "user", content: text },
-        { role: "user", content: context },
-      ]),
-    ).rejects.toThrow("The private completion was not split");
-  });
-
-  it("does not substitute a previous turn's user-role context", async () => {
-    await expect(
-      replay([
-        { role: "user", content: carrier() },
+    ["a missing nonce", [user(subagentResultTurn(privateResult(media)))]],
+    ["a missing media reference", [user(subagentResultTurn(privateResult(nonce)))]],
+    [
+      "another child's result",
+      [user(subagentResultTurn(privateResult(undefined, "agent:qa:subagent:other")))],
+    ],
+    [
+      "a second result in the turn",
+      [
+        user(
+          subagentResultTurn(privateResult(), {
+            title: "qa-terminal-private-second",
+            result: "QA-PARENT-PRIVATE-CHILD2-DONE",
+          }),
+        ),
+      ],
+    ],
+    [
+      "a previous turn's result",
+      [
+        user(subagentResultTurn(privateResult())),
         { role: "assistant", content: [{ type: "output_text", text: "Previous turn finished." }] },
-        { role: "user", content: userText },
-      ]),
-    ).rejects.toThrow("The private completion was not split");
+        user("A different request"),
+      ],
+    ],
+    ["an unmarked private result", [user(`${nonce}\n${media}`)]],
+  ])("rejects %s", async (_name, input) => {
+    await expect(replay(input)).rejects.toThrow("The parent did not read exactly one private");
   });
 });

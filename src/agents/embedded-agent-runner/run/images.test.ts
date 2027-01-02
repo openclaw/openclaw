@@ -114,6 +114,29 @@ describe("prompt image preparation", () => {
     expect(result.images).toHaveLength(2);
     expect(roots).toHaveBeenCalledOnce();
   });
+
+  it("loads a helper result's attachments but no picture its text only names", async () => {
+    const workspaceDir = await imageWorkspace({
+      "attached.png": undefined,
+      "original.png": undefined,
+    });
+    const load = (sourceRole?: "subagent") =>
+      prepareEmbeddedAttemptPromptExecution({
+        attempt: {
+          workspaceDir,
+          model: { input: ["text", "image"] },
+          media: [{ path: path.join(workspaceDir, "attached.png"), contentType: "image/png" }],
+          inputProvenance: { kind: "internal_system", sourceTool: "exec", sourceRole },
+        },
+        mediaOwnerAgentId: "main",
+        effectiveFsWorkspaceOnly: false,
+        effectiveWorkspace: workspaceDir,
+        prompt: `path="${path.join(workspaceDir, "original.png")}"`,
+        skipPromptSubmission: false,
+      });
+    expect((await load("subagent")).images).toHaveLength(1);
+    expect((await load()).images).toHaveLength(2);
+  });
 });
 
 async function imageWorkspace(files: Record<string, Uint8Array | undefined>) {

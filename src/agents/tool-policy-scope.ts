@@ -9,7 +9,7 @@ import { readToolAllowlistIntersection, toolPolicyRestrictsTools } from "./tool-
 
 type ToolPolicyScopePolicy = Pick<
   ResolvedConversationCapabilityProfile["policy"],
-  "delegatedToolPolicy" | "requesterPolicySource" | "inheritedToolPolicy" | "senderPolicy"
+  "delegatedToolPolicy" | "requesterPolicySource" | "senderPolicy"
 >;
 
 export function resolveRequestedToolPolicy(params: {
@@ -47,8 +47,6 @@ export function classifyToolPolicyScope(params: {
     params.scheduledPolicyRestricts === true ||
     params.runtimePluginToolGrant !== undefined ||
     Boolean(policy.delegatedToolPolicy) ||
-    (policy.requesterPolicySource === "completion-handoff" &&
-      toolPolicyRestrictsTools(policy.inheritedToolPolicy)) ||
     params.swarmCollector === true ||
     toolPolicyRestrictsTools(policy.senderPolicy) ||
     toolPolicyRestrictsTools(params.senderScopedGroupPolicy)

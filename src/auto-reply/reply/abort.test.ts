@@ -321,10 +321,10 @@ describe("abort handling", () => {
       sessionEntry: loadSessionEntry({ agentId: "main", sessionKey: childKey }),
     });
     const readChild = () => loadSubagentRegistryFromSqlite().get(childRunId);
-    expect(readChild()?.requesterSettleWake?.requesterYieldBatch).toBe(true);
+    expect(readChild()?.requesterTurnYielded).toBe(true);
     const result = await stop();
     expect(readChild()?.execution.status).toBe("running");
-    expect(readChild()?.requesterSettleWake).toBeUndefined();
+    expect(readChild()?.requesterTurnYielded).toBeUndefined();
     expect(result.stoppedSubagents).toBe(0);
     expect(formatAbortReplyText(result)).toBe("⚙️ Agent was aborted.");
     expect(formatAbortReplyText(await stop())).toBe("⚙️ Nothing was running.");

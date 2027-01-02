@@ -25,10 +25,6 @@ import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { McpToolCatalogDiagnostic } from "../../agent-bundle-mcp-catalog.types.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
-import {
-  buildAgentInternalEventContext,
-  resolveInternalEventPromptBody,
-} from "../../internal-events.js";
 import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
 import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -132,13 +128,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     systemPromptText = next;
     input.setActiveSessionSystemPrompt(next);
   };
-  let effectivePrompt = preserveExactPrompt
-    ? attempt.prompt
-    : resolveInternalEventPromptBody(
-        attempt.prompt,
-        attempt.internalEvents,
-        attempt.inputProvenance,
-      );
+  let effectivePrompt = attempt.prompt;
   const interSession = attempt.inputProvenance?.kind === "inter_session";
   const envelope = interSession ? readInterSessionPromptEnvelope(effectivePrompt) : undefined;
   const relayedPrompt = effectivePrompt.slice(envelope?.length ?? 0);
@@ -212,7 +202,6 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     attempt.fallbackActive ||
     attempt.skipPreparedUserTurnMessage ||
     attempt.trigger !== "user" ||
-    attempt.internalEvents?.length ||
     attempt.disableTools ||
     effectiveToolsAllow !== undefined ||
     hasPendingActionInstructions ||
@@ -395,7 +384,6 @@ type PromptContextAttempt = Pick<
   | "currentInboundContext"
   | "currentInboundEventKind"
   | "execOverrides"
-  | "internalEvents"
   | "fallbackActive"
   | "runtimeContextFragments"
   | "sessionForkRequest"
@@ -496,10 +484,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
 
   const escapedProjection = !input.isRawModelRun && usesEscapedRuntimeContext(input.sessionVersion);
   const omitCarried = omitCarriedSnapshots(sessionMessages);
-  const beforeSystem = buildAgentInternalEventContext(
-    attempt.internalEvents,
-    attempt.runtimeContextFragments,
-  );
+  const beforeSystem = attempt.runtimeContextFragments ?? [];
   const systemFragments = input.systemPromptRuntimeContextFragments ?? [];
   const afterSystem: RuntimeContextFragment[] = [
     ...buildMcpDiagnosticPromptFragments(input.mcpDiagnostics ?? []),

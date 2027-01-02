@@ -256,20 +256,11 @@ it(
                 if (!child) {
                   return;
                 }
-                if (
-                  !scenario.automatic &&
-                  child.requesterSettleWake?.requesterYieldBatch &&
-                  !child.requesterTurnRunId
-                ) {
+                if (!scenario.automatic && child.requesterTurnYielded) {
                   scenario.waitingForChild.resolve();
                 }
-                if (child.cleanupCompletedAt !== undefined && !child.requesterSettleWake) {
+                if (child.cleanupCompletedAt !== undefined) {
                   scenario.committed.resolve();
-                }
-                if (child.delivery?.status === "suspended") {
-                  scenario.failed.reject(
-                    new Error("Child delivery suspended: " + child.delivery.lastError),
-                  );
                 }
               });
               try {

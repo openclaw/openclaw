@@ -644,7 +644,6 @@ export function createUserTurnTranscriptRecorder(
             trackCompletion: params.trackInputCompletion,
             awaitsCommittedReply: params.awaitsCommittedReply,
             retryCancelled: options.retryCancelled,
-            replaySourceSessionKeys: params.pendingInputReplaySourceSessionKeys,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             onCommitted: adopt,
             inputAlreadyAccepted,

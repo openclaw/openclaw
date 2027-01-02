@@ -10,7 +10,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { makeRunAgentAttemptParams } from "../command/attempt-execution.cli.test-support.js";
 import { buildCommonCommandRunParams } from "../command/attempt-run-params.js";
-import { buildAgentInternalEventContext } from "../internal-events.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { formatNativeModelProfilePrompt } from "../system-prompt-contribution.js";
 import {
@@ -134,19 +133,10 @@ it.each([
     prependContext: [],
     privateContext: true,
     isNewSession: true,
-    runtimeContextFragments: buildAgentInternalEventContext([
-      {
-        type: "task_completion",
-        source: "subagent",
-        childSessionKey: "agent:main:subagent:fixture",
-        announceType: "task completion",
-        taskLabel: "Synthetic findings",
-        status: "ok",
-        statusLabel: "completed successfully",
-        result,
-        replyInstruction: "Reply with the child findings.",
-      },
-    ]),
+    runtimeContextFragments: [
+      { kind: "conversation-data", text: result },
+      { kind: "runtime-instruction", text: "Reply with the child findings." },
+    ],
   });
   const expected = turn.promptContext?.appendContext;
   expect(expected?.length).toBeGreaterThan(200_000);

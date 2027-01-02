@@ -45,16 +45,15 @@ export function registerCopilotPromptTests({
     });
 
     it.each([false, true])(
-      "suppresses report-only delegation but keeps visible-reply guidance (routed=%s)",
+      "suppresses delegation without tools but keeps visible-reply guidance (routed=%s)",
       async (routed) => {
         const { sdk, run } = makeAttempt();
         stubToolBridge(() => createStubToolBridge(["message", "sessions_spawn"].map(makeSdkTool)));
         await run({
           agentId: "main",
-          disableTools: false,
+          disableTools: true,
           sessionKey: "agent:main:main",
           sourceReplyDeliveryMode: "automatic",
-          delegationCapability: "report_only",
           ...(routed ? { messageChannel: "telegram", currentChannelId: "123" } : {}),
         });
         const content = requireSystemMessage(sdk);

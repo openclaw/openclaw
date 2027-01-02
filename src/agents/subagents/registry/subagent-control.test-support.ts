@@ -29,11 +29,8 @@ import {
 } from "../../../test-utils/session-state-cleanup.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
-import {
-  captureSubagentCompletionReply,
-  runSubagentAnnounceFlow,
-} from "../announce/subagent-announce.js";
-import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
+import { captureSubagentCompletionReply } from "../announce/subagent-announce-output.js";
+import { deliverSubagentResult } from "../result.js";
 import { observeSwarmSchedulerWork } from "../swarm/swarm-scheduler.lifecycle.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import { settleSubagentRegistryPersistenceWork } from "./subagent-registry.persistence.test-support.js";
@@ -57,8 +54,8 @@ vi.mock("../../runtime-plugins.js", async () => {
       loadRegistry(...args),
   };
 });
-vi.mock("../announce/subagent-announce.js", { spy: true });
-vi.mock("../announce/subagent-announce.requester-settle-wake.js", { spy: true });
+vi.mock("../announce/subagent-announce-output.js", { spy: true });
+vi.mock("../result.js", { spy: true });
 vi.mock("../../../state/openclaw-state-worker-store.js", { spy: true });
 
 export const { runOpenClawStateWorkerOperation: runSubagentStateWorkerOperation } =
@@ -74,9 +71,8 @@ export function useSubagentControlFixture(options: { reuseStateDir?: boolean } =
     settleSubagentRegistryPersistenceWork(() => settleRootWork(keepObserving));
   const worker = vi.mocked(stateWorker.runOpenClawStateWorkerOperation);
   const gateway = vi.mocked(callGateway);
-  const announce = vi.mocked(runSubagentAnnounceFlow);
+  const announce = vi.mocked(deliverSubagentResult);
   const capture = vi.mocked(captureSubagentCompletionReply);
-  const wake = vi.mocked(maybeWakeRequesterAfterAllChildrenSettled);
   const cleanup = vi.mocked(cleanupBrowserSessionsForLifecycleEnd);
   const pluginRuntime = vi.mocked(loadAgentRuntimePluginRegistryHandle);
   const contextEngine = vi.mocked(resolveContextEngine);
@@ -106,7 +102,6 @@ export function useSubagentControlFixture(options: { reuseStateDir?: boolean } =
     });
     announce.mockReset();
     capture.mockReset();
-    wake.mockReset();
     cleanup.mockReset().mockResolvedValue(undefined);
     pluginRuntime.mockReset();
     contextEngine.mockReset().mockImplementation(async () => new LegacyContextEngine());
@@ -164,7 +159,6 @@ export function useSubagentControlFixture(options: { reuseStateDir?: boolean } =
           gateway,
           announce,
           capture,
-          wake,
           cleanup,
           pluginRuntime,
           contextEngine,
@@ -260,7 +254,6 @@ export function useSubagentControlFixture(options: { reuseStateDir?: boolean } =
     gateway,
     announce,
     capture,
-    wake,
     cleanup,
   };
 }

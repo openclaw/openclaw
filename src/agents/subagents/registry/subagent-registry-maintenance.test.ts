@@ -72,32 +72,23 @@ afterEach(async () => {
 });
 
 describe("subagent maintenance protection", () => {
-  it.each(["pending", "dispatching", "correction"] as const)(
-    "protects requester work after child cleanup, including restored rows (%s)",
-    async (status) => {
-      const run = createRun({
-        cleanupCompletedAt: 3,
-        ...(status === "correction"
-          ? {
-              completionTarget: "parent",
-              delivery: { status: "delivered" },
-              lateExecCompletion: { runId: "continued", pendingMessage: "Task completed" },
-            }
-          : { requesterSettleWake: { status, attemptCount: 1 } }),
-      });
-      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
-      expect(await protectedKeys()).toEqual([run.childSessionKey]);
-      subagentRuns.set(run.runId, run);
-      expect(await protectedKeys()).toEqual([run.childSessionKey]);
-      subagentRuns.set(run.runId, {
-        ...run,
-        requesterSettleWake: undefined,
-        lateExecCompletion: run.lateExecCompletion && { runId: "continued", settled: true },
-        delivery: { status: "delivered" },
-      });
-      expect(await protectedKeys()).toEqual([]);
-    },
-  );
+  it("protects a late command correction after child cleanup, including restored rows", async () => {
+    const run = createRun({
+      cleanupCompletedAt: 3,
+      completionTarget: "parent",
+      delivery: { status: "delivered" },
+      lateExecCompletion: { runId: "continued", pendingMessage: "Task completed" },
+    });
+    saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+    expect(await protectedKeys()).toEqual([run.childSessionKey]);
+    subagentRuns.set(run.runId, run);
+    expect(await protectedKeys()).toEqual([run.childSessionKey]);
+    subagentRuns.set(run.runId, {
+      ...run,
+      lateExecCompletion: { runId: "continued", settled: true },
+    });
+    expect(await protectedKeys()).toEqual([]);
+  });
 
   it("does not revisit settled live facts while capturing current protection", async () => {
     const pending = createRun();

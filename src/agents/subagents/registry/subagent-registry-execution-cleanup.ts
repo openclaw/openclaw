@@ -27,7 +27,6 @@ import {
   type ProcessSession,
 } from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
-import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import {
   matchesSubagentChildSessionIdentity,
   resolveSubagentChildAuthority,
@@ -35,7 +34,9 @@ import {
 } from "./subagent-child-owner-match.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import {
-  isDeliveryTerminalForRequesterSettle,
+  hasOutstandingSubagentCompletion,
+  isSubagentResultSettled,
+  resultsBeingRead,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
 import { subagentRegistryLog as log } from "./subagent-registry-lifecycle-log.js";
@@ -148,7 +149,6 @@ export function assertCapturedSubagentExecutionCurrent(
 
 export function retireSubagentGatewayBinding(observed: SubagentRunRecord): void {
   const entry = getCurrentSubagentRunOwner(subagentRuns, observed) ?? observed;
-  retireRequesterFollowupAuthority(entry);
   const runtimeKey = getSubagentRunRuntimeKey(entry);
   if (!retiredExecutions.has(runtimeKey)) {
     const execution = getRpcSourceForGateway(entry.runId, getGatewayContextResolver(entry));
@@ -198,7 +198,7 @@ export function pendingDescendantReview(entry: SubagentRunRecord, replyReady = f
     entry.completion?.reviewedFinal ||
     entry.suppressCompletionDelivery ||
     entry.suppressAnnounceReason ||
-    isDeliveryTerminalForRequesterSettle(entry)
+    isSubagentResultSettled(entry)
   ) {
     return false;
   }
@@ -221,17 +221,9 @@ export function pendingDescendantReview(entry: SubagentRunRecord, replyReady = f
   return runs.size > 1 && hasDescendantRunAwaitingSettleFromRuns(runs, entry.childSessionKey);
 }
 
-function taskForReview(sessionKey: string, runId: string) {
+function taskForReview(sessionKey: string) {
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-    const receipt = child.delivery?.requesterDelivery;
-    if (
-      receipt?.state !== "consumed" ||
-      !receipt.runId ||
-      !matchesPersistedClientRunId(receipt.runId, runId)
-    ) {
-      continue;
-    }
-    const parent = reviewRequester(child);
+    const parent = resultsBeingRead.has(child.runId) ? reviewRequester(child) : undefined;
     if (parent && pendingDescendantReview(parent)) {
       return parent;
     }
@@ -251,7 +243,7 @@ export async function captureSubagentProcessTask(
   if (!session.sessionKey || (registered && hasSubagentRunEnded(registered))) {
     return undefined;
   }
-  const entry = registered ?? taskForReview(session.sessionKey, runId);
+  const entry = registered ?? taskForReview(session.sessionKey);
   if (!entry || entry.childSessionKey !== session.sessionKey) {
     return undefined;
   }
@@ -587,7 +579,7 @@ export function captureSubagentRetainedWork() {
     entry.execution.status !== "terminal" ||
     !entry.execution.endedAt ||
     isSubagentPausedByYield(entry) ||
-    Boolean(entry.requesterSettleWake) ||
+    hasOutstandingSubagentCompletion(entry) ||
     pendingLateExecRunId(entry) !== undefined ||
     captureSubagentEmbeddedExecution(entry) !== undefined ||
     hasRetainedControllerExecution(entry) ||

@@ -38,14 +38,6 @@ const carrierRun = {
   provider: "openai",
   model: "gpt-route",
   memberRoleIds: ["operator", "member"],
-  trustedInternalHandoff: {
-    kind: "subagent-completion",
-    sourceSessionKey: "agent:child",
-    targetSessionKey: "agent:parent",
-    targetSessionId: "session-1",
-    provider: "openai",
-    model: "gpt-route",
-  },
   scheduledToolPolicy: { version: 1, mode: "trusted" },
   runtimePluginToolGrant: { pluginId: "workboard", toolNames: ["workboard_complete"] },
 } satisfies Partial<FollowupRun["run"]>;

@@ -48,6 +48,11 @@ import {
   settleGatewaySessionStoreFixture,
 } from "./test/server-sessions-resources.test-helpers.js";
 
+vi.mock("../agents/subagents/result.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/subagents/result.js")>();
+  return { ...actual, deliverSubagentResult: vi.fn(actual.deliverSubagentResult) };
+});
+
 installGatewayTestHooks({ scope: "suite" });
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -73,11 +78,8 @@ afterAll(async () => {
 
 async function mockSubagentAnnounce() {
   return vi
-    .spyOn(
-      await import("../agents/subagents/announce/subagent-announce.js"),
-      "runSubagentAnnounceFlow",
-    )
-    .mockResolvedValue("delivered");
+    .spyOn(await import("../agents/subagents/result.js"), "deliverSubagentResult")
+    .mockResolvedValue();
 }
 
 async function arrangeAuthorityProof(
@@ -363,6 +365,8 @@ it.for(resumeChanges)("checks resume input custody after %s", async (scenario, {
       await executionCompletion;
       expect(persisted).toBe(true);
       expect(subagentRuns.get("queued-parent-report")?.execution.status).toBe("queued");
+      await vi.waitFor(() => expect(announce).toHaveBeenCalledOnce(), { timeout: 10_000 });
+      expect(announce.mock.calls[0]?.[0].runId).toBe(proof.runId);
       return;
     }
     expect(
@@ -464,13 +468,11 @@ it.each(["explicit", "automatic"] as const)(
       release.resolve();
       await settleGatewaySessionStoreFixture(root);
       await vi.waitFor(() => expect(announce).toHaveBeenCalledTimes(1));
-      expect(announce).toHaveBeenCalledWith(
-        expect.objectContaining({
-          requesterSessionKey: parent,
-          childSessionKey: child,
-          terminalReply,
-        }),
-      );
+      expect(announce.mock.calls[0]?.[0]).toMatchObject({
+        requesterSessionKey: parent,
+        childSessionKey: child,
+        completion: { terminalReply },
+      });
       const completed = expectDefined(
         [...subagentRuns.values()].find((run) => run.childSessionKey === child),
         "completed resumed child",

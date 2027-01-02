@@ -608,7 +608,12 @@ class Monitor {
         ) {
           this.submissions.transferResumed(state, assignment.submission);
         }
-        if (recovery.resumable) {
+        const interruption =
+          recovery.resumable &&
+          (await this.historyRecovery.readRestartInterruption(child, recovery.nativeTurnStartedAt));
+        if (interruption) {
+          await this.processCompletion(state, child, interruption);
+        } else if (recovery.resumable) {
           this.settleResumableChild(state, child, recovery.nativeTurnId);
         } else if (recovery.threadState === "active") {
           this.observeActiveChild(child);

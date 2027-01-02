@@ -185,7 +185,9 @@ it("applies the sender's tool rules to the reply after generated media", async (
   );
 }, 180_000);
 
-it("uses the tool rules that apply when the reply starts", async ({ signal }) => {
+it("applies a tighter tool rule at once and a looser one from the next message", async ({
+  signal,
+}) => {
   await withInvitedGuestGateway(
     signal,
     async (gateway) => {
@@ -201,7 +203,7 @@ it("uses the tool rules that apply when the reply starts", async ({ signal }) =>
       await patch({ toolsBySender: { "id:602": null } }, ["tools.toolsBySender.id:602.deny"]);
       await expect.poll(() => getRuntimeConfig().tools?.toolsBySender?.["id:602"]).toBeUndefined();
       relaxed.finish();
-      expect(await relaxed.later?.()).toContain(note);
+      expect(await relaxed.later?.()).toContain(refused);
 
       const first = await generate("-603", { SenderId: "601" });
       const hold = createDeferred();

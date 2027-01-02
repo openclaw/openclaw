@@ -25,14 +25,14 @@ describe("sessions_spawn with retained completion deliveries", () => {
     subagentRuns.clear();
     for (let index = 0; index < 53; index += 1) {
       const entry = createSubagentRunRecord({
-        runId: `suspended-${index}`,
-        childSessionKey: `agent:main:subagent:suspended-${index}`,
+        runId: `waiting-${index}`,
+        childSessionKey: `agent:main:subagent:waiting-${index}`,
         requesterSessionKey:
           index === 0 ? "agent:main:main" : `agent:main:dashboard:requester-${index}`,
         expectsCompletionMessage: true,
         endedAt: Date.now() - 60_000,
         outcome: { status: "ok" },
-        delivery: { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" },
+        delivery: { status: "pending" },
       });
       subagentRuns.set(entry.runId, entry);
     }
@@ -42,13 +42,13 @@ describe("sessions_spawn with retained completion deliveries", () => {
     subagentRuns.clear();
   });
 
-  it("starts visible work without changing suspended results", async () => {
+  it("starts visible work without changing results that still wait", async () => {
     await withTestDir({ prefix: "openclaw-spawn-delivery-backlog-" }, async (dir) => {
       const config = withSpawnTestModel({
         session: { store: path.join(dir, "sessions.json") },
         agents: { entries: { main: { workspace: dir } } },
       });
-      const first = subagentRuns.get("suspended-0")!;
+      const first = subagentRuns.get("waiting-0")!;
       first.requesterStorePath = resolvePhysicalSessionStorePath(
         { sessionKey: "agent:main:main", agentId: "main" },
         config,
@@ -75,9 +75,8 @@ describe("sessions_spawn with retained completion deliveries", () => {
         status: "accepted",
         runId: "run-visible",
         pendingResultCount: 1,
-        queuedResultCount: 0,
-        stalledResultCount: 1,
-        note: expect.stringContaining("1 failed or suspended"),
+        queuedResultCount: 1,
+        note: expect.stringContaining("1 queued"),
       });
       expect(callGateway).toHaveBeenCalledExactlyOnceWith(
         "sessions.create",

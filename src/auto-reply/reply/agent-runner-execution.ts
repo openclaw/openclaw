@@ -184,10 +184,19 @@ async function executeAgentTurnInternalLoop(
         params.followupRun.run.inputProvenance,
         shouldSurfaceToControlUi,
       ),
+      ...(params.followupRun.run.internalEventExecution?.privateCompletion && {
+        isControlUiVisible: false,
+        projectSessionMessages: false,
+        projectSessionActive: false,
+      }),
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
         preserveSessionActivity: true,
       }),
       completionSource: params.completionSource,
+      subagentCompletionRunIds:
+        params.followupRun.run.internalEventExecution?.subagentCompletions?.map(
+          ({ runId: childRunId }) => childRunId,
+        ),
       ...(params.opts?.onRestartResumeSaved &&
       params.opts.sourceReplyDeliveryMode !== "message_tool_only"
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }

@@ -17,6 +17,7 @@ import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
+import { keepCronRight } from "./paused-turn-cron-right.js";
 import type {
   SessionsYieldClaimResult,
   SessionsYieldIntent,
@@ -159,12 +160,17 @@ export function createRequesterYieldCallback(params: {
           return collectExits(exited);
         }
       }
-      const markYielded = () =>
-        markRequesterTurnYielded({
+      const markYielded = async () => {
+        const helpers = await markRequesterTurnYielded({
           requesterSessionKey: requesterChat.sessionKey,
           requesterAgentId: requesterChat.agentId,
           requesterTurnRunId: runId,
         });
+        if (helpers > 0) {
+          await keepCronRight({ runId, ...requesterChat });
+        }
+        return helpers;
+      };
       const marked = await (withCronAuthority ? withCronAuthority(markYielded) : markYielded());
       completionClaimed ||= marked > 0;
       if (participationCeiling) {

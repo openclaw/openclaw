@@ -67,7 +67,7 @@ import {
   createExecution,
   bindRegisteredExecution,
   createVisibleExecution,
-  bindFollowupCompletion,
+  bindSourceRegistration,
 } from "./agent-run-execution-phase.owner.test-support.js";
 import { createTestRpcSource } from "./rpc-source.test-support.js";
 import type { AgentTurnPrincipal } from "./types.js";
@@ -383,7 +383,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
 
   it("selects the exact preparing RPC input and lends its operation to command dispatch", async () => {
     const execution = createExecution();
-    const completion = bindFollowupCompletion(execution);
+    bindSourceRegistration(execution);
     const source = execution.params.prepared.activeRunAbort.entry!;
     const entered = createDeferred();
     const release = createDeferred();
@@ -404,7 +404,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     } finally {
       release.resolve();
       await running;
-      completion.close();
     }
     expect(source.input.claim?.released).toBe(true);
   });
@@ -695,7 +694,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
     { ending: "aborted", registration: "operational instance successor" },
     { ending: "aborted", registration: "lifecycle successor" },
   ] as const)(
-    "settles an undispatched $ending followup only after cleanup (registration: $registration)",
+    "settles an undispatched $ending run only after cleanup (registration: $registration)",
     async ({ ending, registration }) => {
       const settlement = createGate();
       const execution = createExecution({
@@ -710,7 +709,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
           : {}),
       });
       execution.params.agentDedupeKeys = [`agent:${execution.params.runId}`];
-      const owner = bindFollowupCompletion(execution);
+      bindSourceRegistration(execution);
       const entry = execution.params.prepared.activeRunAbort.entry!;
       const identity = getRpcSourceIdentity(entry);
       const successor =
@@ -744,48 +743,41 @@ describe("startAgentRunExecution Gateway ownership", () => {
       } else if (registration === "absent") {
         rpcSourceTesting.deleteExpected(execution.params.runId, entry);
       }
-      const lostRegistration = successor !== undefined && registration !== "foreign";
       const disposal = createGate();
       execution.runtimeRelease.mockImplementation(disposal.wait);
-      const replyObserved = vi.fn();
-      const reply = owner.take().then((result) => {
-        replyObserved(result);
-        return result;
-      });
-      void reply.catch(() => {});
       const finished = vi.fn();
       const completion = startAgentRunExecution(execution.params).then(finished);
       try {
         await Promise.race([settlement.entered, completion]);
-        expectCalls(0, dispatchAgentRunFromGateway, replyObserved);
-        expectCalls(0, execution.params.io.emitFinal, execution.abortCleanup);
+        expectCalls(
+          0,
+          dispatchAgentRunFromGateway,
+          execution.params.io.emitFinal,
+          execution.abortCleanup,
+        );
         expect(execution.params.context.dedupe.size).toBe(0);
         settlement.resolve();
         await Promise.race([disposal.entered, completion]);
         expect(execution.params.io.emitFinal).toHaveBeenCalledOnce();
         expect(execution.params.context.dedupe.size).toBe(1);
         expectCalls(1, execution.abortCleanup, execution.gatewayRelease, execution.runtimeRelease);
-        expectCalls(0, execution.callerRelease, replyObserved, finished);
+        expectCalls(0, execution.callerRelease, finished);
         disposal.resolve();
         await completion;
         expectCalls(1, finished, execution.callerRelease);
         if (successor) {
           expect(rpcSourceTesting.get(execution.params.runId)).toBe(successor);
         }
-        if (lostRegistration) {
-          await expect(reply).rejects.toThrow("Follow-up admission was replaced before cleanup.");
-        } else {
-          await expect(reply).resolves.toMatchObject(
-            ending === "aborted"
-              ? { status: "error", stopReason: "rpc" }
-              : { status: "error", error: "Gateway owner retired" },
-          );
-        }
+        const [frame] = vi.mocked(execution.params.io.emitFinal).mock.calls[0] ?? [];
+        expect(frame?.[1]).toMatchObject(
+          ending === "aborted"
+            ? { status: "timeout", stopReason: "rpc" }
+            : { status: "error", summary: "Gateway owner retired" },
+        );
       } finally {
         settlement.resolve();
         disposal.resolve();
         await completion.catch(() => {});
-        owner.close();
       }
     },
   );
@@ -799,9 +791,9 @@ describe("startAgentRunExecution Gateway ownership", () => {
         throw new Error(privateMessage);
       };
       execution.params.assertGatewayLifetimeCurrent = fail;
-      execution.params.prepared.userTurn.releaseProcessingAbortObserver = fail;
       Object.assign(execution.params.prepared.userTurn.recorder ?? {}, {
         completeProcessing: fail,
+        finishPendingInput: fail,
       });
       execution.params.resolvedSessionKey = "agent:main:dashboard:private-owner";
       execution.params.sessionEntry = {

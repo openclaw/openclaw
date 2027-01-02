@@ -340,7 +340,6 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         abortActiveSession: async () => {},
         activeSession: { isCompacting: false, abortCompaction: () => {} },
         attempt,
-        getQueueHandle: () => undefined,
         isProbeSession: true,
         log: { warn: mocks.logWarn },
         runAbortController: input.runAbortController,

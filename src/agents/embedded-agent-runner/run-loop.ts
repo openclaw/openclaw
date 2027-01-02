@@ -192,7 +192,9 @@ export async function runPreparedEmbeddedLoop(
   }
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
-    params.initialTurnTainted === true || params.inputProvenance?.mcpTask === true,
+    params.initialTurnTainted === true ||
+      params.inputProvenance?.mcpTask === true ||
+      params.inputProvenance?.turnTainted === true,
     params.replyOperation,
   );
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {

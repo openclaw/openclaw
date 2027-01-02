@@ -257,7 +257,7 @@ export function prepareCliMcpGrant(
     options.context?.toolExecutionAllow === undefined &&
     !options.context?.excludedToolNames?.length &&
     (options.runtimeToolsAllowPolicy === undefined
-      ? run.cliToolAvailability === undefined || run.cliMcpStartup?.implicit === true
+      ? run.cliToolAvailability === undefined
       : !isExactToolGrant(options.runtimeToolsAllowPolicy) &&
         options.runtimeToolsAllowPolicy.some((name) => normalizeToolPolicyName(name) === "*") &&
         !hasRestrictiveAllowPolicy({ allow: options.runtimeToolsAllowPolicy }));

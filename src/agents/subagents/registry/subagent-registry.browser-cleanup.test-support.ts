@@ -101,7 +101,7 @@ export function registerBrowserCleanupBoundaryTests({
   getRegistry: () => SubagentRegistryHarness;
   mocks: Pick<
     ReturnType<typeof createSubagentRegistryMockState>,
-    "cleanupBrowserSessionsForLifecycleEnd" | "runSubagentAnnounceFlow"
+    "cleanupBrowserSessionsForLifecycleEnd" | "deliverSubagentResult"
   >;
   loadBrowserMaintenanceSurface: Mock;
   mockPendingAgentWait: () => void;
@@ -177,7 +177,7 @@ export function registerBrowserCleanupBoundaryTests({
     }
 
     expect(gatewayWorkAdmission.getActiveGatewayRootWorkCount()).toBe(0);
-    expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalled();
+    expect(mocks.deliverSubagentResult).toHaveBeenCalled();
     expect(findRequesterRun("browser-warning")?.cleanupCompletedAt).toBeTypeOf("number");
   });
 }

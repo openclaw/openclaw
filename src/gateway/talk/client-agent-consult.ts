@@ -1,13 +1,16 @@
 import { prepareEmbeddedAgentRunCompletionClaim } from "../../agents/embedded-agent-runner/runs.js";
 import type { OperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
-import { registerRequesterFinalAttachment } from "../../agents/subagents/requester-final-attachment.js";
+import { waitForAgentRunReply } from "../../agents/run-wait.js";
+import { helpersAwaitedByTurn } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import {
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
+  onAgentEvent,
 } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { createPluginRuntime } from "../../plugins/runtime/index.js";
 import {
@@ -32,6 +35,7 @@ import {
 } from "../../sessions/session-controller.state.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import {
   buildRealtimeVoiceAgentToolAuthorityOverlay,
   consultRealtimeVoiceAgentInSessionRuntime,
@@ -58,8 +62,6 @@ import {
 } from "./client-tool-authority.js";
 import { isTalkConsultSourceCurrent } from "./run-ownership.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
-
-type TalkRequesterFinalRegistration = ReturnType<typeof registerRequesterFinalAttachment>;
 
 export async function prepareTalkClientControlAuthority(params: {
   config: OpenClawConfig;
@@ -136,18 +138,17 @@ export function createTalkClientAgentConsultRunner(params: {
     backendOwnerReady: Promise<void>;
     resolveBackendOwner: () => void;
     cleanup?: () => void;
-    identity?: { runId: string; sessionId: string };
+    identity?: { runId: string; sessionId: string; timeoutMs: number };
     isCurrent?: (sessionId?: string, phase?: "active" | "completion") => boolean;
     lifecycleGeneration: string;
     requestSignal?: AbortSignal;
     requesterFinal?: TalkRequesterFinalBinding;
-    requesterFinalRegistration?: TalkRequesterFinalRegistration;
     signal?: AbortSignal;
     voiceSessionId?: string;
     source: TalkAgentConsultSource;
   };
   let promptOwner: PromptOwner | undefined;
-  let requesterFinalRegistration: TalkRequesterFinalRegistration | undefined;
+  let finalAnswer: AbortController | undefined;
   const runArgs = async (
     args: unknown,
     signal?: AbortSignal,
@@ -390,25 +391,12 @@ export function createTalkClientAgentConsultRunner(params: {
               }
               assertConsultCurrent();
               if (owner) {
-                owner.identity = { runId, sessionId };
+                owner.identity = { runId, sessionId, timeoutMs };
                 owner.completionClaim = prepareEmbeddedAgentRunCompletionClaim(
                   sessionId,
                   runId,
                   target,
                 );
-                if (owner.requesterFinal) {
-                  const finalRegistration = registerRequesterFinalAttachment({
-                    requesterAgentId: agentId,
-                    requesterSessionKey: canonicalKey,
-                    requesterSessionId: sessionId,
-                    requesterTurnRunId: runId,
-                    lifecycleGeneration: owner.lifecycleGeneration,
-                    timeoutMs,
-                    append: owner.requesterFinal.append,
-                  });
-                  owner.requesterFinalRegistration = finalRegistration;
-                  requesterFinalRegistration = finalRegistration;
-                }
               }
               if (owner) {
                 owner.cleanup = () => {
@@ -462,23 +450,48 @@ export function createTalkClientAgentConsultRunner(params: {
     owner.resolveBackendOwner();
     owner.cleanup?.();
   };
-  const clearRequesterFinalRegistration = (
-    owner: PromptOwner,
-    disposition: "release" | "revoke",
-  ): void => {
-    const registration = owner.requesterFinalRegistration;
-    if (!registration) {
+  const speakAnswersOfHelpers = ({ identity, requesterFinal }: PromptOwner): void => {
+    const helpers = helpersAwaitedByTurn(identity?.runId ?? "").map((helper) => helper.runId);
+    if (!identity || !requesterFinal || helpers.length === 0) {
       return;
     }
-    if (disposition === "release") {
-      registration.releaseProvisional();
-    } else {
-      registration.revoke();
-      if (requesterFinalRegistration === registration) {
-        requesterFinalRegistration = undefined;
+    finalAnswer?.abort();
+    const { signal } = (finalAnswer = new AbortController());
+    const { runId: pausedRunId, timeoutMs } = identity;
+    const speakAnswerOf = (turn: { runId: string; resumed?: true }) =>
+      runInDetachedAsyncContext(() =>
+        withPluginRuntimeGatewayContextResolver(params.context.resolveGatewayContext, async () => {
+          const reply = await waitForAgentRunReply({
+            ...turn,
+            timeoutMs,
+            untilTerminal: true,
+            signal,
+          });
+          if (!reply.replyText || reply.yielded || signal.aborted) {
+            return;
+          }
+          requesterFinal.append(reply.replyText, !turn.resumed);
+        }),
+      ).catch((error: unknown) => {
+        if (!signal.aborted) {
+          params.context.logGateway.warn(`talk answer could not be spoken: ${String(error)}`);
+        }
+      });
+    const earlierTurns = new Set<string>();
+    const stopListening = onAgentEvent(({ runId, stream, data }) => {
+      const turn = getAgentRunContext(runId);
+      if (
+        stream === "lifecycle" &&
+        data.phase === "start" &&
+        !turn?.resumesRunId &&
+        turn?.subagentCompletionRunIds?.some((helper) => helpers.includes(helper)) &&
+        !earlierTurns.has(runId)
+      ) {
+        earlierTurns.add(runId);
+        void speakAnswerOf({ runId });
       }
-    }
-    owner.requesterFinalRegistration = undefined;
+    });
+    void speakAnswerOf({ runId: pausedRunId, resumed: true }).finally(stopListening);
   };
   const claimAppend = (): boolean => {
     const owner = promptOwner;
@@ -491,7 +504,9 @@ export function createTalkClientAgentConsultRunner(params: {
       isOwnerCurrent(owner, undefined, "completion");
     const embeddedCompleted = owner.completionClaim?.claimCompletion() === true;
     const completed = owner.commandCompleted === true || embeddedCompleted;
-    clearRequesterFinalRegistration(owner, current && completed ? "release" : "revoke");
+    if (current && completed) {
+      speakAnswersOfHelpers(owner);
+    }
     clearOwner(owner);
     return current && completed;
   };
@@ -511,16 +526,12 @@ export function createTalkClientAgentConsultRunner(params: {
       : identity === undefined &&
         owner.voiceSessionId !== undefined &&
         isAgentEventLifecycleGenerationCurrent(owner.lifecycleGeneration);
-    clearRequesterFinalRegistration(owner, "revoke");
     clearOwner(owner);
     return current && claimed;
   };
   const revokeRequesterFinal = (): void => {
-    requesterFinalRegistration?.revoke();
-    requesterFinalRegistration = undefined;
-    if (promptOwner) {
-      promptOwner.requesterFinalRegistration = undefined;
-    }
+    finalAnswer?.abort();
+    finalAnswer = undefined;
   };
   const steer = async ({ prompt, signal }: { prompt: string; signal?: AbortSignal }) => {
     signal?.throwIfAborted();

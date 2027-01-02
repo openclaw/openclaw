@@ -27,7 +27,6 @@ import {
   productModelConfig,
   productProvider,
 } from "./server.chat-product.test-support.js";
-import * as restartCompletion from "./session-restart-resume-custody.js";
 import * as restartResume from "./session-restart-resume.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -271,7 +270,7 @@ it("admits startup sends ahead of unrelated recovery and preserves session input
       messageId: `message-${calls.length}`,
     });
   });
-  const prepareCustody = restartCompletion.prepareRestartCompletionCustody;
+  const prepareAuthority = systemTurnAuthority.prepareSessionSystemTurnAuthority;
   const resume = restartResume.resumeMarkedSessions;
   using observePriority = vi
     .spyOn(restartResume, "resumeMarkedSessions")
@@ -290,17 +289,16 @@ it("admits startup sends ahead of unrelated recovery and preserves session input
       return resume(params).finally(() => waiting.mockRestore());
     });
   using heldResume = vi
-    .spyOn(restartCompletion, "prepareRestartCompletionCustody")
-    .mockImplementation(async (params, store) => {
-      const selected = store.entries.find(({ sessionKey }) => recoveryKeys.includes(sessionKey));
-      if (selected) {
-        admissionOrder.push(selected.sessionKey);
+    .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+    .mockImplementation(async (params) => {
+      if (recoveryKeys.includes(params.sessionKey)) {
+        admissionOrder.push(params.sessionKey);
         if (admissionOrder.length === held.length) {
           entered.resolve();
         }
-        await held.find(({ key }) => key === selected.sessionKey)?.release.promise;
+        await held.find(({ key }) => key === params.sessionKey)?.release.promise;
       }
-      return prepareCustody(params, store);
+      return prepareAuthority(params);
     });
   let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined = undefined;
   await using cleanup = new AsyncDisposableStack();

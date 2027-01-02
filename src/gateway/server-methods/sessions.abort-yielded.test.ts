@@ -327,16 +327,16 @@ it.each([false, true])(
       await getSubagentRunByChildSessionKey(childKey),
       "completed child",
     );
-    expect(completedChild.requesterSettleWake).toBeDefined();
+    expect(completedChild.requesterTurnYielded).toBe(true);
     const childOutcome = structuredClone(completedChild.execution.outcome);
     const publications = observeChildPublications();
     const firstPublication = publications.entries.length;
     let followup: ReturnType<typeof createQueueTestRun> | undefined;
     try {
       if (!pendingWake) {
-        await retireSubagentObligations(completedChild, () => {}, { requesterNotified: true });
+        await retireSubagentObligations(completedChild, () => {}, { dropResult: true });
         expect(
-          (await getSubagentRunByChildSessionKey(childKey))?.requesterSettleWake,
+          (await getSubagentRunByChildSessionKey(childKey))?.requesterTurnYielded,
         ).toBeUndefined();
       }
       const before = loadSessionEntry(target);
@@ -370,7 +370,6 @@ it.each([false, true])(
         expect(entry.execution.outcome).toEqual(childOutcome);
       }
       const retiredChild = await getSubagentRunByChildSessionKey(childKey);
-      expect(retiredChild?.requesterSettleWake).toBeUndefined();
       expect(retiredChild).toBeNull();
     } finally {
       publications.stop();

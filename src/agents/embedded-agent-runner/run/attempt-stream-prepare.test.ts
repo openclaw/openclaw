@@ -287,7 +287,6 @@ describe("prepareEmbeddedAttemptStream", () => {
       currentMessageId: "synthetic-message",
       replyToMode: undefined,
       hasRepliedRef: { value: false },
-      internalEvents: undefined,
       compactionCountOwner: "caller" as const,
       onContextAccountingEvent: record,
       prompt: "Unrelated attempt state must not enter the subscriber",
@@ -1104,17 +1103,13 @@ describe("prepareEmbeddedAttemptStream", () => {
       runId: "run-output-schema",
       state: abortState,
     });
-    let queueHandle: ReturnType<typeof prepareCatalogExecutor>["queueHandle"] | undefined;
     const abortRun = createEmbeddedAttemptRunAbort({
       abortActiveSession,
       activeSession: { abortCompaction: vi.fn(), isCompacting: false },
       attempt: {
         runId: "run-output-schema",
-        sessionFile: "agent:main:main",
         sessionId: "session-output-schema",
-        sessionKey: "agent:main:main",
       },
-      getQueueHandle: () => queueHandle,
       isProbeSession: true,
       log: { warn: vi.fn() },
       runAbortController,
@@ -1140,7 +1135,6 @@ describe("prepareEmbeddedAttemptStream", () => {
         onAttemptAbort,
         abortRun,
       });
-      queueHandle = prepared.queueHandle;
       const cancel = vi.spyOn(prepared.queueHandle, "cancel");
 
       expect(operation.abortForStall()).toBe(true);

@@ -284,8 +284,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         scheduledAutomation: opts?.scheduledAutomation !== undefined,
       });
   const terminalReplyExpectation =
-    opts?.replyExpectation === "optional"
-      ? "optional"
+    opts?.replyExpectation === "optional" || opts?.replyExpectation === "required"
+      ? opts.replyExpectation
       : opts?.replyExpectation === "allow-silence" &&
           sourceReplyExpectation === "result-required" &&
           !isSubagentSessionKey(sessionKey)

@@ -44,7 +44,6 @@ const backendQueueMessageMock = vi.fn(
     gatewayHealth: "live",
   }),
 );
-const waitForEmbeddedAgentRunEndMock = vi.fn();
 const enqueueFollowupRunMock = vi.fn();
 const parkedSteerAdmitMock = vi.fn(async () => "steer" as const);
 const parkedSteerAcceptedMock = vi.fn();
@@ -126,7 +125,6 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   isSessionRunActive: isEmbeddedAgentRunActiveMock,
   isSessionNativeAttemptStreaming: isEmbeddedAgentRunStreamingMock,
   runEmbeddedAgent: runEmbeddedAgentMock,
-  waitForSessionRunEnd: waitForEmbeddedAgentRunEndMock,
 }));
 
 // mock-isolation: The scripted reply backend owns cleanup; media cases must not detach process-wide native runs.
@@ -320,7 +318,6 @@ export function resetAgentRunnerMediaTestState() {
     reason: "not_streaming",
     gatewayHealth: "live",
   }));
-  waitForEmbeddedAgentRunEndMock.mockReset();
   enqueueFollowupRunMock.mockReset();
   parkedSteerAdmitMock.mockReset();
   parkedSteerAdmitMock.mockResolvedValue("steer");

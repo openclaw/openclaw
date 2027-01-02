@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { subagentResultTurn } from "../../subagent-result-fixture.js";
 import { respond, userInputs } from "./server.fixtures.test-support.js";
 import {
   createMockServerTestHarness,
@@ -67,31 +68,31 @@ it.each(["kickoff", "resumed"])(
     expect(outputText(afterYield)).toBe("");
 
     const marker = "Reply with exact marker: `NEW-MARKER`";
-    const markerBeforeSettle = await respond(server, userInputs(prompt, marker), {
+    const markerBeforeResults = await respond(server, userInputs(prompt, marker), {
       tools: [{ type: "function", name: "sessions_yield" }],
       client_metadata,
     });
-    expect(outputItems(markerBeforeSettle)).not.toContainEqual(
+    expect(outputItems(markerBeforeResults)).not.toContainEqual(
       expect.objectContaining({ type: "function_call" }),
     );
-    expect(outputText(markerBeforeSettle)).toBe("NEW-MARKER");
+    expect(outputText(markerBeforeResults)).toBe("NEW-MARKER");
 
     const wake = await respond(
       server,
-      `<conversation_context>\n[user]\n${prompt}\n[assistant]\nThe child marker will arrive in its result.\n</conversation_context>\n\nCurrent user request:\n[Subagent Context] Every subagent in this batch has now settled.\nALPHA-OK\nBETA-OK`,
+      `<conversation_context>\n[user]\n${prompt}\n[assistant]\nThe child marker will arrive in its result.\n</conversation_context>\n\nCurrent user request:\n${subagentResultTurn({ title: "qa-fanout-alpha", result: "ALPHA-OK" }, { title: "qa-fanout-beta", result: "BETA-OK" })}`,
       { tools: [], client_metadata: { session_id: sessionId } },
     );
     expect(outputItems(wake)).not.toContainEqual(
       expect.objectContaining({ type: "function_call" }),
     );
     expect(outputText(wake)).toBe("subagent-1: ok\nsubagent-2: ok");
-    const markerAfterSettle = await respond(server, userInputs(prompt, marker), {
+    const markerAfterResults = await respond(server, userInputs(prompt, marker), {
       tools,
       client_metadata: { session_id: sessionId },
     });
-    expect(outputItems(markerAfterSettle)).not.toContainEqual(
+    expect(outputItems(markerAfterResults)).not.toContainEqual(
       expect.objectContaining({ type: "function_call" }),
     );
-    expect(outputText(markerAfterSettle)).toBe("NEW-MARKER");
+    expect(outputText(markerAfterResults)).toBe("NEW-MARKER");
   },
 );

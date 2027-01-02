@@ -13,24 +13,14 @@ import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
-import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
 } from "../../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
-import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
-import {
-  createSubagentRunRecord,
-  isSubagentRegistryWriteCommand as isRegistryWrite,
-} from "../../subagent-test-fixtures.test-helpers.js";
-import {
-  records,
-  requesterWakeDriver,
-  seedSubagentCompletionDelivery,
-} from "../completion/subagent-completion-admission.test-helpers.js";
+import { isSubagentRegistryWriteCommand as isRegistryWrite } from "../../subagent-test-fixtures.test-helpers.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { enqueueSwarmRun } from "../swarm/swarm-scheduler.lifecycle.test-support.js";
 import {
@@ -44,25 +34,20 @@ import {
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS as RETIRE_AFTER } from "./subagent-registry-helpers.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
-import {
-  mutateSubagentRuns,
-  restoreSubagentRunsFromDisk,
-} from "./subagent-registry-persistence.js";
+import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import {
+  completeSubagentRunWithRecovery,
   markSubagentRunTerminated as terminate,
   registerSubagentRun,
 } from "./subagent-registry.js";
-import {
-  prepareSubagentRequesterFixture,
-  writeChildSession,
-} from "./subagent-registry.persistence.test-support.js";
+import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
 import { testing } from "./subagent-registry.test-helpers.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { resolveSubagentSessionStatus as status } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
-const { worker, gateway, wake, announce, capture, cleanup } = fixture;
+const { worker, gateway, announce, capture, cleanup } = fixture;
 const controllerSessionKey = "agent:main:main";
 const controller = {
   controllerSessionKey,
@@ -448,76 +433,43 @@ it("does not create a missing child database while binding cancellation", async 
   }
 });
 
-function historicalCancellation() {
-  vi.mocked(resolveContextEngine).mockReset();
-  wake.mockImplementation(async (params) => {
-    await params.completeBatch([params.settledEntry], 1, {
-      delivered: false,
-      path: "none",
-      error: "requester unavailable",
-    });
-    return false;
-  });
-  announce.mockResolvedValue("delivered");
-  capture.mockResolvedValue(undefined);
-  const input = records();
+it.each([-1, 1])("ignores killed callbacks after cancellation cleanup (%ims)", async (offset) => {
+  const runId = "cancelled-child";
+  await writeSession(runId);
+  await register({ runId, expectsCompletionMessage: true });
   const endedAt = Date.now() - 9 * 24 * 60 * 60_000;
-  input.subagent = createSubagentRunRecord({
-    runId: input.subagent.runId,
-    generation: 1,
-    taskRunId: input.subagent.taskRunId,
-    childSessionKey: input.subagent.childSessionKey,
-    childSessionIdentity: input.subagent.childSessionIdentity,
+  await replaceRun({
+    ...savedRun(runId)!,
     createdAt: endedAt - 60_000,
-    startedAt: endedAt - 50_000,
-    endedAt,
+    execution: {
+      status: "terminal",
+      startedAt: endedAt - 50_000,
+      endedAt,
+      outcome: { status: "error", error: "stopped" },
+    },
     endedReason: SUBAGENT_ENDED_REASON_KILLED,
-    outcome: { status: "error", error: "stopped" },
     cleanupHandled: true,
     cleanupCompletedAt: endedAt,
     suppressAnnounceReason: "killed",
-    killReconciliation: { killedAt: endedAt - 2 },
-    expectsCompletionMessage: true,
-    requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
   });
-  return { input, runId: input.subagent.runId };
-}
+  const before = structuredClone(subagentRuns.get(runId)!);
+  const effects = [announce, capture, cleanup, gateway];
+  effects.forEach((effect) => effect.mockClear());
 
-async function persistRetiredOwner(input: ReturnType<typeof records>) {
-  await prepareSubagentRequesterFixture(input.subagent, { stateDir: fixture.stateDir });
-  const database = openOpenClawStateDatabase();
-  seedSubagentCompletionDelivery({ ...input, databaseOptions: { database } });
-}
-
-function expectNoExecutionReplay() {
-  for (const replay of [announce, capture, cleanup, gateway]) {
-    expect(replay).not.toHaveBeenCalled();
-  }
-}
-
-it.each([-1, 1])("ignores killed callbacks after cancellation cleanup (%ims)", async (offset) => {
-  const { input, runId } = historicalCancellation();
-  input.subagent.killReconciliation = undefined;
-  await persistRetiredOwner(input);
-  await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-  input.subagent = subagentRuns.get(runId)!;
-  const driver = requesterWakeDriver([input]);
-  const before = structuredClone(input.subagent);
-  try {
-    await driver.controller.completeSubagentRun({
+  await completeSubagentRunWithRecovery(
+    {
       runId,
-      expectedEntry: input.subagent,
-      endedAt: input.subagent.execution.endedAt! + offset,
+      expectedEntry: subagentRuns.get(runId)!,
+      endedAt: endedAt + offset,
       reason: SUBAGENT_ENDED_REASON_KILLED,
       outcome: { status: "error", error: "stopped" },
       triggerCleanup: true,
-    });
+    },
+    "killed-callback-after-cleanup",
+  );
+  await fixture.settle();
 
-    expect(input.subagent).toEqual(before);
-    expect(savedRun(runId)).toEqual(before);
-    expect(driver.wake).not.toHaveBeenCalled();
-    expectNoExecutionReplay();
-  } finally {
-    driver.controller.clearRuntimeState();
-  }
+  expect(subagentRuns.get(runId)).toEqual(before);
+  expect(savedRun(runId)).toEqual(before);
+  effects.forEach((effect) => expect(effect).not.toHaveBeenCalled());
 });

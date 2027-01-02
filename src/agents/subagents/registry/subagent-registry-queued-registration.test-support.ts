@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import type {
   SqliteWorkerAdmissionFactory,
   SqliteWorkerOperationAdmission,
@@ -124,7 +125,7 @@ function createQueuedRegistrationFixture(runs = new Map<string, SubagentRunRecor
         pendingLifecycle:
           overrides.pendingLifecycle ??
           createPendingLifecycleScheduler({ runs, completeInBackground: vi.fn() }),
-        resumeRequesterSettleWake: vi.fn(),
+        resumeSubagentRun: vi.fn(),
         adoptPausedSubagentRunIntoSuccessor: async () => false,
         completeSubagentRunWithRecovery: async () => {},
         detachRequester: async () => {},
@@ -214,11 +215,13 @@ export async function withQueuedRegistrationFixture(
   runs?: Map<string, SubagentRunRecord>,
 ): Promise<void> {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
     const fixture = createQueuedRegistrationFixture(runs);
     try {
       await run(fixture);
     } finally {
       await fixture.close();
+      clearRuntimeConfigSnapshot();
     }
   });
 }

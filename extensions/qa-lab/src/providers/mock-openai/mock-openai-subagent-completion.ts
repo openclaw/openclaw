@@ -2,85 +2,17 @@ import type { MockScenarioState, ResponsesInputItem } from "./mock-openai-contra
 import {
   extractAllRequestTexts,
   extractLastUserText,
-  extractLastMatchingUserTurn,
-  extractToolOutputCallId,
-  isMockSubagentSettledWake,
-  isResponsesToolCallOutput,
   parseToolOutputJson,
   resolveMockSubagentTurn,
   splitMockConversationContext,
 } from "./mock-openai-input.js";
 
-function normalizeChildResult(result: string) {
-  return result === "Child result: (no output)" || result === "(no output)" ? "" : result;
-}
-
-export function resolveMockSettledReply(caseName: string) {
-  switch (caseName) {
-    case "visible":
-    case "silent":
-    case "fallback":
-    case "restart":
-      return "";
-    default:
-      return "Completion processed.";
-  }
-}
-
 export function readMockSubagentCompletion(
   input: ResponsesInputItem[],
   label: "qa-sidecar" | "qa-fork-context",
 ) {
-  const currentTurn = extractLastMatchingUserTurn(input);
-  const { current, history } = splitMockConversationContext(currentTurn?.text ?? "");
-  const currentInput = [
-    current,
-    extractAllRequestTexts(input.slice(currentTurn ? currentTurn.index + 1 : input.length), {}),
-  ].join("\n");
-  const priorItems = input.slice(0, currentTurn?.index ?? 0);
-  const activeTurnItems = priorItems.slice(
-    priorItems.findLastIndex((item) => item.role === "user") + 1,
-  );
-  const latestFunctionCall = activeTurnItems.findLast((item) => item.type === "function_call");
-  const hasYieldedHandoff =
-    latestFunctionCall?.name === "sessions_yield" &&
-    activeTurnItems.some(
-      (item) =>
-        isResponsesToolCallOutput(item) &&
-        extractToolOutputCallId([item]) === latestFunctionCall.call_id &&
-        typeof item.output === "string" &&
-        parseToolOutputJson(item.output)?.status === "yielded",
-    );
-  const settled = new RegExp(
-    `(?:^|\\n)\\d+\\. Child task[^\\n]*\\n<prompt-data>\\n${label}\\n<\\/prompt-data>\\nstatus: ([^\\n]+)\\nChild result[^\\n]*\\n<prompt-data>\\n([\\s\\S]*?)\\n<\\/prompt-data>`,
-  ).exec(current);
-  if (
-    settled &&
-    isMockSubagentSettledWake(current) &&
-    (currentInput.includes("sourceTool=subagent_settle") ||
-      (history === "" && currentTurn?.text === current && hasYieldedHandoff))
-  ) {
-    return { ok: settled[1] === "ok", result: normalizeChildResult(settled[2] ?? "") };
-  }
-  const turn = resolveMockSubagentTurn(input);
-  if (
-    turn?.kind !== "completion" ||
-    !turn.text.includes(`\ntask: ${label}\n`) ||
-    !/^source: subagent$/m.test(turn.text)
-  ) {
-    return undefined;
-  }
-  const match = /\nstatus: ([^\n]+)\n\n([\s\S]*?)(?:\n\n(?:Stats:|Action:)|$)/.exec(turn.text);
-  if (!match) {
-    return { ok: false, result: "Malformed child completion" };
-  }
-  const body = match[2] ?? "";
-  const result =
-    /^Child result[^\n]*\n<prompt-data>\n([\s\S]*?)\n<\/prompt-data>/.exec(body)?.[1] ?? body;
-  return {
-    ok: match[1] === "completed; ready for parent review",
-    result: normalizeChildResult(result),
-  };
+  const found = resolveMockSubagentTurn(input)?.results.find(({ title }) => title === label);
+  return found && { ok: found.status === "completed", result: found.result };
 }
 
 type HandoffPlan =

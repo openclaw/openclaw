@@ -306,16 +306,13 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     return (ownedChildren = children);
   }
 
-  function someDescendantEntry(
-    rootSessionKey: string,
-    rootAgentId: string,
-    predicate: (entry: T) => boolean,
-  ): boolean {
+  function getDescendantEntries(rootSessionKey: string, rootAgentId: string): readonly T[] {
     const root = ownerKey(rootSessionKey, rootAgentId);
     const cached = ownedDescendants.get(root);
     if (cached) {
-      return cached.some(predicate);
+      return cached;
     }
+    const descendants: T[] = [];
     const children = getOwnedChildren();
     const pending = [root];
     const visited = new Set(pending);
@@ -328,29 +325,13 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
           continue;
         }
         emitted.add(entry.runId);
-        if (predicate(entry)) {
-          return true;
-        }
+        descendants.push(entry);
         if (agentId && !visited.has(child)) {
           visited.add(child);
           pending.push(child);
         }
       }
     }
-    return false;
-  }
-
-  function getDescendantEntries(rootSessionKey: string, rootAgentId: string): readonly T[] {
-    const root = ownerKey(rootSessionKey, rootAgentId);
-    const cached = ownedDescendants.get(root);
-    if (cached) {
-      return cached;
-    }
-    const descendants: T[] = [];
-    someDescendantEntry(rootSessionKey, rootAgentId, (entry) => {
-      descendants.push(entry);
-      return false;
-    });
     const result = Object.freeze(descendants);
     ownedDescendants.set(root, result);
     return result;
@@ -362,7 +343,6 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     },
     getDescendantKeys,
     getDescendantEntries,
-    someDescendantEntry,
     getInMemoryRun: (entry: T) => {
       const key = entry.childSessionKey.trim();
       const rows = memoryRunsByChildSessionKey.get(key);

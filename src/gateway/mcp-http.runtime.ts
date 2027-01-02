@@ -60,7 +60,6 @@ import {
 } from "./mcp-http.schema.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
-import { assertCompletionGrantLineage } from "./tool-resolution-completion.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const NATIVE_TOOL_EXCLUDE = new Set(
@@ -114,7 +113,6 @@ async function captureMcpLoopbackScope(params: McpLoopbackScopeParams) {
   const projection = gateway ? getSessionRowProjection(gateway) : undefined;
   const prepared = await prepareSessionCapabilityRead(() => {
     params.signal?.throwIfAborted();
-    assertCompletionGrantLineage(params);
     hasSessionControlAuthority(readAdmittedRunOperatorAuthority(params.admittedRunContext));
     if (params.isGrantCurrent?.() === false) {
       throw new Error("MCP tool grant is no longer current");
@@ -198,7 +196,6 @@ async function resolveNodeExecScope(
   mode: LoopbackToolsAllowMode,
 ): Promise<CapturedMcpLoopbackScope> {
   const shouldResolveExec =
-    !params.context.trustedInternalHandoff &&
     !toolPolicyRestrictsTools(pickSandboxToolPolicy(params.context.conversationToolPolicy)) &&
     params.context.nodeExecAllowed === true &&
     !params.defaultMediatedToolNames?.length &&
@@ -335,8 +332,7 @@ async function constructMcpLoopbackTools(
   }
   const mediatedNativeTools =
     toolsAllow === undefined &&
-    (context.trustedInternalHandoff ||
-      toolPolicyRestrictsTools(pickSandboxToolPolicy(context.conversationToolPolicy)))
+    toolPolicyRestrictsTools(pickSandboxToolPolicy(context.conversationToolPolicy))
       ? new Set(NATIVE_TOOL_EXCLUDE)
       : resolveMediatedNativeTools(toolsAllow, mode);
   for (const toolName of params.defaultMediatedToolNames ?? []) {

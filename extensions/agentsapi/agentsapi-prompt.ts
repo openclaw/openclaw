@@ -91,9 +91,7 @@ export async function buildAgentsApiInstructions(
   const messageTool = tools.find((tool) => tool.name === "message");
   const fullPrompt = params.promptMode !== "minimal" && params.promptMode !== "none";
   const delegationAvailable =
-    params.disableTools !== true &&
-    params.delegationCapability !== "report_only" &&
-    params.sourceReplyDeliveryMode !== "message_tool_only";
+    params.disableTools !== true && params.sourceReplyDeliveryMode !== "message_tool_only";
   const instructions = joinSections([
     environment.type === "openai_hosted"
       ? OPENAI_HOSTED_ENVIRONMENT_INSTRUCTIONS

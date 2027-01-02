@@ -335,14 +335,13 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
 });
 
 describe("buildDeveloperInstructions delegation guidance", () => {
-  it.each<Partial<CodexThreadPromptContext>>([
-    { delegationCapability: "report_only" },
-    { disableTools: true },
-    { toolsAllow: [] },
-  ])("does not advertise delegation when delegation is disabled (%j)", (overrides) => {
-    const instructions = render(overrides);
-    expect(instructions).not.toContain("sessions_spawn");
-  });
+  it.each<Partial<CodexThreadPromptContext>>([{ disableTools: true }, { toolsAllow: [] }])(
+    "does not advertise delegation when delegation is disabled (%j)",
+    (overrides) => {
+      const instructions = render(overrides);
+      expect(instructions).not.toContain("sessions_spawn");
+    },
+  );
 
   it("omits discovery and delegation guidance for an explicitly empty tool allowlist", () => {
     const instructions = render({ toolsAllow: [] }, { dynamicTools: [] });

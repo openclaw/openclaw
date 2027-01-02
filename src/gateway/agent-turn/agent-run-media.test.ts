@@ -487,7 +487,6 @@ it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },
   { name: "reasoning media", payload: { isReasoning: true } },
   { name: "tool-only source reply", options: { sourceReplyDeliveryMode: "message_tool_only" } },
-  { name: "private completion", options: { privateCompletion: true } },
   { name: "internal session effects", options: { sessionEffects: "internal" } },
   { name: "external delivery", options: { deliver: true, channel: "telegram" } },
   { name: "incognito dispatch", incognito: true },

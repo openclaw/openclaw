@@ -43,10 +43,14 @@ const taskRuntimeMocks = vi.hoisted(() => ({
 const sessionAccessorMocks = vi.hoisted(() => ({
   loadSessionEntryReadOnly: vi.fn(),
 }));
-const subagentAnnounceDeliveryMocks = vi.hoisted(() => ({
-  deliverSubagentAnnouncement: vi.fn(),
+const { send, reply } = vi.hoisted(() => ({ send: vi.fn(), reply: vi.fn() }));
+// mock-isolation: Tool cases inspect the media handoff without sending to a channel.
+vi.mock("./generated-media-delivery.js", () => ({ sendGeneratedMedia: send }));
+// mock-isolation: Tool cases inspect the owed result without waking a parent.
+vi.mock("../subagents/result.js", () => ({
+  deliverOwedResult: reply,
+  deliverSubagentResult: vi.fn(),
 }));
-vi.mock("../subagents/announce/subagent-announce-delivery.js", () => subagentAnnounceDeliveryMocks);
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/sessions/session-accessor.js")>()),
   loadSessionEntryReadOnly: sessionAccessorMocks.loadSessionEntryReadOnly,
@@ -466,12 +470,8 @@ describe("createImageGenerateTool", () => {
     sessionAccessorMocks.loadSessionEntryReadOnly
       .mockReset()
       .mockReturnValue({ sessionId: "media-requester", updatedAt: 1 });
-    subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockReset();
-    subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockResolvedValue({
-      delivered: true,
-      path: "direct",
-      disposition: "delivered",
-    });
+    send.mockReset().mockResolvedValue("sent");
+    reply.mockReset().mockResolvedValue(undefined);
     mediaActivityMocks.listOperations.mockReset();
     mediaActivityMocks.listOperations.mockReturnValue(undefined);
     resetGeneratedMediaTaskActivityForTests();
@@ -905,17 +905,15 @@ describe("createImageGenerateTool", () => {
       expect(generateImage).toHaveBeenCalledOnce();
       expect(save).toHaveBeenCalledOnce();
       expect(taskRuntimeMocks.completeOperation).toHaveBeenCalledOnce();
-      expect(subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement).toHaveBeenCalledWith(
+      expect(send).toHaveBeenCalledWith(
         expect.objectContaining({
-          internalEvents: [
-            expect.objectContaining({
-              attachments: [expect.objectContaining({ path: savedPath, name: "poster.png" })],
-              mediaUrls: [savedPath],
-              result: expect.stringContaining('name="poster.png"'),
-            }),
-          ],
+          files: { [savedPath]: expect.objectContaining({ path: savedPath, name: "poster.png" }) },
         }),
       );
+      expect(reply.mock.lastCall?.[0]).toMatchObject({
+        text: expect.stringContaining('name="poster.png"'),
+        originFacts: { subagent: { media: [{ path: savedPath, fileName: "poster.png" }] } },
+      });
     });
   });
 

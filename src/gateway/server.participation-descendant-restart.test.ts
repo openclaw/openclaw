@@ -200,7 +200,7 @@ for (const gate of ["approval", "restart"] as const) {
         trace("ADMITTED", { stateRoot: state.root });
         if (gate === "approval") {
           await wait(rootRunId);
-          expect(childRun()).toMatchObject({ requesterSettleWake: { requesterYieldBatch: true } });
+          expect(childRun()).toMatchObject({ requesterTurnYielded: true });
           const requested = (client: keyof typeof events) =>
             events[client].find((event) => event.event === "exec.approval.requested");
           await vi.waitFor(() => expect(requested("sender")).toBeDefined(), { timeout: 10_000 });

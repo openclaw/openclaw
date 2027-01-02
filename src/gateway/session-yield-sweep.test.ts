@@ -121,13 +121,8 @@ it.for([
           requesterAgentId: "main",
           expectsCompletionMessage: true,
           execution: { status: "running", startedAt: 110 },
-          requesterSettleWake: {
-            status: "pending",
-            attemptCount: 0,
-            requesterYieldBatch: true,
-            requesterRunId: runId,
-            batchRunIds: ["synthetic-grandchild"],
-          },
+          requesterTurnRunId: runId,
+          requesterTurnYielded: true,
         }),
       );
     }

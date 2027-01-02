@@ -12,7 +12,6 @@ import {
 } from "../../../config/agent-limits.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { resolveSessionLimitSource } from "../../../config/sessions/session-entry-provenance.js";
-import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isAcpSessionKey,
@@ -25,7 +24,6 @@ import {
   normalizeInheritedToolAllowlist,
   normalizeInheritedToolDenylist,
 } from "../../inherited-tool-deny.js";
-import { matchesSubagentChildSessionIdentity } from "../registry/subagent-child-owner-match.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import {
   asSessionCapabilityLookup,
@@ -44,18 +42,14 @@ export type {
 type SubagentSessionRole = "main" | "orchestrator" | "leaf";
 type SubagentControlScope = "children" | "none";
 
-type PersistedSubagentToolPolicyEnvelope = {
+export type PersistedSubagentToolPolicyEnvelope = {
   sessionKey: string;
   spawnedBy: string;
-  completionOwnerSessionKey?: string;
   inheritedToolAllow: string[];
   inheritedToolDeny: string[];
   inheritedToolPolicySource?: "sender";
-  inheritedToolPolicyScope?: InheritedToolPolicyScope;
   delegatedToolPolicy?: DelegatedToolPolicy;
 };
-
-type InheritedToolPolicyScope = NonNullable<SessionEntry["inheritedToolPolicyScope"]>;
 
 function normalizeSubagentRole(value: unknown): SubagentSessionRole | undefined {
   const trimmed = normalizeOptionalLowercaseString(value);
@@ -291,12 +285,6 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     cfg?: OpenClawConfig;
     store?: SessionCapabilityStore;
     agentId?: string;
-    directCompletion?: {
-      sourceSessionKey: string;
-      sourceSessionId?: string;
-      oneShotSourceRevision?: string;
-      targetSessionKey: string;
-    };
   },
   visited = new Set<string>(),
 ): PersistedSubagentToolPolicyEnvelope | undefined {
@@ -316,45 +304,9 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
   if (!entry || !spawnedBy || entry.inheritedToolPolicyVersion !== 1) {
     return undefined;
   }
-  const completionOwnerSessionKey = normalizeOptionalString(entry.completionOwnerSessionKey);
   const classified = isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry });
   if (!(classified && (hasSpawnDepth || role !== undefined || controlScope !== undefined))) {
-    const receipt = opts?.directCompletion;
-    if (
-      classified ||
-      entry.spawnDepth !== undefined ||
-      entry.subagentRole !== undefined ||
-      entry.subagentControlScope !== undefined ||
-      !isAcpSessionKey(normalizedSessionKey) ||
-      entry.createdVia !== "spawn" ||
-      entry.inheritedToolPolicySource !== undefined ||
-      entry.delegatedToolPolicy !== undefined ||
-      ![entry.inheritedToolAllow, entry.inheritedToolDeny].every(
-        (list) =>
-          list === undefined ||
-          (Array.isArray(list) &&
-            list.length > 0 &&
-            list.every((name) => typeof name === "string" && name.trim())),
-      ) ||
-      receipt?.sourceSessionKey !== normalizedSessionKey ||
-      !receipt.sourceSessionId ||
-      !receipt.oneShotSourceRevision ||
-      typeof entry.sessionId !== "string" ||
-      typeof entry.lifecycleRevision !== "string" ||
-      !matchesSubagentChildSessionIdentity(
-        {
-          childSessionIdentity: {
-            sessionId: receipt.sourceSessionId,
-            lifecycleRevision: receipt.oneShotSourceRevision,
-          },
-        },
-        { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
-      ) ||
-      receipt.targetSessionKey !== spawnedBy ||
-      completionOwnerSessionKey !== spawnedBy
-    ) {
-      return undefined;
-    }
+    return undefined;
   }
   let delegatedToolPolicy = readDelegatedToolPolicy(entry.delegatedToolPolicy);
   if (delegatedToolPolicy) {
@@ -377,16 +329,12 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
   return {
     sessionKey: normalizedSessionKey,
     spawnedBy,
-    ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
     inheritedToolAllow: normalizeInheritedToolAllowlist(entry.inheritedToolAllow),
     inheritedToolDeny: normalizeInheritedToolDenylist(entry.inheritedToolDeny),
     delegatedToolPolicy,
     ...(entry.inheritedToolPolicySource === "sender"
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
-      : entry.inheritedToolPolicyScope === "conversation" ||
-          entry.inheritedToolPolicyScope === "restricted-conversation"
-        ? { inheritedToolPolicyScope: entry.inheritedToolPolicyScope }
-        : {}),
+      : {}),
   };
 }
 

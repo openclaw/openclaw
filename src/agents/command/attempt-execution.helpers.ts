@@ -6,7 +6,6 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
-import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import {
   isToolCallBlock,
@@ -19,7 +18,6 @@ import {
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../../config/sessions/session-actor-storage-binding.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
 import { visitClaudeCliSessionEntries } from "../../gateway/cli-session-history.claude-snapshot.js";
 import {
   type ClaudeCliFallbackSeed,
@@ -37,16 +35,10 @@ import {
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { ExecApprovalContinuationPromptRange } from "../bash-tools.exec-approval-output.js";
 import type { CliNativeToolResultCheckpoint } from "../cli-output-contracts.js";
-import {
-  isClaudeCliProvider,
-  isClaudeToolResultBlockType,
-  isClaudeToolUseBlockType,
-} from "../cli-output-records.js";
-import { readCliMcpReplay } from "../cli-runner/completion-mcp-startup.js";
+import { isClaudeToolResultBlockType, isClaudeToolUseBlockType } from "../cli-output-records.js";
 import { cliBackendLog } from "../cli-runner/log.js";
 import type { ClaudeCliForkHistory } from "../cli-runner/types.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
-import type { AgentCommandOpts } from "./types.js";
 
 const CLAUDE_CLI_TRANSCRIPT_MAX_RECORDS = 500;
 
@@ -558,56 +550,5 @@ export function rebaseExecApprovalContinuationPromptRange(params: {
   return {
     start: offset + params.range.start,
     end: offset + params.range.end,
-  };
-}
-
-export function resolveCompletionToolPolicy(params: {
-  run: { sessionEntry: SessionEntry | undefined; opts: AgentCommandOpts };
-  trustedSubagentAnnounceHandoff: boolean;
-  isSubagentAnnounceHandoff: boolean;
-  isRawModelRun: boolean;
-  isCliExecutionProvider: boolean;
-  cliExecutionProvider: string;
-  completionNeedsMessageDelivery: boolean;
-}) {
-  const { run, completionNeedsMessageDelivery, isSubagentAnnounceHandoff } = params;
-  const cliMcpReplay =
-    params.trustedSubagentAnnounceHandoff &&
-    params.isCliExecutionProvider &&
-    run.opts.privateCompletion &&
-    run.opts.toolsAllow === undefined &&
-    run.opts.trustedInternalHandoff
-      ? readCliMcpReplay(
-          run.opts.trustedInternalHandoff,
-          run.sessionEntry,
-          params.cliExecutionProvider,
-        )
-      : undefined;
-  const completionRetainsRequesterTools =
-    params.trustedSubagentAnnounceHandoff &&
-    !params.isRawModelRun &&
-    (!params.isCliExecutionProvider ||
-      ((isClaudeCliProvider(params.cliExecutionProvider) ||
-        (cliMcpReplay !== undefined && !messageToolOwnsVisibleReply(run.opts))) &&
-        run.sessionEntry?.execHost !== "node" &&
-        !run.opts.trustedInternalHandoff?.settleBatch)) &&
-    (!messageToolOwnsVisibleReply(run.opts) || completionNeedsMessageDelivery);
-  const runtimeToolsAllow = isSubagentAnnounceHandoff
-    ? completionRetainsRequesterTools
-      ? run.opts.toolsAllow
-      : completionNeedsMessageDelivery
-        ? ["message"]
-        : undefined
-    : run.opts.toolsAllow;
-  const disableTools =
-    run.opts.modelRun === true ||
-    (isSubagentAnnounceHandoff &&
-      !completionRetainsRequesterTools &&
-      !completionNeedsMessageDelivery);
-  return {
-    completionRetainsRequesterTools,
-    runtimeToolsAllow,
-    disableTools,
-    cliMcpReplay: completionRetainsRequesterTools ? cliMcpReplay : undefined,
   };
 }

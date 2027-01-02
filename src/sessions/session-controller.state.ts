@@ -411,6 +411,14 @@ export function markReplyOperationExecutionStarted(operation: ReplyOperation): v
     scope: "runtime",
   });
 }
+export function markReplyOperationReadsSavedResult(operation: ReplyOperation): void {
+  controllerStorage.savedResultOperations.add(operation);
+}
+
+export function readsSavedResult(operation: ReplyOperation): boolean {
+  return controllerStorage.savedResultOperations.has(operation);
+}
+
 export function hasReplyOperationExecutionStarted(operation: ReplyOperation): boolean {
   return controllerStorage.executionStartedOperations.has(operation);
 }

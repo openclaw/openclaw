@@ -1,4 +1,4 @@
-import { setImmediate as nextTask } from "node:timers/promises";
+import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "./subagent-registry.persistence.mocks.test-support.js";
 
@@ -9,12 +9,12 @@ import {
   closeSubagentPersistenceFixtureDatabases,
   resetSubagentPersistenceGatewayCalls,
 } from "./subagent-registry.persistence-fixture.test-support.js";
-import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import "./subagent-registry.mocks.shared.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import {
+  editStoredSubagentRun,
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
@@ -28,12 +28,12 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let mod: typeof import("./subagent-registry.test-helpers.js");
 let callGatewayModule: typeof import("../../../gateway/call.js");
+let restartCustodyModule: typeof import("../../../gateway/session-restart-resume-custody.js");
 let agentEventsModule: typeof import("../../../infra/agent-events.js");
 let registryConfigModule: typeof import("../../../config/config.js");
 let registrySessionCleanupModule: typeof import("../../../test-utils/session-state-cleanup.js");
 let registryAgentDbTestModule: typeof import("../../../state/openclaw-agent-db.test-support.js");
 let registryStateDbModule: typeof import("../../../state/openclaw-state-db.js");
-let requesterWakeModule: typeof import("../announce/subagent-announce.requester-settle-wake.js");
 let observeRootWork: typeof import("./subagent-registry.browser-cleanup.test-support.js").observeRootWork;
 let settleOwnedWork: ReturnType<typeof observeRootWork> | undefined;
 
@@ -44,12 +44,12 @@ describe("subagent registry metadata hydration", () => {
     vi.resetModules();
     mod = await import("./subagent-registry.test-helpers.js");
     callGatewayModule = await import("../../../gateway/call.js");
+    restartCustodyModule = await import("../../../gateway/session-restart-resume-custody.js");
     agentEventsModule = await import("../../../infra/agent-events.js");
     registryStateDbModule = await import("../../../state/openclaw-state-db.js");
     registryConfigModule = await import("../../../config/config.js");
     registryAgentDbTestModule = await import("../../../state/openclaw-agent-db.test-support.js");
     registrySessionCleanupModule = await import("../../../test-utils/session-state-cleanup.js");
-    requesterWakeModule = await import("../announce/subagent-announce.requester-settle-wake.js");
     ({ observeRootWork } = await import("./subagent-registry.browser-cleanup.test-support.js"));
   });
 
@@ -97,9 +97,28 @@ describe("subagent registry metadata hydration", () => {
 
   const activateRegistry = () =>
     activateSubagentPersistenceRegistry(mod, callGatewayModule.callGateway);
-  const restoreRegistry = async () => {
+  const restoreRegistry = async (stateDir: string) => {
     await mod.initSubagentRegistry();
     await activateRegistry();
+    const gateway = { resolveGatewayContext: () => gateway as never };
+    restartCustodyModule
+      .prepareRestartCompletionCustody(
+        { context: gateway as never, signal: new AbortController().signal },
+        {
+          target: {
+            agentId: "main",
+            physicalAgentId: "main",
+            storePath: path.join(stateDir, "agents/main/sessions"),
+          },
+          entries: [
+            {
+              sessionKey: "agent:main:main",
+              entry: { sessionId: "requester-session", updatedAt: 1 },
+            },
+          ],
+        },
+      )
+      .resume();
   };
   const saveRuns = (...runs: SubagentRunRecord[]) =>
     saveSubagentRegistryToSqlite(new Map(runs.map((run) => [run.runId, run])));
@@ -143,87 +162,66 @@ describe("subagent registry metadata hydration", () => {
     });
   });
 
+  const waitForAnnouncement = async () => {
+    await vi.waitFor(() => expect(announceSpy).toHaveBeenCalled(), { timeout: 5_000 });
+    await settleOwnedWork?.(true);
+    expect(announceSpy).toHaveBeenCalledOnce();
+  };
+
   it.each([
-    { status: "suspended" as const, disposition: undefined, queueId: undefined },
-    { status: "in_progress" as const, disposition: "session_queued" as const, queueId: "queue-1" },
-  ])("retains $status required delivery with its owner after restart", async (expected) => {
-    await withRegistryState(async () => {
-      const run = createOrphanedRequiredDelivery(expected.status);
+    { status: "suspended", suspendedAt: 1, suspendedReason: "expiry" },
+    { status: "in_progress", disposition: "session_queued", queueId: "queue-1" },
+  ])("delivers an old $status result once after restart", async (oldDelivery) => {
+    await withRegistryState(async (stateDir) => {
+      const run = createOrphanedRequiredDelivery(oldDelivery.status);
+      run.requesterAgentId = "main";
       run.completion = {
         ...run.completion,
         required: true,
         resultText: "retained result ".repeat(2_048),
       };
       saveRuns(run);
+      editStoredSubagentRun(run.runId, (stored) => {
+        stored.delivery = oldDelivery;
+      });
 
-      await restoreRegistry();
-      await nextTask();
+      await restoreRegistry(stateDir);
+      await waitForAnnouncement();
 
-      expect(announceSpy).not.toHaveBeenCalled();
-      expect(mod.getSubagentRunByRunId(run.runId)?.completion).toEqual(run.completion);
-      expect(readPersistedRun(run.runId)?.completion).toEqual(run.completion);
-      expect(readPersistedRun(run.runId)?.delivery).toMatchObject({
-        status: expected.status,
-        ...(expected.disposition ? { disposition: expected.disposition } : {}),
-        ...(expected.queueId ? { queueId: expected.queueId } : {}),
+      expect(announceSpy.mock.calls[0]?.[0]).toMatchObject({
+        runId: run.runId,
+        completion: run.completion,
       });
     });
   });
 
-  it("starts two restored requester wakes at a time after Gateway activation", async (context) => {
-    await withRegistryState(async () => {
-      const endedAt = Date.now();
-      const runs = ["first", "second", "third"].map((name) =>
-        createSubagentRunRecord({
-          runId: `run-${name}`,
-          childAgentId: "main",
-          requesterAgentId: "main",
-          childSessionKey: `agent:main:subagent:${name}`,
-          requesterSessionKey: `agent:main:requester-${name}`,
-          endedAt,
-          outcome: { status: "ok" },
-          expectsCompletionMessage: true,
-          completion: { required: true, resultText: "done", capturedAt: endedAt },
-          delivery: { status: "delivered", deliveredAt: endedAt },
-          cleanupHandled: true,
-          cleanupCompletedAt: endedAt,
-          requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
-        }),
-      );
-      saveRuns(...runs);
-      const started: string[] = [];
-      const gates = runs.map(() => createDeferred());
-      const startedSignals = runs.map(() => createDeferred());
-      vi.spyOn(requesterWakeModule, "maybeWakeRequesterAfterAllChildrenSettled").mockImplementation(
-        async ({ settledEntry, completeBatch }) => {
-          const index = started.push(settledEntry.runId) - 1;
-          startedSignals[index]?.resolve();
-          const gate = gates[index];
-          await gate?.promise;
-          await completeBatch([settledEntry], settledEntry.requesterSettleWake?.rearmGeneration);
-          return true;
-        },
-      );
-      try {
-        await activateRegistry();
-        for (const { runId } of runs) {
-          mod.resumeSubagentRun(runId);
-        }
-        await withinTest(
-          Promise.all(startedSignals.slice(0, 2).map(({ promise }) => promise)),
-          context.signal,
-        );
-        await nextTask();
-        expect(started).toEqual(["run-first", "run-second"]);
-        gates[0]!.resolve();
-        await withinTest(startedSignals[2]!.promise, context.signal);
-        expect(started).toEqual(["run-first", "run-second", "run-third"]);
-      } finally {
-        for (const gate of gates) {
-          gate.resolve();
-        }
-        await settleOwnedWork?.(true);
-      }
+  it.each([
+    { status: "pending", requesterDelivery: { state: "waiting" } },
+    { status: "delivered" },
+  ])("wakes the paused parent of an old $status result once after restart", async (oldDelivery) => {
+    await withRegistryState(async (stateDir) => {
+      const run = createOrphanedRequiredDelivery("yielded-parent");
+      run.requesterAgentId = "main";
+      run.cleanup = "keep";
+      run.cleanupHandled = true;
+      run.cleanupCompletedAt = run.execution.endedAt;
+      saveRuns(run);
+      editStoredSubagentRun(run.runId, (stored) => {
+        stored.delivery = oldDelivery;
+        stored.requesterSettleWake = {
+          status: "pending",
+          attemptCount: 0,
+          rearmGeneration: 1,
+          batchRunIds: [run.runId],
+          requesterYieldBatch: true,
+          requesterRunId: "paused-parent",
+        };
+      });
+
+      await restoreRegistry(stateDir);
+      await waitForAnnouncement();
+
+      expect(announceSpy.mock.calls[0]?.[0]).toMatchObject({ runId: run.runId });
     });
   });
 

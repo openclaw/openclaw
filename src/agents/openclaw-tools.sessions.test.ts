@@ -55,7 +55,6 @@ import {
 import {
   getSessionTool,
   createSessionsSendGatewayScope,
-  mockAcceptedChildFollowup,
   installMessagingTestRegistry,
   TEST_CONFIG,
   type GatewayCall,
@@ -678,7 +677,6 @@ describe("sessions tools", () => {
   });
 
   registerSessionsSendActiveSteeringTests({
-    mockAcceptedChildFollowup,
     runChildFollowup: (run) =>
       withPluginRuntimeGatewayRequestScope(createSessionsSendGatewayScope(), run),
     getSessionTool,

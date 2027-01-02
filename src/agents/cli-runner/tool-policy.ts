@@ -1,5 +1,4 @@
 import { type ToolGrant, isExactToolGrant } from "../../shared/tool-grant.js";
-import type { ResolvedCliBackend } from "../cli-backends.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -21,21 +20,11 @@ export function resolveCliRuntimeToolsAllow(toolsAllow?: ToolGrant): ToolGrant |
 }
 
 export function isCliNativeToolCallable(
-  run: Pick<
-    RunCliAgentParams,
-    "cliToolAvailability" | "trustedInternalHandoff" | "toolExecutionAllow"
-  >,
+  run: Pick<RunCliAgentParams, "cliToolAvailability" | "toolExecutionAllow">,
   toolName: string,
-  backend: Pick<ResolvedCliBackend, "projectNativeToolAuthority">,
 ): boolean {
   if (run.toolExecutionAllow) {
     return false;
   }
-  if (!run.cliToolAvailability) {
-    return true;
-  }
-  return (
-    run.cliToolAvailability.native.includes(toolName) &&
-    !(run.trustedInternalHandoff && backend.projectNativeToolAuthority?.([toolName]).length)
-  );
+  return !run.cliToolAvailability || run.cliToolAvailability.native.includes(toolName);
 }

@@ -70,7 +70,7 @@ it.each([undefined, "openclaw-transcript", "unavailable", "harness", null])(
       extraSystemPrompt: "ambient system context",
       skillsSnapshot: { prompt: "ambient skills" },
       currentInboundContext: { text: "ambient inbound context" },
-      internalEvents: [{ type: "ambient-event" }],
+      runtimeContextFragments: [{ kind: "conversation-data", text: "ambient event" }],
       trigger: "heartbeat",
       onPartialReply: vi.fn(),
     };

@@ -384,9 +384,6 @@ export function projectCompletionReportInput(
   message: Record<string, unknown>,
   boundary: boolean | string,
 ) {
-  if (!isCompletionReportInputProvenance(message.provenance)) {
-    return message;
-  }
   const recorded = readRecord(message["__openclaw"])?.subagentCompletions;
   const completions = readSubagentCompletions(recorded);
   if (

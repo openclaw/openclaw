@@ -10,7 +10,6 @@ import { projectSubagentRunForSessionList } from "./subagent-delivery-state.js";
 import {
   getSubagentRunByChildSessionKeyFromRuns as findChildRun,
   buildSubagentRunReadIndexFromRuns as indexRuns,
-  buildScopedSubagentRunReadIndexFromRuns as scopedIndex,
   listRunsForControllerFromRuns as listControlledRuns,
 } from "./subagent-registry-queries.js";
 import { captureSubagentSessionListReadIndex } from "./subagent-registry-read-index.js";
@@ -190,32 +189,6 @@ it.each(["none", "running", "pending"] as const)(
   },
 );
 
-it("scopes pending descendants to the selected child branches", () => {
-  const now = Date.now();
-  const worker = "agent:main:subagent:worker";
-  const settled = makeRun({
-    runId: "settled-own",
-    requesterSessionKey: worker,
-    childSessionKey: "agent:main:subagent:settled-own",
-    endedAt: now - 1_000,
-    delivery: { status: "delivered" },
-  });
-  const followup = makeRun({
-    runId: "followup",
-    requesterSessionKey: worker,
-    childSessionKey: "agent:main:subagent:followup",
-    createdAt: now - 500,
-    startedAt: now - 500,
-    delivery: { status: "pending" },
-  });
-  const index = indexRuns({ runs: toRunMap(settled, followup) });
-  const count = (childSessionKeys?: string[]) =>
-    index.countPendingDescendantRuns(worker, { excludeSettledDelivery: true, childSessionKeys });
-  expect([count(), count([settled.childSessionKey]), count([followup.childSessionKey])]).toEqual([
-    1, 0, 1,
-  ]);
-});
-
 it("keeps raw requester descendant counts separate by owner", () => {
   const now = 3_000_000;
   const rows = ["main", "research"].map((requesterAgentId) =>
@@ -281,23 +254,6 @@ it.each([
     count("global", "research"),
     count("root", "main"),
   ]).toEqual([expected, 1, 1, expected]);
-  const scoped = scopedIndex(runs, "root", "main", undefined, undefined, {
-    inMemoryRuns: memory,
-    now,
-  });
-  expect(scoped.countActiveDescendantRuns("root")).toBe(expected);
-  expect(scoped.hasUnendedRuns("root")).toBe(true);
-  expect(scoped.hasDescendantRunAwaitingSettle("root")).toBe(true);
-  expect(
-    scoped
-      .listDescendantRunsForRequester("root")
-      .map((entry) => entry.runId)
-      .toSorted(),
-  ).toEqual(
-    (bothOwners ? [...parents, ...activeLeaves] : [parents[0]!, activeLeaves[0]!])
-      .map((entry) => entry.runId)
-      .toSorted(),
-  );
   const removal = new Map([[activeLeaves[0]!.runId, undefined]]);
   const updated = index.patch(
     layout === "snapshot" ? removal : new Map(),
@@ -330,9 +286,4 @@ it.each(["snapshot", "live"])("retains unresolved child leaves per requester (%s
   const index = indexRuns({ runs, inMemoryRuns: memory, now });
   expect(index.countPendingDescendantRuns("root", { requesterAgentId: "main" })).toBe(1);
   expect(index.countPendingDescendantRuns("root", { requesterAgentId: "research" })).toBe(1);
-  expect(
-    scopedIndex(runs, "root", "main", undefined, undefined, { inMemoryRuns: memory, now })
-      .listDescendantRunsForRequester("root")
-      .map((entry) => entry.runId),
-  ).toEqual(["main-unresolved"]);
 });

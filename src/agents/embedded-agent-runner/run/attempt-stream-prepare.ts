@@ -420,7 +420,6 @@ function prepareStream(
     currentMessageId: attempt.currentMessageId,
     replyToMode: attempt.replyToMode,
     hasRepliedRef: attempt.hasRepliedRef,
-    internalEvents: attempt.internalEvents,
     compactionCountOwner: attempt.compactionCountOwner,
     onContextAccountingEvent: (event) => {
       if (

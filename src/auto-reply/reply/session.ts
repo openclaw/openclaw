@@ -226,7 +226,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           return;
         }
         if (candidate.resetTriggered) {
-          stopResetSubagents = async (applyParentStop, onSaveWait) => {
+          stopResetSubagents = async (applyParentStop) => {
             const current = await runLockedAttempt();
             if (
               current.kind === "complete" ||
@@ -256,7 +256,6 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                   );
                   return await applyParentStop();
                 },
-                onSaveWait,
               });
             } finally {
               cleanup.release();

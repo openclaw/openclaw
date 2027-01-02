@@ -48,7 +48,6 @@ import {
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { resolveSessionToolPolicyDigest } from "./embedded-agent-runner/session-tool-checkpoint.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
-import { createOpenClawTools } from "./openclaw-tools.js";
 import { participationAllowsTool, type ParticipationCeiling } from "./participation-ceiling.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
@@ -496,20 +495,6 @@ it("lists skill_library from a channel-first turn and runs it on the granted ope
     .execute("operator-list", { action: "list" });
   expect(calls).toBe(1);
 });
-it("offers the same message definition on a source-bound completion turn", () => {
-  const assemble = (sourceReplyOnly: boolean) =>
-    surface(
-      createOpenClawTools({
-        config,
-        agentSessionKey: session.sessionKey,
-        agentChannel: "telegram",
-        agentTo: "telegram:owner",
-        sourceReplyOnly,
-      }),
-    );
-
-  expect(assemble(true)).toEqual(assemble(false));
-});
 
 it.each(["agent:main:operator-task", "agent:main:telegram:direct:owner"])(
   "keeps message definitions stable across CLI, recovery, and announce sources in %s",
@@ -555,104 +540,6 @@ it.each(["agent:main:operator-task", "agent:main:telegram:direct:owner"])(
 );
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-prefix-handoff-");
-it.each([
-  { label: "an ordinary session", savedAllow: undefined },
-  {
-    label: "a session with a saved tool list",
-    savedAllow: ["read", "write", "message", "sessions_spawn"],
-  },
-])(
-  "offers the tools of $label and refuses those outside the replayed authority",
-  async ({ savedAllow }) => {
-    const store = path.join(sessionDirs.make(), "{agentId}", "sessions.json");
-    const handoffConfig: OpenClawConfig = { ...config, session: { store } };
-    setRuntimeConfigSnapshot(handoffConfig);
-    const requesterSessionKey = savedAllow ? "agent:main:dashboard:created" : session.sessionKey!;
-    const childSessionKey = "agent:main:subagent:child";
-    if (savedAllow) {
-      await replaceSessionEntry(
-        {
-          agentId: "main",
-          sessionKey: requesterSessionKey,
-          storePath: store.replaceAll("{agentId}", "main"),
-        },
-        {
-          sessionId: "requester-session",
-          updatedAt: Date.now(),
-          spawnedBy: "agent:main:main",
-          spawnDepth: 1,
-          inheritedToolPolicyVersion: 1,
-          inheritedToolAllow: savedAllow,
-        },
-      );
-    }
-    await replaceSessionEntry(
-      {
-        agentId: "main",
-        sessionKey: childSessionKey,
-        storePath: store.replaceAll("{agentId}", "main"),
-      },
-      {
-        sessionId: "child-session",
-        updatedAt: Date.now(),
-        spawnedBy: requesterSessionKey,
-        spawnDepth: savedAllow ? 2 : 1,
-        subagentRole: "orchestrator",
-        subagentControlScope: "children",
-        inheritedToolPolicyVersion: 1,
-        inheritedToolAllow: ["read", "message", "sessions_spawn"],
-      },
-    );
-    const request = {
-      ...session,
-      sessionKey: requesterSessionKey,
-      config: handoffConfig,
-      sessionId: "requester-session",
-      modelProvider: "openai",
-      modelId: "gpt-5.4",
-      inputProvenance: {
-        kind: "inter_session" as const,
-        sourceSessionKey: childSessionKey,
-        sourceTool: "subagent_announce",
-      },
-      trustedInternalHandoff: {
-        kind: "subagent-completion" as const,
-        sourceSessionKey: childSessionKey,
-        sourceSessionId: "child-session",
-        targetSessionKey: requesterSessionKey,
-        targetSessionId: "requester-session",
-        provider: "openai",
-        model: "gpt-5.4",
-      },
-    };
-    const conversationCapabilityProfile = await prepareConversationCapabilityProfile(request);
-    expect(conversationCapabilityProfile.policy.requesterPolicySource).toBe("completion-handoff");
-    const completion = createOpenClawCodingTools({
-      ...request,
-      runId: "run-handoff",
-      senderIsOwner: false,
-      sourceReplyDeliveryMode: "message_tool_only",
-      conversationCapabilityProfile,
-    });
-    const userRequest = {
-      ...userTurn,
-      sessionKey: requesterSessionKey,
-      config: handoffConfig,
-      sessionId: "requester-session",
-    };
-    const user = createOpenClawCodingTools({
-      ...userRequest,
-      conversationCapabilityProfile: await prepareConversationCapabilityProfile(userRequest),
-    });
-    expect(surface(completion)).toEqual(surface(user));
-    expect(completion.some((tool) => tool.name === "exec")).toBe(savedAllow === undefined);
-    const refused = await completion.find((tool) => tool.name === "write")!.execute("write", {});
-    expect(refused.details).toMatchObject({ gated: true });
-    expect(JSON.stringify(refused.content)).toContain(
-      "write is not available during a child-completion turn",
-    );
-  },
-);
 
 it("sends one tool surface and one system prompt to every source and client of a filtering session", async () => {
   const { sessionKey, store, operator, wake, update, callerContext } = await webchatSession();

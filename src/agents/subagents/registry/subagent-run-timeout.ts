@@ -89,7 +89,6 @@ export function shouldPreservePublishedExplicitRunTimeout(entry: SubagentRunReco
     entry.cleanupHandled === true ||
     typeof entry.cleanupCompletedAt === "number" ||
     typeof entry.endedHookEmittedAt === "number" ||
-    entry.delivery?.status === "delivered" ||
-    typeof entry.delivery?.announcedAt === "number"
+    entry.delivery?.status === "delivered"
   );
 }

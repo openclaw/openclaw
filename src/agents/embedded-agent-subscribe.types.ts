@@ -55,7 +55,6 @@ export type SubscribeEmbeddedAgentSessionParams = Pick<
   | "replyToMode"
   | "hasRepliedRef"
   | "agentId"
-  | "internalEvents"
 > & {
   session: AgentSession;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;

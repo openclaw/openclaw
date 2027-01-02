@@ -599,7 +599,7 @@ it
     await runQaGatewayFixture(
       async () => {
         const gateway = (instance = await createOpenClawTestInstance({
-          name: "requester-settle-restart",
+          name: "helper-result-restart",
           signal,
           gracefulShutdownTimeoutMs: 60_000,
           config: {
@@ -657,9 +657,8 @@ it
         await within(wakeStarted.promise);
         const sessionKey = rootKey;
         const running = readRestartSession(gateway.state.agentDir(), sessionKey);
-        expect(running?.lifecycleRunId).toEqual(
-          expect.stringMatching(/^announce:requester-settle:/),
-        );
+        expect(running?.lifecycleRunId).toEqual(expect.any(String));
+        expect(running?.lifecycleRunId).not.toBe(root.runId);
         if (!endedAccess) {
           continueWake.resolve();
           await within(secondLeafStarted.promise);

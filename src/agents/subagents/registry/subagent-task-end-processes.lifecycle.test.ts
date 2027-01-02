@@ -226,9 +226,13 @@ it.each<EndCause>([
             .mockRejectedValue(new Error("Binding service unavailable"))
         : undefined;
       await end(runId, childKey);
-      await vi.waitFor(() => expect(subagentRuns.get(runId)?.execution.endedAt).toBeDefined(), {
-        timeout: 30_000,
-      });
+      await vi.waitFor(
+        () => {
+          const run = subagentRuns.get(runId);
+          expect(run === undefined || run.execution.endedAt !== undefined).toBe(true);
+        },
+        { timeout: 30_000 },
+      );
       await fixture.settle();
       if (lookup) {
         expect(pids.filter(isPidAlive)).toEqual(pids);

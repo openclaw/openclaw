@@ -1,12 +1,16 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { spyOnScaledBackoffSleep } from "../../../../test/helpers/backoff-sleep.js";
+import * as handoff from "../../../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetOperatorAuthority } from "../../../auto-reply/reply/session-event-target.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../../config/runtime-snapshot.js";
-import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
-import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
-import { resolvePreparedGatewayOperatorAccessAuthority } from "../../../gateway/operator-access-policy.js";
-import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
+import { listSessionPendingInputs } from "../../../config/sessions/session-pending-input-history.js";
+import {
+  pairedOperator,
+  recoveryFixture,
+} from "../../../gateway/operator-run-recovery.test-support.js";
 import { bindPluginGatewayAccessPolicy } from "../../../plugins/gateway-access-policy-registration.js";
 import { createOwnedTestInstance } from "../../../plugins/plugin-instance.test-support.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
@@ -15,121 +19,103 @@ import {
   rollbackStagedPluginRegistry,
   stageActivePluginRegistry,
 } from "../../../plugins/runtime.js";
+import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../../../plugins/status.test-helpers.js";
-import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
-import { useCompletionDatabase } from "../completion/completion-database.test-support.js";
-import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
+import { ensureProfileForEmail } from "../../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import * as execNotify from "../../bash-tools.exec-notify.js";
+import { deliverSubagentResult } from "../result.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
 import {
-  armRequesterWake,
-  records,
-  requesterWakeDriver,
-  seedSubagentCompletionOwner,
-} from "../completion/subagent-completion-admission.test-helpers.js";
-import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
+  addSubagentRunForTests,
+  resetSubagentRegistryForTests,
+} from "./subagent-registry.test-helpers.js";
 
-// mock-isolation: the local lifecycle controller is the sole registry owner; the real one starts a global sweeper.
-vi.mock("./subagent-registry.js", () => ({ resumeSubagentRun: vi.fn() }));
-
-const db = useCompletionDatabase("openclaw-result-policy-outage-");
+let backoffSleep: ReturnType<typeof spyOnScaledBackoffSleep>;
+beforeEach(() => {
+  backoffSleep = spyOnScaledBackoffSleep();
+});
 afterEach(() => {
-  publishSystemEventStoreResolver(undefined);
+  backoffSleep.restore();
   clearRuntimeConfigSnapshot();
 });
 
-it("keeps a finished child's result owed when its followup access policy is temporarily unavailable", async () => {
-  setRuntimeConfigSnapshot({});
-  const input = armRequesterWake(records());
-  const child = input.subagent;
-  child.delivery = { status: "pending", generation: 1 };
-  child.requesterSettleWake!.requesterYieldBatch = true;
-  const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-  child.requesterStorePath = storePath;
-  child.completionRequesterSessionId = "policy-requester";
-  child.completionRequesterLifecycleRevision = "policy-requester-revision";
-  await upsertSessionEntryCore(
-    { agentId: "main", sessionKey: child.requesterSessionKey, storePath },
-    {
-      sessionId: "policy-requester",
-      lifecycleRevision: "policy-requester-revision",
-      updatedAt: Date.now(),
-    },
-  );
-  publishSystemEventStoreResolver(() => storePath);
-  seedSubagentCompletionOwner({ subagent: child, databaseOptions: { database: db.value } });
-
-  const instance = createOwnedTestInstance("result-policy");
-  const grant = new AbortController();
-  const registry = createEmptyPluginRegistry();
-  registry.plugins.push(createPluginRecord({ id: "result-policy" }));
-  registry.gatewayAccessPolicies.push({
-    pluginId: "result-policy",
-    source: "fixture",
-    policy: bindPluginGatewayAccessPolicy(
-      {
-        authorize: () => ({
-          signal: grant.signal,
-          assertCurrent: () => grant.signal.throwIfAborted(),
-        }),
-      },
-      instance,
-    ),
-  });
-  const previous = captureActivePluginRegistrySnapshot();
-  stageActivePluginRegistry(registry, null, "default");
-  let followup: SessionFollowupCompletion | undefined;
-  using driver = requesterWakeDriver([input]);
-  driver.wake.mockImplementation(maybeWakeRequesterAfterAllChildrenSettled);
-  try {
-    const authority = resolvePreparedGatewayOperatorAccessAuthority(
-      { profileId: "result-requester", emails: [], role: null, isCurrent: () => true },
-      {},
-    );
-    expect(authority).not.toBeNull();
-    followup = SessionFollowupCompletion.bind({
-      runId: "followup-before-policy-outage",
-      requesterSessionKey: "agent:main:original-requester",
-      requesterSessionId: "original-requester",
-      requesterAgentId: "main",
-      targetAgentId: "main",
-      targetSessionKey: child.requesterSessionKey,
-      custody: {
-        signal: authority!.signal,
-        assertCurrent: () => authority!.assertCurrent(),
-        release() {},
-        run: (run) => run(),
-        runWithRequester: (run) => run(),
-      },
+it("keeps a finished child's result owed while its requester's access policy is temporarily unavailable", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const requester = ensureProfileForEmail("result-requester@example.test");
+    const instance = createOwnedTestInstance("result-policy");
+    const grant = new AbortController();
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(createPluginRecord({ id: "result-policy" }));
+    registry.gatewayAccessPolicies.push({
+      pluginId: "result-policy",
+      source: "fixture",
+      policy: bindPluginGatewayAccessPolicy(
+        {
+          authorize: () => ({
+            signal: grant.signal,
+            assertCurrent: () => grant.signal.throwIfAborted(),
+          }),
+        },
+        instance,
+      ),
     });
-    followup.promoteYield("followup-before-policy-outage", [child], 1);
-    followup.finishExecution("followup-before-policy-outage");
+    const previous = captureActivePluginRegistrySnapshot();
+    stageActivePluginRegistry(registry, null, "default");
+    using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+      id: "requester-turn",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+    }));
+    using admissions = vi.spyOn(execNotify, "captureOwedRequesterTarget");
+    try {
+      const chat = await recoveryFixture(stateDir, requester.id, {
+        device: pairedOperator(),
+        parentSessionKey: null,
+      });
+      await addSubagentRunForTests({
+        runId: "policy-outage-child",
+        childSessionKey: "agent:main:subagent:policy-outage-child",
+        childAgentId: "main",
+        requesterSessionKey: chat.target.sessionKey,
+        requesterAgentId: chat.target.agentId,
+        requesterStorePath: chat.target.storePath,
+        completionRequesterSessionId: chat.target.sessionId,
+        requesterOperatorSource: { kind: "gateway", snapshot: chat.snapshot },
+        startedAt: 1_000,
+        endedAt: 2_000,
+        outcome: { status: "ok" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "canonical result" },
+      });
+      const run = subagentRuns.get("policy-outage-child")!;
+      bindGatewayContextResolver(run, chat.context.resolveGatewayContext);
 
-    instance.quiesce();
-    expect(() => authority!.assertCurrent()).toThrow(
-      "Gateway access policy is unavailable; retry the operation.",
-    );
-    expect(authority!.signal.aborted).toBe(false);
-    await driver.run();
-    const duringOutage = loadSubagentRegistryFromSqlite().get(child.runId)!;
+      instance.quiesce();
+      const delivery = deliverSubagentResult(run);
+      await vi.waitFor(() => expect(admissions.mock.settledResults.length).toBeGreaterThan(2), {
+        timeout: 20_000,
+      });
+      expect(admissions.mock.settledResults.map(({ type }) => type)).not.toContain("fulfilled");
+      expect(turns).not.toHaveBeenCalled();
+      expect((await listSessionPendingInputs(chat.target)).items).toEqual([
+        expect.objectContaining({ state: "queued" }),
+      ]);
 
-    instance.resume();
-    expect(() => authority!.assertCurrent()).not.toThrow();
-    await driver.sweep();
-    const afterRecovery = loadSubagentRegistryFromSqlite().get(child.runId)!;
-
-    expect(duringOutage.completion?.resultText).toBe("canonical result");
-    expect(duringOutage.requesterSettleWake, JSON.stringify(duringOutage.delivery)).toBeDefined();
-    expect(duringOutage.delivery?.status).toBe("pending");
-    expect(afterRecovery.completion?.resultText).toBe("canonical result");
-    expect(
-      afterRecovery.delivery?.status === "delivered" ||
-        (afterRecovery.requesterSettleWake !== undefined &&
-          afterRecovery.delivery?.status === "pending"),
-      JSON.stringify(afterRecovery.delivery),
-    ).toBe(true);
-  } finally {
-    followup?.close();
-    grant.abort();
-    await instance.dispose();
-    rollbackStagedPluginRegistry(previous);
-  }
-});
+      instance.resume();
+      await delivery;
+      expect(turns).toHaveBeenCalledOnce();
+      const [text, options] = turns.mock.calls[0]!;
+      expect(text).toContain("canonical result");
+      expect(
+        options.expectedTarget && readSessionEventTargetOperatorAuthority(options.expectedTarget),
+      ).toMatchObject({ profileId: requester.id });
+    } finally {
+      grant.abort();
+      await resetSubagentRegistryForTests({ persist: false });
+      await instance.dispose();
+      rollbackStagedPluginRegistry(previous);
+    }
+  }));

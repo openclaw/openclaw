@@ -56,7 +56,6 @@ import { shouldUseFromAsSenderFallback } from "../sender-identity.js";
 import type { RuntimeMsgContext } from "../templating.js";
 import {
   MessageInjectionAuthorityError,
-  MessageInjectionPolicyMismatchError,
   MessageInjectionRequesterMismatchError,
 } from "./message-injection-authority.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -100,10 +99,6 @@ export function captureReplyToolAuthorityContinuation({
     caller.caller.sessionKey?.trim() === snapshot.run.sessionKey?.trim()
       ? caller
       : undefined;
-  const isSubagentCompletion = isSubagentCompletionTurn(snapshot);
-  if (continuation && isSubagentCompletion && (snapshot.disableTools || snapshot.toolsAllow)) {
-    throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
-  }
   const incomingProfile = continuation && readTransferredRequesterProfile(continuation.caller);
   const provenance = snapshot.run.inputProvenance;
   const backgroundOwner =
@@ -166,7 +161,8 @@ export function captureReplyToolAuthorityContinuation({
     ingressChannel &&
     !snapshot.disableTools &&
     !snapshot.run.scheduledToolPolicy &&
-    (isSubagentCompletion || (Boolean(wakeRequesterOrigin) && wakeSteerEligible === true)) &&
+    wakeRequesterOrigin &&
+    wakeSteerEligible === true &&
     isSameReplyToolAuthorityConversation(
       origin
         ? {
@@ -253,7 +249,6 @@ export function projectReplyToolAuthorityInput(
     participant &&
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
-    !isSubagentCompletionTurn(snapshot) &&
     !hasWakeRequesterOrigin &&
     requesterPrincipalKey &&
     incomingRequester &&
@@ -314,7 +309,6 @@ function applyReplyToolAuthorityRequester(
       config: captureRuntimeConfig(requester.config),
       requesterOrigin: captureRequesterOrigin(requester),
       conversationToolPolicy: undefined,
-      trustedInternalHandoff: undefined,
       inputProvenance: undefined,
       scheduledToolPolicy: undefined,
     },
@@ -337,7 +331,6 @@ function applyReplyToolAuthorityOverlay(
       }),
       conversationToolPolicy: overlay.conversationToolPolicy,
       inputProvenance: overlay.inputProvenance,
-      trustedInternalHandoff: overlay.trustedInternalHandoff,
       scheduledToolPolicy: overlay.scheduledToolPolicy,
       runtimePluginToolGrant: overlay.runtimePluginToolGrant,
     },
@@ -435,7 +428,6 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     senderIsOwner: params.senderIsOwner,
     gitContributorProfileId: getRequesterProfile(ctx)?.id ?? readSessionInputProfileId(ctx),
     inputProvenance: ctx.InputProvenance,
-    trustedInternalHandoff: undefined,
     scheduledToolPolicy: undefined,
     runtimePluginToolGrant: undefined,
     toolsAllow: params.toolsAllow,
@@ -527,14 +519,6 @@ export function inboundRequesterRestrictsTools(params: {
           }),
         )
       : false)
-  );
-}
-
-function isSubagentCompletionTurn(snapshot: ReplyToolAuthorityInput): boolean {
-  const provenance = snapshot.run.inputProvenance;
-  return (
-    provenance?.kind === "inter_session" &&
-    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
   );
 }
 

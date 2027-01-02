@@ -388,8 +388,7 @@ describe("subagent registry state", () => {
         endedAt: 500,
         expectsCompletionMessage: true,
         completion: { required: true, resultText: "historical result" },
-        delivery: { status: "delivered" },
-        requesterSettleWake: { status: "pending", attemptCount: 0 },
+        delivery: { status: "pending" },
       });
       save(runMap(older, parent, child));
       const gate = holdFirstCompactRead("subagents.runs", "ids");

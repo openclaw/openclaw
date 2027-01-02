@@ -5,7 +5,6 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { mintMcpLoopbackClientGrant as MintMcpLoopbackClientGrant } from "../../gateway/mcp-grant-store.js";
 import { handleMcpJsonRpc } from "../../gateway/mcp-http.handlers.js";
@@ -33,7 +32,6 @@ import {
   testing as cliBackendsTesting,
 } from "../cli-backends.test-support.js";
 import {
-  createPersistedCompletionHandoff,
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackClientGrant,
 } from "../cli-runner.test-helpers.js";
@@ -284,26 +282,13 @@ describe("configured MCP servers on CLI turns", () => {
   );
 
   it.each([
-    { name: "allowed", allow: ["read", "probe__*"], deny: [] as string[], childAllow: undefined },
-    { name: "denied", allow: ["read", "probe__*"], deny: ["probe__*"], childAllow: undefined },
-    { name: "requester-capped", allow: ["read", "probe__*"], deny: [], childAllow: ["read"] },
+    { name: "allowed", allow: ["read", "probe__*"], deny: [] as string[] },
+    { name: "denied", allow: ["read", "probe__*"], deny: ["probe__*"] },
   ])(
     "serves $name configured MCP servers through the loopback on every turn",
-    async ({ allow, deny, childAllow }) => {
+    async ({ allow, deny }) => {
       const { sessionTarget } = fixture.session;
       const probeServer = await startProbeServer();
-      const childSessionKey = "agent:main:subagent:configured-mcp";
-      replaceSessionEntrySync(
-        { storePath: sessionTarget.storePath, sessionKey: childSessionKey },
-        {
-          sessionId: "configured-mcp-child",
-          updatedAt: 1,
-          spawnedBy: sessionTarget.sessionKey,
-          spawnDepth: 1,
-          inheritedToolPolicyVersion: 1,
-          inheritedToolAllow: childAllow ?? allow,
-        },
-      );
       const config: OpenClawConfig = {
         session: { store: sessionTarget.storePath },
         plugins: { enabled: false },
@@ -331,11 +316,7 @@ describe("configured MCP servers on CLI turns", () => {
             sourceReplyDeliveryMode: "automatic",
             config,
             ...(completion
-              ? createPersistedCompletionHandoff(
-                  childSessionKey,
-                  "configured-mcp-child",
-                  sessionTarget,
-                )
+              ? { inputProvenance: { kind: "internal_system", sourceTool: "exec" } }
               : {}),
           });
           try {
@@ -387,17 +368,9 @@ describe("configured MCP servers on CLI turns", () => {
         instructions: deny.length > 0 ? undefined : `## probe\n${PROBE_SERVER_INSTRUCTIONS}`,
         result: deny.length > 0 ? undefined : "probe:pong",
       });
-      expect(turns[1]).toEqual(
-        childAllow
-          ? {
-              ...turns[0],
-              result:
-                "probe__echo is not available during a child-completion turn because it is outside the authority carried from its requester. Do not retry probe__echo.",
-            }
-          : turns[0],
-      );
+      expect(turns[1]).toEqual(turns[0]);
       expect(turns[2]).toEqual(turns[0]);
-      expect(probeServer.calls).toBe(deny.length > 0 ? 0 : childAllow ? 2 : 3);
+      expect(probeServer.calls).toBe(deny.length > 0 ? 0 : 3);
     },
   );
   it.each(["shared", "per-requester OAuth", "resolver"] as const)(

@@ -28,6 +28,8 @@ const savedPolicy = Type.Object({
     }),
   ),
   sender: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
+  requesterMayJoin: Type.Optional(Type.Literal(true)),
+  runtimePolicySessionKey: Type.Optional(Type.String()),
 });
 
 export const captureSourcePolicy = (
@@ -71,17 +73,19 @@ export function restoreSourcePolicy(
   saved: unknown,
   authority: AdmittedRunOperatorAuthority | undefined,
   sessionKey: string,
+  neverSignedIn?: true,
 ): SessionEventSourcePolicy {
   const policy = Value.Check(savedPolicy, saved) ? saved : undefined;
   const origin = policy && decodeRequesterOrigin({ ...policy.sender, sessionKey });
   const signIn = authority?.channelOwner ?? authority?.channelRecoverySource?.sender;
   const trusted =
-    saved === undefined ||
+    (saved === undefined && !neverSignedIn) ||
     (origin && (!signIn || (origin.senderId || signIn.senderId) === signIn.senderId));
   const captured = captureSourcePolicy(policy ?? {}, origin);
   return {
     ...captured,
-    ...(!trusted && { toolsAllow: [] }),
+    runtimePolicySessionKey: policy?.runtimePolicySessionKey,
+    ...(trusted ? { requesterMayJoin: policy?.requesterMayJoin } : { toolsAllow: [] }),
     sender: signIn
       ? {
           ...captured.sender,
@@ -89,7 +93,7 @@ export function restoreSourcePolicy(
           accountId: signIn.accountId,
           senderId: signIn.senderId,
         }
-      : origin?.messageProvider === INTERNAL_MESSAGE_CHANNEL
+      : neverSignedIn || origin?.messageProvider === INTERNAL_MESSAGE_CHANNEL
         ? captured.sender
         : saved === undefined
           ? readAppSender(authority)

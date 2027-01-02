@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
-  getAutomaticDeliveryEvidence,
-  getGatewayAgentResult,
-  hasUnaccountedMessagingToolAggregateEvidence,
   hasVisibleOutboundDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
+  sentNothing,
 } from "./delivery-evidence.js";
 import { hasVisibleAgentPayload } from "./message-visibility.js";
 
@@ -81,53 +79,6 @@ describe("visible messaging-tool delivery evidence", () => {
   });
 });
 
-describe("route-checkable messaging-tool aggregate evidence", () => {
-  it("accepts aggregate evidence fully represented by target records", () => {
-    expect(
-      hasUnaccountedMessagingToolAggregateEvidence({
-        didSendViaMessagingTool: true,
-        messagingToolSentTexts: ["ready"],
-        messagingToolSentMediaUrls: ["/tmp/one.png"],
-        messagingToolSentTargets: [
-          {
-            provider: "discord",
-            to: "channel:123",
-            text: "ready",
-            mediaUrls: ["/tmp/one.png"],
-          },
-        ],
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects aggregate sends missing from mixed target records", () => {
-    expect(
-      hasUnaccountedMessagingToolAggregateEvidence({
-        didSendViaMessagingTool: true,
-        messagingToolSentMediaUrls: ["/tmp/one.png", "/tmp/two.png"],
-        messagingToolSentTargets: [
-          {
-            provider: "discord",
-            to: "channel:123",
-            mediaUrls: ["/tmp/one.png"],
-          },
-        ],
-      }),
-    ).toBe(true);
-  });
-
-  it("accounts for duplicate aggregate sends by multiplicity", () => {
-    expect(
-      hasUnaccountedMessagingToolAggregateEvidence({
-        messagingToolSentMediaUrls: ["/tmp/proof.png", "/tmp/proof.png"],
-        messagingToolSentTargets: [
-          { provider: "discord", to: "channel:123", mediaUrls: ["/tmp/proof.png"] },
-        ],
-      }),
-    ).toBe(true);
-  });
-});
-
 describe("hasVisibleAgentPayload attachment recursion", () => {
   it("finds nested media while rejecting blank and malformed attachments", () => {
     const invalidAttachments = [
@@ -163,31 +114,27 @@ describe("hasVisibleAgentPayload attachment recursion", () => {
   });
 });
 
-describe("queued delivery evidence", () => {
-  it("retains array-backed result/status metadata", () => {
-    const payloads = [{ mediaUrl: "/tmp/proof.png" }];
-    const payloadOutcomes: unknown[] = [Object.assign([], { index: 0, status: "sent" })];
-    const result = Object.assign([], {
-      payloads,
-      deliveryStatus: Object.assign([], { status: "sent", payloadOutcomes }),
-    });
-    expect(getGatewayAgentResult(result)).toBe(result);
-    expect(getGatewayAgentResult({ result })).toBe(result);
+describe("sentNothing", () => {
+  const ran = (agentHarnessId: string, ...tools: string[]) => ({
+    meta: { agentMeta: { agentHarnessId }, toolSummary: { calls: tools.length, tools } },
   });
-
-  it("treats a payload that failed after sending as a possible send", () => {
-    const partial = {
-      deliveryStatus: {
-        status: "partial_failed",
-        payloadOutcomes: [
-          { index: 0, status: "sent" },
-          { index: 1, status: "failed", sentBeforeError: true },
-        ],
-      },
-    };
-    expect(getAutomaticDeliveryEvidence(partial).mayHaveSent).toBe(true);
-    partial.deliveryStatus.status = "failed";
-    partial.deliveryStatus.payloadOutcomes.shift();
-    expect(getAutomaticDeliveryEvidence(partial).mayHaveSent).toBe(true);
+  it.each([
+    ["no tools", ran("openclaw"), true],
+    ["other tools", ran("copilot", "read"), true],
+    ["a listed inner read", ran("openclaw", "read", "dispatch_action", "exec"), true],
+    ["a listed inner message call", ran("openclaw", "message", "dispatch_action"), false],
+    ["a reaction", ran("openclaw", "message"), false],
+    ...["exec", "wait", "dispatch_action", "mcp__openclaw__dispatch_action"].map(
+      (tool) => [`${tool} hiding its inner calls`, ran("copilot", tool), false] as const,
+    ),
+    [
+      "a sent message",
+      { ...ran("openclaw"), messagingToolSentTexts: ["hi"], didSendViaMessagingTool: true },
+      false,
+    ],
+    ["a source reply", { ...ran("openclaw"), didDeliverSourceReplyViaMessageTool: true }, false],
+    ["an agent that doesn't report its tools", { meta: {} }, false],
+  ] as const)("%s", (_name, result, expected) => {
+    expect(sentNothing(result)).toBe(expected);
   });
 });

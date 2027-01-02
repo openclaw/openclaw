@@ -171,6 +171,11 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     renameSourceRoots: ROOTS,
     approvedTransfers: new Map([
       ["src/agents/subagents/registry/subagent-requester-turn-custody.ts", 2],
+      ["src/agents/paused-turn-cron-right.ts", 2],
+      ["src/agents/subagents/registry/subagent-delivery-state.ts", 1],
+      ["src/agents/subagents/result.ts", 6],
+      ["src/agents/subagents/running-automation.ts", 1],
+      ["src/sessions/owed.ts", 1],
       ["src/gateway/server-methods/chat-send-local-input.ts", 2],
     ]),
     collectCurrent: ({ staged }) => collectCurrent(root, staged),

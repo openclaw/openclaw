@@ -54,8 +54,7 @@ export function registerCommandReplyPolicyTests({
         expectation,
         sessionKey,
         messageChannel,
-        privateCompletion,
-        sourceTool = "subagent_settle",
+        sourceTool = "exec",
         replyExpectation,
         entry,
       ] of INTER_SESSION_REPLY_POLICY_CASES) {
@@ -78,9 +77,11 @@ export function registerCommandReplyPolicyTests({
           messageChannel,
           cfg: { agents: { defaults: { silentReply: { group: "allow" } } } },
           opts: {
-            privateCompletion: privateCompletion || undefined,
             replyExpectation,
-            inputProvenance: { kind: "inter_session", sourceTool },
+            inputProvenance:
+              sourceTool === "exec"
+                ? { kind: "internal_system", sourceTool, sourceRole: "subagent" }
+                : { kind: "inter_session", sourceTool },
           },
         });
         if (cli && resultRequired) {
@@ -127,9 +128,8 @@ export function registerCommandReplyPolicyTests({
         sessionStore: await seedSessionStore(sessionKey, sessionEntry),
         messageChannel: "webchat",
         opts: {
-          privateCompletion: true,
           replyExpectation: "optional",
-          inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+          inputProvenance: { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
         },
       }),
     ).rejects.toBe(failure);

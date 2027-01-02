@@ -192,14 +192,6 @@ it("delivers an admitted continuation without a failure notice", async () => {
 });
 
 it.each([
-  ["an ordinary error", () => [new Error(refusalText)], "completion"],
-  [
-    "a missing runtime owner",
-    () => [
-      new PreparedModelRuntimeOwnerNotPublishedError(refusalText, { admissionBlocked: false }),
-    ],
-    "completion",
-  ],
   [
     "a refusal after a live model switch",
     () => [

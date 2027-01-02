@@ -114,6 +114,7 @@ const QUEUE_CLEARS_WITHOUT_STOP: ReadonlySet<ChatAbortDiagnosticReason> = new Se
   "provider-review",
   "placement-move",
   "interrupt",
+  "watchdog",
 ]);
 
 export function isQueueClearedWithoutStop(reason: unknown): boolean {

@@ -144,7 +144,6 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
       { parent: "cron", requesterSessionKey: "agent:main:cron:orchestration:run:scheduled-run" },
     ].flatMap((parent) =>
       [
-        { sourceTool: "subagent_settle", continuesRun: true, resume: false, inputFailure: false },
         {
           sourceTool: "subagent_announce",
           continuesRun: false,
@@ -186,7 +185,7 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
           const result = `${"Completed worker detail. ".repeat(200)}All worker results are ready.`;
           const { terminalReply } = prepareAgentRunTerminalReply({ rawText: result });
           const completion = createDeferred<AgentWaitResult>();
-          const announce = mocks.registryAnnounce.mockResolvedValue("delivered");
+          const announce = mocks.deliverSubagentResult.mockResolvedValue();
           mocks.registryCallGateway.mockReturnValue(completion.promise);
           await seedPersistedSubagentRunForAgentTest({
             runId: previousRunId,
@@ -326,18 +325,14 @@ describe("gateway agent handler yielded orchestrator follow-ups", () => {
           );
           expectRecordFields(completed, { cleanupCompletedAt: expect.any(Number) });
           expectRecordFields(completed.delivery, { status: "delivered" });
-          expect(announce).toHaveBeenCalledWith(
-            expect.objectContaining({
-              childSessionKey,
-              childRunId: runId,
-              requesterSessionKey,
-              terminalReply,
-              outcome: expect.objectContaining({ status: "ok" }),
-            }),
-          );
-          const prepared = await readSubagentRunAnnounceResult(completed, (id) =>
-            subagentRuns.get(id),
-          );
+          expect(announce.mock.calls[0]?.[0]).toMatchObject({
+            childSessionKey,
+            runId,
+            requesterSessionKey,
+            completion: { terminalReply },
+            execution: { outcome: { status: "ok" } },
+          });
+          const prepared = await readSubagentRunAnnounceResult(completed);
           expect(prepared.text).toBe(result);
           expect(prepared.isCurrent()).toBe(true);
 

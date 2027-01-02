@@ -266,8 +266,23 @@ it.each([
     route: undefined,
     expected: { deliver: undefined, deliveryContext: undefined },
   },
-])("picks the reply target of a crashed turn from its saved route: $name", ({ route, expected }) =>
+  {
+    name: "a helper's result keeps its own",
+    route: { channel: "webchat" },
+    helper: { channel: "telegram", to: "telegram:456", accountId: "default", threadId: 7 },
+    expected: {
+      deliver: undefined,
+      deliveryContext: {
+        channel: "telegram",
+        to: "telegram:456",
+        accountId: "default",
+        threadId: 7,
+      },
+    },
+  },
+])("picks the reply target of a crashed turn from its saved route: $name", (testCase) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { route, helper, expected } = testCase;
     const cfg = restartConfig();
     setRuntimeConfigSnapshot(cfg);
     const target = { agentId: "main", sessionKey: "agent:main:main" };
@@ -291,6 +306,22 @@ it.each([
         route,
       },
     });
+    if (helper) {
+      subagentRuns.set(
+        "read-helper",
+        createSubagentRunRecord({
+          runId: "read-helper",
+          childSessionKey: "agent:main:subagent:read-helper",
+          childAgentId: "main",
+          requesterSessionKey: target.sessionKey,
+          requesterAgentId: "main",
+          requesterOrigin: helper,
+          endedAt: 105,
+          outcome: { status: "ok" },
+          delivery: { status: "delivered", readByRunId: "crashed-run" },
+        }),
+      );
+    }
     const { resume } = spyOnResumeSources("crashed-route-resume");
     const warn = vi.fn();
     try {
@@ -311,6 +342,7 @@ it.each([
       }).toEqual(expected);
     } finally {
       resume.mockRestore();
+      subagentRuns.delete("read-helper");
     }
   }),
 );
@@ -970,6 +1002,29 @@ it.each([
   ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
 });
 
+it("resumes a helper whose task no turn had read before the crash", () => {
+  const child = { sessionId: "queued-child", lifecycleRevision: "queued-generation" };
+  const retained = createSubagentRunRecord({
+    runId: "queued-run",
+    createdAt: 150,
+    childSessionIdentity: child,
+    requesterOperatorSource: recordedRestartSource,
+  });
+  const resolve = (hasUnreadInput: boolean) =>
+    resolveStartupRestartMarker({ ...child, updatedAt: 1 }, true, {
+      retained,
+      hasUnreadInput,
+      parked: undefined,
+      skip: "subagent",
+      windows: [{ startedAt: 100, endedAt: 200 }],
+    }).marker;
+  expect(resolve(true)).toMatchObject({
+    sourceRunId: "queued-run",
+    operatorSource: recordedRestartSource,
+  });
+  expect(resolve(false)).toBeUndefined();
+});
+
 it.each([
   ["its own run", "child", true],
   ["an unnamed run", undefined, true],
@@ -1023,13 +1078,8 @@ it("records one refusal and ends a yielded run whose requester was not saved", (
       requesterAgentId: target.agentId,
       endedAt: 110,
       endedReason: "subagent-killed",
-      requesterSettleWake: {
-        status: "pending",
-        attemptCount: 0,
-        requesterYieldBatch: true,
-        requesterRunId: runId,
-        batchRunIds: ["stopped-child"],
-      },
+      requesterTurnRunId: runId,
+      requesterTurnYielded: true,
     });
     subagentRuns.set(child.runId, child);
     using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");

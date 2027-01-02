@@ -115,6 +115,27 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  ["a helper's", [], "subagent"],
+  ["a command's", undefined, undefined],
+] as const)("%s result names its source", (_name, subagentCompletions, sourceRole) => {
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    text: "result",
+    options: {
+      source: "exec",
+      subagentCompletions: subagentCompletions && [...subagentCompletions],
+    },
+    occurrenceId: "result",
+    target: { sessionId: "existing", generation: "current" },
+    assertCurrent() {},
+  });
+  expect(ctx.InputProvenance?.sourceTool).toBe("exec");
+  expect(ctx.InputProvenance?.sourceRole).toBe(sourceRole);
+});
+
 it("retains an existing in-session Scribe's binding and scheduled execution provenance", () => {
   const sessionKey = "agent:main:scheduled-review";
   const job = makeCronJob({

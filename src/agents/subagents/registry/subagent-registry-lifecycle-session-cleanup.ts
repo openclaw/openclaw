@@ -3,12 +3,7 @@ import { isSessionRunActive } from "../../../sessions/session-controller.queries
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
-import {
-  ensureDeliveryState,
-  isTerminalDiscardedSubagentRun,
-  loadPendingFinalDeliveryPayload,
-  keepsUndeliveredSubagentResult,
-} from "./subagent-delivery-state.js";
+import { keepsUndeliveredSubagentResult } from "./subagent-delivery-state.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import {
   assertSubagentCleanupGeneration,
@@ -173,17 +168,6 @@ export function createSubagentChildSessionCleanup(
             return true;
           }
           await commit((draft) => {
-            if (
-              draft.completion?.required === true &&
-              draft.delivery?.status !== "delivered" &&
-              draft.delivery?.status !== "failed" &&
-              !isTerminalDiscardedSubagentRun(draft) &&
-              draft.delivery?.status !== "not_required"
-            ) {
-              const delivery = ensureDeliveryState(draft);
-              delivery.createdAt ??= Date.now();
-              delivery.payload = loadPendingFinalDeliveryPayload(draft);
-            }
             if (draft.deleteCleanupDispatchedAt === undefined) {
               insertedMarker = Date.now();
               draft.deleteCleanupDispatchedAt = insertedMarker;

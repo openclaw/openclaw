@@ -112,7 +112,6 @@ describe("Gateway completed requester replay", () => {
       )!;
       expect(before.execution.outcome).toMatchObject({ status: "ok" });
       expect(before.completion?.resultText).toBe("CHILD_REPLAY_RESULT");
-      expect(before.requesterSettleWake).toBeUndefined();
       closeOpenClawStateDatabaseForTest();
       expect(loadSubagentRegistryFromSqlite().get(before.runId)?.delivery).toEqual(before.delivery);
       closeOpenClawStateDatabaseForTest();
@@ -140,7 +139,6 @@ describe("Gateway completed requester replay", () => {
       }
       const after = loadSubagentRegistryFromSqlite().get(before.runId)!;
       expect(after.delivery).toEqual(before.delivery);
-      expect(after.requesterSettleWake).toBeUndefined();
     },
   );
 });

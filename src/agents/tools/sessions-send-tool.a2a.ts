@@ -18,17 +18,12 @@ import {
   isTerminalAgentWaitTimeout,
   waitForAgentRunReply,
 } from "../run-wait.js";
-import { SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION } from "../subagents/completion/subagent-completion-instructions.js";
 import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { resolveSessionsSendReplyTarget } from "./sessions-delivery-target.js";
-import {
-  resolveSessionsSendReply,
-  SESSIONS_SEND_TRUNCATION_NOTE,
-} from "./sessions-send-helpers.js";
-import type { AgentStepSession } from "./sessions-send-tool.types.js";
+import { resolveSessionsSendReply } from "./sessions-send-helpers.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
 
@@ -39,20 +34,17 @@ export async function runSessionsSendA2AFlow(params: {
   displayKey: string;
   runId: string;
   replyTimeoutMs: number;
-  replyMode?: "self" | "one-way";
   requesterSessionKey?: string;
   requesterAgentId?: string;
-  requesterSession?: AgentStepSession;
   requesterDeliveryGeneration?: ChatRef;
   requesterOrigin?: DeliveryContext;
   requester?: TrustedAgentToolCaller;
+  assertCurrent?: () => void;
   requesterChannel?: string;
   reply?: AgentWaitResult & { replyText?: string };
   notifyRequesterOnWaitFailure?: boolean;
-  deliverRequesterReply?: (reply: { message: string; extraSystemPrompt?: string }) => Promise<void>;
 }) {
   const gatewayCall = params.callGateway ?? callAgentToolGatewayRequest;
-  const deliverRequesterReply = params.deliverRequesterReply;
   try {
     const wait =
       params.reply ??
@@ -63,7 +55,6 @@ export async function runSessionsSendA2AFlow(params: {
         untilTerminal: true,
       }));
     let reply: string | undefined;
-    let replyTruncated = false;
     let failure = false;
     if (wait.status !== "ok") {
       if (
@@ -85,7 +76,7 @@ export async function runSessionsSendA2AFlow(params: {
       if (wait.terminalReply?.disposition !== "visible") {
         return;
       }
-      ({ replyText: reply, replyTruncated = false } = await resolveSessionsSendReply(wait, {
+      ({ replyText: reply } = await resolveSessionsSendReply(wait, {
         runId: params.runId,
         sessionKey: params.targetSessionKey,
         agentId: params.targetAgentId,
@@ -167,6 +158,7 @@ export async function runSessionsSendA2AFlow(params: {
         if (!message && !mediaUrls?.length) {
           return;
         }
+        params.assertCurrent?.();
         try {
           await gatewayCall({
             method: "send",
@@ -195,23 +187,8 @@ export async function runSessionsSendA2AFlow(params: {
           });
         }
       }
-      return;
-    }
-
-    if (deliverRequesterReply) {
-      await deliverRequesterReply(
-        failure
-          ? { message: reply }
-          : {
-              message: reply,
-              extraSystemPrompt: `A child session returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the child.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
-            },
-      );
     }
   } catch (err) {
-    if (deliverRequesterReply) {
-      throw err;
-    }
     log.warn("sessions_send reply flow failed", {
       runId: params.runId,
       error: formatErrorMessage(err),

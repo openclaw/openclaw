@@ -5,10 +5,7 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
-import {
-  buildAgentRunTerminalOutcome,
-  type AgentRunTerminalOutcome,
-} from "../../agents/agent-run-terminal-outcome.js";
+import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
@@ -71,10 +68,7 @@ import { projectWithdrawnAgentInput } from "./agent-run-dispatch-outcome.js";
 import { prepareAgentRunExecutionIdentityFacts } from "./agent-run-execution-lineage.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 import { dispatchAgentRunWithMedia } from "./agent-run-media.js";
-import {
-  resolveGatewayPluginSubagentToolPolicy,
-  settleUnstartedGatewayFollowup,
-} from "./agent-run-subagent.js";
+import { resolveGatewayPluginSubagentToolPolicy } from "./agent-run-subagent.js";
 import {
   annotateAgentRunUserTurnPrompt,
   finalizePreparedAgentRunUserTurn,
@@ -155,25 +149,6 @@ async function executeAgentRun(
     const { entry: abortEntry, controller: abortController } = prepared.activeRunAbort;
     const operationalRunInstance = prepared.operationalRunInstance;
     const sessionKey = abortEntry && getRpcSourceIdentity(abortEntry).sessionKey;
-    const admittedRunIdentity = abortEntry
-      ? {
-          controller: abortController,
-          operationalRunInstance,
-          lifecycleGeneration: params.lifecycleGeneration,
-          sessionKey: getRpcSourceIdentity(abortEntry).sessionKey,
-        }
-      : undefined;
-    const assertSettlementCurrent = () => {
-      params.assertGatewayLifetimeCurrent?.();
-      assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
-      if (
-        !leaseActive ||
-        (prepared.activeRunAbort.registered &&
-          prepared.activeGatewayWorkAdmission?.isActive() === false)
-      ) {
-        throw new Error("Agent settlement no longer owns this Gateway run");
-      }
-    };
     const assertDispatchCurrent = () => {
       params.assertGatewayLifetimeCurrent?.();
       params.executionSource?.();
@@ -275,18 +250,6 @@ async function executeAgentRun(
       );
     const execute = async () => {
       await yieldAfterAgentAcceptedAck();
-      const settleUnstartedFollowup = (outcome: AgentRunTerminalOutcome) =>
-        !dispatched
-          ? settleUnstartedGatewayFollowup({
-              completion: prepared.followupCompletion,
-              runId: params.runId,
-              admittedRunEntry: abortEntry,
-              admittedRunIdentity,
-              context: params.context,
-              isIncognito: diagnostics.incognito,
-              outcome,
-            })
-          : undefined;
       let publishAfterCleanup: (() => void) | undefined;
       const finishFailure = async (err: unknown, recordCompletion = true) => {
         const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, err);
@@ -318,7 +281,6 @@ async function executeAgentRun(
             diagnostics.warning("input completion persistence failed")(completionError);
           }
         }
-        await settleUnstartedFollowup(outcome);
         const payload = { runId: params.runId, status: "error" as const, summary: renderedErr };
         publishAfterCleanup = () => {
           setGatewayDedupeEntries({
@@ -347,7 +309,6 @@ async function executeAgentRun(
           await finishFailure(error, false);
           return;
         }
-        await settleUnstartedFollowup(outcome);
         publishAfterCleanup = () => {
           const payload = projectWithdrawnAgentInput(
             buildAbortedAgentPayload(params.runId, stopReason, {
@@ -522,7 +483,6 @@ async function executeAgentRun(
           withAgentRunDispatchExecutionIdentity(
             {
               assertCurrent: assertDispatchCurrent,
-              assertSettlementCurrent,
               admittedRunEntry: abortEntry,
               commandRuntimeContext: {
                 config: replyDispatchRuntime.config,
@@ -591,13 +551,10 @@ async function executeAgentRun(
                 senderPermissionMode:
                   params.client?.internal?.agentToolCaller?.senderPermissionMode,
                 runtimePluginToolGrant,
-                trustedInternalHandoff: prepared.trustedInternalHandoff,
                 acpTurnSource: params.request.acpTurnSource,
                 configuredAcpTarget: prepared.configuredAcpTarget,
-                internalEvents: params.request.internalEvents,
                 runtimeContextFragments: prepared.userTurn.runtimeContextFragments,
                 inputProvenance: params.inputProvenance,
-                privateCompletion: prepared.userTurn.privateCompletion,
                 replyExpectation: prepared.userTurn.replyExpectation,
                 requesterOrigin: prepared.userTurn.requesterOrigin,
                 runtimePolicySessionKey: prepared.userTurn.runtimePolicySessionKey,
@@ -654,7 +611,6 @@ async function executeAgentRun(
                   resolveGatewayContext: params.context.resolveGatewayContext,
                   cfg: params.cfg,
                   cfgForAgent: params.cfgForAgent,
-                  trustedInternalHandoff: prepared.trustedInternalHandoff,
                 }),
                 onSessionIdChanged: (sessionId) => {
                   if (prepared.activeRunAbort.entry) {
@@ -669,9 +625,7 @@ async function executeAgentRun(
                 },
                 workspaceDir: workspaceOverride ?? replyDispatchRuntime.workspaceDir,
                 cwd: resolveSessionRuntimeCwd({
-                  requestedCwd:
-                    params.request.cwd ??
-                    prepared.trustedInternalHandoff?.settleBatch?.requesterCwd,
+                  requestedCwd: params.request.cwd,
                   sessionEntry: params.sessionEntry,
                 }),
                 allowGatewaySubagentBinding: true,
@@ -684,7 +638,6 @@ async function executeAgentRun(
               io: { ...params.io, emitFinal: deferFinal },
               context: params.context,
               isIncognito: diagnostics.incognito,
-              followupCompletion: prepared.followupCompletion,
             },
             executionIdentitySpawnFacts,
           ),
@@ -723,14 +676,8 @@ async function executeAgentRun(
     if (params.io.emitModelOutput) {
       modelRunOutputObservers.delete(prepared.operationalRunInstance);
     }
-    try {
-      prepared.releaseCallerAuthority?.();
-      releaseGatewayRootContinuation?.();
-    } finally {
-      if (!dispatched) {
-        prepared.followupCompletion?.finishExecution(params.runId);
-      }
-    }
+    prepared.releaseCallerAuthority?.();
+    releaseGatewayRootContinuation?.();
     if (executionSettled && runtimeDisposed) {
       acknowledgeCleanup();
     }

@@ -34,11 +34,8 @@ import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
-import { captureCliMcpStartup, readCliMcpReplay } from "../../cli-runner/completion-mcp-startup.js";
-import { buildPreparedContext } from "../../cli-runner/prepared-context.test-support.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { AgentWaitResult } from "../../run-wait.js";
-import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { prepareSubagentKillSession } from "./subagent-control-session.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
@@ -133,77 +130,6 @@ async function interruptRun(runId: string) {
   await fixture.settle();
   return { previous, error };
 }
-
-it("keeps the parent's observed CLI tools for a resumed child but not a new task on its session", async () => {
-  const childSessionKey = "agent:main:subagent:cli-child";
-  const identity = { sessionId: "child", lifecycleRevision: "original" };
-  await register("spawn", childSessionKey, identity.sessionId, {
-    sessionEntry: identity,
-    completionTarget: "parent",
-  });
-  const sessionKey = "agent:main:main";
-  const backend = "qwen-cli";
-  const provider = "qwen";
-  const ctx = buildPreparedContext({ sessionKey, provider: backend });
-  ctx.cliMcpCatalog = { schemaHash: "original-schema", toolsAllow: ["read"] };
-  ctx.systemPromptReport = buildSystemPromptReport({
-    sessionKey,
-    sessionId: ctx.params.sessionId,
-    provider,
-    source: "run",
-    generatedAt: 1,
-    bootstrapMaxChars: 0,
-    systemPrompt: "",
-    skillsPrompt: "",
-    injectedWorkspaceFiles: [],
-    tools: [{ name: "read", parameters: { type: "object" } }],
-  });
-  captureCliMcpStartup(
-    ctx,
-    ["mcp__openclaw__read"],
-    "native",
-  )?.({
-    runId: "spawn",
-    childSessionKey,
-  });
-  const replay = () =>
-    readCliMcpReplay(
-      {
-        kind: "subagent-completion",
-        sourceSessionKey: childSessionKey,
-        sourceSessionId: identity.sessionId,
-        targetSessionKey: sessionKey,
-        targetSessionId: ctx.params.sessionId,
-        provider,
-        model: "fixture",
-      },
-      {
-        sessionId: ctx.params.sessionId,
-        updatedAt: 1,
-        modelProvider: provider,
-        systemPromptReport: ctx.systemPromptReport,
-        cliSessionIds: { [backend]: "native" },
-      },
-      backend,
-    )?.cliToolAvailability;
-  const tools = { native: [], openClaw: ["read"] };
-  expect(replay()).toEqual(tools);
-  await updateRun("spawn", (row) => {
-    row.pauseReason = "sessions_yield";
-    row.execution = { ...row.execution, status: "terminal", endedAt: 1 };
-  });
-  expect(
-    await adoptPausedSubagentRunForFollowUp({
-      childSessionKey,
-      sessionEntry: identity,
-      runId: "resume",
-      task: "continue",
-    }),
-  ).toBe(true);
-  expect(replay()).toEqual(tools);
-  await register("unrelated", childSessionKey, identity.sessionId, { sessionEntry: identity });
-  expect(replay()).toBeUndefined();
-});
 
 it("saves only the tool limit each run of a waiting helper was started with", async () => {
   const childSessionKey = "agent:main:subagent:tool-limit";
@@ -470,7 +396,7 @@ it.each(["transaction", "commit"] as const)(
 it.each(["end", "error"] as const)(
   "keeps a timeout successor running when its exact predecessor owner publishes its first %s terminal",
   async (phase) => {
-    fixture.announce.mockResolvedValue("delivered");
+    fixture.announce.mockResolvedValue(undefined);
     const oldWait = createDeferred<AgentWaitResult>();
     const nextWait = createDeferred<AgentWaitResult>();
     const previousSettled = createDeferred();
@@ -664,7 +590,7 @@ it.each(["end", "error"] as const)(
 it.each(["successor", "source retirement"] as const)(
   "restores a terminal predecessor when %s persistence rejects replacement",
   async (rejectedWrite) => {
-    fixture.announce.mockResolvedValue("delivered");
+    fixture.announce.mockResolvedValue(undefined);
     const childSessionKey = "agent:main:subagent:rearm-rollback";
     await writeSession(childSessionKey, "rearm-rollback-session");
     await register("rollback-predecessor", childSessionKey, "rearm-rollback-session", {
@@ -735,7 +661,7 @@ it.each(["successor", "source retirement"] as const)(
 );
 
 it("rearms native execution for a failed run's successor", async () => {
-  fixture.announce.mockResolvedValue("delivered");
+  fixture.announce.mockResolvedValue(undefined);
   const childSessionKey = "agent:main:subagent:interrupted-task";
   const requesterSessionKey = "agent:main:main";
   const storePath = await writeSession(childSessionKey, "interrupted-task-session");
@@ -802,7 +728,7 @@ it("admits a child follow-up while its predecessor's browser cleanup is still pe
   const cleanupGate = createEnteredGate();
   fixture.gateway.mockImplementationOnce(async () => predecessorWait.promise);
   fixture.cleanup.mockImplementationOnce(cleanupGate.wait);
-  fixture.announce.mockResolvedValue("delivered");
+  fixture.announce.mockResolvedValue(undefined);
   const childSessionKey = "agent:main:subagent:held-browser-cleanup";
   await writeSession(childSessionKey, "held-browser-cleanup-session", {
     lifecycleRevision: "held-browser-cleanup-revision",
@@ -1083,7 +1009,6 @@ it("reuses a settled terminal-error replacement run id on retry while still reje
   await expect(
     replaceRun(pausedRunId, settleRunId, {
       allowEndedSource: true,
-      preserveRequesterSettleWake: true,
       task: "retry wake",
     }),
   ).resolves.toBe(true);

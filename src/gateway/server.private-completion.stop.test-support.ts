@@ -74,7 +74,7 @@ function releaseOnAbort(signal: AbortSignal) {
 
 export function registerPrivateCompletionStopTests(getFixture: () => PrivateCompletionStopFixture) {
   it.for([false, true])(
-    "preserves an operator stop after private input consumption across retry and restart (terminal first=%s)",
+    "preserves an operator stop after peer message consumption across retry and restart (terminal first=%s)",
     async (terminalFirst, { signal }) => {
       const f = getFixture();
       const { sessionKey, sessionId, runId, storePath, agentCommandMock } = f;
@@ -270,7 +270,7 @@ export function registerPrivateCompletionStopTests(getFixture: () => PrivateComp
   );
 
   it.each(["resolved", "rejected", "abandoned"] as const)(
-    "preserves executing private timeout facts (%s)",
+    "preserves executing peer message timeout facts (%s)",
     async (kind) => {
       const f = getFixture();
       const { kernel, runId } = f;

@@ -16,6 +16,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
+import { PARTICIPATION_RUNTIME_ERROR } from "../../agents/participation-ceiling.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
@@ -302,9 +303,13 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
     );
   });
 
-  it.each([false, true])(
-    "refuses restricted ACP takeover before invoking reply hooks (participation=%s)",
-    async (participation) => {
+  it.each([
+    { participation: false, helperResult: false },
+    { participation: true, helperResult: false },
+    { participation: true, helperResult: true },
+  ])(
+    "refuses restricted ACP takeover before invoking reply hooks (participation=$participation, helper result=$helperResult)",
+    async ({ participation, helperResult }) => {
       const sessionKey = "agent:test:restricted-acp";
       const entry = {
         sessionId: "restricted-acp-session",
@@ -319,6 +324,7 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
       const dispatcher = createDispatcher();
       const replyResolver = vi.fn<InternalGetReplyFromConfig>();
       const guarded = { permissionMode: "guarded" as const, toolOverrides: { webSearch: false } };
+      const onFailed = vi.fn<(error: unknown) => void>();
 
       const result = await dispatch({
         ctx: discordCtx(sessionKey),
@@ -326,6 +332,16 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
         replyResolver,
         replyOptions: participation
           ? {
+              ...(helperResult
+                ? {
+                    internalEventExecution: {
+                      subagentCompletions: [],
+                      onStarted: vi.fn(),
+                      onTerminal: vi.fn(),
+                      onFailed,
+                    },
+                  }
+                : {}),
               operatorAuthority: createTestOperatorAuthority({
                 canonicalIdentity: null,
                 profileId: "participant",
@@ -362,6 +378,9 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
         }),
       );
       expect(result.queuedFinal).toBe(true);
+      expect(onFailed.mock.calls).toEqual(
+        helperResult ? [[new Error(PARTICIPATION_RUNTIME_ERROR)]] : [],
+      );
     },
   );
 });

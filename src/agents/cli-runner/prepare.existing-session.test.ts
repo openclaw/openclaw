@@ -265,19 +265,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
 
   const beforeHistory = await readTranscriptMessages(sessionTarget);
   expect(beforeHistory).toHaveLength(2);
-  const childSessionKey = "agent:main:subagent:upgrade-child";
-  replaceSessionEntrySync(
-    { storePath: sessionTarget.storePath, sessionKey: childSessionKey },
-    {
-      sessionId: "upgrade-child",
-      updatedAt: 2,
-      spawnedBy: sessionTarget.sessionKey,
-      spawnDepth: 1,
-      inheritedToolPolicyVersion: 1,
-      inheritedToolAllow: ["read"],
-    },
-  );
-
   const prepareTurn = (
     completion: boolean,
     cliSessionBinding: ReturnType<typeof getCliSessionBinding>,
@@ -306,24 +293,7 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
             extraSystemPromptStatic: "Updated instructions.",
           }
         : {}),
-      ...(completion
-        ? {
-            trustedInternalHandoff: {
-              kind: "subagent-completion",
-              sourceSessionKey: childSessionKey,
-              sourceSessionId: "upgrade-child",
-              targetSessionKey: sessionTarget.sessionKey,
-              targetSessionId: sessionTarget.sessionId,
-              provider: "claude-cli",
-              model: "opus",
-            },
-            inputProvenance: {
-              kind: "inter_session",
-              sourceTool: "subagent_announce",
-              sourceSessionKey: childSessionKey,
-            },
-          }
-        : {}),
+      ...(completion ? { inputProvenance: { kind: "internal_system", sourceTool: "exec" } } : {}),
     });
   };
 
@@ -398,7 +368,6 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     "OpenClaw resumed this CLI session after prompt content changed.",
   );
   expect(sent[2]?.prompt).toBe("What did I ask you to remember?");
-  expect(sent[1]?.prompt).toContain(`[Inter-session message] sourceSession=${childSessionKey}`);
   expect(sent[1]?.prompt.endsWith("The child completed.")).toBe(true);
   expect(sent[1]?.systemPrompt).toBe(sent[0]?.systemPrompt);
   expect(await readTranscriptMessages(sessionTarget)).toEqual(beforeHistory);
@@ -444,20 +413,6 @@ it("resumes a Claude CLI sessions_create parent across two consecutive subagent 
       inheritedToolAllow: ["read", "write"],
     },
   );
-  for (const childIndex of [1, 2] as const) {
-    replaceSessionEntrySync(
-      { storePath, sessionKey: `agent:main:subagent:created-child-${childIndex}` },
-      {
-        sessionId: `created-child-${childIndex}`,
-        updatedAt: childIndex + 1,
-        spawnedBy: parentSessionKey,
-        spawnDepth: 2,
-        inheritedToolPolicyVersion: 1,
-        inheritedToolAllow: ["read"],
-      },
-    );
-  }
-
   const prepareTurn = (
     childIndex: 0 | 1 | 2,
     cliSessionBinding: ReturnType<typeof getCliSessionBinding>,
@@ -475,22 +430,7 @@ it("resumes a Claude CLI sessions_create parent across two consecutive subagent 
       skillsSnapshot: skills.snapshot,
       sourceReplyDeliveryMode: "automatic",
       ...(childIndex > 0
-        ? {
-            trustedInternalHandoff: {
-              kind: "subagent-completion" as const,
-              sourceSessionKey: `agent:main:subagent:created-child-${childIndex}`,
-              sourceSessionId: `created-child-${childIndex}`,
-              targetSessionKey: parentSessionKey,
-              targetSessionId: parentSessionId,
-              provider: "claude-cli",
-              model: "opus",
-            },
-            inputProvenance: {
-              kind: "inter_session" as const,
-              sourceTool: "subagent_announce",
-              sourceSessionKey: `agent:main:subagent:created-child-${childIndex}`,
-            },
-          }
+        ? { inputProvenance: { kind: "internal_system" as const, sourceTool: "exec" } }
         : {}),
     });
 

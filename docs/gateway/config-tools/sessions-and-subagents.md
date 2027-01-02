@@ -194,7 +194,7 @@ Controls inline attachment support for `sessions_spawn`.
 | `maxConcurrent`       | `8`                | Sub-agents running at once, per session that starts them.                                                                                                                    |
 | `maxChildrenPerAgent` | `5`                | Active children per session, from 1 to 100. ACP spawns subject to sub-agent policy also check this limit; unrestricted main-session ACP spawns are not capped by it.         |
 | `runTimeoutSeconds`   | `0` (none)         | Time limit for a sub-agent.                                                                                                                                                  |
-| `announceTimeoutMs`   | `120000`           | Time limit for each attempt to deliver the result.                                                                                                                           |
+| `announceTimeoutMs`   | `120000`           | Time limit for each attempt to send generated media.                                                                                                                         |
 | `archiveAfterMinutes` | `60`               | How long to keep finished swarm results and one-shot runs with `cleanup: "delete"`. `0` keeps them. See [Auto-archive](/tools/subagents/thread-bound-sessions#auto-archive). |
 
 Set sub-agent tools with `tools.subagents.tools.allow` and `tools.subagents.tools.deny`. Codex sub-agents use Codex's own limits.

@@ -1,15 +1,12 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { waitForAgentRunReply } from "../../agents/run-wait.js";
 import {
   installSessionPlacementAdmissionProvider,
   withRequiredSessionPlacement,
 } from "../../agents/session-placement-admission.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
-import {
-  getFollowupForCohort,
-  promoteFollowupYield,
-  SessionFollowupCompletion,
-} from "../../agents/subagents/completion/session-followup-completion.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -55,6 +52,12 @@ const state = vi.hoisted(() => ({
     >(),
   execute: vi.fn(),
   config: vi.fn(async (config: unknown) => config),
+  waitForAnswer: vi.fn<typeof waitForAgentRunReply>(),
+}));
+// mock-isolation: The Gateway wait is covered by agent-wait-resumed; here it only supplies the answer.
+vi.mock("../../agents/run-wait.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/run-wait.js")>()),
+  waitForAgentRunReply: state.waitForAnswer,
 }));
 vi.mock("./reply-agent-turn-preparation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-agent-turn-preparation.js")>()),
@@ -107,8 +110,13 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   const child = createSubagentRunRecord({
     runId: "child",
     requesterSessionKey: key,
-    requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+    requesterTurnRunId: root,
+    requesterTurnYielded: true,
+    expectsCompletionMessage: true,
   });
+  subagentRuns.set(child.runId, child);
+  const answer = createDeferred<Awaited<ReturnType<typeof waitForAgentRunReply>>>();
+  state.waitForAnswer.mockReturnValueOnce(answer.promise);
   const older = vi.fn<(batch: QueuedFollowupReplyBatch) => void>();
   const pending = createDeferred();
   const primary = Object.assign(vi.fn<(batch: QueuedFollowupReplyBatch) => void>(), {
@@ -150,7 +158,7 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
   );
   onTestFinished(async () => {
     pending.resolve();
-    getFollowupForCohort([child])?.close();
+    subagentRuns.delete(child.runId);
     clearFollowupQueue(key, "reset");
     await stateDir.cleanup();
   });
@@ -184,12 +192,7 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
         autoCompactionCount: 0,
       },
     };
-    try {
-      promoteFollowupYield({ requesterTurnRunId: root, entries: [child], rearmGeneration: 1 });
-      await source.settle(execution);
-    } finally {
-      source.close();
-    }
+    source.settle(execution);
     return {
       execution,
       progress: { drain: async () => {} },
@@ -201,60 +204,42 @@ it.each(sourceCases)("settles collected source replies across yield (%s)", async
     enqueueFollowupRun(key, source, { mode: "collect", debounceMs: 0 }, "none", undefined, false);
   }
   scheduleFollowupDrain(key, createFollowupRunner({ typingMode: "never", defaultModel: "test" }));
-  const completion = () => getFollowupForCohort([child])!;
   await Promise.all(sources.map((source) => source.controllerInput!.settlement.promise));
-  const owner = completion();
+  await vi.waitFor(() => expect(state.waitForAnswer).toHaveBeenCalledOnce());
+  const wait = state.waitForAnswer.mock.calls[0]![0];
+  expect(wait).toMatchObject({ runId: root, resumed: true, untilTerminal: true });
+  expect(primary.onYielded).toHaveBeenCalledExactlyOnceWith(root);
+  expect(primary).not.toHaveBeenCalled();
+  expect(older).not.toHaveBeenCalled();
   if (mode === "service stop") {
-    service.abort();
-    await vi.waitFor(() => expect(owner.signal.aborted).toBe(true));
+    service.abort(new Error("service stopped"));
+    expect(wait.signal?.aborted).toBe(true);
+    answer.reject(wait.signal?.reason);
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     expect(primary).not.toHaveBeenCalled();
+    expect(older).not.toHaveBeenCalled();
     return;
   }
+  const notice = markReplyPayloadForSourceSuppressionDelivery({ text: "Host notice" });
   if (mode === "later denial") {
     replaceSessionEntrySync(chat, { ...entry, sendPolicy: "deny" });
-  }
-  const adopt = async (childRun: typeof child, id: string) => {
-    const next = owner.successor([childRun], id, () => {});
-    await owner.prepareSuccessor(next);
-    owner.adopt(next);
-    owner.markAccepted(next.runId);
-    return next;
-  };
-  let successor = await adopt(child, "successor");
-  if (mode === "later denial") {
-    const nextChild = createSubagentRunRecord({
-      runId: "second-child",
-      requesterSessionKey: key,
-      requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 2 },
-    });
-    promoteFollowupYield({
-      requesterTurnRunId: successor.runId,
-      entries: [nextChild],
-      rearmGeneration: 2,
-    });
-    await owner.settle(successor.runId, { status: "ok", yielded: true });
-    owner.finishExecution(successor.runId);
-    successor = await adopt(nextChild, "final-successor");
-    expect(primary.onYielded).toHaveBeenCalledExactlyOnceWith(root);
-  }
-  const notice = markReplyPayloadForSourceSuppressionDelivery({ text: "Host notice" });
-  SessionFollowupCompletion.recordPreparedReply(successor.runId, key, () => ({
-    chat,
-    sessionId: entry.sessionId,
-    lifecycleRevision: entry.lifecycleRevision,
-    payloads: [{ text: "ordinary text" }, notice],
-  }));
-  await owner.settle(successor.runId, { status: "ok" });
-  owner.finishExecution(successor.runId);
-  if (mode === "late reset") {
+  } else if (mode === "late reset") {
     replaceSessionEntrySync(chat, { ...entry, lifecycleRevision: "reset" });
   }
+  const answeredBy = mode === "late reset" ? root : "successor";
+  answer.resolve(
+    mode === "late reset"
+      ? { runId: root, status: "ok", yielded: true }
+      : { runId: answeredBy, status: "ok", payloads: [{ text: "ordinary text" }, notice] },
+  );
   const expectedCompletion =
     mode === "late reset" ? { kind: "failed", error: expect.any(String) } : { kind: "completed" };
   await vi.waitFor(() =>
     expect(primary).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        runId: successor.runId,
+        runId: answeredBy,
         completion: expectedCompletion,
         payloads: mode === "later denial" ? [notice] : [],
       }),

@@ -163,8 +163,6 @@ export async function buildAgentsApiToolSurface(
               }
             : {}),
           inputProvenance: params.inputProvenance,
-          trustedInternalHandoff: params.trustedInternalHandoff,
-          delegationCapability: params.delegationCapability,
           allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
           githubPublicationAvailable: params.githubPublicationAvailable,
           abortSignal: signal,

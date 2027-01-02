@@ -140,7 +140,9 @@ function owed(
     model?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
-    onStartFailed?: () => void;
+    helper?: SessionEventOptions["replyExpectation"];
+    onCompleted?: SessionEventOptions["onCompleted"];
+    onUnread?: (stopped: boolean) => void;
   } = {},
 ) {
   rows.set(id, id);
@@ -160,9 +162,15 @@ function owed(
     requester: options.requester ?? "owner",
     model: options.model ? { provider: "test", model: options.model } : undefined,
     diagnosticTrace: options.diagnosticTrace,
-    options: options.request && withExecRequestOwners({}, [options.request]),
+    options: options.helper
+      ? {
+          replyExpectation: options.helper,
+          onCompleted: options.onCompleted,
+          subagentCompletions: [{ runId: id, sessionKey: id, label: id }],
+        }
+      : options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
-    onStartFailed: options.onStartFailed,
+    onUnread: options.onUnread,
     sessionId: "long-task",
   });
 }
@@ -210,6 +218,32 @@ test("each wake retries under its launch trace without passing it to the next ru
   expect(parents).toEqual([attempt, attempt, undefined]);
   expect(new Set([launch.spanId, parents[0]?.spanId, parents[1]?.spanId]).size).toBe(3);
   await expect(Promise.all([first.settled, next.settled])).resolves.toEqual([true, true]);
+});
+
+test("helpers' results share a turn, but not with a command's result", async () => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  owed("command 1", { request });
+  owed("command 2", { request });
+  const told: string[] = [];
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    options.onCompleted?.({});
+    return readsRow(text, options);
+  });
+  for (const id of ["helper 1", "helper 2"]) {
+    owed(id, { helper: "optional", onCompleted: () => told.push(id) });
+  }
+  await vi.advanceTimersByTimeAsync(2_000);
+
+  expect(told).toEqual(["helper 1", "helper 2"]);
+  expect(
+    mocks.enqueue.mock.calls.map(([text, options]) => [
+      text,
+      options.subagentCompletions?.map(({ runId }: { runId: string }) => runId),
+    ]),
+  ).toEqual([
+    ["command 1\ncommand 2", undefined],
+    ["helper 1\nhelper 2", ["helper 1", "helper 2"]],
+  ]);
 });
 
 test("a result stays owed through any number of failed wakes", async () => {
@@ -266,6 +300,7 @@ test("a saved result that cannot be read right now is tried again", async () => 
 function readsRowThenFails(outcome: Partial<SessionEventOutcome> = {}) {
   vi.spyOn(owedStore, "owe").mockImplementation(async (item) => {
     rows.set(item.id, item.text);
+    return true;
   });
   mocks.enqueue.mockImplementation((_text: string, options: SessionEventOptions) => {
     rows.delete(options.sourceTurnId!);
@@ -340,6 +375,7 @@ test("Stop while the next try is being saved ends the result", async () => {
   vi.mocked(owedStore.owe).mockImplementationOnce(async (item) => {
     await saved.promise;
     rows.set(item.id, item.text);
+    return true;
   });
   const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
   const result = owed("a", { request });
@@ -500,17 +536,17 @@ test.each([
 });
 
 test("a result tells its producer when its turn could not start, but not when it only waits", async () => {
-  const onStartFailed = vi.fn();
+  const onUnread = vi.fn();
   mocks.enqueue.mockImplementationOnce(() =>
     turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
   );
-  const result = owed("a", { onStartFailed });
+  const result = owed("a", { onUnread });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a"]);
-  expect(onStartFailed).not.toHaveBeenCalled();
+  expect(onUnread).not.toHaveBeenCalled();
   mocks.enqueue.mockImplementationOnce(notStarted);
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(onStartFailed).toHaveBeenCalledOnce();
+  expect(onUnread.mock.calls).toEqual([[false]]);
   await vi.advanceTimersByTimeAsync(4_000);
   await expect(result.settled).resolves.toBe(true);
   expect(turns()).toEqual(["a", "a", "a"]);

@@ -28,7 +28,7 @@ vi.mock("../../../config/sessions/session-history-eviction.js", async (importOri
   kickSessionHistoryDiskBudgetMaintenance() {},
 }));
 
-it("retains completion policy through maintenance until requester settlement", async () => {
+it("retains completion policy through maintenance until the parent has the result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const child = "agent:main:subagent:completion-source";
     const parent = "agent:main:main";
@@ -60,10 +60,8 @@ it("retains completion policy through maintenance until requester settlement", a
       cleanup: "keep",
       expectsCompletionMessage: true,
       execution: { status: "terminal", endedAt: 2 },
-      cleanupCompletedAt: 3,
       completion: { required: true },
       delivery: { status: "pending" },
-      requesterSettleWake: { status: "dispatching", attemptCount: 1 },
     };
     saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
     subagentRuns.set(run.runId, run);
@@ -89,7 +87,7 @@ it("retains completion policy through maintenance until requester settlement", a
       });
       subagentRuns.set(run.runId, {
         ...run,
-        requesterSettleWake: undefined,
+        cleanupCompletedAt: 3,
         delivery: { status: "delivered" },
       });
       await maintain();

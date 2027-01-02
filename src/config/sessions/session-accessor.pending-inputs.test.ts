@@ -25,10 +25,10 @@ import { runOpenClawAgentWriteAdmission as withWriteAdmission } from "../../stat
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
+  loadExactSessionEntry,
   appendTranscriptMessage as appendMessage,
   appendTranscriptMessageSync as appendMessageSync,
   deleteSessionEntryLifecycle,
-  loadExactSessionEntry,
   loadTranscriptEvents,
   readActiveTranscriptEntryAnchor as readActiveAnchor,
   readSessionSubmittedInput,
@@ -510,7 +510,6 @@ it("keeps an unsent recording excluded without scheduling chat recovery", async 
 });
 
 it.each([
-  ["announce:requester-settle:child-result", "subagent_settle", "writer"],
   ["follow-up", "sessions_send", "writer"],
   ["cli-follow-up", "sessions_send", "lifecycle"],
   ["opening", "sessions_create", "writer"],

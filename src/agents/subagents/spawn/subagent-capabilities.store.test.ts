@@ -91,23 +91,20 @@ describe("persisted subagent capability lookups", () => {
         () => {
           expect(store.get(key)?.spawnDepth).toBe(run.depth);
         },
-        { retain: true, onRead: () => observer.reads++ },
+        { onRead: () => observer.reads++ },
       );
       expect(observer.reads).toBe(1);
       return refs;
     }
     const retired = await readRun();
     await expectCollected(...retired);
-    await withPreparedRead(
-      () => {
+    await withPreparedRead(() => {
+      expect(store.get(key)?.spawnDepth).toBe(2);
+      return (async () => {
+        await withPreparedRead(() => store.get(key));
         expect(store.get(key)?.spawnDepth).toBe(2);
-        return (async () => {
-          await withPreparedRead(() => store.get(key), { retain: true });
-          expect(store.get(key)?.spawnDepth).toBe(2);
-        })();
-      },
-      { retain: true },
-    );
+      })();
+    });
   });
 
   it.each([false, true])(
@@ -250,7 +247,7 @@ describe("persisted subagent capability lookups", () => {
     fs.writeFileSync(storePath, "not a SQLite database");
     const store = createSubagentSessionStore(storePath, "main");
     await expect(
-      withPreparedRead(() => store.get("agent:main:dashboard:unreadable"), { retain: true }),
+      withPreparedRead(() => store.get("agent:main:dashboard:unreadable")),
     ).rejects.toThrow(/not a database/i);
   });
 

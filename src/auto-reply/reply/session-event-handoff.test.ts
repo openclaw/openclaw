@@ -20,6 +20,7 @@ import {
   createAgentRunRestartAbortError,
   createCausedAbortError,
 } from "../../agents/run-termination.js";
+import { captureRequesterLimits } from "../../agents/subagents/registry/subagent-requester-limits.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as loadedChannels from "../../channels/plugins/registry-loaded.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -57,6 +58,7 @@ import * as gatewayWork from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { owe, readPendingOwed } from "../../sessions/owed.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -1278,6 +1280,7 @@ describe("session event target custody", () => {
     ["provider-review", "queued"],
     ["placement-move", "queued"],
     ["interrupt", "queued"],
+    ["watchdog", "queued"],
     ["read by the agent", "cancelled", "user-stop"],
     ["rpc", "cancelled", "user-stop"],
     ["user-stop", "cancelled", "user-stop"],
@@ -1327,7 +1330,9 @@ describe("session event target custody", () => {
             ? createAgentRunRestartAbortError()
             : state === "cancelled"
               ? createAgentRunDirectAbortError(ending)
-              : createCausedAbortError(ending),
+              : ending === "watchdog"
+                ? new SessionWatchdogError("Reply operation stalled", "no_activity", [])
+                : createCausedAbortError(ending),
         );
       }
       await lifecycle.onAbandoned?.();
@@ -1612,6 +1617,29 @@ describe("session event requester origin", () => {
       expect(readSessionEventTargetRequesterOrigin(target)).toBeUndefined();
       expect(readSessionEventTargetTurnSender(target)?.senderName).toBe("Alice");
     }));
+
+  it.for<[string, { private?: true }, OriginOpts, true | undefined]>([
+    ["may add to the turn that reads a helper's result", {}, {}, true],
+    ["can't add to a private one", { private: true }, {}, undefined],
+    ["can't add to one from a run with fewer tools", {}, { unattested: true }, undefined],
+  ])("the requester %s", async ([_name, helper, run, joins], { receiptState: { env } }) => {
+    const limits = await withCaller(run, () =>
+      captureRequesterLimits("main", sessionKey, undefined),
+    );
+    const saved = JSON.stringify({ ...limits, toolsAllow: ["read", "exec"] });
+    const target = await captureTarget("main", sessionKey, {
+      env,
+      restored: {
+        policy: JSON.parse(saved),
+        neverSignedIn: true,
+        subagent: { ...helper, deliveryContext: { threadId: alice.messageThreadId ?? undefined } },
+      },
+    });
+    expect(readSessionEventTargetRequesterSteerEligible(target)).toBe(joins);
+    expect(readSessionEventTargetRequesterOrigin(target)).toEqual(
+      helper.private ? undefined : alice,
+    );
+  });
 
   it.for(["ordinary", "mcp", "scheduled"] as const)(
     "preserves the model-policy origin facts for a completed %s result",

@@ -33,7 +33,6 @@ import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/sessio
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
 import { resolveSenderPermissionCeiling } from "../session-permission-mode.js";
 import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
@@ -111,7 +110,6 @@ export async function executeSessionsSend(
 ) {
   opts.signal?.throwIfAborted();
   const requesterOrigin = normalizeDeliveryContext(opts?.requesterOrigin);
-  const withRequesterAuthority = bindRequesterYieldCronAuthority(opts?.requesterTurnRunId);
 
   const promptedAt = Date.now();
   const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
@@ -796,7 +794,6 @@ export async function executeSessionsSend(
               pluginOwner.childSessionKey === deliveryKey,
             ),
           requesterIsSubagent,
-          ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
           targetIsSubagent: targetIsSubagent || reportsHere,
           sameSession,
@@ -812,20 +809,19 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
-        const { start, completion, registryCompletion } = await dispatchSessionsSendFollowup(
+        const { start, registryCompletion, heldReply } = await dispatchSessionsSendFollowup(
           startParams,
           replyContext,
           {
             message,
             ownChild,
+            supervised: targetIsSubagent,
             persistentChildAccess,
-            nativeChild,
             reportsHere: reportsHere && !targetAcpMeta,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
             targetSession: targetSessionEntry,
-            withRequesterAuthority,
           },
         );
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
@@ -834,8 +830,8 @@ export async function executeSessionsSend(
         onAdmissionComplete(receiptKey);
         return await finishSessionsSendReply({
           start,
-          completion,
           registryCompletion,
+          heldReply,
           requesterTurnRunId: opts?.requesterTurnRunId,
           replyContext,
           targetSession,

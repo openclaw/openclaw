@@ -187,15 +187,19 @@ describe("subagent registry persistence", () => {
     },
   );
 
-  it.each([false, true])(
-    "persists terminal timing inside ordinary kill ownership (queued=%s)",
-    async (queued) => {
+  it.each([
+    { queued: false, confirmed: false },
+    { queued: true, confirmed: false },
+    { queued: true, confirmed: true },
+  ])(
+    "persists terminal timing inside ordinary kill ownership (queued=$queued, confirmed=$confirmed)",
+    async ({ queued, confirmed }) => {
       const { key, session, storePath, run } = await timingFixture("kill-timing", 999, {
         collect: queued,
         startedAt: queued ? undefined : 1_000,
         endedAt: 1_500,
         endedReason: "subagent-killed",
-        killReconciliation: { killedAt: 1_500 },
+        killReconciliation: confirmed ? undefined : { killedAt: 1_500 },
       });
 
       await runSessionMutation({

@@ -9,13 +9,14 @@ import {
 } from "../../subagent-test-fixtures.test-helpers.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
+import { resultsBeingRead } from "./subagent-delivery-state.js";
 import {
   capFrozenResultText,
   resolveAnnounceRetryDelayMs,
   safeRemoveAttachmentsDir,
   updateSubagentArchiveAtMs,
 } from "./subagent-registry-helpers.js";
-import { joinHeldSubagentReply } from "./subagent-registry-run-pause.js";
+import { getCarriedSubagentReply, joinHeldSubagentReply } from "./subagent-registry-run-pause.js";
 function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId">) {
   return createSubagentRunRecord({
     runId: "run-1",
@@ -28,8 +29,8 @@ function createRunEntry(overrides: Omit<SubagentRunRecordOverrides, "runId">) {
 }
 
 it.each([
-  [0, [15_000, 30_000, 60_000, 120_000, 240_000, 250_000, 250_000, 250_000, 250_000, 250_000]],
-  [1, [18_000, 36_000, 72_000, 144_000, 288_000, 300_000, 300_000, 300_000, 300_000, 300_000]],
+  [0, [15_000, 30_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000, 50_000]],
+  [1, [18_000, 36_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000]],
 ])("preserves the announce retry schedule through attempt 10 at jitter draw %s", (draw, delays) => {
   const randomSpy = vi.spyOn(Math, "random").mockReturnValue(draw);
   try {
@@ -63,6 +64,26 @@ it("keeps a joined result that exactly fits the budget", () => {
 it("gives the final answer every byte a short early reply leaves", () => {
   const result = joinHeldSubagentReply("early", "f".repeat(100 * 1024));
   expect(Buffer.byteLength(result, "utf8")).toBe(100 * 1024);
+});
+
+it("carries a command question until the requester starts reading it", () => {
+  const entry = createRunEntry({
+    endedAt: 2_000,
+    pauseReason: "sessions_yield",
+    pauseMessage: "Which branch?",
+  });
+  expect(getCarriedSubagentReply(entry)).toBe("Which branch?");
+  resultsBeingRead.add(entry.runId);
+  try {
+    expect(getCarriedSubagentReply(entry)).toBe("");
+  } finally {
+    resultsBeingRead.delete(entry.runId);
+  }
+  expect(
+    getCarriedSubagentReply({ ...entry, delivery: { status: "pending", readByRunId: "reader" } }),
+  ).toBe("");
+  expect(getCarriedSubagentReply({ ...entry, waitForMessage: true })).toBe("");
+  expect(getCarriedSubagentReply({ ...entry, pauseReason: undefined })).toBe("");
 });
 
 it("trims an oversized early reply before the final answer", () => {

@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core";
-import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
@@ -24,7 +23,6 @@ import { inspectors } from "../infra/gateway-suspend-coordinator.test-support.js
 import { sanitizeHostExecEnv, setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
 import type { RunExit, SpawnInput } from "../process/supervisor/types.js";
 import type { OwedWake } from "../sessions/wake.js";
-import { createCodingToolsGatewayCaller } from "./agent-tools.caller.js";
 import {
   getActiveBackgroundExecSessionCount,
   getFinishedSession,
@@ -34,7 +32,6 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { runExecFixture as runTestExecProcess } from "./bash-tools.exec-fixture.test-support.js";
 import { createRunExit, runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
-import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -62,7 +59,7 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
 vi.mock("../sessions/wake.js", () => ({ wakeForOwed: wakeMock }));
 // mock-isolation: Owed-result storage has its own owner suite; these destinations have no store.
 vi.mock("../sessions/owed.js", () => ({
-  owe: async () => {},
+  owe: async () => true,
   readPendingOwed: async () => undefined,
   withhold: async () => {},
 }));
@@ -188,59 +185,6 @@ describe("sandbox exec preparation failures", () => {
 
     expect(supervisorMock.spawn).toHaveBeenCalledOnce();
     expect(checks).toBe(2);
-  });
-
-  it("executes a prepared settle tool through process spawn", async () => {
-    const sessionKey = "agent:main:settle-exec";
-    const sourceSessionKey = "agent:main:subagent:child";
-    const profile = resolveConversationCapabilityProfile({ sessionKey, agentId: "main" });
-    const wrap = createCodingToolsGatewayCaller({
-      agentId: "main",
-      sessionKey,
-      capabilityProfile: {
-        ...profile,
-        policy: { ...profile.policy, requesterPolicySource: "completion-handoff" },
-      },
-      options: {
-        trustedInternalHandoff: {
-          kind: "subagent-completion",
-          sourceSessionKey,
-          targetSessionKey: sessionKey,
-          targetSessionId: "settle-parent",
-          provider: "openai",
-          model: "test-model",
-          settleBatch: {
-            sourceSessionKeys: [sourceSessionKey],
-            isCurrent: () => true,
-          },
-        },
-      },
-    });
-    const effect = vi.fn();
-    supervisorMock.spawn.mockImplementationOnce(async (input: SpawnInput) => {
-      await Promise.resolve();
-      input.assertCurrent?.();
-      effect();
-      return runtimeManagedRun(input);
-    });
-    const tool = wrap({
-      name: "exec",
-      label: "Exec",
-      description: "Synthetic exec using the production process boundary",
-      parameters: Type.Object({}),
-      execute: async () => {
-        const process = await runTestExecProcess();
-        return { content: [], details: await process.promise };
-      },
-    });
-    const pending = withGatewayToolCallerIdentity(
-      { agentId: "main", sessionKey, receiptAuthority: () => true },
-      () =>
-        expectDefined(tool.execute, "Expected the prepared settle exec tool")("settle-exec", {}),
-    );
-    await expect(pending).resolves.toMatchObject({ details: { status: "completed" } });
-    expect(effect).toHaveBeenCalledOnce();
-    expect(supervisorMock.spawn).toHaveBeenCalledOnce();
   });
 
   it("keeps turn authority out of process lifetime while preserving foreground updates", async () => {

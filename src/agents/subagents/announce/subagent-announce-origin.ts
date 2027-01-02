@@ -203,7 +203,7 @@ export async function resolveSubagentCompletionOrigin(params: {
   spawnMode?: SpawnSubagentMode;
   expectsCompletionMessage: boolean;
 }): Promise<DeliveryContext | undefined> {
-  const requesterOrigin = normalizeDeliveryContext(params.requesterOrigin);
+  const requesterOrigin = dropSessionKeyTarget(params.requesterOrigin);
   const boundOrigin = await resolveBoundCompletionOrigin(
     [params.requesterSessionKey, params.childSessionKey],
     requesterOrigin,
@@ -263,31 +263,7 @@ function dropSessionKeyTarget(context?: DeliveryContext): DeliveryContext | unde
   return normalizeDeliveryContext(rest);
 }
 
-export function resolveCompletionDeliveryOrigins(params: {
-  expectsCompletionMessage: boolean;
-  completionDirectOrigin?: DeliveryContext;
-  directOrigin?: DeliveryContext;
-  requesterSessionOrigin?: DeliveryContext;
-}) {
-  const directOrigin = dropSessionKeyTarget(params.directOrigin);
-  const requesterSessionOrigin = dropSessionKeyTarget(params.requesterSessionOrigin);
-  const completionFallbackOrigin = mergeAnnounceDeliveryContext(
-    directOrigin,
-    requesterSessionOrigin,
-  );
-  return {
-    directOrigin,
-    requesterSessionOrigin,
-    effectiveDirectOrigin: params.expectsCompletionMessage
-      ? mergeAnnounceDeliveryContext(
-          stripNonDeliverableChannel(dropSessionKeyTarget(params.completionDirectOrigin)),
-          completionFallbackOrigin,
-        )
-      : directOrigin,
-  };
-}
-
-export function inferDeliveryTargetChatType(target: {
+function inferDeliveryTargetChatType(target: {
   channel?: string;
   to?: string;
 }): "direct" | "group" | "channel" | undefined {
@@ -324,10 +300,13 @@ export function resolveGeneratedMediaSessionDeliveryRoute(params: {
   directOrigin?: DeliveryContext;
   requesterSessionOrigin?: DeliveryContext;
 }): { route: SessionDeliveryRoute; deliveryContext?: DeliveryContext } {
-  const { effectiveDirectOrigin: deliveryContext } = resolveCompletionDeliveryOrigins({
-    ...params,
-    expectsCompletionMessage: true,
-  });
+  const deliveryContext = mergeAnnounceDeliveryContext(
+    stripNonDeliverableChannel(dropSessionKeyTarget(params.completionDirectOrigin)),
+    mergeAnnounceDeliveryContext(
+      dropSessionKeyTarget(params.directOrigin),
+      dropSessionKeyTarget(params.requesterSessionOrigin),
+    ),
+  );
   const channel = deliveryContext?.channel;
   const to = deliveryContext?.to;
   const inferredRouteChatType = inferDeliveryTargetChatType({ channel, to });

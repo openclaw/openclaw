@@ -55,8 +55,10 @@ import {
   prepareReplyToolAuthorityCallerRead,
 } from "../harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../harness/tool-authority-preparation.js";
-import { buildAgentInternalEventContext } from "../internal-events.js";
-import { RUNTIME_EVENT_USER_PROMPT } from "../internal-runtime-context.js";
+import {
+  RUNTIME_EVENT_USER_PROMPT,
+  type RuntimeContextFragment,
+} from "../internal-runtime-context.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import { STEERING_CLI as CLI } from "./execute-plugin.steering.test-support.js";
@@ -266,19 +268,10 @@ it("steers configured, session and explicit inputs through current authority int
         kind: "inter_session",
         sourceTool: "subagent_announce",
       });
-      const fragments = buildAgentInternalEventContext([
-        {
-          type: "task_completion",
-          source: "subagent",
-          childSessionKey: "agent:main:subagent:proof",
-          announceType: "subagent task",
-          taskLabel: "Check fixtures",
-          status: "ok",
-          statusLabel: "completed",
-          result: "The fixture count is 42.",
-          replyInstruction: "Summarize the result for the requester.",
-        },
-      ]);
+      const fragments: RuntimeContextFragment[] = [
+        { kind: "conversation-data", text: "The fixture count is 42." },
+        { kind: "runtime-instruction", text: "Summarize the result for the requester." },
+      ];
       const text = fragments.map((part) => part.text).join("\n\n");
       const queuedCompletion = await beginReplyMessageInjectionTarget(
         target,

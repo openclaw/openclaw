@@ -8,10 +8,7 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const mocks = vi.hoisted(() => ({
   waitingForCapacity: new Set<string>(),
-  deliver: vi.fn(async (_params: { text: string; noticeId: string }) => ({
-    delivered: true,
-    path: "direct" as const,
-  })),
+  deliver: vi.fn(async (_run: SubagentRunRecord, _text: string) => {}),
 }));
 
 vi.mock("../../../infra/agent-run-capacity-wait.js", async (importOriginal) => ({
@@ -22,9 +19,9 @@ vi.mock("./subagent-run-liveness.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./subagent-run-liveness.js")>()),
   isSubagentRunLive: () => true,
 }));
-vi.mock("./subagent-registry-deps.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./subagent-registry-deps.js")>()),
-  loadSubagentAnnounceModule: async () => ({ deliverSubagentStallNotice: mocks.deliver }),
+vi.mock("../result.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../result.js")>()),
+  deliverSubagentStallNotice: mocks.deliver,
 }));
 
 const gatewayContext: GatewayContextResolver = () => undefined;
@@ -85,15 +82,14 @@ describe("noticeStalledSubagentRuns", () => {
     expect((await tick(runs)).mock.calls).toEqual([]);
 
     expect(mocks.deliver).toHaveBeenCalledTimes(1);
-    expect(mocks.deliver.mock.calls[0]?.[0]).toMatchObject({
-      requesterSessionKey: "agent:main:main",
-      noticeId: "subagent-stall:queued-long",
-      text: [
+    expect(mocks.deliver.mock.calls[0]).toEqual([
+      runs[0],
+      [
         "A subagent run may be stalled. Nothing was stopped.",
         "- queued-long (run queued-long): queued and not started for 5m.",
         "Inspect: subagents list. Stop: subagents cancel <runId>. This notice is sent once per run.",
       ].join("\n"),
-    });
+    ]);
 
     await tick(runs);
     expect(mocks.deliver).toHaveBeenCalledTimes(1);
@@ -118,7 +114,7 @@ describe("noticeStalledSubagentRuns", () => {
     ];
 
     await tick(runs);
-    expect(mocks.deliver.mock.calls[0]?.[0].text).toContain(
+    expect(mocks.deliver.mock.calls[0]?.[1]).toContain(
       `- ${"x".repeat(138)}… (run long): queued and not started for 5m.`,
     );
   });
@@ -130,7 +126,7 @@ describe("noticeStalledSubagentRuns", () => {
     ];
 
     await tick(runs);
-    expect(mocks.deliver.mock.calls[0]?.[0].text).toContain(
+    expect(mocks.deliver.mock.calls[0]?.[1]).toContain(
       `- ${"x".repeat(138)}\u{1F9EA} (run flush): queued and not started for 5m.`,
     );
   });

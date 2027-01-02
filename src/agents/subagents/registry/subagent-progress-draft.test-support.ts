@@ -24,13 +24,17 @@ export function useSubagentProgressCohort(fixture: { readonly stateDir: string }
     ids: readonly string[],
     requesterOrigin?: { channel: string; to: string; accountId: string },
     labels?: Readonly<Record<string, string>>,
+    cleanup: "keep" | "delete" = "keep",
   ) {
+    const revision = (id: string) =>
+      cleanup === "delete" ? { lifecycleRevision: `${id}-revision` } : {};
     for (const id of ids) {
       await writeSubagentSessionEntry({
         stateDir: fixture.stateDir,
         agentId: "main",
         sessionKey: childKey(id),
         defaultSessionId: `${id}-session`,
+        ...revision(id),
       });
     }
     for (const id of ids) {
@@ -38,7 +42,7 @@ export function useSubagentProgressCohort(fixture: { readonly stateDir: string }
         runId: id,
         childSessionKey: childKey(id),
         childAgentId: "main",
-        sessionEntry: { sessionId: `${id}-session` },
+        sessionEntry: { sessionId: `${id}-session`, ...revision(id) },
         requesterSessionKey: requesterKey,
         requesterAgentId: "main",
         requesterDisplayKey: requesterKey,
@@ -46,7 +50,7 @@ export function useSubagentProgressCohort(fixture: { readonly stateDir: string }
         requesterTurnRunId,
         task: `Delegated ${id}`,
         ...(labels?.[id] ? { label: labels[id] } : {}),
-        cleanup: "keep",
+        cleanup,
         expectsCompletionMessage: true,
       });
     }

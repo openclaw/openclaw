@@ -46,10 +46,13 @@ it("recovers ambiguous saved results while keeping observed clean results clean"
   }
 });
 
-it("treats a turn started by an MCP job's result as outside content", () => {
-  const job = { ...user(), provenance: { kind: "internal_system", mcpTask: true } };
-  expect([[user()], [job]].map(isActiveTurnTainted)).toEqual([false, true]);
-});
+it.each(["mcpTask", "turnTainted"])(
+  "treats a turn started by a result marked %s as outside content",
+  (mark) => {
+    const result = { ...user(), provenance: { kind: "internal_system", [mark]: true } };
+    expect([[user()], [result]].map(isActiveTurnTainted)).toEqual([false, true]);
+  },
+);
 
 const recall = { ...readResult, toolName: "memory_get" };
 const approval = { ...readResult, toolName: "exec", toolCallId: "shell", details: pending };

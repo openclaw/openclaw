@@ -73,21 +73,6 @@ const retryingCompactionEnd = () =>
     outcome: { status: "completed", tokensBefore: 100, tokensAfter: 50, willRetry: true },
   }) as const;
 
-function completion(source: "music_generation" | "subagent", mediaUrl: string) {
-  return {
-    type: "task_completion" as const,
-    source,
-    childSessionKey: source === "subagent" ? "agent:child:main" : "music_generate:task-123",
-    announceType: "completed task",
-    taskLabel: "media",
-    status: "ok" as const,
-    statusLabel: "completed successfully",
-    result: "Media ready.",
-    mediaUrls: [mediaUrl],
-    replyInstruction: "Reply normally.",
-  };
-}
-
 type BlockReplyScenario = {
   name: string;
   source: string;
@@ -337,11 +322,15 @@ it("does not attach generated image media to an early streamed chunk before expl
 it("does not trust a mixed generated and non-generated pending media batch", async () => {
   const { emit, subscription, onBlockReply } = createDeliveryHarness({
     blockReplyBreak: "message_end",
-    internalEvents: [
-      completion("music_generation", "/tmp/generated.mp3"),
-      completion("subagent", "/tmp/untrusted.mp3"),
-    ],
+    builtinToolNames: new Set(["music_generate", "read"]),
   });
+  runTool(emit, "music_generate", "tool-1", undefined, {
+    details: { media: { mediaUrls: ["/tmp/generated.mp3"], trustedLocalMedia: true } },
+  });
+  runTool(emit, "read", "tool-2", undefined, {
+    details: { media: { mediaUrls: ["/tmp/untrusted.mp3"] } },
+  });
+  await subscription.waitForPendingEvents();
   emitMessageStartAndEndForAssistantText({ emit, text: "Done." });
   emit({ type: "agent_end" });
   await subscription.waitForPendingEvents();

@@ -414,9 +414,7 @@ function* createOpenClawToolsSteps(
             messageToolAvailable = available;
             options?.onMessageToolAvailability?.(available);
           },
-          currentMessagingTarget:
-            options?.currentMessagingTarget ??
-            (options?.sourceReplyOnly ? options.agentTo : undefined),
+          currentMessagingTarget: options?.currentMessagingTarget,
           currentChannelProvider: options?.agentChannel,
           requireExplicitTarget: options?.requireExplicitMessageTarget,
           requesterSenderId: options?.requesterSenderId ?? undefined,

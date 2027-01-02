@@ -9,7 +9,6 @@ import { iterateSessionTranscriptSourcePages } from "../../../gateway/session-tr
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
 import { withSubagentSessionSource } from "../spawn/subagent-session-source.js";
-export { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 export { getRuntimeConfig } from "../../../config/config.js";
 export { resolveSessionStorePathCore } from "../../../config/sessions.js";
 

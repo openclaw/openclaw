@@ -6,6 +6,7 @@ import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { createChannelReplyTransform } from "../../channels/message/reply-transform.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isSubagentResultInputProvenance } from "../../sessions/input-provenance.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   combineNonStreamingReplyParts,
@@ -29,6 +30,7 @@ import {
   isReplyPayloadTtsSupplement,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
+import { isSilentReplyText } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { createBlockReplySource, setBlockReplyDelivery } from "./block-reply-delivery.js";
 import type { BlockReplySource } from "./block-reply-source.types.js";
@@ -247,6 +249,9 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
         block.needsFinalDelivery = false;
       }
     };
+    if (isSilentReplyText(payload.text)) {
+      setReplyPayloadMetadata(payload, { silentReply: true });
+    }
     let visiblePayload = payload;
     if (!params.suppressUserDelivery) {
       const routed = params.shouldRouteToOriginating && routedChannel !== undefined;
@@ -265,6 +270,12 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           })
         : prepareReplyPayloadForDispatcher(params.dispatcher, kind, payload);
       if (prepared.kind === "suppress") {
+        if (
+          prepared.reason === "silent" &&
+          isSubagentResultInputProvenance(params.ctx.InputProvenance)
+        ) {
+          state.suppressionReason = prepared.reason;
+        }
         if (prepared.reason === "channel_transform") {
           state.suppressionReason = prepared.reason;
           coverFinalBlockText(payload);

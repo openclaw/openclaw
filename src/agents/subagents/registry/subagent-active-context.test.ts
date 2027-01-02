@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -12,6 +12,7 @@ import { buildRuntimeContextCustomMessage } from "../../embedded-agent-runner/ru
 import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { SubagentRunRecordOverrides } from "../../subagent-test-fixtures.test-helpers.js";
 import { buildActiveSubagentRuntimeContext } from "./subagent-active-context.js";
+import { resultsBeingRead } from "./subagent-delivery-state.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
@@ -19,7 +20,6 @@ import {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const parent = "agent:main:main";
-const retryAt = 1_800_000_000_000;
 const promptFor = async (
   overrides: Partial<Parameters<typeof buildActiveSubagentRuntimeContext>[0]> = {},
 ) => {
@@ -267,11 +267,13 @@ it("resends a waiting result once after notes stored by 2026.12", async () => {
       resultText: "Fixture result from the older version.",
       terminalReply: { disposition: "visible", text: "Fixture result from the older version." },
     },
-    delivery: { status: "failed" },
+    delivery: { status: "pending" },
   });
   const current = await turnFacts("sessions_spawn");
   const sent = omitCarriedSnapshots(stored)(current);
-  expect(sent.map((fragment) => fragment.text).join("\n")).toContain(storedRow);
+  expect(sent.map((fragment) => fragment.text).join("\n")).toContain(
+    'result_json="Fixture result from the older version."',
+  );
   expect(omitCarriedSnapshots([...stored, carry(sent)])(current)).toEqual([]);
 });
 
@@ -287,39 +289,19 @@ it("marks the carried list unchecked when a turn without spawning has a waiting 
   ]);
 });
 
-it("labels a private consumption consumed_privately while its requester wake remains", async () => {
-  seedResult({
-    runId: "retained-wake",
-    completionTarget: "parent",
-    delivery: { status: "delivered", consumedPrivately: true },
-    requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
-  });
-  expectText(
-    await promptFor(),
-    [
-      "## Child Results Awaiting Delivery",
-      "delivery=consumed_privately; requester_continuation=pending;",
-    ],
-    ["delivery=delivered;"],
-  );
-});
-
 it.each([
-  { status: "failed", cleaned: true, wake: false, outstanding: false },
-  { status: "failed", cleaned: false, wake: false, outstanding: true },
-  { status: "failed", cleaned: true, wake: true, outstanding: true },
-  { status: "pending", cleaned: true, wake: false, outstanding: true },
+  { status: "pending", cleaned: false, outstanding: true },
+  { status: "pending", cleaned: true, outstanding: true },
+  { status: "delivered", cleaned: false, outstanding: false },
+  { status: "not_required", cleaned: false, outstanding: false },
 ] as const)(
-  "projects $status delivery with cleaned=$cleaned and wake=$wake",
-  async ({ status, cleaned, wake, outstanding }) => {
+  "projects $status delivery with cleaned=$cleaned",
+  async ({ status, cleaned, outstanding }) => {
     seedResult({
-      runId: "failed-delivery",
+      runId: "projected-delivery",
       task: "deliver the report",
       delivery: { status },
       cleanupCompletedAt: cleaned ? Date.now() - 19_000 : undefined,
-      requesterSettleWake: wake
-        ? { status: "pending", attemptCount: 0, rearmGeneration: 1 }
-        : undefined,
     });
 
     const prompt = await promptFor({ includeSpawnContext: false });
@@ -332,43 +314,28 @@ it.each([
   },
 );
 
-it.each([
-  ["yielded", "pending", { status: "dispatching" }, false],
-  ["replaying", "pending", { status: "dispatching", replayCount: 1, nextAttemptAt: retryAt }, true],
-  ["retrying", "pending", { status: "pending", nextAttemptAt: retryAt }, true],
-] as const)(
-  "scopes settle result runtime facts while %s",
-  async (_name, delivery, wake, outstanding) => {
-    const continuationRunId =
-      "announce:requester-settle:main:agent:main:main:settle-batch-a,settle-batch-b:yield-1";
-    for (const child of ["a", "b"]) {
-      seedResult({
-        runId: `settle-batch-${child}`,
-        task: `batch task ${child}`,
-        execution: { status: "terminal", endedAt: 1_700_000_000_000 },
-        completion: { required: true, resultText: `batch result ${child}` },
-        delivery: { status: delivery },
-        requesterSettleWake: {
-          attemptCount: 1,
-          rearmGeneration: 1,
-          batchRunIds: ["settle-batch-a", "settle-batch-b"],
-          ...wake,
-        },
-      });
-    }
-
-    for (const runId of [continuationRunId, undefined, `${continuationRunId}:retry-1`]) {
-      const facts = await buildRuntimeFactsContext({
+it("leaves out a result that a turn is already reading", async () => {
+  for (const child of ["a", "b"]) {
+    seedResult({
+      runId: `batch-${child}`,
+      task: `batch task ${child}`,
+      completion: { required: true, resultText: `batch result ${child}` },
+    });
+  }
+  const facts = async () =>
+    (
+      await buildRuntimeFactsContext({
         cfg: {},
-        sessionKey: "agent:main:main",
+        sessionKey: parent,
         agentId: "main",
-        runId,
         capabilityToolNames: new Set<string>(),
-      });
-      const prompt = facts.map((fragment) => fragment.text).join("\n");
-      const results = ["## Child Results Awaiting Delivery", "batch result a", "batch result b"];
-      const visible = outstanding || runId !== continuationRunId;
-      expectText(prompt, visible ? results : [], visible ? [] : results);
-    }
-  },
-);
+      })
+    )
+      .map((fragment) => fragment.text)
+      .join("\n");
+  expectText(await facts(), ["batch result a", "batch result b"]);
+
+  resultsBeingRead.add("batch-a");
+  onTestFinished(() => resultsBeingRead.clear());
+  expectText(await facts(), ["batch result b"], ["batch result a"]);
+});

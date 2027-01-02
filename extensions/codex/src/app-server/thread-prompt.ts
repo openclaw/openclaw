@@ -67,7 +67,6 @@ export type CodexThreadPromptContext = Pick<
   | "modelId"
   | "disableTools"
   | "disableMessageTool"
-  | "delegationCapability"
   | "pluginHarnessToolPolicyRestricted"
   | "pluginHarnessToolPolicySafeDeniedTools"
   | "requireWorkspaceOnly"
@@ -433,7 +432,6 @@ export function buildDeveloperInstructions(
   const delegationGuidanceAvailable =
     params.disableTools !== true &&
     (params.exactToolGrant?.allow ?? params.toolsAllow)?.length !== 0 &&
-    params.delegationCapability !== "report_only" &&
     !isMessageOnlyCodexSourceReply(params);
   const deferredToolDiscoveryGuidance = (
     options.nativeCodeModeEnabled === true ? deferredToolGroups.size > 0 : toolNames.size > 0

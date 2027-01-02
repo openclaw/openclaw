@@ -1433,7 +1433,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
       const body = parseBody(raw);
       const turn = resolveMockSubagentTurn(normalizeResponsesInput(body.input));
       const currentText = turn?.text ?? "";
-      const completion = turn?.kind === "completion" || turn?.kind === "settled";
+      const completion = turn?.kind === "completion";
       if (String(body.model).endsWith("observer-failure-fixture")) {
         response.writeHead(400, { "content-type": "application/json" });
         response.end(
@@ -1454,6 +1454,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
         : undefined;
       if (marker) {
         completions.push(marker);
+        await sleep(31_000);
         sendCompletionResponse(response, marker, completions.length);
         return;
       }
@@ -1505,16 +1506,10 @@ describe("channel progress presentation through an isolated Gateway", () => {
       },
     });
     await waitForChannel(gateway, "slack", ["running"]);
-    const observerEvents: Array<Record<string, unknown>> = [];
     const client = await connectGatewayClient({
       url: gateway.wsUrl,
       token: gateway.token,
       scopes: ["operator.admin", "operator.read", "operator.write"],
-      onEvent: (event) => {
-        if (event.event === "session.observer") {
-          observerEvents.push(asRecord(event.payload));
-        }
-      },
     });
     cleanups.push(() => disconnectGatewayClient(client));
     await client.request("sessions.observer.visibility", { visible: true });
@@ -1543,23 +1538,27 @@ describe("channel progress presentation through an isolated Gateway", () => {
         releaseRequester!();
       }
       let terminalTask: Record<string, unknown> | undefined;
-      await waitForFact(async () => {
-        await provider.terminalRequesters.settle(gateway);
-        const run = readQaSubagentRuns(gateway.runtimeEnv).find(
-          (entry) => entry.label === `qa-terminal-${caseName}`,
-        );
-        terminalTask = run
-          ? {
-              sessionKey: run.requesterSessionKey,
-              status: run.execution.status,
-              deliveryStatus: run.delivery?.status,
-            }
-          : undefined;
-        return (
-          terminalTask?.status === "terminal" &&
-          ["failed", "delivered"].includes(String(terminalTask.deliveryStatus))
-        );
-      }, `settled ${caseName} task`);
+      await waitForFact(
+        async () => {
+          await provider.terminalRequesters.settle(gateway);
+          const run = readQaSubagentRuns(gateway.runtimeEnv).find(
+            (entry) => entry.label === `qa-terminal-${caseName}`,
+          );
+          terminalTask = run
+            ? {
+                sessionKey: run.requesterSessionKey,
+                status: run.execution.status,
+                deliveryStatus: run.delivery?.status,
+              }
+            : undefined;
+          return (
+            terminalTask?.status === "terminal" &&
+            ["failed", "delivered"].includes(String(terminalTask.deliveryStatus))
+          );
+        },
+        `settled ${caseName} task`,
+        120_000,
+      );
       tasks.push(terminalTask!);
       expect(terminalTask?.deliveryStatus, JSON.stringify(terminalTask)).toBe("delivered");
       if (caseName === "visible") {
@@ -1588,8 +1587,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
       ),
     ).toBe(true);
     expect(observerFailures().every((failure) => failure.consecutiveFailures === 2)).toBe(true);
-    expect(new Set(observerEvents.map((event) => event.runId)).size).toBeGreaterThanOrEqual(2);
-  }, 240_000);
+  }, 360_000);
 
   it("settles a consumed child result while Discord tracks an unidentified send", async () => {
     const directory = await createDirectory("discord-announce-", cleanups);
@@ -1614,7 +1612,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
     const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
       const turn = resolveMockSubagentTurn(normalizeResponsesInput(parseBody(raw).input));
       const currentText = turn?.text ?? "";
-      const completion = turn?.kind === "completion" || turn?.kind === "settled";
+      const completion = turn?.kind === "completion";
       const worker =
         !completion && /Subagent terminal reply QA worker:\s*visible/i.test(currentText);
       const requester =
@@ -1763,11 +1761,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
       const state = {
         execution: task?.execution.status ?? "unobserved",
         delivery: delivery?.status,
-        disposition: delivery?.disposition,
-        attempts: run?.delivery?.attemptCount,
-        requesterDelivery: run?.delivery?.requesterDelivery?.state,
-        requesterVisibleFinal: Boolean(run?.delivery?.requesterVisibleFinal),
-        errorCode: deliveryErrorCode(run?.delivery?.lastError),
         queue: pending && {
           id: pending.id,
           state: pending.recoveryState,
@@ -1787,7 +1780,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
       return (
         task?.execution.status === "terminal" &&
         delivery?.status === "delivered" &&
-        delivery.requesterDelivery?.state === "consumed" &&
         sawUnidentifiedSendInQueue
       );
     }, "child settlement and unidentified Discord send").catch((error: unknown) =>
@@ -1797,7 +1789,6 @@ describe("channel progress presentation through an isolated Gateway", () => {
           const operation = /\/channels\/\d+\/(messages|typing)(?=[/?]|$)/u.exec(route)?.[1];
           requests.record(method, operation ? `/channels/:id/${operation}` : "/other");
         }
-        const taskQueueId = task?.delivery?.queueId;
         return {
           taskRunId,
           requesterSettledBeforeWorker,
@@ -1810,7 +1801,7 @@ describe("channel progress presentation through an isolated Gateway", () => {
           ...deliveryQueueDiagnostics(
             gateway,
             childSessionKey ? [requesterKey, childSessionKey] : [requesterKey],
-            [...observedQueueIds, ...(taskQueueId ? [taskQueueId] : [])],
+            [...observedQueueIds],
           ),
         };
       }),

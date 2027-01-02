@@ -109,6 +109,9 @@ export function matchesTranscriptEvent(
     return isVisibleAssistantResultEventForRun(event, match.runId);
   }
   const message = asOptionalRecord(asOptionalRecord(event)?.message);
+  if (match.kind === "latest-user") {
+    return message?.role === "user";
+  }
   if (match.kind === "canvas-widget") {
     if (asOptionalRecord(event)?.type !== "message" || !message) {
       return false;

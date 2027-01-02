@@ -72,7 +72,7 @@ Channel overrides differ by channel. See
   Block `sessions_spawn` calls that omit `agentId`. Per-agent override: `agents.entries.*.subagents.requireAgentId`.
 </ParamField>
 <ParamField path="agents.defaults.subagents.announceTimeoutMs" type="number" default="120000">
-  Timeout in milliseconds for one attempt to hand a result to the requester. Time spent waiting for the requester's turn does not count. The requester's own [runtime timeout](/concepts/agent-loop#timeouts) applies once it runs.
+  Time limit in milliseconds for each attempt to send generated media to a chat. It does not limit sub-agent results, which are saved at once. The requester's own [runtime timeout](/concepts/agent-loop#timeouts) applies to the turn that reads them.
 </ParamField>
 
 If the requester session is sandboxed, `sessions_spawn` rejects targets that would

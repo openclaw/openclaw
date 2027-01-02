@@ -18,8 +18,6 @@ export function isTransientCodexRestrictedTurn(
     (params.pluginHarnessToolPolicyScope === undefined &&
       params.toolsAllow !== undefined &&
       !(hostSystemAgentActive && isSystemAgentOnlyCodexDynamicToolAllowlist(params.toolsAllow))) ||
-    params.delegationCapability === "report_only" ||
-    params.delegationCapability === "host_only" ||
     params.trigger === "memory"
   );
 }

@@ -2,17 +2,13 @@ import type { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lif
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { callGateway as defaultCallGateway } from "../../../gateway/call.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
 import type { captureSubagentChildCleanupSource } from "./subagent-session-cleanup.js";
 
 type CaptureSubagentCompletionReply =
-  (typeof import("../announce/subagent-announce.js"))["captureSubagentCompletionReply"];
-type RunSubagentAnnounceFlow =
-  (typeof import("../announce/subagent-announce.js"))["runSubagentAnnounceFlow"];
-type MaybeWakeRequesterAfterAllChildrenSettled =
-  (typeof import("../announce/subagent-announce.requester-settle-wake.js"))["maybeWakeRequesterAfterAllChildrenSettled"];
+  (typeof import("../announce/subagent-announce-output.js"))["captureSubagentCompletionReply"];
+type DeliverSubagentResult = (typeof import("../result.js"))["deliverSubagentResult"];
 type BrowserCleanup = typeof cleanupBrowserSessionsForLifecycleEnd;
 type ContextCleanup = ReturnType<typeof createSubagentRegistryContextCleanup>;
 
@@ -27,7 +23,6 @@ export type SubagentLifecycleOptions = {
     assertCurrent: () => void,
     options?: {
       excludeSettledDelivery?: boolean;
-      childSessionKeys?: readonly string[];
       requesterAgentId?: string;
     },
   ): Promise<number>;
@@ -46,19 +41,13 @@ export type SubagentLifecycleOptions = {
     entry: SubagentRunRecord,
     assertCurrent?: () => void,
   ): Promise<void>;
-  adoptDescendantReview(
-    child: SubagentRunRecord,
-    review: CompletedRequesterReview,
-    assertChildCurrent: () => void,
-  ): Promise<void>;
   resumeSubagentRun(runId: string): void;
   confirmProvisionalKill(entry: SubagentRunRecord): void;
   callGateway: typeof defaultCallGateway;
   captureSubagentCompletionReply: CaptureSubagentCompletionReply;
   cleanupBrowserSessionsForLifecycleEnd?: BrowserCleanup;
   loadCleanupBrowserSessionsForLifecycleEnd?: () => Promise<BrowserCleanup>;
-  runSubagentAnnounceFlow: RunSubagentAnnounceFlow;
-  maybeWakeRequesterAfterAllChildrenSettled: MaybeWakeRequesterAfterAllChildrenSettled;
+  deliverSubagentResult: DeliverSubagentResult;
   warn(message: string, meta?: Record<string, unknown>): void;
 };
 
@@ -87,17 +76,12 @@ export interface SubagentLifecycleCompletionContext extends SubagentLifecycleCom
   startSubagentAnnounceCleanupFlow(entry: SubagentRunRecord): boolean;
 }
 
-export type SubagentCleanupResume = {
-  timer: ReturnType<typeof setTimeout>;
-  historyGeneration?: number;
-};
-
 export interface SubagentLifecycleCleanupContext extends SubagentLifecycleCommonContext {
   captureChildCleanupSource(
     entry: SubagentRunRecord,
     currentSession: Parameters<typeof captureSubagentChildCleanupSource>[2],
   ): ReturnType<typeof captureSubagentChildCleanupSource>;
-  readonly scheduledResumeTimers: Map<object, SubagentCleanupResume>;
+  readonly scheduledResumeTimers: Map<object, { timer: ReturnType<typeof setTimeout> }>;
   readonly cleanupFailureCounts: WeakMap<object, number>;
   readonly cleanupReservations: Set<object>;
   readonly activeCleanupAttempts: Map<object, number>;
@@ -112,38 +96,18 @@ export interface SubagentLifecycleCleanupContext extends SubagentLifecycleCommon
 }
 
 export interface SubagentLifecycleAnnounceCleanupContext
-  extends SubagentLifecycleCleanupContext, SubagentLifecycleWakeContext {
+  extends SubagentLifecycleCleanupContext, SubagentLifecycleObligationContext {
   completeCleanupBookkeeping(args: CleanupBookkeepingParams): Promise<void>;
 }
 
-export type RequesterSettleWakeEvaluation = {
-  entry: SubagentRunRecord;
-  evaluated?: SubagentRunRecord;
-  rearm?: SubagentRunRecord;
-};
-
-export type RequesterSettleWakeWait = {
-  entry: SubagentRunRecord;
-  deadline?: number;
-  timer?: ReturnType<typeof setTimeout>;
-};
-
-export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonContext {
+export interface SubagentLifecycleObligationContext extends SubagentLifecycleCommonContext {
   scheduleResume(
     entry: SubagentRunRecord,
     delayMs: number,
     stateContext?: OpenClawStateWorkerContext,
     options?: { waitForRegistryOutcome?: boolean },
   ): void;
-  readonly activeRequesterSettleWakes: Map<string, RequesterSettleWakeEvaluation>;
-  readonly waitingRequesterSettleWakes: Map<string, RequesterSettleWakeWait>;
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;
-  recoverAbandonedRequesterYield(entry: SubagentRunRecord): boolean;
-  runRequesterSettleWake(
-    entry: SubagentRunRecord,
-    run: (releasePreparation: () => void) => Promise<unknown>,
-    isCurrent: () => boolean,
-  ): Promise<unknown>;
 }
 
 export type CleanupBookkeepingParams = {
@@ -154,8 +118,6 @@ export type CleanupBookkeepingParams = {
   completedAt: number;
   preserveTranscript?: boolean;
   provisionalKill?: boolean;
-  skipRequesterSettleWake?: boolean;
-  retainForCleanup?: boolean;
   isCurrent?: () => boolean;
   finalizeDelivery?: (draft: SubagentRunRecord) => void;
 };

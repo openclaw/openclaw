@@ -75,7 +75,7 @@ export function resolveEmbeddedRunAttemptTerminalState(
   };
 }
 
-export function canYieldSilentTurn(
+function canYieldSilentTurn(
   terminal: EmbeddedRunAttemptResult["terminal"],
   run: Pick<RunEmbeddedAgentParams, "jobId" | "oneShotCliRun" | "sessionKey">,
 ): boolean {

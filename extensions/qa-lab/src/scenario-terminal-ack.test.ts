@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createQaBusState } from "./bus-state.js";
 import { readQaScenarioById } from "./scenario-catalog.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+import { subagentResultTurn } from "./subagent-result-fixture.js";
 import { createTempDirHarness } from "./temp-dir.test-helper.js";
 
 const temporary = createTempDirHarness();
@@ -40,7 +41,16 @@ async function startPublicCase(
     childSessionKey: "child",
     runId: "run",
   };
-  const requests = [{ plannedToolName: "sessions_spawn", plannedToolArgs: { label: run.label } }];
+  const requests = [
+    { plannedToolName: "sessions_spawn", plannedToolArgs: { label: run.label } },
+    {
+      prompt: subagentResultTurn({
+        title: run.label,
+        result: marker,
+        sessionKey: run.childSessionKey,
+      }),
+    },
+  ];
   let parentSend: Promise<void> | undefined;
   const result = runLoadedScenarioFlow(scenario.id, {
     state,
@@ -62,21 +72,6 @@ async function startPublicCase(
         mock: { baseUrl: "http://mock.invalid" },
         gateway: {
           call: async (method: string) => {
-            if (method === "chat.history") {
-              return {
-                messages: [
-                  {
-                    role: "assistant",
-                    provider: "openclaw",
-                    model: "automation-result",
-                    __openclaw: {
-                      idempotencyKey: "outbound-delivery:announce:v1:child:run:text-direct:0",
-                    },
-                    content: [{ type: "text", text: marker }],
-                  },
-                ],
-              };
-            }
             throw new Error(`unexpected RPC ${method}`);
           },
         },
@@ -179,7 +174,7 @@ describe("terminal completion scenario parent acknowledgment", () => {
 async function replayPrivateKickoff(text: string, fault?: string) {
   const start = actions.findIndex((action) => isRecord(action) && action.set === "privateOutbound");
   const end = actions.findIndex(
-    (action, index) => index > start && isRecord(action) && "forEach" in action,
+    (action, index) => index > start && isRecord(action) && action.set === "activePhase",
   );
   if (start < 0 || end < 0) {
     throw new Error("missing private outbound assertions");

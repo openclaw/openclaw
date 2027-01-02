@@ -92,7 +92,7 @@ export function resolveTurnToolSurface(params: {
         tool,
         !turnTool
           ? (params.outsideTurnReason?.(tool.name) ??
-              `${tool.name} is not available during a child-completion turn because it is outside the authority carried from its requester. Do not retry ${tool.name}.`)
+              `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`)
           : missingClientCaps?.length
             ? formatClientCapabilityRefusal(tool.name, missingClientCaps)
             : scopedReads

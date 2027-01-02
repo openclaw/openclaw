@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
@@ -14,14 +14,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "../../test/vitest/vitest.timeouts.js";
-import * as announceController from "../agents/subagents/announce/subagent-announce-controller-source.js";
-import { SourceOwnerChangedError } from "../agents/subagents/announce/subagent-announce-delivery-retry.js";
-import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
-import { SessionFollowupCompletion } from "../agents/subagents/completion/session-followup-completion.js";
-import {
-  getCurrentSubagentRunOwner,
-  subagentRuns,
-} from "../agents/subagents/registry/subagent-registry-memory.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -39,11 +32,6 @@ import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-
 import { watchPluginReplacement } from "../plugins/plugin-replacement-watchers.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
-import {
-  inputCancellation,
-  type SessionControllerInput,
-} from "../sessions/session-controller.contracts.js";
-import * as mailboxSource from "../sessions/session-controller.mailbox-source.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import {
@@ -81,58 +69,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
     stage("setup");
     const failReload = scenario === "failed-reload";
     const mode = scenario === "followup" ? "followup" : "resume";
-    const pauseInputs = new Map<string, { childRunId: string; input: SessionControllerInput }>();
-    const dispatches = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
-    const cancellations: Array<{
-      input: SessionControllerInput;
-      reason: unknown;
-      sourceReason: unknown;
-      previouslyAborted: boolean;
-      phase: string;
-      hasClaim: boolean;
-      committed: boolean;
-    }> = [];
-    const abortInput = mailboxSource.abortSessionControllerInput;
-    vi.spyOn(mailboxSource, "abortSessionControllerInput").mockImplementation((...args) => {
-      const [input, reason] = args;
-      const observation = {
-        input,
-        reason,
-        sourceReason: dispatches.mock.calls.findLast(
-          ([method, , options]) => method === "agent" && options?.controllerInput === input,
-        )?.[2]?.signal?.reason as unknown,
-        previouslyAborted: input.abortSignal.aborted,
-        phase: input.phase,
-        hasClaim: Boolean(input.claim),
-      };
-      const committed = abortInput(...args);
-      cancellations.push({ ...observation, committed });
-      return committed;
-    });
-    const reserveController = announceController.reserveSubagentControllerSource;
-    vi.spyOn(announceController, "reserveSubagentControllerSource").mockImplementation(
-      (...args) => {
-        const pending = reserveController(...args);
-        void pending.then(
-          (input) => {
-            const [entry, , protocolRunId] = args;
-            if (
-              !input ||
-              !protocolRunId ||
-              entry.pauseReason !== "sessions_yield" ||
-              !entry.requesterSettleWake?.pauseNotice
-            ) {
-              return;
-            }
-            pauseInputs.set(protocolRunId, { childRunId: entry.runId, input });
-          },
-          () => {},
-        );
-        return pending;
-      },
-    );
-    const pauseRetirements: Array<Record<string, unknown>> = [];
-    const completionOwners = vi.spyOn(SessionFollowupCompletion, "bind");
     const state = await createOpenClawTestState(
       kernelGatewayTestStateOptions("plugin-reload-send-continuation"),
     );
@@ -476,53 +412,7 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
         [...rootRuns].map((runId) => waitForTestChatRun(gateway!.client, runId, signal)),
       );
       for (const settlement of rootSettlements) {
-        assert(isRecord(settlement));
-        if (settlement.status === "error") {
-          const pause = pauseInputs.get(settlement.runId);
-          assert(pause, JSON.stringify(settlement));
-          expect(pause.childRunId).toBe(child.runId);
-          const committed = cancellations.filter(
-            (cancellation) => cancellation.input === pause.input && cancellation.committed,
-          );
-          expect(committed).toHaveLength(1);
-          const retirement = committed[0]!;
-          expect(retirement.previouslyAborted).toBe(false);
-          expect(scenario).toBe("resume");
-          expect(getCurrentSubagentRunOwner(subagentRuns, original)).toBeUndefined();
-          expect(subagentRuns.get(String(result.runId))).toMatchObject({
-            childSessionKey: child.sessionKey,
-            taskRunId: original.taskRunId ?? original.runId,
-            endedReason: "subagent-complete",
-          });
-          const sourceDispatch = dispatches.mock.calls.filter(
-            ([method, , options]) => method === "agent" && options?.controllerInput === pause.input,
-          );
-          expect(sourceDispatch).toHaveLength(1);
-          const sourceReason = retirement.sourceReason;
-          if (sourceReason instanceof SourceOwnerChangedError) {
-            expect(sourceDispatch[0]![2]?.signal?.aborted).toBe(true);
-          } else {
-            expect(retirement.reason).toEqual(new Error("Subagent obligation retired"));
-          }
-          expect(pause.input[inputCancellation].signal.reason).toBe(retirement.reason);
-          await withinTest(pause.input.settlement.promise, signal);
-          expect(pause.input.phase).toBe("consumed");
-          expect(settlement).toMatchObject({ status: "error", stopReason: "rpc" });
-          pauseRetirements.push({
-            childRunId: pause.childRunId,
-            protocolRunId: settlement.runId,
-            phaseAtCancellation: retirement.phase,
-            hadClaim: retirement.hasClaim,
-            previouslyAborted: retirement.previouslyAborted,
-            committed: retirement.committed,
-            sourceCause: sourceReason instanceof Error ? sourceReason.name : undefined,
-            inputCause: retirement.reason instanceof Error ? retirement.reason.message : undefined,
-            obsoleteOwner: true,
-            settlementJoined: true,
-          });
-        } else {
-          expect(settlement, JSON.stringify(settlement)).toMatchObject({ status: "ok" });
-        }
+        expect(settlement, JSON.stringify(settlement)).toMatchObject({ status: "ok" });
       }
       const childSessionKey = child.sessionKey;
       const target = [...subagentRuns.values()].find(
@@ -572,15 +462,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
         });
         expect.soft(target?.pauseReason).toBeUndefined();
       } else {
-        const owners = completionOwners.mock.results.flatMap((binding) =>
-          binding.type === "return" && binding.value.accepted ? [binding.value] : [],
-        );
-        expect(owners).toHaveLength(1);
-        expect(owners[0]?.request).toMatchObject({
-          runId: result.runId,
-          requesterSessionKey: sessionKey,
-          targetSessionKey: child.sessionKey,
-        });
         expect(await waitForTestChatRun(gateway.client, result.runId, signal)).toMatchObject({
           status: "ok",
         });
@@ -647,7 +528,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
         await Promise.allSettled([reload]);
       }
       await resetSubagentRegistryForTests({ persist: false });
-      vi.restoreAllMocks();
       await state.cleanup();
       stage("cleanup-complete");
     }
@@ -661,7 +541,6 @@ it.for(RELOAD_SEND_CONTINUATION_SCENARIOS)(
         effects,
         wakes: wakes.length,
         databasePath: handoffBinding.databasePath,
-        pauseRetirements,
       }),
     );
   },

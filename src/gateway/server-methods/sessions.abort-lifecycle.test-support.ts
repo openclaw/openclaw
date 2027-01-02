@@ -154,5 +154,5 @@ export async function registerYieldedChild(params: {
   });
   expect(entry?.status).toBeUndefined();
   const childRun = await getSubagentRunByChildSessionKey(childKey);
-  expect(childRun?.requesterSettleWake).toMatchObject({ requesterYieldBatch: true });
+  expect(childRun).toMatchObject({ requesterTurnRunId: parentRunId, requesterTurnYielded: true });
 }

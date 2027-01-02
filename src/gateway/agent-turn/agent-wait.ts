@@ -1,6 +1,8 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agents/agent-run-terminal-outcome.js";
 import { waitForExecYieldWake } from "../../agents/bash-process-registry.js";
+import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
+import { helpersAwaitedByTurn } from "../../agents/subagents/registry/subagent-registry-read.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -125,7 +127,7 @@ async function withResumedReply<T extends { result: object }>(
   return payloads ? { ...observation, result: { ...observation.result, payloads } } : observation;
 }
 
-async function waitForResumedReply(runId: string, timeoutMs: number) {
+export async function waitForResumedReply(runId: string, timeoutMs: number) {
   const reply = Promise.withResolvers<unknown[] | undefined>();
   const stop = onResumedAgentRunReply(runId, () => reply.resolve(readResumedAgentRunReply(runId)));
   const timer = setSafeTimeout(
@@ -153,23 +155,26 @@ async function waitForResume(runId: string, sessionKey: string | undefined, time
   const commands = sessionKey
     ? waitForExecYieldWake(runId, sessionKey, stopCommandWait.signal)
     : undefined;
-  if (!commands) {
+  let commandsOpen = commands !== undefined;
+  const nothingOpen = () => !commandsOpen && helpersAwaitedByTurn(runId).length === 0;
+  if (nothingOpen()) {
     return undefined;
   }
   const resume = Promise.withResolvers<{ runId: string } | "timeout" | undefined>();
-  const resolveResumed = () => {
+  const check = () => {
     const resumed = readAgentRunResume(runId);
-    return resumed ? { runId: resumed } : undefined;
-  };
-  const stopResumeWait = onAgentRunResume(runId, () => {
-    const resumed = resolveResumed();
-    if (resumed) {
-      resume.resolve(resumed);
+    if (resumed || nothingOpen()) {
+      resume.resolve(resumed ? { runId: resumed } : undefined);
     }
-  });
+  };
+  const stopResumeWait = onAgentRunResume(runId, check);
+  const stopHelperWait = subscribeSubagentRunChanges("projection", check);
   const timer = setSafeTimeout(() => resume.resolve("timeout"), timeoutMs);
   timer.unref?.();
-  void commands.then(() => resume.resolve(resolveResumed()));
+  void commands?.then(() => {
+    commandsOpen = false;
+    check();
+  });
   const closed = getAsyncWorkSignal();
   const onClose = () => resume.resolve("timeout");
   closed?.addEventListener("abort", onClose, { once: true });
@@ -180,6 +185,7 @@ async function waitForResume(runId: string, sessionKey: string | undefined, time
     return await resume.promise;
   } finally {
     stopResumeWait();
+    stopHelperWait();
     clearTimeout(timer);
     closed?.removeEventListener("abort", onClose);
     stopCommandWait.abort();

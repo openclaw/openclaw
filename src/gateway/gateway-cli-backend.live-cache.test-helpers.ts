@@ -281,7 +281,7 @@ export async function verifyCliBackendAnnounceOrdering({
   expect(childToken).toMatch(/^CLI_ANNOUNCE_CHILD_[a-f0-9]{16}$/);
   expect(barrier.calls).toBe(1);
   expect(parentObservedAt).toBeUndefined();
-  expect(completedChild.delivery?.announcedAt).toBeUndefined();
+  expect(completedChild.delivery?.deliveredAt).toBeUndefined();
   logStep("announce-child:completed-before-parent", {
     runId: completedChild.runId,
     childEndedAt: completedChild.execution.endedAt,
@@ -297,11 +297,9 @@ export async function verifyCliBackendAnnounceOrdering({
       (run) =>
         run.runId === completedChild.runId &&
         run.delivery?.status === "delivered" &&
-        typeof run.delivery?.deliveredAt === "number" &&
-        typeof run.delivery?.announcedAt === "number",
+        typeof run.delivery?.deliveredAt === "number",
     ),
   );
-  expect(deliveredChild.delivery?.announcedAt).toBe(deliveredChild.delivery?.deliveredAt);
   const entry = (await loadGatewaySessionEntryReadOnlyAsync(sessionKey)).entry;
   if (!entry?.sessionId) {
     throw new Error("CLI announce probe lost its requester session");
