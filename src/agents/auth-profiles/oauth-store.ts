@@ -239,41 +239,49 @@ export async function settleOAuthRefreshClaim(params: {
   refreshed: OAuthCredential;
   validateCredential?: (credential: OAuthCredential) => void;
 }): Promise<{ credential: OAuthCredential; persisted: boolean } | null> {
-  const current = (
-    await loadStoredOAuthRefreshStore(params.agentDir, params.profileId, params.personalStore)
-  ).profiles[params.profileId];
-  if (
-    current?.type === "oauth" &&
-    !isExactOAuthCredential(current, params.fence) &&
-    isSafeOAuthPostClaimSettlement(params.generation, current)
-  ) {
-    return { credential: current, persisted: false };
-  }
-  let credential: OAuthCredential | null = null;
-  let persisted = false;
-  const result = await updateOAuthStore({
-    personalStore: params.personalStore,
-    assertCurrent: () => params.validateCredential?.(params.refreshed),
-    agentDir: params.agentDir,
-    profileId: params.profileId,
-    updater: (store) => {
-      const existing = store.profiles[params.profileId];
-      if (existing?.type !== "oauth") {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const current = (
+      await loadStoredOAuthRefreshStore(params.agentDir, params.profileId, params.personalStore)
+    ).profiles[params.profileId];
+    if (
+      current?.type === "oauth" &&
+      !isExactOAuthCredential(current, params.fence) &&
+      isSafeOAuthPostClaimSettlement(params.generation, current)
+    ) {
+      return { credential: current, persisted: false };
+    }
+    if (attempt > 0 && !isExactOAuthCredential(current, params.fence)) {
+      return null;
+    }
+    let credential: OAuthCredential | null = null;
+    let persisted = false;
+    const result = await updateOAuthStore({
+      personalStore: params.personalStore,
+      assertCurrent: () => params.validateCredential?.(params.refreshed),
+      agentDir: params.agentDir,
+      profileId: params.profileId,
+      updater: (store) => {
+        const existing = store.profiles[params.profileId];
+        if (existing?.type !== "oauth") {
+          return false;
+        }
+        if (isExactOAuthCredential(existing, params.fence)) {
+          store.profiles[params.profileId] = continueAuthProfileAuthorization(existing, {
+            ...params.refreshed,
+          });
+          credential = params.refreshed;
+          persisted = true;
+          return true;
+        }
+        credential = isSafeOAuthPostClaimSettlement(params.generation, existing) ? existing : null;
         return false;
-      }
-      if (isExactOAuthCredential(existing, params.fence)) {
-        store.profiles[params.profileId] = continueAuthProfileAuthorization(existing, {
-          ...params.refreshed,
-        });
-        credential = params.refreshed;
-        persisted = true;
-        return true;
-      }
-      credential = isSafeOAuthPostClaimSettlement(params.generation, existing) ? existing : null;
-      return false;
-    },
-  });
-  return result === null || !credential ? null : { credential, persisted };
+      },
+    });
+    if (result !== null) {
+      return credential ? { credential, persisted } : null;
+    }
+  }
+  return null;
 }
 
 export async function markOAuthRefreshClaimFailed(params: {
