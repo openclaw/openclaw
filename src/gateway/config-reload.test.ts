@@ -199,6 +199,27 @@ describe("diffConfigPaths", () => {
     expect(plan.restartReasons).toEqual(changedPaths);
   });
 
+  it("restarts for a new listener but not when setup saves the defaults in use", () => {
+    const auth = { mode: "token" as const };
+    for (const [gateway, reasons] of [
+      [{ auth, port: 18789, tailscale: { mode: "off" } }, []],
+      [{ auth, port: 19001, tailscale: { mode: "off" } }, ["gateway.port"]],
+      [{ auth, port: 18789, tailscale: { mode: "serve" } }, ["gateway.tailscale"]],
+      [{ auth, tailscale: { mode: "off", preserveFunnel: true } }, ["gateway.tailscale"]],
+      [{ auth: { ...auth, token: "first-saved" }, port: 18789 }, []],
+    ] as const) {
+      const previousConfig = { gateway: { auth } };
+      const candidateConfig = { gateway };
+      const paths = diffGatewayReloadPaths(
+        previousConfig,
+        candidateConfig,
+        listConfigReloadRefinementPrefixes(),
+      );
+      const plan = buildGatewayReloadPlan(paths, { previousConfig, candidateConfig });
+      expect(plan.restartReasons).toEqual(reasons);
+    }
+  });
+
   it("reloads only changed Talk speech owners", () => {
     const configure = (provider: string, model?: string) => ({
       talk: { providers: { [provider]: { model } } },

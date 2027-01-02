@@ -61,11 +61,13 @@ const terminal = (id: string, resolvedAtMs: number): ApprovalHistoryResult["item
 });
 
 function createPage({
+  phase = "connected",
   history = emptyHistory,
   hello,
   grants = () => Promise.resolve({ grants: [] }),
   revoke,
 }: {
+  phase?: ApplicationGatewaySnapshot["phase"];
   history?: (method: string, params?: unknown) => unknown;
   hello?: ApplicationGatewaySnapshot["hello"];
   grants?: () => unknown;
@@ -79,7 +81,7 @@ function createPage({
         : history(method, params),
   );
   const initial = createApplicationGateway({
-    phase: "connected",
+    phase,
     client: createTestGatewayClient(request),
     ...(hello ? { hello } : {}),
   } as ApplicationGatewaySnapshot);
@@ -290,6 +292,17 @@ it("keeps history and grants through a blip without allowing offline actions", a
   expect(p.page.textContent).not.toContain("Retained automation");
 });
 
+it("offers reconnection after a failed first connection, not a slow one", () => {
+  const p = createPage({ phase: "connecting" });
+  expect(p.query("#standing-grants-title")?.closest("section")?.textContent).toContain("Loading…");
+  expect(p.query("#approval-history-title")?.closest("section")?.textContent).toContain("Loading…");
+  expect(p.page.textContent).not.toContain("Reconnect to load approval history.");
+  p.updateGateway({ offlineStable: true });
+  expect(p.page.textContent).not.toContain("Reconnect to load approval history.");
+  p.updateGateway({ lastError: "Connection interrupted" });
+  expect(p.page.textContent).toContain("Reconnect to load approval history.");
+});
+
 it("keeps a confirmed empty history while a resolved approval refreshes it", async () => {
   const pending = createDeferred<ApprovalHistoryResult>();
   const p = createPage({ history: replyOnce({ items: [] }, pending.promise) });
@@ -316,9 +329,7 @@ it.each(["failure", "resolved event"])("retains history during %s", async (outco
   const request = replyOnce(firstRead.promise, moreRead.promise, retryRead.promise);
   const p = createPage({ history: request });
   await waitForSolid(() =>
-    expect(p.query(".settings-loading-skeleton")?.getAttribute("aria-label")).toBe(
-      "Loading approval history…",
-    ),
+    expect(p.text('[role="status"][aria-label="Loading approval history…"]')).toBe("Loading…"),
   );
   firstRead.resolve(historyReply("retained", 2_000, "next"));
   await p.waitText(historyTable, "echo retained");

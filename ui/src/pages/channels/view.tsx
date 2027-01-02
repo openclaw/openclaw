@@ -179,7 +179,11 @@ export function ChannelsView(props: ChannelsProps) {
 
   return (
     <Show
-      when={snapshot() || props.channels.channelsError || !props.channels.channelsLoading}
+      when={
+        snapshot() ||
+        props.channels.channelsError ||
+        (!props.connecting && !props.channels.channelsLoading)
+      }
       fallback={<LoadingState route />}
     >
       <SettingsPage>
