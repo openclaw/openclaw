@@ -1,9 +1,6 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { visitConfigValueTree } from "../config/value-tree.js";
-import { resolveUserPath } from "../infra/home-dir.js";
 
 export async function cleanupGatewayRetiredPluginArtifacts(params: {
   log: {
@@ -27,12 +24,14 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
       { hasPluginNativeCaptureCleanupCandidates },
       { listAbandonedPluginInstalls },
       paths,
+      gitInstalls,
     ] = await Promise.all([
       import("../plugins/managed-npm-retention.js"),
       import("../plugins/plugin-source-capture-report.js"),
       import("../plugins/plugin-source-capture-directory.js"),
       import("../plugins/abandoned-installs.js"),
       import("../config/paths.js"),
+      import("../plugins/retired-git-installs.js"),
     ]);
     assertCurrent();
     const stateDir = paths.resolveStateDir();
@@ -45,6 +44,7 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
       findAbandonedInstalls(),
       hasRetainedManagedNpmInstallCandidates(),
       hasPluginNativeCaptureCleanupCandidates(stateDir),
+      gitInstalls.hasRetiredGitPluginInstallCandidates(),
     ]);
     assertCurrent();
     if (abandonedInstalls.length === 0 && !candidates.some(Boolean)) {
@@ -99,20 +99,40 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
             params.log.warn(warning);
           }
           await assertInventoryCurrent();
-          const configuredPaths: string[] = [];
-          visitConfigValueTree([params.startupConfig, getRuntimeConfigSnapshot()], (value) => {
-            if (typeof value === "string") {
-              const trimmed = value.trim();
-              if (
-                path.isAbsolute(trimmed) ||
-                trimmed.startsWith("~/") ||
-                trimmed.startsWith("~\\")
-              ) {
-                configuredPaths.push(resolveUserPath(trimmed));
-              }
-            }
-            return true;
+          // Config can deliberately pin executables/assets from an older generation.
+          // Keep both boot-time users and current references; an incidental path
+          // may retain extra files, which is preferable to breaking a configured tool.
+          const configuredPaths = gitInstalls.collectConfiguredPluginReferencePaths([
+            params.startupConfig,
+            getRuntimeConfigSnapshot(),
+          ]);
+          const { getActivePluginRegistry } = await import("../plugins/runtime.js");
+          const activePlugins = getActivePluginRegistry()?.plugins;
+          const assertRemovalCurrent = () => {
+            params.signal.throwIfAborted();
+            params.assertCurrent();
+            installedIndex.assertCurrent();
+          };
+          const removedGitInstalls = await gitInstalls.cleanupRetiredGitPluginInstalls({
+            protectPaths: gitInstalls.gitInstallProtectPaths({
+              installPaths: [
+                ...params.startupInstallPaths,
+                ...configuredPaths,
+                ...Object.values(records).flatMap((record) =>
+                  record.installPath ? [record.installPath] : [],
+                ),
+              ],
+              plugins: activePlugins,
+            }),
+            assertCurrent: assertInventoryCurrent,
+            beforePersistentApply: assertRemovalCurrent,
           });
+          for (const warning of removedGitInstalls.warnings) {
+            params.log.warn(warning);
+          }
+          if (removedGitInstalls.removed > 0) {
+            params.log.info(`cleaned ${removedGitInstalls.removed} retired git plugin checkout(s)`);
+          }
           const removedGenerations = await cleanupRetainedManagedNpmInstallGenerations({
             assertCurrent: assertInventoryCurrent,
             activeInstallPaths: [
