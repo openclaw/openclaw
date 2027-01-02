@@ -240,6 +240,16 @@ export function createAdmittedSessionEntryCohortReader(params: {
                 }
               },
               signal,
+              captured.runtimeTarget || captured.replyInitializationSessionKey
+                ? undefined
+                : [
+                    params.sessionKey,
+                    ...captured.sessionKeys,
+                    ...expected.sessions.map(({ sessionKey }) => sessionKey),
+                    ...(captured.lifecycleSessionKey ? [captured.lifecycleSessionKey] : []),
+                    ...(captured.transcript ? [captured.transcript.sessionKey] : []),
+                  ],
+              params.generation.postgresWriter,
             ),
         },
       );
@@ -325,7 +335,20 @@ export async function withOrderedSessionEntriesInWorker<T>(
       });
     }
     return runOpenClawAgentWriteAdmissions(
-      selected.map(({ database }) => database),
+      selected.map(({ input: selectedInput, database }) => {
+        const readSessionKeys =
+          !selectedInput.selection &&
+          !selectedInput.transcript &&
+          !selectedInput.lifecycleSessionKey &&
+          selectedInput.sessionKeys?.length
+            ? [
+                ...new Set(
+                  selectedInput.sessionKeys.flatMap((key) => collectSessionEntryLookupKeys(key)),
+                ),
+              ]
+            : [];
+        return { ...database, readSessionKeys };
+      }),
       async () => {
         const sessionKeys = selected.map((read) => read.input.sessionKeys);
         const assertNativeCurrent = captureSessionEntryNativeMutationWitness(
@@ -432,6 +455,8 @@ export async function withOrderedSessionEntriesInWorker<T>(
         }
       },
       signal,
+      selected[0]?.input.sessionKeys,
+      "history",
     );
   };
   return enter(0);

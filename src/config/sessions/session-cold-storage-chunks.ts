@@ -12,7 +12,6 @@ import type {
 import {
   decodeSessionColdRecords,
   readVerifiedSessionColdArchiveSync,
-  SessionColdArchiveError,
   type SessionColdRecord,
 } from "./session-cold-storage-codec.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
@@ -77,9 +76,7 @@ export function readSessionColdChunks(
     hash !== archive.archive_sha256 ||
     `${hash}.jsonl.zst` !== archive.archive_name
   ) {
-    throw new SessionColdArchiveError(
-      "Cold transcript archive chunk metadata does not match its parent",
-    );
+    throw new Error("Cold transcript archive chunk metadata does not match its parent");
   }
   return chunks;
 }

@@ -109,7 +109,7 @@ export class TranscriptScrollOwner {
   #written: number | null = null;
   #seen: number | null = null;
   #restPublished = false;
-  #wheel: number | null = null;
+  #wheel: { up: number; down: number } | null = null;
   #grown = 0;
   #frame = 0;
   #glide: { frame: number; toEnd: boolean } | null = null;
@@ -204,11 +204,11 @@ export class TranscriptScrollOwner {
 
   readerInput(event?: Event): void {
     this.#moved();
-    if (event) {
-      this.#wheel =
-        event instanceof WheelEvent && event.deltaMode === WheelEvent.DOM_DELTA_PIXEL
-          ? (this.#wheel ?? 0) + Math.max(0, -event.deltaY)
-          : null;
+    if (event instanceof WheelEvent && event.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+      const wheel = (this.#wheel ??= { up: 0, down: 0 });
+      wheel[event.deltaY < 0 ? "up" : "down"] += Math.abs(event.deltaY);
+    } else if (event) {
+      this.#wheel = null;
     }
     this.#control = null;
     this.#releaseGrowth();
@@ -264,12 +264,16 @@ export class TranscriptScrollOwner {
     if (asked === null) {
       return;
     }
+    const minimumJump = Math.max(0, grown - asked.down);
     const landsTooFar =
-      grown > 0 && !this.touching && !this.gliding && up >= grown - 1 && up - asked > grown / 2;
+      grown > 0 &&
+      !this.touching &&
+      !this.gliding &&
+      up >= minimumJump - 1 &&
+      up - asked.up > minimumJump / 2;
     if (landsTooFar) {
       nativeScrollTop?.set?.call(element, top + grown);
     }
-    this.#wheel = Math.max(0, asked - Math.max(0, landsTooFar ? up - grown : up));
   }
 
   #clamped(element: HTMLElement, top: number): boolean {
@@ -374,6 +378,12 @@ export class TranscriptScrollOwner {
       this.#write(this.#top);
     }
     this.#takeBackGrowth(element);
+    const asked = this.#wheel;
+    if (asked) {
+      const moved = this.#top - this.#read(element);
+      const direction = moved > 0 ? "up" : "down";
+      asked[direction] = Math.max(0, asked[direction] - Math.abs(moved));
+    }
     if (this.gliding) {
       this.#top = this.#read(element);
       this.#growth.forget();
@@ -728,7 +738,9 @@ export class TranscriptScrollOwner {
     }
     const room = element.scrollTop;
     this.#grown = this.moving && missing > 0 ? this.#grown + missing : 0;
-    this.#wheel = this.#wheel === null ? null : Math.min(this.#wheel, room);
+    if (this.#wheel) {
+      this.#wheel.up = Math.min(this.#wheel.up, room);
+    }
     this.#previousStart = this.#read(element) - room;
     this.#setBoxHeight(box, bounds.height + missing);
     this.#hold();

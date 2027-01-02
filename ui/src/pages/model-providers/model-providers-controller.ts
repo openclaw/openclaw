@@ -5,7 +5,10 @@ import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import {
+  currentConfigObject,
+  resolveEditableSnapshotConfig,
+} from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
@@ -149,6 +152,7 @@ export function createModelProviders(
         resetConnectionState();
       } else if (change.connectionChanged && !change.identityChanged) {
         mutations.retire();
+        configActions.resetVerification();
         state.busy = {};
         installedAgents.reset({ preserveVisibleData: true });
       }
@@ -159,6 +163,9 @@ export function createModelProviders(
         if ((profilesVisible && !allowed) || (readAccess && !canRead)) {
           gateway.invalidate();
           invalidateRequests();
+          if (!canRead) {
+            discovery.reset();
+          }
           resetConnectionState();
         }
         profilesVisible = allowed;
@@ -234,8 +241,11 @@ export function createModelProviders(
     setProbeResult,
     getConfig: () => context.runtimeConfig,
   });
+  const canBrowse = () =>
+    canMutate() ||
+    (gateway.connected && readAccess && !profilesVisible && Boolean(state.selectedAgentId));
   const discovery = createModelProviderDiscovery({
-    canOpen: canMutate,
+    canOpen: canBrowse,
     getOwner: () => ({
       client: context.gateway.snapshot.client,
       agentId: context.settingsAgentSelection.state.selectedId,
@@ -285,6 +295,7 @@ export function createModelProviders(
       };
     },
     canStart: canMutate,
+    onDiscover: () => discovery.open(inputs.routeData?.firstRun === true),
     onApiKey: openApiKey,
     canContinue: () => mutationBlockedReason() === null,
     refresh: (providerId) => {
@@ -379,6 +390,7 @@ export function createModelProviders(
         catalogSearch,
         state.data?.authStatus,
         openApiKey,
+        () => discovery.open(inputs.routeData?.firstRun === true),
       );
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
@@ -398,7 +410,15 @@ export function createModelProviders(
     },
   );
   function syncConfig() {
-    if (!context.runtimeConfig.state.configSnapshot && !context.runtimeConfig.state.configLoading) {
+    const { configSnapshot, configLoading, configForm } = context.runtimeConfig.state;
+    if (!configLoading && !configSnapshot) {
+      void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
+    } else if (
+      !configLoading &&
+      !configForm &&
+      configSnapshot &&
+      !resolveEditableSnapshotConfig(configSnapshot)
+    ) {
       void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     }
     profileActions.flushPendingOrders();
@@ -406,7 +426,7 @@ export function createModelProviders(
   onSettled(() => {
     connected = true;
     gateway.connect();
-    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+    syncConfig();
     let location = context.router.getState().location;
     const syncAgent = () => {
       discovery.synchronize();
@@ -522,6 +542,7 @@ export function createModelProviders(
 
   function resetAgentScopeState() {
     mutations.retire();
+    configActions.resetVerification();
     pendingCredentialInvalidation = false;
     login.reset();
     state.busy = {};
@@ -743,6 +764,10 @@ export function createModelProviders(
       addProviderId: state.addProvider?.provider ?? "",
       ...(state.addProvider?.profileId && { addProviderProfileId: state.addProvider.profileId }),
       addProviderKey: state.addProviderKey,
+      ...(state.addProvider?.retry && {
+        onRetryAddedKey: configActions.retryAddedKey,
+        retryProbeOnly: !state.addProvider.retry.activate,
+      }),
       onRefresh: () =>
         void (rosterError
           ? context.agents.refreshList()
@@ -771,7 +796,7 @@ export function createModelProviders(
       onCatalogRetry: () => retryCatalog(),
       onDiscover: () => {
         setMessage("connection", null);
-        discovery.open();
+        discovery.open(inputs.routeData?.firstRun === true);
       },
       catalogSearchRef: (element: HTMLInputElement) => {
         catalogSearch = element;
@@ -781,19 +806,26 @@ export function createModelProviders(
     return {
       props,
       cards,
+      initialConfigLoading:
+        context.runtimeConfig.state.configLoading && !context.runtimeConfig.state.configSnapshot,
       installedAgentsAvailable: installedAgents.available(),
       loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
+        canBrowse: canBrowse(),
+        browseOnly: !profilesVisible,
         agentLabel,
-        credentialChoices:
-          data.authStatus?.providerCapabilities?.flatMap(
-            (provider) =>
-              provider.loginOptions?.map((option) =>
-                option.kind === "secret" && option.requiresSetup
-                  ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
-                  : option.id,
-              ) ?? [],
-          ) ?? [],
+        get credentialChoices() {
+          return (
+            data.authStatus?.providerCapabilities?.flatMap(
+              (provider) =>
+                provider.loginOptions?.map((option) =>
+                  option.kind === "secret" && option.requiresSetup
+                    ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
+                    : option.id,
+                ) ?? [],
+            ) ?? []
+          );
+        },
       },
     };
   }
@@ -803,6 +835,7 @@ export function createModelProviders(
     installedAgents,
     discovery,
     login,
+    keyWizard: configActions.keyWizard,
     mutations,
     logoutSaving: mutations.logoutSaving,
     retryCatalog,

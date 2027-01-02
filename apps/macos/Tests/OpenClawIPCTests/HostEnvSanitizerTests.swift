@@ -77,6 +77,17 @@ struct HostEnvSanitizerTests {
         #expect(env["BAD-KEY"] == inherited["BAD-KEY"])
     }
 
+    @Test(arguments: [false, true])
+    func `rsync shell request override is blocked but inherited operator setting remains`(shellWrapper: Bool) {
+        let env = HostEnvSanitizer.sanitize(
+            searchPaths: Self.searchPaths,
+            overrides: ["rsync_rsh": "/request/shell"],
+            shellWrapper: shellWrapper,
+            inherited: ["RSYNC_RSH": "/operator/shell"])
+        #expect(env["RSYNC_RSH"] == "/operator/shell")
+        #expect(env["rsync_rsh"] == nil)
+    }
+
     @Test func `sanitize blocks shell trace variables`() {
         let env = HostEnvSanitizer.sanitize(searchPaths: Self.searchPaths, overrides: [
             "SHELLOPTS": "xtrace",

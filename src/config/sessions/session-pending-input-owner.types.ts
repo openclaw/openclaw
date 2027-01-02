@@ -21,6 +21,7 @@ export type SessionPendingInputOwner = Omit<
   assertMentionInvitationCurrent?: () => void;
   authority?: SessionPendingInputAuthority;
   consumed?: true;
+  awaitsCommittedReply?: true;
   promotedOwner?: SessionPendingInputOwner;
   settling?: true;
   finish: (
@@ -32,4 +33,12 @@ export type SessionPendingInputOwner = Omit<
   dedupeRetryAvailable?: true;
   preserveQueuedForRestart?: true;
   sources?: readonly SessionPendingInputOwner[];
+};
+
+export type SessionPendingInputTransactionOwner = Omit<
+  SessionPendingInputOwner,
+  "finish" | "release" | "relinquish" | "sources" | "promotedOwner"
+> & {
+  sources?: readonly SessionPendingInputTransactionOwner[];
+  promotedOwner?: SessionPendingInputTransactionOwner;
 };

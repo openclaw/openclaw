@@ -102,7 +102,7 @@ export function bindPendingChatRecovery(
 ): void {
   const owner = receiptOwners.get(receipt);
   if (owner) {
-    owner.deferredChatRecovery = marker?.admittedSource?.kind === "gateway" ? marker : undefined;
+    owner.deferredChatRecovery = marker?.admittedSource ? marker : undefined;
   }
 }
 
@@ -297,8 +297,10 @@ type PendingInputStageOptions = PendingInputRequest & {
     "input_id" | "request_hash" | "message_json"
   > & { failedTask?: true };
   trackCompletion?: boolean;
+  awaitsCommittedReply?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
+  replacesIdempotencyKey?: string;
   reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
   reclaimCancelledSourceTurn?: boolean;
   voiceRedelivery?: VoiceTranscriptRedelivery;
@@ -361,7 +363,15 @@ export function stageSessionPendingInput(
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
     };
     return admission
-      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+      ? runOpenClawAgentWriteAdmission(
+          {
+            ...toDatabaseOptions(admission),
+            admissionScope: {
+              chatKeys: [resolveSqliteSessionKey(captured.sessionKey, captured.agentId)],
+            },
+          },
+          stage,
+        )
       : stage();
   });
 }
@@ -808,6 +818,7 @@ async function stagePreparedPendingInput(
           options.assertCurrent();
         },
         consumed: true,
+        ...(options.awaitsCommittedReply ? { awaitsCommittedReply: true as const } : {}),
       };
       registerSessionPendingInputOwner(owner);
       retained = true;
@@ -882,10 +893,12 @@ async function stagePreparedPendingInput(
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,
+            replacesIdempotencyKey: options.replacesIdempotencyKey,
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??
-              (options.recoverySource && options.recoverySource.kind !== "unavailable"
+              (options.recoverySource &&
+              (options.recoverySource.kind !== "unavailable" || options.recoverySource.ownerRelay)
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),
           },

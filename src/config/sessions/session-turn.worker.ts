@@ -30,6 +30,7 @@ import {
   readTranscriptContextVersionInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import type { ResolvedSessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
+import { sessionActorWriteKeys } from "./session-actor-command.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
@@ -489,6 +490,8 @@ export function applySessionTurn<T>(
             },
           ),
         { messages: input.options.messages.length },
+        false,
+        sessionActorWriteKeys(input.sessionKey, input),
       ),
     () => selectedPostimage,
   );

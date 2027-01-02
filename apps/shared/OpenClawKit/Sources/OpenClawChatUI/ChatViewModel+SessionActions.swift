@@ -550,11 +550,17 @@ extension OpenClawChatViewModel {
             if succeeded.contains(where: {
                 self.matchesCurrentSessionKey(incoming: $0, agentId: targets[$0]?.agentID, current: self.sessionKey)
             }) {
-                self.switchSession(to: self.resolvedMainSessionKey)
+                self.leaveCurrentSession(archived: action == .archive)
             }
         }
         self.refreshSessions(limit: Self.sessionListFetchLimit)
         return result
+    }
+
+    private func leaveCurrentSession(archived: Bool) {
+        guard !self.isTransportDetached, self.pendingCachedSelection == nil else { return }
+        self.switchSession(to: self.resolvedMainSessionKey)
+        if archived { self.onCurrentSessionArchived?() }
     }
 
     public func requestSessionReset() {
@@ -624,13 +630,14 @@ extension OpenClawChatViewModel {
             })
     }
 
+    @discardableResult
     private func mutateSessionOptimistically(
         target: OpenClawChatSessionTarget,
         field: OpenClawChatSessionSidebarData.Field,
         incarnation: String? = nil,
         update: @escaping (inout OpenClawChatSessionEntry) -> Void,
         mutation: @escaping @MainActor (OpenClawChatSessionMutationRouteLease) async throws
-            -> OpenClawChatSessionPatchReceipt?)
+            -> OpenClawChatSessionPatchReceipt?) -> Task<Bool, Never>
     {
         let transport = self.transport
         let presentation = self.currentSessionSnapshot()
@@ -653,7 +660,7 @@ extension OpenClawChatViewModel {
             }
             if field == .pinned { self.sessions = OpenClawChatSessionListOrganizer.organize(self.sessions) }
         }
-        Task {
+        return Task {
             do {
                 guard let routeLease = await transport.acquireSessionMutationRouteLease() else {
                     throw OpenClawChatTransportSendError.notDispatched
@@ -661,14 +668,16 @@ extension OpenClawChatViewModel {
                 let receipt = try await mutation(routeLease)
                 owner?.finishMutation(token, receipt: receipt)
                 self.refreshSessions()
+                return true
             } catch {
                 owner?.finishMutation(token, receipt: nil)
-                guard self.isCurrentSession(presentation) else { return }
+                guard self.isCurrentSession(presentation) else { return false }
                 self.undoSessionMutation(field, originals: originals, update: update)
                 self.reportFailure(String(localized: "Couldn’t update this chat."), error, while: "update chat")
                 let failure = error.localizedDescription
                 chatSessionActionsLogger.error(
                     "sessions.patch(\(field.rawValue, privacy: .public)) failed \(failure, privacy: .public)")
+                return false
             }
         }
     }
@@ -1194,18 +1203,19 @@ extension OpenClawChatViewModel {
             })
     }
 
-    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) {
+    /// The returned task ends once the Gateway has answered, with whether it accepted the change.
+    @discardableResult
+    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) -> Task<Bool, Never>? {
         let key = session.key
         let target = self.sessionMutationTarget(key: key, agentID: session.agentId)
         guard archived else {
-            Task { await self.restoreSession(session) }
-            return
+            return Task { await self.restoreSession(session) }
         }
         guard let expectedSessionID = ChatPayloadDecoding.trimmedNonEmptyString(session.sessionId) else {
             self.errorText = String(localized: "Couldn’t archive this chat.")
-            return
+            return nil
         }
-        self.mutateSessionOptimistically(
+        return self.mutateSessionOptimistically(
             target: target,
             field: .archived,
             incarnation: session.sessionId,
@@ -1222,8 +1232,7 @@ extension OpenClawChatViewModel {
                     expectedSessionID: expectedSessionID,
                     archived: true)
                 if self.matchesCurrentSessionKey(incoming: key, agentId: target.agentID, current: self.sessionKey) {
-                    // The archived session rejects new sends; return to the main session.
-                    self.switchSession(to: self.resolvedMainSessionKey)
+                    self.leaveCurrentSession(archived: true)
                 }
                 return receipt
             })

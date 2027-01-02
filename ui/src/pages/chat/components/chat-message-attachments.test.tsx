@@ -642,23 +642,29 @@ describe("attachment sidebar source ownership", () => {
     },
   );
 
-  it("retries a failed managed attachment resolution", async () => {
+  it("retries a failed managed attachment through the fork showing it", async () => {
     const attachmentId = crypto.randomUUID();
     const artifactId = `artifact_managed_document_${attachmentId}`;
     const source = `/api/chat/media/outgoing/agent%3Amain%3Amain/${attachmentId}/full`;
     const ticketedUrl = `${source}?mediaTicket=recovered`;
     const resolveArtifactDownload = vi
-      .fn<() => Promise<{ url: string } | null>>()
+      .fn<(request: { sessionKey: string }) => Promise<{ url: string } | null>>()
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ url: ticketedUrl });
-    drawReactive(() => [managedAttachment(source, artifactId)], { resolveArtifactDownload });
+    drawReactive(() => [managedAttachment(source, artifactId)], {
+      sessionKey: "agent:main:fork",
+      resolveArtifactDownload,
+    });
     await flushAttachmentResolution();
     expect(card("--blocked")).not.toBeNull();
 
     container.querySelector<HTMLButtonElement>(".chat-assistant-attachment-card__retry")?.click();
     await flushAttachmentResolution();
 
-    expect(resolveArtifactDownload).toHaveBeenCalledTimes(2);
+    expect(resolveArtifactDownload.mock.calls.map(([request]) => request.sessionKey)).toEqual([
+      "agent:main:fork",
+      "agent:main:fork",
+    ]);
     expect(card("--blocked")).toBeNull();
     expect(attr("__download", "href")).toBe(ticketedUrl);
   });

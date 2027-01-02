@@ -61,7 +61,7 @@ class GatewayDevicePairingRuntimeTest {
       }
 
       runtime.approveDevicePairing("request-1", "device-1")
-      gateway.await { runtime.devicePairingMutation.value == null && runtime.nodesDevicesNoticeText.value != null }
+      gateway.await { runtime.devicePairingMutation.value == null && runtime.confirmedDevicePairing.value != null }
 
       val requests = gateway.requests.filter { it.method.startsWith("device.pair.") }
       assertEquals(
@@ -69,7 +69,7 @@ class GatewayDevicePairingRuntimeTest {
         requests.map { it.method },
       )
       assertEquals("""{"requestId":"request-1"}""", requests.first().params.toString())
-      assertEquals("Device approved.", runtime.nodesDevicesNoticeText.value)
+      assertEquals(GatewayDevicePairingMutation(GatewayDevicePairingAction.Approve, "request-1"), runtime.confirmedDevicePairing.value)
       assertEquals(
         listOf("device-1"),
         runtime.nodesDevicesSummary.value.pairedDevices
@@ -103,7 +103,7 @@ class GatewayDevicePairingRuntimeTest {
         gateway.requests.filter { it.method.startsWith("device.pair.") }.map { it.method },
       )
 
-      assertEquals(null, runtime.nodesDevicesNoticeText.value)
+      assertEquals(null, runtime.confirmedDevicePairing.value)
       assertEquals(
         "Could not verify the device pairing change. Refresh and try again.",
         runtime.nodesDevicesErrorText.value,
@@ -137,7 +137,7 @@ class GatewayDevicePairingRuntimeTest {
       runtime.approveDevicePairing("request-1", "device-1")
       gateway.await { runtime.devicePairingMutation.value == null && runtime.nodesDevicesErrorText.value != null }
 
-      assertEquals(null, runtime.nodesDevicesNoticeText.value)
+      assertEquals(null, runtime.confirmedDevicePairing.value)
       assertEquals("device pairing approval denied", runtime.nodesDevicesErrorText.value)
     }
 

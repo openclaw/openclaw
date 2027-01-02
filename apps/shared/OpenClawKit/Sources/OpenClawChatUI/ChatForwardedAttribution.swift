@@ -23,15 +23,38 @@ public struct OpenClawForwardedSessionAccess {
     public let generation: UInt64
     let canRead: @MainActor (OpenClawChatSessionLink) async -> Bool
     let readSend: @MainActor (_ sessionKey: String, _ runID: String) async -> Data?
+    let resender: OpenClawSentMessageResender?
 
     public init(
         generation: UInt64,
         readSend: @escaping @MainActor (_ sessionKey: String, _ runID: String) async -> Data? = { _, _ in nil },
+        resender: OpenClawSentMessageResender? = nil,
         canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool)
     {
         self.generation = generation
         self.readSend = readSend
+        self.resender = resender
         self.canRead = canRead
+    }
+}
+
+public struct OpenClawSentMessageResender {
+    public struct Message {
+        public let sessionKey: String
+        public let sessionID: String
+        public let text: String
+        public let runID: String
+    }
+
+    let isAllowed: @MainActor () async -> Bool
+    let send: @MainActor (Message) async throws -> Void
+
+    public init(
+        isAllowed: @escaping @MainActor () async -> Bool,
+        send: @escaping @MainActor (Message) async throws -> Void)
+    {
+        self.isAllowed = isAllowed
+        self.send = send
     }
 }
 
@@ -77,7 +100,6 @@ extension OpenClawChatViewModel {
 struct ChatForwardedAttributionLine: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawChatUserAccent) private var userAccent
-    @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawForwardedSession) private var open
     @Environment(\.openClawForwardedSessionAccess) private var access
     @Environment(\.openClawChatSessionLinkAvailable) private var isAvailable
@@ -85,7 +107,6 @@ struct ChatForwardedAttributionLine: View {
     @State private var sharingRevision: UInt64 = 0
     let source: ChatForwardedSource
     let sharingChanges: PassthroughSubject<String?, Never>
-    let showsAssistantAvatar: Bool
 
     private struct AccessTarget: Equatable {
         let generation: UInt64
@@ -147,7 +168,6 @@ struct ChatForwardedAttributionLine: View {
                 }
             }
             .accessibilityIdentifier("chat-forwarded-attribution")
-            .padding(.leading, self.showsAssistantAvatar && !self.isRunContent ? 38 : 0)
         }
         .onReceive(self.sharingChanges) { key in
             guard self.source.needsAccessRefresh(for: key) else { return }

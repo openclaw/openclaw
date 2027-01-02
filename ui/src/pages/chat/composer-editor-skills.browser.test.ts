@@ -18,6 +18,7 @@ import { createReferenceComposerBinding } from "../../lib/reactive/composer-edit
 import "../../test-helpers/load-styles.ts";
 import "./components/composer-editor-references.ts";
 import { composerSkillExtension } from "./components/composer-editor-skills.ts";
+import { composerWebLinkExtension } from "./components/composer-editor-web-links.ts";
 
 function fixture(value: string, person = false) {
   replaceSlashCommands([
@@ -72,6 +73,318 @@ it("reveals a fenced session reference when only its opening fence is removed", 
   const fence = f.view().state.doc.line(2);
   f.view().dispatch({ changes: { from: fence.from, to: fence.to, insert: "Notes:" } });
   expect(session()?.textContent).toBe("Design notes");
+});
+
+it("waits for a space after a typed URL and lets the author edit it in place", async () => {
+  const f = fixture("");
+  const raw = "https://docs.example.org/start?x=2#notes";
+  const chip = () => f.surface.querySelector<HTMLButtonElement>(".chat-composer-web-link");
+  focusComposerInput(f.input);
+  await userEvent.keyboard(raw);
+  expect(readComposerEditor(f.input)).toBeUndefined();
+  await userEvent.keyboard(" ");
+  await expect.poll(chip).not.toBeNull();
+  expect(chip()?.textContent).toBe("docs.example.org/start");
+  expect(chip()?.title).toBe(raw);
+  await userEvent.click(chip()!);
+  expect(chip()).toBeNull();
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  await userEvent.keyboard("{Backspace} ");
+  expect(chip()?.title).toBe(raw.slice(0, -1));
+  expect(f.input.value).toBe(`${raw.slice(0, -1)}  `);
+});
+
+it("keeps a typed URL editable after Backspace until the first space", async () => {
+  const f = fixture("");
+  focusComposerInput(f.input);
+  await userEvent.keyboard("https://example.org/ab{Backspace}");
+  await new Promise(requestAnimationFrame);
+  expect(f.input.value).toBe("https://example.org/a");
+  expect(readComposerEditor(f.input)).toBeUndefined();
+  await userEvent.keyboard("c ");
+  await expect
+    .poll(() => f.surface.querySelector(".chat-composer-web-link")?.textContent)
+    .toBe("example.org/ac");
+});
+
+it("detects a web scheme joined by deletion in a rich draft", async () => {
+  const f = fixture("$clawhub https:/x/example.org");
+  await expect.poll(f.chip).not.toBeNull();
+  focusComposerInput(f.input);
+  const at = f.input.value.indexOf("x/") + 1;
+  selectComposerInput(f.input, at, at);
+  await userEvent.keyboard("{Backspace}{End} ");
+  await expect
+    .poll(() => f.surface.querySelector(".chat-composer-web-link")?.textContent)
+    .toBe("example.org");
+});
+
+it("keeps a pasted suffix editable when the author already typed the scheme", async () => {
+  const f = fixture("$clawhub ");
+  await expect.poll(f.chip).not.toBeNull();
+  focusComposerInput(f.input);
+  selectComposerInput(f.input, f.input.value.length, f.input.value.length);
+  await userEvent.keyboard("https://");
+  const data = new DataTransfer();
+  data.setData("text/plain", "example.org/notes?view=compact");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  const raw = "https://example.org/notes?view=compact";
+  expect(f.input.value).toBe(`$clawhub ${raw}`);
+  expect(f.surface.querySelector(".chat-composer-web-link")).toBeNull();
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  await userEvent.keyboard(" ");
+  expect(f.surface.querySelector(".chat-composer-web-link")?.getAttribute("title")).toBe(raw);
+});
+
+it("shares one ordered skill projection across display and atomic edits", () => {
+  const f = fixture("");
+  const segment = "https://example.org/?q=$clawhub $clawhub ";
+  const count = 2500;
+  let state = EditorState.create({
+    doc: segment.repeat(count),
+    extensions: [composerSkillExtension(f.input), composerWebLinkExtension],
+  });
+  for (const extra of ["", "more "]) {
+    const from = (count / 2) * segment.length;
+    if (extra) {
+      state = state.update({ changes: { from, insert: extra }, userEvent: "input.type" }).state;
+    }
+    const view = { state } as EditorView;
+    const [visible] = state.facet(EditorView.decorations);
+    if (!visible || typeof visible === "function") {
+      throw new Error("Expected state-owned skill decorations");
+    }
+    expect(state.facet(EditorView.atomicRanges)[0]!(view)).toBe(visible);
+    expect(visible.size).toBe(count);
+    const positions: number[] = [];
+    for (const cursor = visible.iter(); cursor.value; cursor.next()) {
+      positions.push(cursor.from);
+    }
+    expect(positions).toEqual(
+      Array.from(
+        { length: count },
+        (_, index) =>
+          index * segment.length +
+          segment.lastIndexOf("$") +
+          (index >= count / 2 ? extra.length : 0),
+      ),
+    );
+  }
+});
+
+it("maps link decorations through prose edits and rescans when Markdown changes", () => {
+  const raw = "https://example.org/notes";
+  const suffix = " [docs](https://example.org/guide)".repeat(20);
+  let state = EditorState.create({
+    doc: `Read ${raw}${suffix} today`,
+    extensions: composerWebLinkExtension,
+  });
+  const ranges = () => state.field(composerWebLinkExtension)!.ranges;
+  const widget = ranges().iter().value;
+  expect(ranges().size).toBe(1);
+  for (const insert of ["Please ", " now"]) {
+    const from = insert === " now" ? state.doc.length : 0;
+    state = state.update({ selection: { anchor: from } }).state;
+    state = state.update({
+      changes: { from, insert },
+      selection: { anchor: from + insert.length },
+      userEvent: "input.type",
+    }).state;
+    expect(ranges().iter().value).toBe(widget);
+    expect(ranges().iter().from).toBe("Please Read ".length);
+  }
+  const from = ranges().iter().from;
+  state = state.update({
+    changes: [
+      { from, insert: "`" },
+      { from: from + raw.length, insert: "`" },
+    ],
+  }).state;
+  expect(ranges().size).toBe(0);
+});
+
+it("keeps a pasted query visible at the end of an active URL edit", async () => {
+  const raw = "https://example.org/releases";
+  const f = fixture(raw);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  const data = new DataTransfer();
+  data.setData("text/plain", "?view=compact");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  expect(f.input.value).toBe(`${raw}?view=compact`);
+  expect(chip()).toBeNull();
+  expect(undo(f.view())).toBe(true);
+  expect(f.input.value).toBe(raw);
+  expect(f.view().state.selection.main.head).toBe(raw.length);
+  expect(chip()).toBeNull();
+  expect(redo(f.view())).toBe(true);
+  expect(f.view().contentDOM.textContent).toContain(`${raw}?view=compact`);
+  expect(f.view().state.selection.main.head).toBe(`${raw}?view=compact`.length);
+  expect(chip()).toBeNull();
+  await userEvent.keyboard("&page=2 ");
+  expect(chip()?.getAttribute("title")).toBe(`${raw}?view=compact&page=2`);
+});
+
+it("keeps an unopened URL compact when redoing its paste", async () => {
+  const raw = "https://example.org/releases?view=compact";
+  const f = fixture("$clawhub ");
+  await expect.poll(() => readComposerEditor(f.input)).toBeDefined();
+  focusComposerInput(f.input);
+  const at = f.input.value.length;
+  selectComposerInput(f.input, at, at);
+  const data = new DataTransfer();
+  data.setData("text/plain", raw);
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  expect(chip()?.getAttribute("title")).toBe(raw);
+  expect(undo(f.view())).toBe(true);
+  expect(chip()).toBeNull();
+  expect(redo(f.view())).toBe(true);
+  expect(chip()?.getAttribute("title")).toBe(raw);
+});
+
+it("keeps the caret visible after replacing the host of a revealed URL", async () => {
+  const f = fixture("https://example.org/releases");
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  selectComposerInput(f.input, 0, "https://example.org".length);
+  const data = new DataTransfer();
+  data.setData("text/plain", "https://example.net");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  expect(f.input.value).toBe("https://example.net/releases");
+  expect(chip()).toBeNull();
+  await userEvent.keyboard("/v2");
+  expect(f.input.value).toBe("https://example.net/v2/releases");
+});
+
+it("keeps a URL revealed across paste while the caret is inside it", async () => {
+  const raw = "https://example.org/releases";
+  const f = fixture(raw);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  const at = raw.indexOf("releases");
+  selectComposerInput(f.input, at, at);
+  const data = new DataTransfer();
+  data.setData("text/plain", "stable/");
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+  );
+  expect(f.input.value).toBe("https://example.org/stable/releases");
+  expect(chip()).toBeNull();
+  expect(undo(f.view())).toBe(true);
+  expect(f.input.value).toBe(raw);
+  expect(f.view().state.selection.main.head).toBe(at);
+  expect(chip()).toBeNull();
+  expect(redo(f.view())).toBe(true);
+  expect(f.view().state.selection.main.head).toBe(at + "stable/".length);
+  expect(chip()).toBeNull();
+  await userEvent.keyboard("v2/");
+  expect(f.input.value).toBe("https://example.org/stable/v2/releases");
+});
+
+it("shows raw text instead of edit buttons for a read-only draft", async () => {
+  const raw = "https://example.org/releases";
+  const f = fixture(raw);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  f.input.readOnly = true;
+  syncComposerInput(f.input);
+  await expect.poll(chip).toBeNull();
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  f.input.readOnly = false;
+  syncComposerInput(f.input);
+  await expect.poll(chip).not.toBeNull();
+});
+
+it.each(['"title"', "'title'", "(title)"])(
+  "keeps a reference with %s raw beside a log URL",
+  async (title) => {
+    const f = fixture(
+      `[ts]: GET https://example.org/log\n\n[docs]: https://example.org/docs ${title}`,
+    );
+    await expect.poll(() => readComposerEditor(f.input)).toBeDefined();
+    const chips = f.surface.querySelectorAll(".chat-composer-web-link");
+    expect(chips).toHaveLength(1);
+    expect(chips[0]?.getAttribute("aria-label")).toBe("https://example.org/log");
+  },
+);
+
+it("keeps dollar names literal in Markdown destinations and autolinks", async () => {
+  const destination = "https://example.org/?ref=$clawhub";
+  const initial = `https://example.net/ [docs](${destination}) <${destination}>`;
+  const f = fixture(initial);
+  await expect.poll(() => readComposerEditor(f.input)).toBeDefined();
+  expect(f.surface.querySelectorAll(".chat-composer-web-link")).toHaveLength(1);
+  expect(f.chip()).toBeNull();
+  const at = initial.indexOf("$clawhub");
+  expect(readComposerEditor(f.input)?.isAtomicRange(at, at + 8)).toBe(false);
+});
+
+it("treats skill names inside a URL as literal text even while editing", async () => {
+  const raw = "https://example.org/?ref=$clawhub&mode=1";
+  const f = fixture(`${raw} $clawhub`);
+  const chip = () => f.surface.querySelector(".chat-composer-web-link");
+  await expect.poll(chip).not.toBeNull();
+  await userEvent.click(chip()!);
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  expect(f.surface.querySelectorAll(".chat-composer-skill")).toHaveLength(1);
+  const at = raw.indexOf("hub");
+  selectComposerInput(f.input, at, at);
+  await userEvent.keyboard("x");
+  expect(f.input.value).toBe(`${raw.replace("hub", "xhub")} $clawhub`);
+});
+
+it("reveals the URL under the cursor without expanding an earlier chip", async () => {
+  const f = fixture("https://example.org ");
+  const chips = () => f.surface.querySelectorAll(".chat-composer-web-link");
+  await expect.poll(() => chips().length).toBe(1);
+  focusComposerInput(f.input);
+  selectComposerInput(f.input, f.input.value.length, f.input.value.length);
+  const raw = "https://example.net/a";
+  await userEvent.keyboard(raw);
+  expect(chips()).toHaveLength(1);
+  await userEvent.keyboard(" ");
+  expect(chips()).toHaveLength(2);
+  await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+  expect(chips()).toHaveLength(1);
+  expect(f.view().contentDOM.textContent).toContain(raw);
+  await userEvent.keyboard("b");
+  expect(f.input.value).toBe("https://example.org https://example.net/ba ");
+});
+
+it("chips only bare web URLs on paste and copies the exact source alongside session chips", async () => {
+  const f = fixture("");
+  const raw = "HTTP://Example.org/a_(b)?v=%2F#part";
+  const message = `See (${raw}). [Design](/chat?session=agent:main:design) [docs](${raw}) <${raw}> \`${raw}\`\n~~~\n${raw}\n~~~`;
+  focusComposerInput(f.input);
+  f.input.value = message;
+  f.input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+  const chips = () => f.surface.querySelectorAll(".chat-composer-web-link");
+  await expect.poll(() => chips().length).toBe(1);
+  expect(chips()[0]?.getAttribute("aria-label")).toBe(raw);
+  expect(f.surface.querySelector(".markdown-session-link--titled")?.textContent).toBe("Design");
+  selectComposerInput(f.input, 0, message.length);
+  const clipboard = new DataTransfer();
+  f.view().contentDOM.dispatchEvent(
+    new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard }),
+  );
+  expect(clipboard.getData("text/plain")).toBe(message);
+  expect(undo(f.view())).toBe(true);
+  expect(f.input.value).toBe("");
+  expect(redo(f.view())).toBe(true);
+  expect(f.input.value).toBe(message);
+  expect(chips()).toHaveLength(1);
 });
 
 it("restores the selected draft text as soon as the rich composer regains focus", async () => {
@@ -131,6 +444,10 @@ it("keeps plain typing native, then activates on a completed or pasted known ski
   await userEvent.keyboard(" ");
   await expect.poll(f.chip).not.toBeNull();
   expect(f.input.value).toBe("Use $clawhub ");
+  const shortened = fixture("");
+  focusComposerInput(shortened.input);
+  await userEvent.keyboard("$clawhubx{Backspace}");
+  await expect.poll(shortened.chip).not.toBeNull();
   const pasted = fixture("");
   focusComposerInput(pasted.input);
   pasted.input.value = "$clawhub";
