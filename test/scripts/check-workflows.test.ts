@@ -20,6 +20,7 @@ import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
 import {
+  cachedPrekAvailable,
   resolveCachedHook,
   runCachedHook,
   goActionlint,
@@ -112,22 +113,72 @@ function readWindowsProbe() {
   return { workflow, probe, native };
 }
 
+const incompletePrekRecords: Record<string, Record<string, unknown>> = {
+  "missing-version": { language_version: undefined },
+  "invalid-version": { language_version: "1.27.04" },
+  "padded-version": { language_version: "1.27.4 " },
+  "version-prefix": { language_version: "v1.27.4" },
+  "missing-extra": { extra: undefined },
+  "null-extra": { extra: null },
+  "array-extra": { extra: [] },
+  "invalid-extra": { extra: { invalid: 2 } },
+};
+
 describe("check-workflows", () => {
-  it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
-    { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
-    { store: "misplaced", expected: ["probe", "checkout", "fallback"], status: 0 },
-    { store: "unverified", expected: ["probe", "checkout", "fallback"], status: 0 },
-    { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
-    { store: "different-revision", expected: ["fallback"], status: 0 },
-    { store: "missing-hook", expected: ["fallback"], status: 0 },
-    { store: "no-repos", expected: ["fallback"], status: 0 },
-    { store: "missing-checkout-marker", expected: ["fallback"], status: 0 },
-    { store: "partial-checkout-marker", expected: ["fallback"], status: 0 },
-    { store: "wrong-checkout", expected: ["fallback"], status: 0 },
-    { store: "wrong-repository", expected: ["fallback"], status: 0 },
-    { store: "missing-manifest", expected: ["fallback"], status: 0 },
-    { store: "shared", expected: ["fallback"], status: 0 },
-  ])(
+  it.skipIf(process.platform === "win32")(
+    "treats rejected Windows pnpm probes as unavailable without weakening argument checks",
+    () => {
+      const bin = tempDirs.make("workflow-probes-");
+      const calls = path.join(bin, "calls");
+      const env = {
+        PATH: bin,
+        SystemRoot: "C:\\Windows",
+        MARKER: calls,
+        npm_execpath: "C:\\tools\\pnpm.cmd",
+      };
+      const script = [
+        'case "$*" in',
+        '  *--version*) echo probe >> "$MARKER"; echo "prek 0.6.2";;',
+        '  *validate-config*) echo checkout >> "$MARKER"; echo "success: All configs are valid" >&2;;',
+        "  *) exit 12;;",
+        "esac",
+      ];
+      writeCommand(bin, "C:\\Windows\\System32\\cmd.exe", script);
+      writeCommand(bin, "pnpm.exe", script);
+      const home = "C:\\Tests & Tools";
+      const config = { home, file: home + "\\hook.yaml" };
+      expect(
+        cachedPrekAvailable({ ...env, npm_execpath: home + "\\pnpm.cmd" }, config, "win32"),
+      ).toBe(false);
+      expect(existsSync(calls)).toBe(false);
+      expect(cachedPrekAvailable(env, config, "win32")).toBe(false);
+      expect(readFileSync(calls, "utf8")).toBe("probe\n");
+      expect(cachedPrekAvailable({ ...env, npm_execpath: "pnpm.exe" }, config, "win32")).toBe(true);
+      expect(readFileSync(calls, "utf8")).toBe("probe\nprobe\ncheckout\n");
+    },
+  );
+  it
+    .skipIf(process.platform === "win32" || !hasPrekPackage())
+    .each([
+      { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
+      { store: "misplaced", expected: ["probe", "checkout", "fallback"], status: 0 },
+      { store: "unverified", expected: ["probe", "checkout", "fallback"], status: 0 },
+      { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
+      ...Object.keys(incompletePrekRecords).map((store) => ({
+        store,
+        expected: ["fallback"],
+        status: 0,
+      })),
+      { store: "different-revision", expected: ["fallback"], status: 0 },
+      { store: "missing-hook", expected: ["fallback"], status: 0 },
+      { store: "no-repos", expected: ["fallback"], status: 0 },
+      { store: "missing-checkout-marker", expected: ["fallback"], status: 0 },
+      { store: "partial-checkout-marker", expected: ["fallback"], status: 0 },
+      { store: "wrong-checkout", expected: ["fallback"], status: 0 },
+      { store: "wrong-repository", expected: ["fallback"], status: 0 },
+      { store: "missing-manifest", expected: ["fallback"], status: 0 },
+      { store: "shared", expected: ["fallback"], status: 0 },
+    ])(
     "chooses the offline prek runner only with a matching protected hook ($store)",
     ({ store, expected, status }) => {
       const { temp } = workflowFixture();
@@ -193,6 +244,9 @@ describe("check-workflows", () => {
         JSON.stringify({
           schema_version: 1,
           language: "golang",
+          language_version: "1.27.4",
+          extra: {},
+          ...incompletePrekRecords[store],
           repo: {
             url: repo,
             rev: store === "different-revision" ? "previous" : rev,
@@ -2333,6 +2387,8 @@ describe("check-workflows", () => {
             JSON.stringify({
               schema_version: 1,
               language: "golang",
+              language_version: "1.27.4",
+              extra: {},
               repo: { url: pin.repo, rev: pin.revision },
               dependencies: [],
               env_path: envPath,
@@ -2857,6 +2913,41 @@ describe("check-workflows", () => {
     expect(zizmorWheel("linux", "ppc64", gnu)).toBeUndefined();
   });
 
+  it.skipIf(process.platform === "win32").each(["pre-commit", "python3"])(
+    "uses installed %s before compiling missing packages and stops on scan failure",
+    (runner) => {
+      const { temp } = workflowFixture();
+      const bin = path.join(temp, "bin");
+      mkdirSync(bin);
+      writeCommand(bin, "node", ["echo post >> calls"]);
+      writeCommand(bin, runner, [
+        ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 21', "shift 2"] : []),
+        'if [ "$1" = "--version" ]; then exit 0; fi',
+        'test "$1 $2" = "run --config" && test -f "$3" || exit 22',
+        'test "$5 $6" = "--files .github/workflows/a.yaml" && test "$#" = 6 || exit 23',
+        'echo "$4" >> calls',
+        'if [ "$4" = zizmor ]; then exit 13; fi',
+        'test "$4" = actionlint',
+      ]);
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          "--import",
+          "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+          scriptPath,
+        ],
+        {
+          cwd: temp,
+          env: { HOME: temp, PATH: bin, XDG_CACHE_HOME: path.join(temp, "cache") },
+          encoding: "utf8",
+        },
+      );
+      expect(result.status, result.stderr).toBe(13);
+      expect(readFileSync(path.join(temp, "calls"), "utf8")).toBe("actionlint\nzizmor\n");
+      expect(result.stderr).toContain("[check-workflows] FAILED (exit 13)");
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "builds pinned tools on a host without published packages and reuses them offline",
     () => {
@@ -2872,7 +2963,11 @@ describe("check-workflows", () => {
       );
       writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
       for (const name of ["python", "python3", "pre-commit"]) {
-        writeCommand(bin, name, ['echo "unexpected $0" >> "$MARKER"', "exit 42"]);
+        writeCommand(bin, name, [
+          'case "$*" in *--version) exit 1;; esac',
+          'echo "unexpected $0" >> "$MARKER"',
+          "exit 42",
+        ]);
       }
       const run = (env: NodeJS.ProcessEnv = {}) =>
         spawnSync(
@@ -2924,6 +3019,7 @@ describe("check-workflows", () => {
       const cold = run();
       expect(cold.status, cold.stderr).toBe(0);
       expect(existsSync(readFileSync(`${marker}.binary`, "utf8").trimEnd())).toBe(false);
+      writeCommand(bin, "pre-commit", ['echo "unexpected $0" >> "$MARKER"', "exit 0"]);
       const warm = run({ OFFLINE: "yes" });
       expect(warm.status, warm.stderr).toBe(0);
       const binary = readFileSync(`${marker}.binary`, "utf8").trimEnd();

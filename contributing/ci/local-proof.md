@@ -342,11 +342,11 @@ a previous local run used.
 To skip one scanner, use `SKIP=actionlint pnpm check:workflows` or
 `SKIP=zizmor pnpm check:workflows`. The repository checks still run.
 The standard actionlint hook runs with `SKIP`, `PREK_SKIP` and `PREK_BINARY`
-cleared after selection. On platforms with a prek npm package, the checker
-tries an installed prek 0.6.2 first. If the pinned actionlint hook is cached,
-it checks whether pnpm can run that prek version offline. Otherwise it tries
-an installed `pre-commit` or `python3 -m pre_commit` before asking pnpm to
-download prek. The stock pre-commit path splits long file lists into batches.
+cleared after selection. The checker tries an installed prek 0.6.2 first.
+On platforms with a prek npm package and a cached actionlint hook, it checks
+whether pnpm can run that version offline. If pnpm cannot launch or validate
+the hook, it tries an installed `pre-commit` or `python3 -m pre_commit` before
+asking pnpm to download prek. Stock hooks split long file lists into batches.
 An installed runner can still need Git or Go downloads on its first run.
 
 If you change a hook, repeat its ID or add global settings, the checker
@@ -384,9 +384,11 @@ toolchain and module cache used for rebuilds. A cached Go hook matching the repo
 revision and dependencies must point back to its own installation, either
 directly or through a protected store alias. To reuse prek offline, restore both
 the pinned checkout in `repos/` and the compiled hook in `hooks/` at their original
-paths. The checker asks prek to validate the cached checkout without fetching.
-If either part is missing, it prefers an installed pre-commit runner over a
-download. If you uninstall Go, the checker can still use the hook offline when
+paths. The installation record needs the Go language version and the
+`extra` map [written by prek](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/hook.rs#L906-L919).
+The checker asks prek to validate the cached checkout without fetching.
+If either part is incomplete, it prefers an installed pre-commit runner over
+a download. If you uninstall Go, the checker can still use the hook offline when
 other users cannot recreate the toolchain directory.
 Both prek and completed Go hooks put the hook's bin directory first on PATH,
 then the managed toolchain if present. The checker verifies the default
@@ -492,13 +494,13 @@ request defaults to 120000 ms when the variable is unset. It accepts
 whole numbers from 1 to 2147483647. Other package managers and commands
 can also read this npm setting.
 
-When no matching wheel is available (including native Windows ARM64 and
-Linux ppc64le or s390x), the command builds zizmor with Cargo. If actionlint
-also needs its Go hook on a platform without a prek npm package, the same
-route builds prek. Install Rust with Cargo and the host's native build tools
-before the first run on these targets. Both builds use the exact published
-crate version and its lockfile. The command reuses the resulting executables
-from the cache after checking their versions. Go and Cargo run a fresh build
+When no matching zizmor wheel or prek npm package is available for a tool,
+the checker tries a verified Cargo build from the cache, then an installed
+`pre-commit` or `python3 -m pre_commit` to run the pinned hook. This lets an
+existing Python installation use a compatible wheel even if Node targets a
+different architecture. If those options are unavailable, install Rust with
+Cargo and the host's native build tools. Both builds use the exact published
+crate version and its lockfile. Go and Cargo run a fresh build
 from its private directory before removing it. If the cache refuses to launch
 a copy, the verified build is still usable. A failing scan is final.
 

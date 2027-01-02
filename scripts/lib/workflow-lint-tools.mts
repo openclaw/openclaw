@@ -22,9 +22,11 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { types } from "node:util";
+import { stripVTControlCharacters, types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
-import { findExecutableOnPath } from "../pnpm-runner.mts";
+import { valid as validSemver } from "semver";
+import { z } from "zod";
+import { createPnpmRunnerSpawnSpec, findExecutableOnPath } from "../pnpm-runner.mts";
 import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 import { parseStrictIntegerOption } from "./strict-integer-option.ts";
 
@@ -489,6 +491,55 @@ export function installedPrek(env: NodeJS.ProcessEnv, platform = process.platfor
   return undefined;
 }
 
+export function npmPrek(
+  env: NodeJS.ProcessEnv,
+  args: string[],
+  offline: boolean,
+  platform = process.platform,
+) {
+  return createPnpmRunnerSpawnSpec({
+    env,
+    platform,
+    pnpmArgs: [...(offline ? ["--offline"] : []), "dlx", `@j178/prek@${PREK_VERSION}`, ...args],
+  });
+}
+
+export function cachedPrekAvailable(
+  env: NodeJS.ProcessEnv,
+  { home, file }: NonNullable<ReturnType<typeof cachedPrekConfig>>,
+  platform = process.platform,
+) {
+  const probe = (...args: string[]) => {
+    try {
+      const spec = npmPrek({ ...env, PREK_HOME: home, PREK_QUIET: "0" }, args, true, platform);
+      return spawnSync(spec.command, spec.args, {
+        ...spec.options,
+        stdio: "pipe",
+        encoding: "utf8",
+      });
+    } catch {
+      // A Windows shim can reject the config path before any process starts.
+      // Only discovery may fall through to another runner.
+      return undefined;
+    }
+  };
+  const version = probe("--version");
+  if (
+    version?.status !== 0 ||
+    !PREK_BUILDS.includes(version.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "")
+  ) {
+    return false;
+  }
+  const config = probe("validate-config", file);
+  if (config?.status !== 0) {
+    return false;
+  }
+  const output = stripVTControlCharacters(config.stderr);
+  return (
+    /^success: All configs are valid$/mu.test(output) && !/^warning: Skipped hooks /mu.test(output)
+  );
+}
+
 function cacheExecutable<T extends string | undefined>(
   file: string,
   mismatch: string,
@@ -594,6 +645,7 @@ function runCompiledTool<T>(
   validate: CheckHook,
   build: (stage: string) => string | undefined,
   run: (file: string) => T,
+  beforeBuild?: () => T | undefined,
 ) {
   const file = buildPath(tool, version);
   const verify = (exe: string) => {
@@ -614,6 +666,10 @@ function runCompiledTool<T>(
     if (installed) {
       return run(installed);
     }
+  }
+  const alternative = beforeBuild?.();
+  if (alternative !== undefined) {
+    return alternative;
   }
   let stage: string | undefined;
   try {
@@ -690,6 +746,7 @@ export function runCargoTool(
   tool: "prek" | "zizmor",
   version: string,
   run: (file: string) => void,
+  beforeBuild: () => true | undefined,
 ) {
   const expected = `${tool} ${version}`;
   const ran = runCompiledTool(
@@ -715,6 +772,7 @@ export function runCargoTool(
       run(file);
       return true;
     },
+    beforeBuild,
   );
   if (!ran) {
     throw new Error(
@@ -1166,6 +1224,18 @@ function protectedGoCommands(dir: string, { args = [] }: GoHook) {
   return true;
 }
 
+// Prek deserializes the entire InstallInfo before matching a hook. An
+// incomplete record would turn an offline run into a new installation.
+const goInstallDetails = z.object({
+  language_version: z
+    .string()
+    .refine(
+      (version) =>
+        /^\d/u.test(version) && version.trimEnd() === version && validSemver(version) !== null,
+    ),
+  extra: z.record(z.string(), z.string()),
+});
+
 function goHookState(dir: string, hook: GoHook) {
   const file = join(dir, ".prek-hook.json");
   const marker = lstatSync(file, { throwIfNoEntry: false });
@@ -1208,6 +1278,9 @@ function goHookState(dir: string, hook: GoHook) {
       protectedGoCommands(dirname(toolchain), hook);
     if (!trusted) {
       return "unsafe";
+    }
+    if (!goInstallDetails.safeParse(info).success) {
+      return "cold";
     }
     const scanner = join(
       dir,

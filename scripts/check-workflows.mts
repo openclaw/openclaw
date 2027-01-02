@@ -30,7 +30,8 @@ import {
   installedPrek,
   matchesVersion,
   pinnedActionlintBuild,
-  PREK_BUILDS,
+  cachedPrekAvailable,
+  npmPrek,
   PREK_VERSION,
   stageZizmor,
   withConfiguredHook,
@@ -42,11 +43,7 @@ import {
   ZIZMOR_VERSION,
   zizmorWheel,
 } from "./lib/workflow-lint-tools.mts";
-import {
-  createPnpmRunnerSpawnSpec,
-  findExecutableOnPath,
-  readExecutableFirstLine,
-} from "./pnpm-runner.mts";
+import { findExecutableOnPath, readExecutableFirstLine } from "./pnpm-runner.mts";
 
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
 const WORKFLOW_DIR = ".github/workflows";
@@ -408,7 +405,7 @@ function emitSkippedFiles(stderr: Buffer): string | undefined {
 }
 
 function runHookBatches(
-  tool: "actionlint" | "zizmor",
+  tool: "actionlint" | "zizmor" | "pre-commit",
   command: string,
   args: string[],
   groups: string[][],
@@ -436,7 +433,7 @@ function runHookBatches(
       if (tool === "zizmor" && code === ZIZMOR_NO_INPUTS) {
         continue;
       }
-      const findings = tool === "actionlint" ? code === 1 : code >= 11 && code <= 14;
+      const findings = tool === "zizmor" ? code >= 11 && code <= 14 : code === 1;
       if (failure && (!findings || failure.message)) {
         return failure;
       }
@@ -599,8 +596,8 @@ function runHookRunner(
     return withConfiguredHook(configText, caches, ({ home, file }) => {
       env.PRE_COMMIT_HOME = home;
       const args = [...runner.args, "run", "--config", file, tool, "--files"];
-      if (plan.kind === "stock" && tool === "actionlint") {
-        const failure = runHookBatches(tool, runner.command, args, [selected], env);
+      if (plan.kind === "stock") {
+        const failure = runHookBatches("pre-commit", runner.command, args, [selected], env);
         if (failure) {
           throw new WorkflowFailure(failure);
         }
@@ -635,6 +632,19 @@ function runHookRunner(
   });
 }
 
+function runInstalledHook(
+  plan: WorkflowPlan,
+  files: string[],
+  env = workflowHookEnv(process.env, plan.kind),
+): true | undefined {
+  const runner = installedPreCommit(env);
+  if (!runner) {
+    return undefined;
+  }
+  runHookRunner(plan, files, env, runner);
+  return true;
+}
+
 function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const { tool, configText } = plan;
   const env = workflowHookEnv(process.env, plan.kind);
@@ -646,57 +656,19 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const packaged = !local && hasPrekPackage();
   const warm = packaged ? cachedPrekConfig(configText, plan.cache) : undefined;
   const offline = Boolean(warm && cachedPrekAvailable(env, warm));
-  if (packaged && !offline) {
-    const runner = installedPreCommit(env);
-    if (runner) {
-      return runHookRunner(plan, selected, env, runner);
-    }
-  }
-  const { home, file } = warm ?? preparePrekConfig(configText, plan.cache);
-  env.PREK_HOME = home;
-  const args = ["run", "--config", file, tool, "--files0-from", "-"];
-  if (!local && !packaged) {
-    return runCargoTool("prek", PREK_VERSION, (command) =>
-      runPrek({ command, args: [] }, args, env, selected, tool),
-    );
-  }
-  runPrek(local, args, env, selected, tool, offline);
-}
-
-function npmPrek(env: NodeJS.ProcessEnv, args: string[], offline: boolean) {
-  return createPnpmRunnerSpawnSpec({
-    env,
-    pnpmArgs: [...(offline ? ["--offline"] : []), "dlx", `@j178/prek@${PREK_VERSION}`, ...args],
-  });
-}
-
-function cachedPrekAvailable(
-  env: NodeJS.ProcessEnv,
-  { home, file }: NonNullable<ReturnType<typeof cachedPrekConfig>>,
-) {
-  const probe = (...args: string[]) => {
-    const spec = npmPrek({ ...env, PREK_HOME: home, PREK_QUIET: "0" }, args, true);
-    return spawnSync(spec.command, spec.args, {
-      ...spec.options,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
+  const scan = (runner: typeof local) => {
+    const { home, file } = warm ?? preparePrekConfig(configText, plan.cache);
+    const args = ["run", "--config", file, tool, "--files0-from", "-"];
+    runPrek(runner, args, { ...env, PREK_HOME: home }, selected, tool, offline);
   };
-  const version = probe("--version");
-  if (
-    version.status !== 0 ||
-    !PREK_BUILDS.includes(version.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "")
-  ) {
-    return false;
+  const installed = () => runInstalledHook(plan, selected, env);
+  if (!local && !packaged) {
+    return runCargoTool("prek", PREK_VERSION, (command) => scan({ command, args: [] }), installed);
   }
-  const config = probe("validate-config", file);
-  if (config.status !== 0) {
-    return false;
+  if (!local && !offline && installed()) {
+    return;
   }
-  const output = stripVTControlCharacters(config.stderr);
-  return (
-    /^success: All configs are valid$/mu.test(output) && !/^warning: Skipped hooks /mu.test(output)
-  );
+  scan(local);
 }
 
 function runPrek(
@@ -775,7 +747,7 @@ async function runZizmor(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenam
   }
   const platform = zizmorWheel();
   if (!platform) {
-    return runCargoTool("zizmor", ZIZMOR_VERSION, lint);
+    return runCargoTool("zizmor", ZIZMOR_VERSION, lint, () => runInstalledHook(plan, filenames));
   }
   const executable = await stageZizmor(platform, downloadTimeoutMs);
   if (typeof executable === "string") {
