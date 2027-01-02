@@ -224,6 +224,51 @@ it.each(["clone", "refresh", "denied"] as const)(
   },
 );
 
+it.each([
+  {
+    operation: "clone",
+    stderr:
+      "remote: Repository not found.\nfatal: repository 'https://github.com/example/project.git/' not found",
+    message:
+      "The repository was not found or is private; check the URL, configure a GitHub token, or enable gateway.projects.nativeGitHubSearch to use the Gateway host's GitHub sign-in. Set the token in gateway.controlUi.github.token or GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment.",
+  },
+  {
+    operation: "clone",
+    stderr: "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+    message:
+      "GitHub authentication is required; configure a GitHub token or enable gateway.projects.nativeGitHubSearch to use the Gateway host's GitHub sign-in. Set the token in gateway.controlUi.github.token or GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment.",
+  },
+  {
+    operation: "refresh",
+    stderr:
+      "remote: Repository not found.\nfatal: repository 'https://github.com/example/project.git/' not found",
+    message:
+      "The repository was not found or is private; check the URL, configure a GitHub token, or enable gateway.projects.nativeGitHubSearch to use the Gateway host's GitHub sign-in. Set the token in gateway.controlUi.github.token or GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment.",
+  },
+] as const)(
+  "offers the shared GitHub identity opt-in in the first sentence of a credentialless $operation failure",
+  async ({ operation, stderr, message }) => {
+    const { source: url, target } =
+      operation === "clone" ? { source: projectUrl, target: targetPath() } : await localCheckout();
+    const run = processExec.runCommandWithTimeout;
+    mockGit().mockImplementation((argv, options) =>
+      argv.includes(operation === "clone" ? "clone" : "fetch")
+        ? Promise.resolve({ ...failedClone, stderr })
+        : run(argv, options),
+    );
+    const options = { offerNativeGitHubSearch: true };
+    const error = await capture(
+      operation === "clone"
+        ? cloneProjectCheckout({ url, target }, options)
+        : refreshProjectCheckout({ url, target }, options),
+    );
+    expect(error).toMatchObject({ failure: "auth_required", message });
+    const firstSentence = message.split(/(?<=[.!?])\s+/u, 1)[0] ?? "";
+    expect(firstSentence).toContain("enable gateway.projects.nativeGitHubSearch");
+    expect(firstSentence.length).toBeLessThanOrEqual(240);
+  },
+);
+
 it.each(["inspection", 128, "throw"] as const)(
   "retains existing clone data after %s failure",
   async (outcome) => {
