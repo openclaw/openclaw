@@ -4,6 +4,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  clearTestEmbeddedRun,
+  createEmbeddedRunHandle,
+  registerTestEmbeddedRun,
+} from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createRunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
@@ -74,6 +79,7 @@ import {
   createSessionMutationContext,
   startSessionMutationRequest,
 } from "./sessions-mutations.native-consent.test-support.js";
+import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
 const { connection, client } = usePostgresTestHarness("chat_writers");
 describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const fixture = useMixedAgentPair("postgres", "postgres");
@@ -981,6 +987,33 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
+  it("replies to embedded Stop after saving killed while another chat is blocked", async () => {
+    const runId = randomUUID();
+    const a = chat();
+    const { scope, schema } = chat({ runId });
+    const { sessionKey, sessionId, agentId } = scope;
+    const abort = vi.fn(() => clearTestEmbeddedRun(sessionId, handle, sessionKey));
+    const handle = createEmbeddedRunHandle({ runId, abort });
+    registerTestEmbeddedRun(sessionId, handle, sessionKey, undefined, agentId);
+    try {
+      const blocked = await block(a);
+      const respond = vi.fn();
+      const stop = Promise.resolve(stopSession(sessionKey, respond, undefined, { runId }, null));
+      expect(await inTime(stop)).not.toBe("blocked");
+      expect(abort).toHaveBeenCalledOnce();
+      expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+        true,
+        expect.objectContaining({ status: "aborted", abortedRunId: runId }),
+      ]);
+      const sql = `select status, entry_json::jsonb->>'lastRunId' as run from ${schema}.session_nodes where current_session_id=$1`;
+      expect((await client.query(sql, [sessionId])).rows).toEqual([
+        { status: "killed", run: runId },
+      ]);
+      expect(await blocked()).toBe(1);
+    } finally {
+      clearTestEmbeddedRun(sessionId, handle, sessionKey);
+    }
+  });
   it.each([2, 3])(
     "replies to Stop and saves the run as killed with %i writers blocked",
     async (count) => {
