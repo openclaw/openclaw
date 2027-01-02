@@ -62,6 +62,7 @@ import {
   createIsolatedCodexAppServerClient,
   getLeasedSharedCodexAppServerClient,
   readCodexAppServerClientDesktopGenerationFingerprint,
+  readCodexAppServerClientHome,
   releaseLeasedSharedCodexAppServerClient,
   type CodexAppServerClientOptions,
   type CodexAppServerClientFactory,
@@ -271,6 +272,16 @@ export async function startCodexAttemptThread(params: {
             startupClientForAbandonedRequestCleanup = activeStartupClient;
             if (startupAbandonController.signal.aborted) {
               throw new CodexAppServerStartupError("aborted");
+            }
+            if (attemptParams.bootstrapContextMode === "none") {
+              const home = readCodexAppServerClientHome(activeStartupClient);
+              if (
+                !params.clientOptions.privateWorkspaceScope ||
+                !home ||
+                activeStartupClient.getRuntimeIdentity()?.codexHome !== home
+              ) {
+                throw new Error("Codex did not confirm the private home required for this turn.");
+              }
             }
             enterStartupStage("runtime-artifact");
             const runtimeArtifact = await verifyStartupArtifact({
