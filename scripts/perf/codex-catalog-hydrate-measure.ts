@@ -1,11 +1,3 @@
-/**
- * Synthetic native hydration owner proof (no Gateway or native process).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-hydrate-measure.ts
- * Use --sample for a separate allocation pass. Run five alternating base/candidate
- * samples of each mode on identical source fixtures. Default: 10k resident rows,
- * 40 full safety walks (25,000 native pages); one percent changes per walk.
- * Date.now advances only to trigger the owner's existing demand-driven safety walk.
- */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -16,7 +8,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { CodexCatalogIndexRow } from "../../extensions/codex/src/session-catalog-index-row.js";
 import { CodexCatalogIndex } from "../../extensions/codex/src/session-catalog-index.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -85,12 +77,7 @@ try {
   global.gc?.();
   await nextTurn();
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }
@@ -98,7 +85,6 @@ try {
   const cpuBefore = process.cpuUsage();
   const started = performance.now();
   for (let walk = 0; walk < walks; walk++) {
-    // Metadata edits deliberately keep activity timestamps unchanged.
     for (let i = 0; i < rows.length; i += 100) {
       const row = rows[i]!;
       rows[i] = {

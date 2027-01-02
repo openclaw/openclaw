@@ -1,5 +1,6 @@
 import type { WebClient } from "@slack/web-api";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { parseSlackChannelMention } from "./channel-policy-state.js";
 import { createSlackLookupClient } from "./client.js";
 import { collectSlackCursorPages, fetchSlackChannelListPage } from "./cursor-pages.js";
 import { resolveWorkspaceQualifiedSlackTarget } from "./target-parsing.js";
@@ -18,26 +19,6 @@ export type SlackChannelResolution = {
   name?: string;
   archived?: boolean;
 };
-
-function parseSlackChannelMention(raw: string): { id?: string; name?: string } {
-  const trimmed = raw.trim();
-  const mention = trimmed.match(/^<#([A-Z0-9]+)(?:\|([^>]+))?>$/i);
-  if (mention) {
-    const id = mention[1]?.toUpperCase();
-    const name = mention[2]?.trim();
-    return { id, name };
-  }
-  const prefixed = trimmed.replace(/^(slack:|channel:)/i, "");
-  // Slack channel ids are 9+ characters. Keep every C/G-leading token of that length an id, in any
-  // case, so an existing folded id never resolves to a namesake room and inherits its policy.
-  // Shorter bare names such as "general" fall through to name lookup (#155820); use "#name" to
-  // force name lookup for longer ones.
-  if (/^[CG][A-Z0-9]{8,}$/i.test(prefixed)) {
-    return { id: prefixed.toUpperCase() };
-  }
-  const name = normalizeLowercaseStringOrEmpty(prefixed.replace(/^#/, ""));
-  return name ? { name } : {};
-}
 
 async function listSlackChannels(client: WebClient): Promise<SlackChannelLookup[]> {
   return collectSlackCursorPages({

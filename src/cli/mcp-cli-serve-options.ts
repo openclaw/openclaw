@@ -10,7 +10,6 @@ function isClaudeChannelMode(value: string): value is ClaudeChannelMode {
   return value === "auto" || value === "on" || value === "off";
 }
 
-/** Validates local `mcp serve` flags before any Gateway connection is attempted. */
 export function resolveMcpServeOptions(opts: Record<string, unknown>) {
   const { gatewayToken, gatewayPassword } = resolveGatewayAuthOptions(opts);
   const claudeChannelMode = normalizeLowercaseStringOrEmpty(

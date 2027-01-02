@@ -1,3 +1,4 @@
+import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { loadVoiceWakeConfig, setVoiceWakeTriggers } from "../../infra/voicewake.js";
 import { normalizeVoiceWakeTriggers } from "../server-utils.js";
@@ -12,7 +13,7 @@ export const voicewakeHandlers: GatewayRequestHandlers = {
     });
   },
   "voicewake.set": async ({ params, respond, context }) => {
-    if (!Array.isArray(params.triggers)) {
+    if (!isStringArray(params.triggers)) {
       respond(
         false,
         undefined,
@@ -22,8 +23,6 @@ export const voicewakeHandlers: GatewayRequestHandlers = {
     }
     await respondUnavailableOnThrow(respond, async () => {
       const triggers = normalizeVoiceWakeTriggers(params.triggers);
-      // Persist the normalized trigger list before broadcasting so connected
-      // nodes and future gateway starts observe the same wake phrases.
       const cfg = await setVoiceWakeTriggers(triggers);
       context.broadcastVoiceWakeChanged(cfg.triggers);
       respond(true, { triggers: cfg.triggers });

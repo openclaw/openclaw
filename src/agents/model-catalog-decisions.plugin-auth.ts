@@ -1,3 +1,4 @@
+import { normalizeProviderIdForAuth } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolvePluginOwnedProviderAuthWith } from "../plugins/provider-auth-scope.js";
@@ -7,17 +8,18 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import type { CreateModelAuthAvailabilityResolverParams } from "./model-auth-availability.types.js";
 import { isAuthModeAllowedForModel } from "./model-auth-policy.js";
 
-/** Plugin-owned auth hooks for the catalog availability resolver, bound to one plugin generation. */
 export function createCatalogPluginAuth({
   cfg,
   workspaceDir,
   metadataSnapshot,
   pluginRegistry,
+  oauthRefreshProviders,
 }: {
   cfg: OpenClawConfig;
   workspaceDir: string | undefined;
   metadataSnapshot: PluginMetadataSnapshot;
   pluginRegistry: PluginRegistry | undefined;
+  oauthRefreshProviders?: readonly string[];
 }): Pick<
   CreateModelAuthAvailabilityResolverParams,
   "evaluatePluginAuth" | "canRefreshProviderOAuth"
@@ -40,7 +42,6 @@ export function createCatalogPluginAuth({
             },
             resolveLoadedProviderRuntimePlugin,
           );
-          // Credential and model policy must observe the same prepared owner generation.
           const compatible =
             isAuthModeAllowedForModel({
               provider,
@@ -70,8 +71,10 @@ export function createCatalogPluginAuth({
         };
       }
     },
-    // Mirrors the runtime OAuth manager, which refreshes through the loaded provider plugin.
     canRefreshProviderOAuth: (provider) => {
+      if (oauthRefreshProviders?.includes(normalizeProviderIdForAuth(provider))) {
+        return true;
+      }
       if (!pluginRegistry) {
         return false;
       }

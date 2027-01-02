@@ -35,7 +35,6 @@ export function managedGitHubIdentityEnvironment(params: {
   };
 }
 
-/** Signing keys and preview credentials never enter agent child processes. */
 export function githubCredentialEnvironmentExclusions(
   params: {
     config: OpenClawConfig;
@@ -47,8 +46,6 @@ export function githubCredentialEnvironmentExclusions(
   const values = [
     source.gateway?.controlUi?.github?.token ?? params.config.gateway?.controlUi?.github?.token,
   ];
-  // Every signing key belongs to the Gateway, even when this agent uses OAuth
-  // or native credentials instead of the system or another agent's App.
   for (const identity of [
     source.tools?.github,
     ...Object.values(source.agents?.entries ?? {}).map((agent) => agent.tools?.github),

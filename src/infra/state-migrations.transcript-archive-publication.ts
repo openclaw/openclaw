@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -161,6 +162,39 @@ export function clearTranscriptArchiveRecoveryJournal(database: DatabaseSync): v
   );
 }
 
+function hashPublishedArchiveFile(filePath: string, plannedSize: number): string {
+  const maxChunk = 256 * 1024;
+  if (plannedSize <= maxChunk) {
+    return sha256Hex(fs.readFileSync(filePath));
+  }
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const stat = fs.fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.size <= maxChunk ||
+      stat.size !== plannedSize ||
+      stat.size > 2 ** 31 - 1
+    ) {
+      return sha256Hex(fs.readFileSync(fd));
+    }
+    const scratch = Buffer.allocUnsafe(maxChunk);
+    const digest = createHash("sha256");
+    let remaining = stat.size;
+    while (remaining > 0) {
+      const read = fs.readSync(fd, scratch, 0, Math.min(remaining, scratch.length), null);
+      if (!read) {
+        break;
+      }
+      digest.update(scratch.subarray(0, read));
+      remaining -= read;
+    }
+    return digest.digest("hex");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function repairPublishedTranscriptArchive(params: {
   archiveDirectory: string;
   planned: {
@@ -192,7 +226,10 @@ export function repairPublishedTranscriptArchive(params: {
   if (before !== undefined && params.planned.fingerprint === before) {
     return true;
   }
-  if (sha256Hex(fs.readFileSync(archivePath)) === params.planned.nextSha256) {
+  if (
+    hashPublishedArchiveFile(archivePath, params.planned.nextBytes.length) ===
+    params.planned.nextSha256
+  ) {
     params.planned.fingerprint = fingerprint() === before ? before : undefined;
     return true;
   }
@@ -203,10 +240,9 @@ export function repairPublishedTranscriptArchive(params: {
   params.signal?.throwIfAborted();
   assertAgentDatabaseMaintenanceAuthority();
   replaceFileAtomicSync({
+    allowDrvfsRenameRecovery: true,
     beforeRename: () => {
       params.signal?.throwIfAborted();
-      // Staging and fsync can outlive the timer-driven lease heartbeat. Recheck
-      // at the atomic publication boundary so an expired owner cannot rename.
       assertAgentDatabaseMaintenanceAuthority();
     },
     content: params.planned.nextBytes,
@@ -222,8 +258,6 @@ export function repairPublishedTranscriptArchive(params: {
   return true;
 }
 
-// Recover the committed pending batch independently of the caller's cursor.
-// Retention or insertion may change which rows fit in a later listed page.
 export async function recoverTranscriptArchivePublication(params: {
   agentId: string;
   archiveDirectory: string;
@@ -257,8 +291,6 @@ export async function recoverTranscriptArchivePublication(params: {
           .where("session_id", "=", recorded.sessionId)
           .where("generation", "=", recorded.generation),
       );
-      // Deleted, replaced, or independently republished rows no longer belong to
-      // this recovery attempt. Never restore an old timestamp to new content.
       if (!row || row.archive_sha256 !== recorded.nextSha256 || row.published_at !== null) {
         continue;
       }

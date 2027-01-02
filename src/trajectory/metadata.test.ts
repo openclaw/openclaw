@@ -306,7 +306,6 @@ describe("trajectory metadata", () => {
       skills: { entries: [{ id: "weather", filePath: "/tmp/workspace/skills/weather/SKILL.md" }] },
     });
     const plugins = captured.plugins as { entries: Record<string, unknown>[] };
-    // Empty capabilities are not persisted and need no recorder projection work.
     expect(plugins.entries[0]).not.toHaveProperty("cliBackendIds");
   });
 

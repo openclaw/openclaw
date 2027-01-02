@@ -3,19 +3,26 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { resumeQaLease } from "./qa-credential-lease.mjs";
 import { runCommand, sanitizeChildEnvironment } from "./run-mock-sut-user-e2e.mjs";
+import { verifySettledBinding } from "./telegram-binding-forum.mjs";
+import { bindingCleanupConfirmed } from "./telegram-binding-upgrade-verdict.mjs";
 import { runTelegramCli, withTelegramRun } from "./telegram-run-scope.mjs";
-import { createTelegramRuntimeEnvironment, telegramPythonArgs } from "./telegram-runtime.mjs";
+import {
+  createTelegramRuntimeEnvironment,
+  prepareTelegramLibrary,
+  telegramDriverResult,
+  USER_DRIVER_PATH,
+} from "./telegram-runtime.mjs";
+import { telegramTestIdentity } from "./telegram-test-credential.mjs";
 
-const [directory, command, ...args] = process.argv.slice(2);
-if (!directory || !["status", "cleanup", "release"].includes(command)) {
+const [directoryArg, command, ...args] = process.argv.slice(2);
+if (!directoryArg || !["status", "cleanup", "release"].includes(command)) {
   throw new Error(
     "Usage: telegram-test-recover.mjs <retained-lease-directory> <status|cleanup|release> [driver arguments]",
   );
 }
-const requestedDir = path.resolve(directory);
+const requestedDir = path.resolve(directoryArg);
 // Canonicalize the parent once so /private/var and /var spell the same temporary
 // root; the lease directory itself stays unresolved and must not be a symlink.
 const leaseDir = path.join(
@@ -48,9 +55,12 @@ function validateRetainedLayout() {
   }
   requireOwnedPath(leaseDir, true);
   requireOwnedPath(receipt, false);
-  if (!fs.existsSync(stateRoot) && !fs.lstatSync(stateRoot, { throwIfNoEntry: false })) return;
+  const initial = fs.readFileSync(receipt, "utf8");
+  if (!fs.lstatSync(stateRoot, { throwIfNoEntry: false })) {
+    return initial;
+  }
   requireOwnedPath(stateRoot, true);
-  requireOwnedPath(path.join(stateRoot, "user-driver"), true);
+  const driverRoot = path.join(stateRoot, "user-driver");
   const runtimeRoot = path.join(stateRoot, "runtime");
   if (fs.lstatSync(runtimeRoot, { throwIfNoEntry: false })) {
     requireOwnedPath(runtimeRoot, true);
@@ -58,7 +68,7 @@ function validateRetainedLayout() {
   const layout = [
     [stateRoot, new Set(["credentials.local.json", "user-driver", "runtime"])],
     [
-      path.join(stateRoot, "user-driver"),
+      driverRoot,
       new Set([
         "config.local.json",
         "owned-test-group.json",
@@ -70,9 +80,20 @@ function validateRetainedLayout() {
     ],
   ];
   for (const [directory, allowed] of layout) {
+    if (directory === driverRoot) {
+      if (
+        command === "cleanup" &&
+        !fs.lstatSync(driverRoot, { throwIfNoEntry: false }) &&
+        upgradeIdentity(JSON.parse(initial))
+      ) {
+        continue;
+      }
+      requireOwnedPath(driverRoot, true);
+    }
     for (const name of fs.readdirSync(directory)) {
-      if (!allowed.has(name))
+      if (!allowed.has(name)) {
         throw new Error("Unknown retained state files must be preserved before recovery cleanup.");
+      }
     }
   }
   const pending = [stateRoot];
@@ -82,35 +103,168 @@ function validateRetainedLayout() {
       const file = path.join(directory, name);
       const stat = fs.lstatSync(file);
       // The private roots checked above are the confidentiality boundary. TDLib
-      // and uv create databases, downloads, and caches with ordinary modes.
+      // creates databases and caches with ordinary modes.
       requireOwnedPath(file, stat.isDirectory(), false);
-      if (stat.isDirectory()) pending.push(file);
+      if (stat.isDirectory()) {
+        pending.push(file);
+      }
     }
+  }
+  return initial;
+}
+
+function validateSameReceipt(initial) {
+  if (validateRetainedLayout() !== initial) {
+    throw new Error("Retained Telegram lease changed during recovery.");
   }
 }
 
-function removeReleasedReceipt() {
-  validateRetainedLayout();
+function removeReleasedReceipt(initial) {
+  validateSameReceipt(initial);
   fs.unlinkSync(receipt);
-  if (fs.readdirSync(leaseDir).length === 0) fs.rmdirSync(leaseDir);
+  if (fs.readdirSync(leaseDir).length === 0) {
+    fs.rmdirSync(leaseDir);
+  }
+}
+
+function reconcileUpgrade() {
+  throw new Error(
+    "Reconcile the published upgrade forum and message receipts before broker-only release.",
+  );
+}
+
+function retainedUpgradeRoot(recovery) {
+  const temp = path.dirname(leaseDir);
+  const proof = path.dirname(temp);
+  const published =
+    path.basename(temp) === "tmp" &&
+    path.basename(proof).startsWith("openclaw-telegram-published-upgrade-");
+  if (published) {
+    return proof;
+  }
+  if (
+    recovery.publishedUpgrade !== undefined ||
+    recovery.publishedUpgradeRunId !== undefined ||
+    recovery.publishedUpgradeIdentity !== undefined
+  ) {
+    reconcileUpgrade();
+  }
+  return undefined;
+}
+
+function upgradeIdentity(recovery) {
+  if (recovery.publishedUpgradeIdentity === undefined) {
+    return undefined;
+  }
+  if (
+    recovery.publishedUpgrade !== true ||
+    !/^upgrade-[0-9a-f]{12}$/u.test(recovery.publishedUpgradeRunId)
+  ) {
+    reconcileUpgrade();
+  }
+  return telegramTestIdentity(recovery.publishedUpgradeIdentity);
+}
+
+function verifyUpgrade(proof, recovery, credential) {
+  const temp = path.join(proof, "tmp");
+  requireOwnedPath(proof, true);
+  requireOwnedPath(temp, true);
+  const candidates = fs
+    .readdirSync(temp)
+    .filter((name) => name.startsWith("openclaw-tg-test-credential-"));
+  if (
+    candidates.length !== 1 ||
+    fs.lstatSync(path.join(proof, "owned-forum.json.next"), { throwIfNoEntry: false })
+  ) {
+    reconcileUpgrade();
+  }
+  function file(name) {
+    const location = path.join(proof, name);
+    const stat = fs.lstatSync(location, { throwIfNoEntry: false });
+    if (!stat) {
+      return undefined;
+    }
+    requireOwnedPath(location, false, false);
+    if (stat.nlink !== 1) {
+      reconcileUpgrade();
+    }
+    return location;
+  }
+  function read(name) {
+    const location = file(name);
+    return location && JSON.parse(fs.readFileSync(location, "utf8"));
+  }
+  const fixture = read("fixture.json");
+  const record = read("owned-forum.json");
+  const cleanup = read("cleanup.json");
+  const runId = recovery.publishedUpgradeRunId;
+  if (cleanup?.leaseReleased === true || (runId !== undefined && cleanup?.runId !== runId)) {
+    reconcileUpgrade();
+  }
+  if (
+    fixture === undefined &&
+    recovery.publishedUpgrade === true &&
+    /^upgrade-[0-9a-f]{12}$/u.test(runId)
+  ) {
+    if (
+      cleanup?.ok !== true ||
+      cleanup.reason !== "fixture-never-started" ||
+      cleanup.deleted !== 0 ||
+      cleanup.retainedLease === true ||
+      cleanup.groupDeleted === true ||
+      record !== undefined ||
+      file("events.ndjson") ||
+      file("summary.json")
+    ) {
+      reconcileUpgrade();
+    }
+    return;
+  }
+  if (!bindingCleanupConfirmed(fixture, cleanup, { allowNoop: true })) {
+    reconcileUpgrade();
+  }
+  verifySettledBinding(fixture, cleanup, credential, {
+    record,
+    eventsPath: file("events.ndjson"),
+    summary: fixture.owned ? undefined : read("summary.json"),
+  });
+}
+
+function reportFailure(error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
 }
 
 runTelegramCli(async (signal) => {
-  validateRetainedLayout();
-  const recovery = JSON.parse(fs.readFileSync(receipt, "utf8"));
-  if (recovery.identity.kind !== "telegram-test-userbot")
+  const initial = validateRetainedLayout();
+  const recovery = JSON.parse(initial);
+  if (recovery.identity.kind !== "telegram-test-userbot") {
     throw new Error("Recovery receipt is not a Telegram lease.");
+  }
+  const upgrade = command === "cleanup" && retainedUpgradeRoot(recovery);
   const lease = await resumeQaLease({ recovery, signal });
   return await withTelegramRun(
     async (scope) => {
-      if (command === "release") {
-        if (fs.existsSync(stateRoot))
+      async function finish(evidence) {
+        scope.assertActive();
+        validateSameReceipt(initial);
+        if (command === "cleanup") {
+          fs.rmSync(stateRoot, { recursive: true });
+        } else if (fs.existsSync(stateRoot)) {
           throw new Error("Remove owned fixtures and credential state before broker-only release.");
+        }
         await lease.release();
-        removeReleasedReceipt();
-        return { ok: true, leaseReleased: true };
+        removeReleasedReceipt(initial);
+        return { ok: true, ...evidence, leaseReleased: true };
       }
-      if (command === "status" && !fs.existsSync(stateRoot)) {
+      if (command === "release") {
+        return await finish();
+      }
+      validateSameReceipt(initial);
+      if (!fs.existsSync(stateRoot)) {
+        if (command === "cleanup") {
+          throw new Error("No credential state remains. Use broker-only release.");
+        }
         return {
           ok: true,
           leaseHealthy: true,
@@ -118,15 +272,32 @@ runTelegramCli(async (signal) => {
           leaseReleased: false,
         };
       }
-      const credential = JSON.parse(
-        fs.readFileSync(path.join(stateRoot, "credentials.local.json"), "utf8"),
-      );
-      const driver = path.join(path.dirname(fileURLToPath(import.meta.url)), "user-driver.py");
-      const runtimeEnv = createTelegramRuntimeEnvironment(stateRoot);
+      const file = path.join(stateRoot, "credentials.local.json");
+      const identity = upgrade && upgradeIdentity(recovery);
+      const credential =
+        identity && !fs.lstatSync(file, { throwIfNoEntry: false })
+          ? identity
+          : JSON.parse(fs.readFileSync(file, "utf8"));
+      if (upgrade) {
+        if (
+          identity &&
+          (credential.testerUserId !== identity.testerUserId ||
+            credential.sutBotId !== identity.sutBotId)
+        ) {
+          reconcileUpgrade();
+        }
+        verifyUpgrade(upgrade, recovery, credential);
+        return await finish({ publishedUpgradeCleanupConfirmed: true });
+      }
+      const prepared = await prepareTelegramLibrary(scope.signal, process.env);
+      scope.assertActive();
+      validateSameReceipt(initial);
+      const runtimeEnv = createTelegramRuntimeEnvironment(stateRoot, process.env, prepared);
       const runDriver = async (driverCommand) => {
+        scope.assertActive();
         const result = await runCommand(
-          "uv",
-          telegramPythonArgs(runtimeEnv, driver, driverCommand, "--json", ...args),
+          process.execPath,
+          [USER_DRIVER_PATH, driverCommand, "--json", ...args],
           {
             cwd: process.cwd(),
             env: {
@@ -141,23 +312,24 @@ runTelegramCli(async (signal) => {
           },
         );
         scope.assertActive();
-        if (result.status !== 0 || result.timedOut)
-          throw new Error(result.stderr || "Retained Telegram state recovery failed.");
-        const evidence = JSON.parse(result.stdout);
-        if (evidence.ok !== true)
-          throw new Error("Retained Telegram state recovery was not confirmed.");
+        const evidence = telegramDriverResult(result, "Retained Telegram state recovery failed.");
+        if (evidence.ok !== true) {
+          throw new Error(
+            ["Retained Telegram state recovery was not confirmed.", evidence.error]
+              .filter(Boolean)
+              .join(" "),
+          );
+        }
         return evidence;
       };
-      if (command === "status") return { ...(await runDriver("status")), leaseReleased: false };
+      if (command === "status") {
+        return { ...(await runDriver("status")), leaseReleased: false };
+      }
       // Each driver cleanup is a no-op when its fixture was never recorded.
       const dmTopic = await runDriver("cleanup-dm-topic");
       const forum = await runDriver("cleanup-forum");
       const group = await runDriver("cleanup-group");
-      validateRetainedLayout();
-      fs.rmSync(stateRoot, { recursive: true, force: true });
-      await lease.release();
-      removeReleasedReceipt();
-      return { ok: true, dmTopic, forum, group, leaseReleased: true };
+      return await finish({ dmTopic, forum, group });
     },
     {
       signal,
@@ -166,7 +338,4 @@ runTelegramCli(async (signal) => {
   );
 })
   .then((result) => console.log(JSON.stringify(result)))
-  .catch((error) => {
-    console.error(error.message);
-    process.exitCode = 1;
-  });
+  .catch(reportFailure);

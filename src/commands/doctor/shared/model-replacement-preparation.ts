@@ -6,7 +6,6 @@ import { inspectDoctorModelReferences } from "./model-reference-inventory.js";
 import { prepareModelReplacementConfig } from "./model-replacement-config.js";
 import type { DoctorModelReplacement } from "./model-replacement.js";
 
-/** Preserve source identities durably before moving aliases, so interrupted runs remain repairable. */
 export async function prepareExplicitModelReplacement(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -19,7 +18,6 @@ export async function prepareExplicitModelReplacement(params: {
     changes.push(...result.changes);
     warnings.push(...result.warnings);
   };
-  // Never erase the only durable source identity while a skipped selector still uses it.
   prepareModelReplacementConfig(params.cfg, params.choices);
   append(
     await maybeRepairCodexSessionRoutes({

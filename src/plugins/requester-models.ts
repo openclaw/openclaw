@@ -9,7 +9,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRequesterModels } from "./model-catalog.types.js";
 import { getInProcessGatewayRequestContext } from "./runtime/gateway-request-scope.js";
 
-/** Host-only minting: callers cannot supply selectors through the plugin-facing reader. */
 export function createPluginRequesterModels(params: {
   config?: OpenClawConfig;
   agentId?: string;
@@ -25,13 +24,11 @@ export function createPluginRequesterModels(params: {
     return undefined;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  // Capture this owner now, never borrow a later request's client or Gateway context.
   const context = getInProcessGatewayRequestContext();
   const readConfig = context?.getRuntimeConfig ?? createRuntimeConfigReader(config);
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertCurrent();
-    authority.assertCurrent();
   };
   return Object.freeze({
     async list() {

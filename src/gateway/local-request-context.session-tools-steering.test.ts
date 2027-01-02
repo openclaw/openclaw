@@ -1,6 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import {
   clearTestEmbeddedRun,
   createEmbeddedRunHandle,
@@ -14,13 +15,18 @@ import { callAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import {
+  resolveSqliteScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
   REQUESTER,
   TARGET,
@@ -34,18 +40,17 @@ import {
   sessionToolsTranscript,
   seedSessionToolsEntry,
 } from "./local-request-context.session-tools.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
-import * as operatorContinuation from "./server-plugin-in-process-dispatch.js";
+import { operatorRecoverySnapshotFixture } from "./server/client-fixtures.test-support.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
-// These synthetic sessions own no browser tabs or browser cleanup resources.
 vi.mock("../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));
 
-describe("sessions_send steering custody", () => {
+describe("sessions_send steering", () => {
   beforeAll(async () => {
     await import("./server-methods/sessions-read.js");
   });
@@ -97,7 +102,7 @@ describe("sessions_send steering custody", () => {
         }
         const context = sessionToolsContext();
         const captured = expectDefined(
-          await captureGatewayOperatorRunAuthority({ client, context }),
+          await prepareGatewayOperatorRunAuthority({ client, context }),
           "session writer authority",
         );
         try {
@@ -115,7 +120,6 @@ describe("sessions_send steering custody", () => {
             },
             async () => {
               await withDelayedSessionToolsSteering(cfg, async (receiver) => {
-                // Persisted membership permits discovery; it must not become creator authority.
                 expect(
                   await callAgentToolGatewayRequest({
                     method: "sessions.describe",
@@ -149,7 +153,7 @@ describe("sessions_send steering custody", () => {
                       sessionId: "session-tools-requester-id",
                       storePath: sessionToolsStorePath(cfg),
                     },
-                    assertCommitAllowed: captured.authority.assertCurrent,
+                    assertCommitAllowed: () => captured.authority.signal?.throwIfAborted(),
                     withTranscriptWrite: async (write) => await write(),
                   },
                   () =>
@@ -167,7 +171,10 @@ describe("sessions_send steering custody", () => {
                 if (!owned) {
                   expect((await sent).details).toMatchObject({
                     status: "error",
-                    error: "Session-scoped writes require your own session.",
+                    error:
+                      targetKind === "shared noncreator"
+                        ? "Session-scoped writes require your own session."
+                        : "session is shared for this connection",
                   });
                   expect(receiver.pendingCount()).toBe(0);
                   return;
@@ -207,137 +214,154 @@ describe("sessions_send steering custody", () => {
     },
   );
 
-  it.each([
-    ["end", false],
-    ["abort", false],
-    ["replaced run end", false],
-    ["sender completed", true],
-    ["source revoked", true],
-    ["receiver cancelled", true],
-  ] as const)(
-    "settles accepted steering custody after %s (backend settlement: %s)",
-    async (outcome, reportSettlement) => {
-      let custodyReleased = createDeferredCore();
-      const capture = operatorContinuation.captureOperatorToolGatewayContinuationContext;
-      const observeCapture = vi
-        .spyOn(operatorContinuation, "captureOperatorToolGatewayContinuationContext")
-        .mockImplementation((...args) =>
-          capture(...args)?.then((captured) => ({
-            ...captured,
-            release() {
-              captured.release();
-              custodyReleased.resolve();
+  it("saves the sending chat's permission mode with an unread steer", async () => {
+    await withSessionToolsFixture(async (cfg) => {
+      const client = roleClient("write", "steering-session-owner");
+      const { profileId } = expectDefined(client.authenticatedUserProfile, "session owner");
+      for (const [sessionKey, sessionId] of [
+        [REQUESTER, "session-tools-requester-id"],
+        [PARTICIPANT_SHARED, "participant-shared-id"],
+      ] as const) {
+        await seedSessionToolsEntry(sessionKey, sessionId, {
+          permissionMode: "guarded",
+          createdActor: { type: "human", source: "profile", id: profileId },
+        });
+      }
+      const captured = expectDefined(
+        await prepareGatewayOperatorRunAuthority({ client, context: sessionToolsContext() }),
+        "session owner authority",
+      );
+      const operatorAuthority = createTestOperatorAuthority({
+        ...captured.authority,
+        recoverySnapshot: operatorRecoverySnapshotFixture(profileId, "grant", {
+          scopes: [...captured.authority.scopes],
+        }),
+        recoverySnapshotUnavailableReason: undefined,
+      });
+      try {
+        await withPersonalToolTurn(
+          {
+            config: cfg,
+            owner: {
+              profileId,
+              senderId: "steering-session-owner",
+              name: "Session owner",
+              operatorAuthority,
             },
-          })),
-        );
-      await withParticipantSessionToolsFixture(async ({ cfg, turn, alice, bob }) => {
-        expect(await turn.steer(alice)).toMatchObject({ status: "accepted" });
-        await withDelayedSessionToolsSteering(
-          cfg,
-          async (receiver) => {
-            if (outcome === "sender completed") {
-              cfg.messages = { ...cfg.messages, queue: { allowCollaborativeSteering: true } };
-              expect(await turn.steer(bob)).toMatchObject({ status: "accepted" });
-              const refused = await createSessionsSendTool({
-                config: cfg,
-                agentSessionKey: REQUESTER,
-              }).execute("selected-cross-session-steer", {
-                sessionKey: PARTICIPANT_SHARED,
-                user: bob.profileId,
-                message: "stop the current work",
-                mode: "steer",
-                timeoutSeconds: 0,
-              });
-              expect(refused.details).toMatchObject({
-                status: "error",
-                error: expect.stringContaining('mode: "followup"'),
-              });
-              expect(receiver.pendingCount()).toBe(0);
-            }
-            const existingLeases = new Set(turn.authorityLeases);
-            // Observe this send's custody; a refused earlier send releases its own.
-            custodyReleased = createDeferredCore();
-            const sent = createSessionsSendTool({
-              config: cfg,
-              agentSessionKey: REQUESTER,
-              idempotencyKey: "participant-delayed-steer",
-            }).execute("participant-steer", {
-              sessionKey: PARTICIPANT_SHARED,
-              user: alice.profileId,
-              message: reportSettlement
-                ? "Alice's accepted steering survives the sending turn"
-                : "Accepted guidance whose backend omits settlement",
-              mode: "steer",
-              timeoutSeconds: 0,
-            });
-            await receiver.waitForAccepted();
-            // The receipt returns at acceptance; the receiver keeps the input until it settles.
-            expect((await sent).details).toMatchObject({
-              status: "accepted",
-              targetDisposition: "steered",
-            });
-            expect(receiver.pendingCount()).toBe(1);
-            await turn.complete();
-            await setImmediate();
-            const custodyLeases = turn.authorityLeases.filter(
-              (lease) =>
-                !existingLeases.has(lease) &&
-                lease.profileId === alice.profileId &&
-                lease.releases === 0,
-            );
-            expect(custodyLeases.length).toBeGreaterThan(0);
-            if (!reportSettlement) {
-              // The receiving turn also owns policy leases until its prepared callback exits.
-              if (outcome === "abort") {
-                expect(receiver.abort()).toBe(true);
-              } else {
-                if (outcome === "replaced run end") {
-                  receiver.replace();
-                }
-                receiver.end();
-              }
-            } else if (outcome === "source revoked") {
-              turn.revoke(alice.profileId);
-              await expect(receiver.commit()).rejects.toThrow(/authority|access|revoked/i);
-              // After admission the receiving run owns the refused input; its end settles custody.
-              await setImmediate();
-              // The refused commit alone does not settle the receiver's steering custody.
-              expect(custodyLeases.some((lease) => lease.releases === 0)).toBe(true);
-              receiver.end();
-            } else if (outcome === "receiver cancelled") {
-              await receiver.cancel();
-              expect(receiver.pendingCount()).toBe(0);
-            } else {
-              await receiver.commit();
-              expect(receiver.pendingCount()).toBe(0);
-            }
-            // Recipient custody settles after the sender ends.
-            expect(receiver.pendingCount()).toBe(0);
-            await custodyReleased.promise;
-            for (const lease of custodyLeases) {
-              expect(lease.releases).toBe(1);
-            }
-            const messages = (
-              await sessionToolsTranscript(PARTICIPANT_SHARED, "participant-shared-id")
-            )
-              .map(readTranscriptEventMessage)
-              .filter((message) => message?.idempotencyKey === "participant-delayed-steer:user");
-            expect(messages).toHaveLength(outcome === "sender completed" ? 1 : 0);
-            if (outcome === "sender completed") {
-              expect(messages[0]).toMatchObject({
-                role: "user",
-                content: expect.stringContaining(
-                  "Alice's accepted steering survives the sending turn",
-                ),
-                provenance: { kind: "inter_session", sourceTool: "sessions_send" },
-              });
-            }
+            sessionKey: REQUESTER,
+            sessionId: "session-tools-requester-id",
           },
-          { reportSettlement },
+          () =>
+            withDelayedSessionToolsSteering(
+              cfg,
+              async (receiver) => {
+                const { details } = await createSessionsSendTool({
+                  config: cfg,
+                  agentSessionKey: REQUESTER,
+                  sessionPermissionPolicy: { root: "/workspace", mode: "guarded" },
+                }).execute("unread-steer", {
+                  sessionKey: PARTICIPANT_SHARED,
+                  message: "Use the updated requirements",
+                  mode: "steer",
+                  timeoutSeconds: 0,
+                });
+                expect(details).toMatchObject({
+                  status: "accepted",
+                  targetDisposition: "steered",
+                });
+                await receiver.restartAfterDequeue();
+                const { db } = openOpenClawAgentDatabase(
+                  toDatabaseOptions(
+                    resolveSqliteScope({
+                      agentId: "main",
+                      sessionKey: PARTICIPANT_SHARED,
+                      storePath: sessionToolsStorePath(cfg),
+                    }),
+                  ),
+                );
+                const rows = db
+                  .prepare("SELECT origin_source_json FROM session_pending_inputs")
+                  .all();
+                expect(rows.map((row) => JSON.parse(String(row.origin_source_json)))).toEqual([
+                  expect.objectContaining({ permissionCeiling: "guarded" }),
+                ]);
+              },
+              { reportSettlement: true },
+            ),
         );
-      }).finally(() => observeCapture.mockRestore());
-    },
-  );
+      } finally {
+        captured.release();
+      }
+    });
+  });
+
+  it.each(["commit", "restart"] as const)("settles a delayed steer on %s", async (outcome) => {
+    await withParticipantSessionToolsFixture(async ({ cfg, turn, alice, bob }) => {
+      expect(await turn.steer(alice)).toMatchObject({ status: "accepted" });
+      await withDelayedSessionToolsSteering(
+        cfg,
+        async (receiver) => {
+          cfg.messages = { ...cfg.messages, queue: { allowCollaborativeSteering: true } };
+          expect(await turn.steer(bob)).toMatchObject({ status: "accepted" });
+          const sent = createSessionsSendTool({
+            config: cfg,
+            agentSessionKey: REQUESTER,
+            idempotencyKey: "participant-delayed-steer",
+          }).execute("participant-steer", {
+            sessionKey: PARTICIPANT_SHARED,
+            user: alice.profileId,
+            message: "Alice's accepted steering survives the sending turn",
+            mode: "steer",
+            timeoutSeconds: 0,
+          });
+          await receiver.waitForAccepted();
+          expect((await sent).details).toMatchObject({
+            status: "accepted",
+            targetDisposition: "steered",
+          });
+          await turn.complete();
+          await setImmediate();
+          if (outcome === "restart") {
+            await receiver.restartAfterDequeue();
+            const stored = await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey: PARTICIPANT_SHARED,
+              sessionId: "participant-shared-id",
+              storePath: sessionToolsStorePath(cfg),
+            });
+            expect(stored.items).toMatchObject([
+              {
+                runId: "participant-delayed-steer",
+                state: "queued",
+                message: {
+                  content: expect.stringContaining(
+                    "Alice's accepted steering survives the sending turn",
+                  ),
+                },
+              },
+            ]);
+            const events = await sessionToolsTranscript(REQUESTER, "session-tools-requester-id");
+            expect(JSON.stringify(events)).not.toContain("restart-undelivered-send");
+            return;
+          }
+          await receiver.commit();
+          expect(receiver.pendingCount()).toBe(0);
+          const messages = (
+            await sessionToolsTranscript(PARTICIPANT_SHARED, "participant-shared-id")
+          )
+            .map(readTranscriptEventMessage)
+            .filter((message) => message?.idempotencyKey === "participant-delayed-steer:user");
+          expect(messages).toHaveLength(1);
+          expect(messages[0]).toMatchObject({
+            role: "user",
+            content: expect.stringContaining("Alice's accepted steering survives the sending turn"),
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          });
+        },
+        { reportSettlement: true },
+      );
+    });
+  });
 });
 
 describe("runtime-only session authority", () => {
@@ -396,7 +420,7 @@ describe("runtime-only session authority", () => {
               undefined,
               {
                 message: expect.stringContaining(
-                  "Personal-tool turn authority is no longer active",
+                  "This agent run is no longer active. Start a new turn to retry.",
                 ),
               },
             ],

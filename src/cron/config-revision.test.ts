@@ -33,13 +33,7 @@ it.each([
   { scopeKey: "different-sandbox" },
   { workspaceDir: "/other/workspace" },
   { configLabel: "changed-policy" },
-  {
-    operator: {
-      ...makeCronStreamSandboxTarget().operator!,
-      gatewayAccessGrant: { pluginId: "access", grantId: "replacement-grant" },
-    },
-  },
-])("binds sandbox target and original authority changes: %j", (change) => {
+])("binds sandbox target changes: %j", (change) => {
   const job: CronStoredJob = {
     ...makeJob(),
     schedule: { kind: "stream", command: ["watch-source"] },

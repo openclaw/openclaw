@@ -5,7 +5,6 @@ type Label = {
   labelAt?: ProofPoint;
   detail?: string;
   badge?: string;
-  /** Agent-selected accent for the captured image, in #RRGGBB form. */
   color?: string;
 };
 export type ProofAnnotation = Label &
@@ -137,7 +136,6 @@ const escape = (text: string) =>
   );
 const n = (value: number) => String(Number(value.toFixed(2)));
 
-/** Geometry stays in capture CSS pixels; rasterizers own device scale. */
 export function renderProofAnnotations(annotations: ProofAnnotation[], viewport: ProofViewport) {
   const shapes: string[] = [];
   const labels: string[] = [];
@@ -148,7 +146,6 @@ export function renderProofAnnotations(annotations: ProofAnnotation[], viewport:
     );
   };
   const label = (text: string, at: ProofPoint, color: string, a: Label) => {
-    // Chromium lays out the card; reserve conservative bounds without stretching text.
     const width = Math.min(
       viewport.width - 16,
       Math.max(

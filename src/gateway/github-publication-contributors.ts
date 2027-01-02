@@ -27,7 +27,6 @@ const authorsSelection = `authors(first: 100, after: $authorCursor) {
   pageInfo { hasNextPage endCursor }
 }`;
 
-/** Credit on the remote PR grants continuation, not local trailers or PR-body mentions. */
 export async function findGitHubPullRequestContributor(params: {
   read: ReturnType<typeof createGitHubPublicationJsonReader>;
   repository: string;
@@ -62,7 +61,6 @@ export async function findGitHubPullRequestContributor(params: {
       return undefined;
     }
     const pr = parsed.data.data.repository.pullRequest;
-    // Never combine credit from a different head with the branch being admitted.
     if (pr.headRefOid !== params.headCommit) {
       return undefined;
     }

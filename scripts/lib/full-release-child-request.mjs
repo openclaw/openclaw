@@ -7,8 +7,6 @@ export function releaseChildReuseSha256(selection) {
     .digest("hex");
 }
 
-// Dispatch reuse runs before dependency installation. Accept only the scalar
-// input declarations used by these workflows; unfamiliar YAML means fresh work.
 export function releaseChildDispatchInputs(source, args) {
   const block = source.match(
     /^ {2}workflow_dispatch:\n {4}inputs:\n((?:[ \t].*\n|\n)*?)(?=^ {2}\S|^\S|$(?![\s\S]))/mu,

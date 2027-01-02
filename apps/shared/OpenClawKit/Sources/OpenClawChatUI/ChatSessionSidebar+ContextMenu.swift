@@ -21,7 +21,7 @@ extension ChatSessionSidebar {
             set: { if !$0 { self.sessionPendingRename = nil } })
     }
 
-    func contextMenu(for session: OpenClawChatSessionEntry, isChild: Bool, now: Date = .now) -> some View {
+    func contextMenu(for session: OpenClawChatSessionEntry, isChild: Bool, now: Date? = nil) -> some View {
         var session = session
         session.agentId = OpenClawChatSessionKey.agentID(from: session.key) ??
             self.viewModel.sessionMutationTarget(key: session.key, agentID: session.agentId).agentID
@@ -31,7 +31,7 @@ extension ChatSessionSidebar {
             isChild: isChild,
             groups: self.groups,
             actions: self.menuActions,
-            now: now,
+            now: now ?? self.sidebarClock.gatewayDate(),
             inspect: { self.inspectedSession = session },
             rename: {
                 self.renameText = session.label ?? session.displayName ?? ""
@@ -69,19 +69,25 @@ private struct ChatSessionSidebarRowMenu: View {
                         unitsStyle: .abbreviated))))
             }
             if ChatSessionSidebarEligibility.canPin(self.session, isChild: self.isChild) {
+                let saved = self.actions.isPinnedForAction(self.session, at: self.now)
                 self.button(
-                    self.session.pinned == true ? String(localized: "Unpin") : String(localized: "Pin"),
+                    saved ? String(localized: "Unpin") : String(localized: "Pin"),
                     "pin",
                     key: "p")
                 {
                     self.viewModel.setSessionPinned(
                         key: self.session.key,
-                        pinned: self.session.pinned != true,
+                        pinned: !saved,
                         agentID: self.session.agentId)
                 }
+                .disabled(!self.actions.canTogglePin(self.session, at: self.now))
+                if self.actions.connection?.supportsPersonalPins == false,
+                   let reason = OpenClawPersonalPinError.unsupportedGateway.errorDescription
+                {
+                    Text(reason)
+                }
             }
-            // Snooze shares Pin's root-session eligibility.
-            if ChatSessionSidebarEligibility.canPin(self.session, isChild: self.isChild), !self.session.isArchived,
+            if !self.session.isArchived,
                ChatSessionSidebarEligibility.canArchive(
                    self.session, mainSessionKey: self.viewModel.selectedAgentMainSessionKey)
             {
@@ -89,14 +95,14 @@ private struct ChatSessionSidebarRowMenu: View {
             }
             self.button(String(localized: "Rename…"), "pencil", key: "r", action: self.rename)
             self.button(
-                self.session.unread == true ? String(localized: "Mark Read") : String(localized: "Mark Unread"),
+                self.session.canMarkRead ? String(localized: "Mark Read") : String(localized: "Mark Unread"),
                 "envelope",
                 key: "u")
             {
-                self.viewModel.setSessionUnread(
-                    key: self.session.key,
-                    unread: self.session.unread != true,
-                    agentID: self.session.agentId)
+                let marksRead = self.session.canMarkRead
+                for chat in [self.session] + (marksRead ? self.session.unreadSideChats : []) {
+                    self.viewModel.setSessionUnread(key: chat.key, unread: !marksRead, agentID: chat.agentId)
+                }
             }
             if self.actions.connection?.hello.policy["hasMultipleSessionSharingIdentities"]?.value as? Bool == true,
                let hidden = self.session.hiddenFromInvolvingMe
@@ -140,14 +146,14 @@ private struct ChatSessionSidebarRowMenu: View {
             self.ownerMenu
             Divider()
             self.button(
-                self.session.hasActiveRun == true ? String(localized: "Fork from last completed message") :
+                self.session.hasOwnActiveRun ? String(localized: "Fork from last completed message") :
                     String(localized: "Fork conversation"),
                 "arrow.triangle.branch",
                 key: "f")
             {
                 Task { await self.viewModel.forkSession(
                     key: self.session.key,
-                    fromLastCompleted: self.session.hasActiveRun == true,
+                    fromLastCompleted: self.session.hasOwnActiveRun,
                     agentID: self.session.agentId) }
             }
             self.copyMenu

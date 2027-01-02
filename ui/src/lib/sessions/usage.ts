@@ -1,23 +1,8 @@
-import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type {
+  SessionsUsageResult,
+  UsageOverviewOptions,
+} from "../../../../src/shared/usage-types.js";
 import type { SessionRequestClient } from "./session-capability.ts";
-
-type PromptCacheUsage = {
-  input: number;
-  cacheRead: number;
-  cacheWrite: number;
-  /** Input from calls that reported no cache split; their cache use is unknown. */
-  cacheUnmeasuredInput?: number;
-};
-
-/** Prompt tokens of calls that reported how much of their prompt the cache served. */
-export const measuredPromptTokens = (usage: PromptCacheUsage) =>
-  usage.input - (usage.cacheUnmeasuredInput ?? 0) + usage.cacheRead + usage.cacheWrite;
-
-/** Share of measured prompt tokens read from the provider cache; null when none were measured. */
-export function promptCacheHitRate(usage: PromptCacheUsage): number | null {
-  const prompt = measuredPromptTokens(usage);
-  return prompt > 0 ? usage.cacheRead / prompt : null;
-}
 
 export type SessionUsageTarget = { key: string; agentId?: string };
 
@@ -36,10 +21,9 @@ export type SessionUsageQuery = {
   sortDirection?: "asc" | "desc";
 };
 
-/** Whole-history reads (one session's lifetime total) replace the calendar window. */
 type SessionUsageRequestQuery =
   | SessionUsageQuery
-  | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" });
+  | (Omit<SessionUsageQuery, "startDate" | "endDate"> & { range: "all" | "30d" });
 
 function formatUtcOffset(timezoneOffsetMinutes: number): string {
   const offsetFromUtcMinutes = -timezoneOffsetMinutes;
@@ -52,7 +36,7 @@ function formatUtcOffset(timezoneOffsetMinutes: number): string {
     : `UTC${sign}${hours}:${minutes.toString().padStart(2, "0")}`;
 }
 
-function buildSessionUsageDateParams(timeZone: "local" | "utc") {
+export function buildSessionUsageDateParams(timeZone: "local" | "utc") {
   return timeZone === "utc"
     ? { mode: "utc" }
     : {
@@ -68,6 +52,7 @@ export function requestSessionUsage(
   options?: {
     key?: string;
     projection?: "overview";
+    creatorModel?: UsageOverviewOptions["creatorModel"];
     limit?: number;
     includeContextWeight?: boolean;
     signal?: AbortSignal;
@@ -87,6 +72,9 @@ export function requestSessionUsage(
       : {
           limit: options?.limit ?? (options?.projection === "overview" ? 50 : 1000),
           ...(options?.projection ? { projection: options.projection } : {}),
+          ...(options?.projection && options.creatorModel
+            ? { creatorModel: options.creatorModel }
+            : {}),
           ...(query.query ? { query: query.query } : {}),
           ...(query.selectedDays?.length ? { selectedDays: query.selectedDays } : {}),
           ...(query.selectedSessions?.length ? { selectedSessions: query.selectedSessions } : {}),

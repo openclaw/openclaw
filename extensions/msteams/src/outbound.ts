@@ -26,8 +26,7 @@ import {
 } from "../runtime-api.js";
 import { resolveDefaultMSTeamsAccountId, resolveMSTeamsAccountConfig } from "./accounts.js";
 import { msteamsOutboundConfig, resolveMSTeamsEffectiveTextChunkLimit } from "./outbound-config.js";
-import { createMSTeamsPollStoreState } from "./polls.js";
-import { buildMSTeamsPresentationCard } from "./presentation.js";
+import { buildMSTeamsPresentationCard, hasOnlyFallbackMSTeamsCharts } from "./presentation.js";
 import { sendAdaptiveCardMSTeams, sendMessageMSTeams, sendPollMSTeams } from "./send.js";
 
 type MSTeamsSendConfig = Parameters<typeof sendMessageMSTeams>[0]["cfg"];
@@ -73,8 +72,6 @@ async function sendWithDeliveryResults(
           }
         : undefined,
     );
-    // Injected send dependencies can return only their final result. Native sends
-    // already report each accepted activity before a later send can fail.
     if (!childReported) {
       acceptedResults.push(result);
       if (onDeliveryResult) {
@@ -84,7 +81,6 @@ async function sendWithDeliveryResults(
     return result;
   } catch (error) {
     const partial = isChannelPartialDeliveryError(error) ? error : undefined;
-    // A native partial receipt already includes this send's progress observations.
     const earlierResults = partial ? acceptedResults.slice(0, acceptedBeforeSend) : acceptedResults;
     if (earlierResults.length === 0) {
       throw error;
@@ -114,8 +110,6 @@ function resolveMSTeamsThreadTarget(to: string, threadId?: string | number | nul
     to.startsWith("19:") ||
     graphChannelId.startsWith("19:") ||
     graphChannelId.includes("@thread");
-  // Keep the resolved root on the target so proactive lookup and Connector
-  // delivery use this turn's thread, not the latest stored conversation root.
   if (!normalizedThreadId || /(?:^|;)messageid=/iu.test(to) || !isConversationTarget) {
     return to;
   }
@@ -165,8 +159,13 @@ async function sendMSTeamsOutbound(
 
 export const msteamsOutbound: ChannelOutboundAdapter = {
   ...msteamsOutboundConfig,
-  renderPresentation: ({ payload, presentation }) => {
-    if (payload.mediaUrl || payload.mediaUrls?.length) {
+  renderPresentation: ({ payload, presentation, sourcePresentation }) => {
+    if (
+      payload.mediaUrl ||
+      payload.mediaUrls?.length ||
+      (payload.presentationTextMode === "fallback" &&
+        hasOnlyFallbackMSTeamsCharts(sourcePresentation ?? presentation))
+    ) {
       return null;
     }
     const card = buildMSTeamsPresentationCard({
@@ -293,7 +292,7 @@ export const msteamsOutbound: ChannelOutboundAdapter = {
         accountId ?? resolveDefaultMSTeamsAccountId(cfg),
       );
       const maxSelections = poll.maxSelections ?? 1;
-      const result = await sendPollMSTeams({
+      return await sendPollMSTeams({
         cfg,
         accountId: effectiveAccountId,
         to: resolveMSTeamsThreadTarget(to, threadId),
@@ -303,17 +302,6 @@ export const msteamsOutbound: ChannelOutboundAdapter = {
         assertDirectAdapterHandoff,
         onPlatformSendDispatch,
       });
-      const pollStore = createMSTeamsPollStoreState({ accountId: effectiveAccountId });
-      await pollStore.createPoll({
-        id: result.pollId,
-        question: poll.question,
-        options: poll.options,
-        maxSelections,
-        createdAt: new Date().toISOString(),
-        conversationId: result.conversationId,
-        messageId: result.messageId,
-      });
-      return result;
     },
   }),
 };

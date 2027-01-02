@@ -1,7 +1,3 @@
-/**
- * Carries the requested provider/model/auth-profile selection out of live
- * session setup code without treating the switch as a failure.
- */
 export type LiveSessionModelSelection = {
   provider: string;
   model: string;

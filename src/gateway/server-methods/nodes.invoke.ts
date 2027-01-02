@@ -1,10 +1,14 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { Value } from "typebox/value";
 import {
   ErrorCodes,
   missingScopeErrorShape,
   validateNodeInvokeParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { ComputerTakeControlParamsSchema } from "../../agents/tools/computer-tool-control.js";
+import { isComputerObservationAction } from "../../agents/tools/computer-tool-shared.js";
+import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { captureNodePairingGeneration } from "../../infra/device-pairing-node-state.js";
 import {
   isAdminOnlyNodeInvokeCommand,
@@ -12,6 +16,8 @@ import {
   isPrivateNodeInvokeCommand,
 } from "../../infra/node-commands.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
+import { computerRunOwner } from "../desktop/computer-owner.js";
+import { getNodeDesktopService } from "../desktop/node-source-context.js";
 import { isForbiddenBrowserProxyMutation } from "../node-browser-proxy-policy.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import { applyPluginNodeInvokePolicy } from "../node-invoke-plugin-policy.js";
@@ -67,8 +73,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
     const nodeId = normalizeOptionalString(p.nodeId) ?? "";
     const command = normalizeOptionalString(p.command) ?? "";
     const sessionKey = normalizeOptionalString(p.sessionKey);
-    // Only the authenticated agent bridge can bind completion delivery. Payload
-    // route hints are approval replay metadata, not source-conversation authority.
     const turnSource = client?.internal?.agentRuntimeIdentity
       ? {
           channel: p.turnSourceChannel,
@@ -208,8 +212,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         return;
       }
       const wakeLifecycle = captureNodeWakeLifecycle(nodeId, generation.key);
-      // Wake helpers identify their owner by the original signal. Compose the
-      // caller only for dispatched node work; never replace that owner signal.
       const invocationLifecycle = signal ? AbortSignal.any([wakeLifecycle, signal]) : wakeLifecycle;
       let releaseApprovalHandoff: (() => void) | undefined;
       try {
@@ -243,7 +245,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             `node wake start node=${nodeId} req=${wakeReqId} command=${command}`,
           );
 
-          // Wake attempts can be shared; each stage retains this caller's deadline.
           for (const force of [false, true]) {
             const wake = await wakeNodeForReconnect({
               nodeId,
@@ -340,14 +341,54 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           }
           return true;
         };
-        // A reload may revoke authority for an in-flight request, but it must not
-        // retroactively grant one that was denied when admitted before node wake.
         for (const authorizationCfg of [cfg, context.getRuntimeConfig()]) {
           if (!authorizeNodeCommand(nodeSession, authorizationCfg)) {
             return;
           }
         }
 
+        const computerParams =
+          command === "computer.act" ? asOptionalObjectRecord(p.params) : undefined;
+        const desktopService = getNodeDesktopService(context);
+        if (computerParams?.action === "__take_control") {
+          if (!Value.Check(ComputerTakeControlParamsSchema, p.params) || !p.idempotencyKey) {
+            throw new Error("Invalid computer takeover request");
+          }
+          if (!desktopService) {
+            throw new Error("Node desktop takeover is unavailable");
+          }
+          const identity = client?.internal?.agentRuntimeIdentity;
+          if (identity && !validateAgentRunDelegatedAuthority(identity.delegatedAuthority)) {
+            throw new Error("Computer takeover run is no longer current");
+          }
+          client?.internal?.agentToolCaller?.assertCurrent?.();
+          invocationLifecycle.throwIfAborted();
+          desktopService.takeControl(
+            nodeId,
+            JSON.stringify([
+              client?.internal?.agentRuntimeIdentity
+                ? computerRunOwner(client.internal.agentRuntimeIdentity.delegatedAuthority)
+                : client?.connId,
+              computerParams.executionId,
+              p.idempotencyKey,
+            ]),
+          );
+          respondWithInvocationResult({ payload: { ok: true } }, "original");
+          return;
+        }
+        const isComputerInput =
+          command === "computer.act" &&
+          computerParams?.action !== "__close_execution" &&
+          !isComputerObservationAction(
+            typeof computerParams?.action === "string" ? computerParams.action : undefined,
+            computerParams?.action === "browser_dialog" ? computerParams.dialogAction : undefined,
+          );
+        const assertComputerInputAllowed = () => {
+          if (isComputerInput) {
+            desktopService?.assertComputerInputAllowed(nodeId);
+          }
+        };
+        assertComputerInputAllowed();
         const forwardedParams = await sanitizeNodeInvokeParamsForForwarding({
           nodeId,
           command,
@@ -401,8 +442,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             signal: invocationLifecycle,
             resolveRemainingTimeoutMs: resolveRemainingInvokeTimeoutMs,
             onNodeCommandDispatched: () => {
-              // Deadline races must retain transport ownership so a command
-              // already handed to the node is never advertised as retry-safe.
               nodeCommandDispatched = true;
             },
             idempotencyKey: p.idempotencyKey,
@@ -412,8 +451,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
                 generation,
                 lifecycle: wakeLifecycle,
               })) && isUploadAllowed(),
-            // Carry the upload gate through to the policy's final send.
-            isApprovalAuthorityActive: isUploadAllowed,
+            isApprovalAuthorityActive: () => {
+              assertComputerInputAllowed();
+              return isUploadAllowed();
+            },
             ...(nodeInvokeStream ? { nodeInvokeStream } : {}),
           }),
         );
@@ -425,8 +466,6 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           return;
         }
         if (policyResult) {
-          // Plugin policies can satisfy an invocation without crossing the raw
-          // node command channel; still emit mirrored Talk events for UI state.
           if (!policyResult.ok) {
             const permission = publishNodePermissionMissing({
               error: asOptionalObjectRecord(policyResult.details)?.nodeError,
@@ -490,8 +529,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
             onProgress: nodeInvokeStream.onProgress,
             idleTimeoutMs: nodeInvokeStream.idleTimeoutMs,
           }),
-          isDispatchAuthorized: () =>
-            isUploadAllowed() && (nodeInvokeStream?.isRuntimeCurrent() ?? true),
+          isDispatchAuthorized: () => {
+            assertComputerInputAllowed();
+            return isUploadAllowed() && (nodeInvokeStream?.isRuntimeCurrent() ?? true);
+          },
           onDispatchReady: (invokeId) => {
             nodeCommandDispatched = true;
             nodeInvokeStream?.onDispatchReady(invokeId);
@@ -507,14 +548,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
               command,
               error: res.error,
             }) &&
-            // Pending actions outlive this RPC. Closure-bound agent or approval
-            // authority cannot be transferred to a later device pull.
             !client?.internal?.agentRuntimeIdentity &&
             !client?.internal?.operatorRunAuthority &&
             !forwardedParams.approvalAuthority
           ) {
-            // Foreground-only iOS commands become pullable pending actions instead
-            // of failing permanently while the device is locked/backgrounded.
             const paramsJSON = toPendingParamsJSON(forwardedParams.params);
             const queued = enqueuePendingNodeAction({
               nodeId,

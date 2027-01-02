@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type {
   ControlUiReplacement,
   ControlUiSurfaceProps,
@@ -10,6 +10,8 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
+
+beforeAll(() => import("./chat-failed-reply.tsx"));
 
 type Feedback = ControlUiViewContext<ControlUiSurfaceProps["run-failure-feedback"]>;
 
@@ -69,9 +71,8 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
     repeatCount: 1,
   });
   expect(view.queryByText("Report a bug")).toBeNull();
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Original error details",
-  );
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Original error details");
   view.getByRole("button", { name: "Try again" }).click();
   expect(onRetryRun).toHaveBeenCalledExactlyOnceWith("run-a");
   const first = contexts[0]!;
@@ -90,16 +91,15 @@ it("keeps failure feedback scoped to its displayed run without replacing error o
   await waitForSolid(() => expect(contexts.at(-1)?.props.sessionKey).toBe("agent:example:two"));
   expect(second.signal.aborted).toBe(true);
   runtime.select();
-  await waitForSolid(() => expect(view.queryByText("Report a bug")).not.toBeNull());
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Original error details",
-  );
+  await waitForSolid(() => expect(view.queryByText("Plugin receipt: pending")).toBeNull());
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Original error details");
   expect(runtime.request).not.toHaveBeenCalled();
   view.unmount();
   expect(runtime.listeners.size).toBe(0);
 });
 
-it("restores the built-in report link when a failure-feedback mount fails", async () => {
+it("keeps the failure title when a failure-feedback mount fails", async () => {
   const runtime = createViewRuntime({
     id: "broken",
     label: "Broken feedback",
@@ -126,9 +126,8 @@ it("restores the built-in report link when a failure-feedback mount fails", asyn
     { wrapper: provider.wrapper },
   );
   await waitForSolid(() => expect(runtime.reportError).toHaveBeenCalledOnce());
-  expect(view.getByText("Report a bug")).toBeDefined();
-  expect(view.container.querySelector(".chat-run-failure__log")?.textContent).toBe(
-    "Original error details",
-  );
+  expect(view.queryByText("Report a bug")).toBeNull();
+  expect(view.queryByText("Couldn’t finish this reply")).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Original error details");
   expect(runtime.request).not.toHaveBeenCalled();
 });

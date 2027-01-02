@@ -1,4 +1,3 @@
-// Covers fixed-window rate limiter boundaries.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFixedWindowBudget } from "./fixed-window-rate-limit.js";
 

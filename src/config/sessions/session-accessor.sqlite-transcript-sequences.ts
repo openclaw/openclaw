@@ -11,19 +11,15 @@ import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.j
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import type { TranscriptAppendPostimage } from "./session-transcript-append-postimage.js";
 
-// Append results are public SDK contracts. Keep commit-only cursor metadata
-// attached to their object lifetime without changing the returned message shape.
 const committedTranscriptMessageSequences = new WeakMap<object, number>();
 const TRANSCRIPT_CURSOR_BATCH_SIZE = 64;
 
-/** Reads the visible-message sequence captured from the final active branch. */
 export function readCommittedTranscriptMessageSequence(
   message: TranscriptMessageAppendResult<unknown>,
 ): number | undefined {
   return committedTranscriptMessageSequences.get(message);
 }
 
-/** Installs the executor's final active cursors on the exact acknowledged result objects. */
 export function installCommittedTranscriptMessageSequences(
   messages: readonly TranscriptMessageAppendResult<unknown>[],
   sequences: readonly (number | undefined)[],
@@ -36,7 +32,6 @@ export function installCommittedTranscriptMessageSequences(
   }
 }
 
-/** Captures atomic turn cursors from the final projection before SQLite commits. */
 export function rememberCommittedTranscriptMessageSequencesInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -105,15 +100,12 @@ export function rememberCommittedTranscriptMessageSequencesInTransaction(
     for (const message of batch) {
       const position = positions.get(message.messageId);
       if (position !== null && position !== undefined) {
-        // Raw event seq includes controls. Client cursors follow the final
-        // active-branch message position so abandoned rows cannot leak.
         committedTranscriptMessageSequences.set(message, position + 1);
       }
     }
   }
 }
 
-/** Resolve a multi-message turn's final branch through the existing history reader. */
 export async function rememberCommittedTranscriptMessageSequences(
   scope: SessionTranscriptWriteScope,
   messages: readonly TranscriptMessageAppendResult<unknown>[],

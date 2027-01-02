@@ -6,11 +6,12 @@ import { unlinkIfExists } from "openclaw/plugin-sdk/media-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { getDiscordRuntime } from "../runtime.js";
+import { getOptionalDiscordRuntime } from "../runtime.js";
 import { maybeControlDiscordVoiceAgentRun } from "./agent-control.js";
 import { type DiscordVoiceIngressContext, runDiscordVoiceAgentTurn } from "./ingress.js";
 import { formatVoiceIngressPrompt } from "./prompt.js";
 import type { DiscordVoiceSegmentOutcome } from "./recording-types.js";
+import { publishRecordingUtterance } from "./recording-utterance.js";
 import { logVoiceVerbose, type VoiceSessionEntry } from "./session.js";
 import { synthesizeVoiceReplyAudio } from "./tts.js";
 
@@ -46,7 +47,6 @@ export async function processDiscordVoiceSegment(
     !entry.captureOnly &&
     entry.sessionLifecycle.status === "active" &&
     params.isConversationCurrent();
-  // Recording owns STT; conversation authorization cannot hold the recording queue.
   const ingress = params.resolveIngressContext().catch((error: unknown) => {
     logger.warn(`discord voice: conversation authorization failed: ${formatErrorMessage(error)}`);
     return null;
@@ -78,7 +78,10 @@ export async function processDiscordVoiceSegment(
   }
   const cfg = params.cfg;
   const agentId = entry.route.agentId;
-  const result = await getDiscordRuntime().mediaUnderstanding.transcribeAudioFile({
+  const media =
+    getOptionalDiscordRuntime()?.mediaUnderstanding ??
+    (await import("openclaw/plugin-sdk/media-understanding-runtime"));
+  const result = await media.transcribeAudioFile({
     filePath: wavPath,
     cfg,
     agentDir: resolveAgentDir(cfg, agentId),
@@ -96,8 +99,6 @@ export async function processDiscordVoiceSegment(
     recording?.capture.onBatchUnavailable?.();
     return { status: "unavailable" };
   }
-  // Known omitted input cannot become a partial command. Completed silent input
-  // remains empty, including CLI success without text and successful fallback.
   if (processing === "omitted") {
     return { status: "excluded" };
   }
@@ -108,22 +109,12 @@ export async function processDiscordVoiceSegment(
     return { status: "empty", conversationAuthorized };
   }
   if (recording?.capture.isCurrent()) {
-    await recording.capture.onUtterance({
-      sessionId: recording.capture.sessionId,
-      startedAt: new Date(recording.startedAt).toISOString(),
-      final: true,
-      speaker: {
-        id: userId,
-        label: speakerLabel,
-      },
-      text: transcript,
-      metadata: {
-        channel: "discord",
-        guildId: entry.guildId,
-        channelId: entry.channelId,
-        voiceSessionKey: entry.voiceSessionKey,
-      },
-    });
+    await publishRecordingUtterance(
+      recording.capture,
+      entry,
+      { id: userId, label: speakerLabel },
+      { text: transcript, startedAt: recording.startedAt },
+    );
   }
   return { status: "transcribed", text: transcript, conversationAuthorized };
 }
@@ -145,6 +136,7 @@ export async function respondToDiscordVoiceTranscript(
   let replyText: string;
   const control = await maybeControlDiscordVoiceAgentRun({
     entry,
+    userId,
     accountId: params.accountId,
     context: ingress,
     isCurrent: conversationCurrent,
@@ -194,6 +186,7 @@ export async function respondToDiscordVoiceTranscript(
   const voiceReplyAudio = await synthesizeVoiceReplyAudio({
     cfg: params.cfg,
     override: params.discordConfig.voice?.tts,
+    buffered: Boolean(entry.playbackQueue),
     replyText,
     speakerLabel: ingress.speakerLabel,
   });
@@ -219,7 +212,6 @@ export async function respondToDiscordVoiceTranscript(
     voiceReplyAudio.mode === "stream"
       ? voiceReplyAudio.release
       : () => unlinkIfExists(voiceReplyAudio.audioPath);
-  // Synthesis can settle after leave; release before the playback queue gets ownership.
   if (entry.sessionLifecycle.status === "stopped") {
     await releaseAudio?.();
     return;

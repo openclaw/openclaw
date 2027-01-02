@@ -46,11 +46,40 @@ export function resolveRunEntryTerminalOutcome(params: {
   result: EmbeddedAgentRunResult;
   fallbackExhausted: boolean;
 }): EmbeddedAgentRunEntryTerminal["outcome"] {
-  const meta = params.result.meta;
+  const { meta, payloads } = params.result;
+  const errorOnlyReply =
+    meta.terminalReply === undefined &&
+    meta.stopReason === undefined &&
+    !meta.finalAssistantVisibleText?.trim() &&
+    !meta.yielded &&
+    !meta.intentionalTerminalCompletion &&
+    !meta.continuationPending &&
+    payloads?.every((payload) => payload.isError === true)
+      ? payloads[0]
+      : undefined;
   return buildAgentRunTerminalOutcomeFromLifecycleEvent({
-    phase: params.fallbackExhausted || meta.error ? "error" : "end",
-    data: { ...meta, error: meta.error?.message },
+    phase: params.fallbackExhausted || meta.error || errorOnlyReply ? "error" : "end",
+    data: { ...meta, error: meta.error?.message ?? errorOnlyReply?.text },
   });
+}
+
+export function resolveRunEntryFallbackClassification(
+  result: EmbeddedAgentRunResult,
+  classification: ModelFallbackResultClassification,
+  canFallback?: () => boolean,
+) {
+  const stopReason = result.meta.modelFallbackStopReason;
+  if (stopReason) {
+    return { stopReason };
+  }
+  const retryClassification = canFallback?.() === false ? undefined : classification;
+  if (retryClassification) {
+    return retryClassification;
+  }
+  const terminal = resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false });
+  return terminal.status === "ok"
+    ? retryClassification
+    : { stopReason: "returned_terminal_error" as const };
 }
 
 export function canAdvanceContextEngineTurn(params: {
@@ -160,8 +189,6 @@ export function buildRunEntryTerminal(params: {
   const agentMeta = meta.agentMeta;
   const normalizedTerminalReceipt =
     normalizeAgentRunTerminalReceipt(agentMeta?.terminalReceipt) ??
-    // CLI backends report delivery without an embedded model-turn receipt.
-    // The entry owner supplies run identity; the tool supplied the send fact.
     (resolveSourceReplyDelivery(params.result) === "delivered" &&
     agentMeta?.provider &&
     agentMeta.model
@@ -192,8 +219,6 @@ export function buildRunEntryTerminal(params: {
       : undefined;
   const modelRouteChange = formatAgentRunRouteChange(terminalReceipt, params.runId);
   if (modelRouteChange && terminalReply.disposition === "visible") {
-    // Carry one receipt-owned fact beside assistant text so internal parents can
-    // report the reroute without exposing it through raw external delivery.
     terminalReply = { ...terminalReply, modelRouteChange };
   }
   const metadata: EmbeddedAgentRunEntryTerminal["metadata"] = { terminalReply };
@@ -254,8 +279,6 @@ export function preserveFollowupResultForDelivery(
   ) {
     return classification;
   }
-  // Follow-up delivery owns its terminal fallback, so retain the classified
-  // result for that layer instead of replacing it with a summary error.
   return {
     ...classification,
     preserveResultOnExhaustion: true,

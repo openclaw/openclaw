@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { discardUnsavedGeneration } from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { t } from "../../i18n/index.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
@@ -151,6 +152,17 @@ describe("chat pane worker stop", () => {
     );
     expect(resolveCloudWorkerStopAction(undefined)).toBeNull();
   });
+  it("asks to discard unsaved files only for a synchronized paired-device workspace", () => {
+    const device = activePlacementSession().placement;
+    device.runner = { kind: "device", status: "available" };
+    expect(discardUnsavedGeneration({ placement: device })).toBe(device.generation);
+    expect(
+      discardUnsavedGeneration({
+        placement: device,
+        deviceFolder: { deviceId: "device-1", path: "/home/me/project" },
+      }),
+    ).toBeUndefined();
+  });
   it.each([
     [0, "device", "Runs on device", "Stop session on device…"],
     [0, "profile", "Cloud device", "Stop cloud device…"],
@@ -206,9 +218,11 @@ describe("chat pane worker stop", () => {
     expect(stop?.textContent?.trim()).toBe("Stop session on device…");
     stop?.click();
     const actions = await waitForConfirmDialogActions();
-    expect(document.querySelector("openclaw-modal-dialog")?.textContent).toContain(
-      "This session stops working on this device after saving workspace changes",
+    const message = document.querySelector("openclaw-modal-dialog")?.textContent;
+    expect(message).toContain(
+      "This session stops working on this device after saving workspace changes. Other sessions on the device keep running.",
     );
+    expect(message).not.toContain("Unsaved files are discarded");
     expect(actions.querySelector(".btn.danger [aria-hidden=false]")?.textContent?.trim()).toBe(
       "Stop",
     );
@@ -267,11 +281,17 @@ describe("chat pane worker stop", () => {
 
       expect(actionText).toContain("Stop");
       expect(confirmation).toContain("Stop this session on the device?");
-      expect(confirmation).toContain("Other sessions on the device keep running.");
+      expect(confirmation).toContain(
+        "Other sessions on the device keep running. Unsaved files are discarded if saving fails.",
+      );
       expect(pausesBeforeConfirmation).toBe(0);
       expect(request).toHaveBeenCalledWith(
         "sessions.reclaim",
-        { key: session.key, agentId: "main" },
+        {
+          key: session.key,
+          agentId: "main",
+          discardUnsaved: { expectedGeneration: session.placement.generation },
+        },
         { timeoutMs: null },
       );
       expect(pane.context.placementStartup.pause).toHaveBeenCalledExactlyOnceWith(
@@ -403,18 +423,15 @@ describe("chat pane worker stop", () => {
       expect(document.querySelector("openclaw-modal-dialog")).toBe(modal);
 
       state.sessionKey = sessionB.key;
-      const placementA = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionA,
-      });
-      const placementB = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionB,
-      });
+      const placementFor = (row: GatewaySessionRow) =>
+        resolveChatPanePlacement({
+          gatewaySnapshot: pane.context.gateway.snapshot,
+          movingKey: null,
+          reclaimingKey: pane.headerPresentation.placementReclaimingKey,
+          row,
+        });
+      const placementA = placementFor(sessionA);
+      const placementB = placementFor(sessionB);
       expect(placementA.reclaimDisabledReason).toBe(t("common.loading"));
       expect(placementB.reclaimDisabledReason).toBeUndefined();
 
@@ -429,6 +446,37 @@ describe("chat pane worker stop", () => {
 });
 
 describe("Machine and Stop owner contracts", () => {
+  it("keeps Move focused for the same placement and uses its latest handler", () => {
+    const first = activePlacementSession();
+    const onMove = vi.fn();
+    const nextMove = vi.fn();
+    const [session, update] = createSignal(first);
+    const view = mountSolid(() =>
+      createComponent(ChatMachine, {
+        get session() {
+          return session();
+        },
+        get onPlacementMove() {
+          return session() === first ? onMove : nextMove;
+        },
+      }),
+    );
+    const move = view.container.querySelector<HTMLButtonElement>(".chat-machine__action")!;
+    move.focus();
+    update({ ...first, label: "Renamed" });
+    flush();
+    expect(document.activeElement).toBe(move);
+    move.click();
+    expect(onMove).not.toHaveBeenCalled();
+    expect(nextMove).toHaveBeenCalledOnce();
+    update({
+      ...first,
+      placement: { ...first.placement, generation: first.placement.generation + 1 },
+    });
+    flush();
+    expect(move.isConnected).toBe(false);
+  });
+
   it.each([false, true])(
     "projects available machine facts and native actions with offline=%s",
     (offline) => {

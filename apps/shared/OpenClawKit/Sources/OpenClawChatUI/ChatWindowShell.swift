@@ -115,24 +115,32 @@ public struct OpenClawChatWindowShell: View {
         } detail: {
             ZStack {
                 if !self.viewModel.usesWebConversation {
-                    OpenClawChatView(
-                        viewModel: self.viewModel,
-                        drawsBackground: false,
-                        userAccent: self.userAccent,
-                        displayOptions: self.displayOptions,
-                        assistantName: self.viewModel.selectedAgent?.displayName,
-                        assistantAvatarText: self.viewModel.selectedAgent?.emoji,
-                        showsAssistantAvatars: false,
-                        composerChrome: .clean,
-                        messagePlaceholder: self.viewModel.selectedAgent.map {
-                            String(format: String(localized: "Message %@…"), $0.displayName)
-                        },
-                        emptyAssistantIntro: self.emptyAssistantIntro,
-                        emptyAssistantPrompts: self.emptyAssistantPrompts,
-                        talkControl: self.talkControl,
-                        voiceNoteControl: self.voiceNoteControl,
-                        speech: self.speech,
-                        mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                    ChatSidebarAgentPortrait(agent: self.viewModel.selectedAgent) { image in
+                        OpenClawChatView(
+                            viewModel: self.viewModel,
+                            drawsBackground: false,
+                            userAccent: self.userAccent,
+                            displayOptions: self.displayOptions,
+                            assistantName: self.viewModel.selectedAgent?.displayName,
+                            assistantAvatarText: self.viewModel.selectedAgent?.emoji,
+                            assistantAvatarImage: image,
+                            composerChrome: .clean,
+                            messagePlaceholder: self.viewModel.selectedAgent.map {
+                                String(format: String(localized: "Message %@…"), $0.displayName)
+                            },
+                            emptyAssistantIntro: self.emptyAssistantIntro,
+                            emptyAssistantPrompts: self.emptyAssistantPrompts,
+                            talkControl: self.talkControl,
+                            voiceNoteControl: self.voiceNoteControl,
+                            speech: self.speech,
+                            mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                            .background {
+                                if let key = self.viewModel.emptyFirstRunWelcomeKey {
+                                    ChatFirstRunWelcome(viewModel: self.viewModel, sessionKey: key).id(key)
+                                }
+                            }
+                    }
+                    .sidebarAgentAvatars(owner: self.viewModel.sidebarData, transport: self.viewModel.transport)
                 }
                 if let detailHost {
                     detailHost
@@ -145,7 +153,6 @@ public struct OpenClawChatWindowShell: View {
             // its native safe area and window controls.
             .ignoresSafeArea(.container, edges: self.viewModel.usesWebConversation ? .top : [])
             .environment(\.openClawChatDesktopLayout, true)
-            .environment(\.openClawChatWindowCommands, self.windowCommands)
             .navigationTitle(self.activeSessionTitle)
             .toolbar { self.detailToolbar }
             .background(self.keyboardShortcutHandlers)
@@ -205,6 +212,7 @@ public struct OpenClawChatWindowShell: View {
                     self.viewModel.refreshSessions(limit: 200)
                 }
             }
+            .environment(\.openClawChatWindowCommands, self.windowCommands)
     }
 
     /// Key equivalents only fire for installed views; buttons inside a closed
@@ -413,18 +421,24 @@ public struct OpenClawChatWindowShell: View {
                     systemImage: "arrow.triangle.branch")
             }
 
+            let savedPin = self.activeSessionEntry.map { self.windowCommands.sessionMenuActions.isPinnedForAction(
+                $0,
+                at: self.viewModel.sidebarRosterClock.gatewayDate()) } ?? false
             Button {
                 self.viewModel.setSessionPinned(
                     key: self.activeSessionKey,
-                    pinned: self.activeSessionEntry?.pinned != true,
+                    pinned: !savedPin,
                     agentID: self.viewModel.currentSessionTarget.agentID)
             } label: {
                 chatWindowActionLabel(
-                    LocalizedStringKey(self.activeSessionEntry?.pinned == true
+                    LocalizedStringKey(savedPin
                         ? String(localized: "Unpin")
                         : String(localized: "Pin")),
-                    systemImage: self.activeSessionEntry?.pinned == true ? "pin.slash" : "pin")
+                    systemImage: savedPin ? "pin.slash" : "pin")
             }
+            .disabled(self.activeSessionEntry.map { self.windowCommands.sessionMenuActions.canTogglePin(
+                $0,
+                at: self.viewModel.sidebarRosterClock.gatewayDate()) } != true)
 
             Button {
                 self.viewModel.setSessionUnread(

@@ -28,14 +28,29 @@ type RestoredTelegramTestCredential = TelegramTestCredential & {
   stateRoot: string;
 };
 
+const pollKeys = [
+  "empty",
+  "nonempty",
+  "updates",
+  "http409",
+  "rateLimited",
+  "other4xx",
+  "http5xx",
+  "invalid",
+  "fetchFailed",
+] as const;
+
 type TelegramTestApiProxy = {
+  pollingCounts(): Record<string, number> | undefined;
   apiRoot: string;
   close(): Promise<void>;
   drainUpdates(token: string): Promise<void>;
+  messageWriteStatuses(): string[];
 };
 
 type TelegramUserbotSkillRuntime = {
   createStateRoot(): string;
+  prepareRuntime(): Promise<void>;
   parseCredential(value: unknown): TelegramTestCredential;
   restoreCredential(value: unknown, stateRoot: string): RestoredTelegramTestCredential;
   startApiProxy(leaseHealth: {
@@ -102,39 +117,59 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
   );
   const credentialPath = path.join(skillDir, "scripts", "telegram-test-credential.mjs");
   const proxyPath = path.join(skillDir, "scripts", "telegram-test-api-proxy.mjs");
-  const userDriverPath = path.join(skillDir, "scripts", "user-driver.py");
-  for (const requiredPath of [credentialPath, proxyPath, userDriverPath]) {
+  const runtimePath = path.join(skillDir, "scripts", "telegram-runtime.mjs");
+  const userDriverPath = path.join(skillDir, "scripts", "user-driver.mjs");
+  for (const requiredPath of [credentialPath, proxyPath, runtimePath, userDriverPath]) {
     if (!fs.statSync(requiredPath, { throwIfNoEntry: false })?.isFile()) {
       throw new Error(
         `Telegram userbot skill is missing ${path.relative(skillDir, requiredPath)}.`,
       );
     }
   }
-  const [credentialModuleValue, proxyModuleValue]: unknown[] = await Promise.all([
-    import(pathToFileURL(credentialPath).href),
-    import(pathToFileURL(proxyPath).href),
-  ]);
-  if (!isRecord(credentialModuleValue) || !isRecord(proxyModuleValue)) {
+  const [credentialModuleValue, proxyModuleValue, runtimeModuleValue]: unknown[] =
+    await Promise.all([
+      import(pathToFileURL(credentialPath).href),
+      import(pathToFileURL(proxyPath).href),
+      import(pathToFileURL(runtimePath).href),
+    ]);
+  if (
+    !isRecord(credentialModuleValue) ||
+    !isRecord(proxyModuleValue) ||
+    !isRecord(runtimeModuleValue)
+  ) {
     throw new Error("Telegram userbot skill modules did not load.");
   }
+  const prepareRuntime = runtimeModuleValue.prepareTelegramRuntime;
   const parseCredential = credentialModuleValue.parseTelegramTestCredential;
   const restoreCredential = credentialModuleValue.restoreTelegramTestCredential;
   const startApiProxy = proxyModuleValue.startTelegramTestApiProxy;
   if (
+    typeof prepareRuntime !== "function" ||
     typeof parseCredential !== "function" ||
     typeof restoreCredential !== "function" ||
     typeof startApiProxy !== "function"
   ) {
     throw new Error("Telegram userbot skill does not expose its runtime helpers.");
   }
+  let prepared: Record<string, unknown> | undefined;
   return {
     userDriverPath,
+    async prepareRuntime() {
+      const selected: unknown = await Reflect.apply(prepareRuntime, undefined, []);
+      if (
+        !isRecord(selected) ||
+        typeof selected.TELEGRAM_USER_DRIVER_TDLIB_PATH !== "string" ||
+        !path.isAbsolute(selected.TELEGRAM_USER_DRIVER_TDLIB_PATH)
+      ) {
+        throw new Error("Telegram userbot probe did not select a TDLib build.");
+      }
+      prepared = selected;
+    },
     createStateRoot: () =>
       fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-qa-telegram-")),
     parseCredential(value) {
       const normalized: unknown = Reflect.apply(parseCredential, undefined, [value]);
       const credential = parseCredentialResult(normalized);
-      // The skill parser owns validation; retain only its normalized optional fixture fields.
       if (isRecord(normalized)) {
         if (typeof normalized.forumGroupId === "string") {
           credential.forumGroupId = normalized.forumGroupId;
@@ -161,7 +196,7 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
     },
     restoreCredential(value, stateRoot) {
       return parseRestoredCredential(
-        Reflect.apply(restoreCredential, undefined, [value, stateRoot]),
+        Reflect.apply(restoreCredential, undefined, [value, stateRoot, undefined, prepared]),
       );
     },
     async startApiProxy(leaseHealth) {
@@ -170,12 +205,15 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         !isRecord(value) ||
         typeof value.apiRoot !== "string" ||
         typeof value.close !== "function" ||
-        typeof value.drainUpdates !== "function"
+        typeof value.drainUpdates !== "function" ||
+        typeof value.getRequestLog !== "function"
       ) {
         throw new Error("Telegram userbot Test Bot API proxy returned an invalid runtime.");
       }
       const close = value.close;
       const drainUpdates = value.drainUpdates;
+      const getRequestLog = value.getRequestLog;
+      const getPollingCounts = value.getPollingCounts;
       return {
         apiRoot: value.apiRoot,
         async close() {
@@ -183,6 +221,46 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         },
         async drainUpdates(token) {
           await Reflect.apply(drainUpdates, value, [token]);
+        },
+        pollingCounts() {
+          if (typeof getPollingCounts !== "function") {
+            return undefined;
+          }
+          const raw: unknown = Reflect.apply(getPollingCounts, value, []);
+          if (!isRecord(raw)) {
+            return undefined;
+          }
+          const counts: Record<string, number> = {};
+          for (const key of pollKeys) {
+            const count = raw[key];
+            if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+              return undefined;
+            }
+            counts[key] = count;
+          }
+          return counts;
+        },
+        messageWriteStatuses() {
+          const rows: unknown = Reflect.apply(getRequestLog, value, []);
+          return Array.isArray(rows)
+            ? rows.flatMap((row: unknown) => {
+                if (!isRecord(row)) {
+                  return [];
+                }
+                const { method, status } = row;
+                switch (method) {
+                  case "sendMessage":
+                  case "sendRichMessage":
+                  case "editMessageText":
+                  case "editMessageRichMessage":
+                    return [
+                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "unrecorded"}`,
+                    ];
+                  default:
+                    return [];
+                }
+              })
+            : [];
         },
       };
     },

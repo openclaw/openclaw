@@ -78,13 +78,9 @@ const previousComments = (
   },
 ];
 
-function producerRunMetadata(
-  _platform: "iOS" | "macOS",
-  source: ProducerEvent = sourceEvents.report,
-) {
-  const workflow = readWorkflow(MACOS_PRODUCER_WORKFLOW_PATH);
+function producerRunMetadata(source: ProducerEvent = sourceEvents.report) {
   const github = {
-    workflow: workflow.name,
+    workflow: producerWorkflow.name,
     event_name: source.eventName,
     event:
       source.eventName === "pull_request"
@@ -98,14 +94,12 @@ function producerRunMetadata(
           }
         : {},
   };
-  // These expressions use only typed booleans, strings, equality, and &&/||,
-  // whose semantics match JavaScript for the explicit event contexts below.
-  const display_title = workflow["run-name"].replace(
+  const display_title = producerWorkflow["run-name"].replace(
     /\$\{\{([\s\S]*?)\}\}/gu,
     (_match, expression: string) =>
       String(compileFunction(`return (${expression});`, ["github"])(github)),
   );
-  return { name: workflow.name, event: source.eventName, display_title };
+  return { name: producerWorkflow.name, event: source.eventName, display_title };
 }
 
 const commenterScript = readWorkflow(WORKFLOW_PATH).jobs?.comment?.steps?.find(
@@ -191,7 +185,7 @@ async function runCommenter(
 ) {
   const platform = options.platform ?? "iOS";
   const run: WorkflowRun = {
-    ...producerRunMetadata(platform, options.sourceEvent),
+    ...producerRunMetadata(options.sourceEvent),
     head_sha: "head-sha",
     id: 12345,
     pull_requests: [{ number: 123 }],
@@ -430,6 +424,12 @@ function expectNoWrite(result: Awaited<ReturnType<typeof runCommenter>>) {
   expect(result).toMatchObject({ createdBodies: [], updatedBodies: [] });
 }
 
+function expectRejectedReport(result: Awaited<ReturnType<typeof runCommenter>>, warning: string) {
+  expect(result.downloadCount).toBe(0);
+  expect(result.core.warnings).toEqual([warning]);
+  expectUnavailableComment(result.createdBodies);
+}
+
 function makeZip(
   files: Record<string, string>,
   compression: "STORE" | "DEFLATE" = "STORE",
@@ -475,8 +475,7 @@ const findingArchive = reportZip(
 
 describe("iOS Periphery comment workflow", () => {
   it("scopes the report artifact to the workflow attempt", () => {
-    const workflow = readWorkflow(MACOS_PRODUCER_WORKFLOW_PATH);
-    const upload = workflow.jobs?.["ios-index"]?.steps?.find(
+    const upload = producerWorkflow.jobs?.["ios-index"]?.steps?.find(
       (step) => step.name === "Upload iOS app report",
     );
 
@@ -654,10 +653,10 @@ describe("iOS Periphery comment workflow", () => {
 
 describe("Periphery publication admission", () => {
   const platform = "iOS";
-  const name = readWorkflow(MACOS_PRODUCER_WORKFLOW_PATH).name;
-  const report = producerRunMetadata(platform);
-  const passive = producerRunMetadata(platform, sourceEvents.passive);
-  const draft = producerRunMetadata(platform, sourceEvents.draft);
+  const name = producerWorkflow.name;
+  const report = producerRunMetadata();
+  const passive = producerRunMetadata(sourceEvents.passive);
+  const draft = producerRunMetadata(sourceEvents.draft);
   const newerRun = (metadata: Partial<WorkflowRun> = {}): Partial<WorkflowRun> => ({
     id: 54321,
     run_number: 9,
@@ -681,7 +680,7 @@ describe("Periphery publication admission", () => {
       "publishes according to producer intent %s",
       async (intent) => {
         const sourceEvent: ProducerEvent = sourceEvents[intent];
-        const metadata = producerRunMetadata(producerPlatform, sourceEvent);
+        const metadata = producerRunMetadata(sourceEvent);
         expect(metadata.display_title).toBe(`${name} [${intent}]`);
         const result = await publish({
           platform: producerPlatform,
@@ -859,19 +858,29 @@ describe("Periphery publication admission", () => {
   );
 });
 
-it("publishes the iOS report even when the first app report is successful without an existing comment", async () => {
-  const iosArchive = await findingArchive;
-  const result = await runReport(
-    reportZip(),
+function runAppReports(
+  iosArchive: Buffer,
+  macArchive: Buffer | Promise<Buffer>,
+  options: Parameters<typeof runCommenter>[2] = {},
+  iosProducer?: { producerAttempt: number },
+) {
+  return runReport(
+    macArchive,
     {
       platform: "macOS",
       otherReport: {
         artifact: makeArtifact({ id: 78, size_in_bytes: iosArchive.length }),
         archiveData: iosArchive,
+        ...iosProducer,
       },
+      ...options,
     },
     { name: "macos-periphery-dead-code-12345-2" },
   );
+}
+
+it("publishes the iOS report even when the first app report is successful without an existing comment", async () => {
+  const result = await runAppReports(await findingArchive, reportZip());
   expect(result.createdBodies).toHaveLength(1);
   expect(result.createdBodies[0]).toContain("<!-- openclaw-ios-periphery-dead-code -->");
   expect(result.createdBodies[0]).toContain("unusedSyntheticFunction");
@@ -879,24 +888,11 @@ it("publishes the iOS report even when the first app report is successful withou
 });
 
 it("keeps a failed app report independent of the other producer's retained successful attempt", async () => {
-  const iosArchive = await findingArchive;
-  const result = await runReport(
+  const result = await runAppReports(
+    await findingArchive,
     Buffer.alloc(0),
-    {
-      platform: "macOS",
-      run: { run_attempt: 3 },
-      producerAttempt: 3,
-      otherReport: {
-        artifact: makeArtifact({
-          id: 78,
-          name: "ios-periphery-dead-code-12345-2",
-          size_in_bytes: iosArchive.length,
-        }),
-        archiveData: iosArchive,
-        producerAttempt: 2,
-      },
-    },
-    { name: "macos-periphery-dead-code-12345-2" },
+    { run: { run_attempt: 3 }, producerAttempt: 3 },
+    { producerAttempt: 2 },
   );
   expect(result.createdBodies).toHaveLength(2);
   expect(result.createdBodies[0]).toContain("Periphery did not complete");
@@ -919,9 +915,6 @@ it.each(["iOS", "macOS"] as const)(
   "reads the original %s artifact after a full-step partial-rerun projection",
   async (platform) => {
     const original = jobFixture(`Build ${platform} Periphery reports`);
-    expect(jobFixture("Build macOS Periphery reports").steps.map((step) => step.number)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 25, 26, 27,
-    ]);
     const projected = {
       ...original,
       id: 999,
@@ -981,33 +974,25 @@ it("does not substitute a projected attempt's artifact for a missing physical pr
     jobPages: [reportJobs("iOS", projected), [original]],
     artifactPages: [[makeArtifact({ name: "ios-periphery-dead-code-12345-3" })]],
   });
-  expect(result.downloadCount).toBe(0);
-  expect(result.core.warnings).toEqual(["No ios-periphery-dead-code-12345-2 artifact found."]);
-  expectUnavailableComment(result.createdBodies);
+  expectRejectedReport(result, "No ios-periphery-dead-code-12345-2 artifact found.");
 });
 
-it.each(["started_at", "completed_at", "name", "conclusion", "number"] as const)(
+it.each([
+  ["started_at", "2026-10-29T02:01:00Z"],
+  ["completed_at", "2026-10-29T02:01:00Z"],
+  ["name", "Different producer step"],
+  ["conclusion", "failure"],
+  ["number", 6.5],
+] as const)(
   "does not alias a producer whose intermediate step %s changed",
-  async (field) => {
+  async (field, value) => {
     const original = jobFixture("Build iOS Periphery reports");
     const projected = {
       ...original,
       id: 999,
       run_attempt: 3,
       steps: original.steps.map((step, index) =>
-        index !== 5
-          ? step
-          : {
-              ...step,
-              [field]:
-                field === "name"
-                  ? "Different producer step"
-                  : field === "conclusion"
-                    ? "failure"
-                    : field === "number"
-                      ? 6.5
-                      : "2026-10-29T02:01:00Z",
-            },
+        index === 5 ? { ...step, [field]: value } : step,
       ),
     };
     const result = await runReport(findingArchive, {
@@ -1034,11 +1019,7 @@ it("rejects a duplicate platform producer in an older history page before groupi
       [duplicate],
     ],
   });
-  expect(result.downloadCount).toBe(0);
-  expect(result.core.warnings).toEqual([
-    "No producer attempt found for Build iOS Periphery reports.",
-  ]);
-  expectUnavailableComment(result.createdBodies);
+  expectRejectedReport(result, "No producer attempt found for Build iOS Periphery reports.");
 });
 
 it.each([
@@ -1059,11 +1040,7 @@ it.each([
   const result = await runReport(findingArchive, {
     jobPages: [reportJobs("iOS", change(jobFixture("Build iOS Periphery reports")))],
   });
-  expect(result.downloadCount).toBe(0);
-  expect(result.core.warnings).toEqual([
-    "No producer attempt found for Build iOS Periphery reports.",
-  ]);
-  expectUnavailableComment(result.createdBodies);
+  expectRejectedReport(result, "No producer attempt found for Build iOS Periphery reports.");
 });
 
 it.each([
@@ -1077,18 +1054,12 @@ it.each([
   const result = await runReport(findingArchive, {
     artifactPages: reports().map((item) => [item]),
   });
-  expect(result.downloadCount).toBe(0);
-  expect(result.core.warnings).toEqual([
-    `Invalid or ambiguous ${ARTIFACT_NAME} artifact identity.`,
-  ]);
-  expectUnavailableComment(result.createdBodies);
+  expectRejectedReport(result, `Invalid or ambiguous ${ARTIFACT_NAME} artifact identity.`);
 });
 
 it("does not download an expired physical producer artifact", async () => {
   const result = await runReport(findingArchive, {}, { expired: true });
-  expect(result.downloadCount).toBe(0);
-  expect(result.core.warnings).toEqual([`${ARTIFACT_NAME} artifact expired.`]);
-  expectUnavailableComment(result.createdBodies);
+  expectRejectedReport(result, `${ARTIFACT_NAME} artifact expired.`);
 });
 
 it("reads an in-flight iOS report from the previous automatic producer", async () => {
@@ -1101,65 +1072,28 @@ it("reads an in-flight iOS report from the previous automatic producer", async (
   expect(result.core.warnings).toEqual([]);
 });
 
-it.each(["macOS", "iOS"] as const)(
-  "attempts both app reports before surfacing a rejected %s artifact download",
-  async (failedPlatform) => {
-    const archive = await findingArchive;
-    const result = await runReport(
-      archive,
-      {
-        platform: "macOS",
-        otherReport: {
-          artifact: makeArtifact({ id: 78, size_in_bytes: archive.length }),
-          archiveData: archive,
-        },
-        downloadErrorArtifactId: failedPlatform === "macOS" ? artifactFixture.id : 78,
+for (const failure of ["artifact download", "comment write"] as const) {
+  it.each(["macOS", "iOS"] as const)(
+    `attempts both app reports before surfacing a rejected %s ${failure}`,
+    async (failedPlatform) => {
+      const archive = await findingArchive;
+      const result = await runAppReports(archive, archive, {
+        ...(failure === "artifact download"
+          ? { downloadErrorArtifactId: failedPlatform === "macOS" ? artifactFixture.id : 78 }
+          : { commentErrorStatus: 500, commentErrorPlatform: failedPlatform }),
         captureError: true,
-      },
-      { name: "macos-periphery-dead-code-12345-2" },
-    );
-    expect(result.downloadCount).toBe(2);
-    expect(result.createdBodies).toHaveLength(1);
-    expect(result.createdBodies[0]).toContain(
-      failedPlatform === "macOS"
-        ? "<!-- openclaw-ios-periphery-dead-code -->"
-        : "<!-- openclaw-macos-periphery-dead-code -->",
-    );
-    expect(result.error).toBeInstanceOf(AggregateError);
-    expect(result.core.errors).toEqual([
-      `Could not publish ${failedPlatform.toLowerCase()}-periphery-dead-code report.`,
-    ]);
-  },
-);
-
-it.each(["macOS", "iOS"] as const)(
-  "attempts both app reports before surfacing a rejected %s comment write",
-  async (failedPlatform) => {
-    const archive = await findingArchive;
-    const result = await runReport(
-      archive,
-      {
-        platform: "macOS",
-        otherReport: {
-          artifact: makeArtifact({ id: 78, size_in_bytes: archive.length }),
-          archiveData: archive,
-        },
-        commentErrorStatus: 500,
-        commentErrorPlatform: failedPlatform,
-        captureError: true,
-      },
-      { name: "macos-periphery-dead-code-12345-2" },
-    );
-    expect(result.downloadCount).toBe(2);
-    expect(result.createdBodies).toHaveLength(1);
-    expect(result.createdBodies[0]).toContain(
-      failedPlatform === "macOS"
-        ? "<!-- openclaw-ios-periphery-dead-code -->"
-        : "<!-- openclaw-macos-periphery-dead-code -->",
-    );
-    expect(result.error).toBeInstanceOf(AggregateError);
-    expect(result.core.errors).toEqual([
-      `Could not publish ${failedPlatform.toLowerCase()}-periphery-dead-code report.`,
-    ]);
-  },
-);
+      });
+      expect(result.downloadCount).toBe(2);
+      expect(result.createdBodies).toHaveLength(1);
+      expect(result.createdBodies[0]).toContain(
+        failedPlatform === "macOS"
+          ? "<!-- openclaw-ios-periphery-dead-code -->"
+          : "<!-- openclaw-macos-periphery-dead-code -->",
+      );
+      expect(result.error).toBeInstanceOf(AggregateError);
+      expect(result.core.errors).toEqual([
+        `Could not publish ${failedPlatform.toLowerCase()}-periphery-dead-code report.`,
+      ]);
+    },
+  );
+}

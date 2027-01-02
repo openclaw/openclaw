@@ -13,9 +13,13 @@ import {
   type RouteId,
 } from "../app-route-paths.ts";
 import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
-import { pathForSession } from "../app-session-path-builder.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import {
+  homeSessionRequiresConfirmation,
+  resolveHomeSession,
+} from "../lib/sessions/home-session.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
@@ -27,7 +31,8 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { isDefaultChatLanding } from "../pages/model-setup/first-run.ts";
-import { newSessionLocationFromSearch } from "../pages/new-session/location.ts";
+import { newSessionLocationFromSearch, newSessionSearch } from "../pages/new-session/location.ts";
+import type { PluginLanding } from "../plugins/control-ui-runtime.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type {
   ApplicationContext,
@@ -35,61 +40,15 @@ import type {
   ApplicationNavigationOptions,
 } from "./context.ts";
 import { waitForGatewayClient } from "./gateway-readiness.ts";
+import { guestWelcomeApplies } from "./guest-welcome-handle.ts";
 import { releasedSessionQuery, resolvePersistedAgentId } from "./released-session-query.ts";
 import { loadGatewaySessionSelection } from "./settings.ts";
 
-// Saved selection only fills an implicit landing. Agent paths and plugin slug
-// candidates remain explicit, even before Gateway hello registers plugin tabs.
 function isPersistedSessionLanding(location: RouteLocation, basePath: string): boolean {
   return (
     isDefaultChatLanding(location, basePath) &&
     !/^\/chat\/main\/?$/u.test(location.pathname.slice(basePath.length))
   );
-}
-
-async function normalizeReleasedSessionQueryLocation(params: {
-  location: RouteLocation;
-  basePath: string;
-  gateway: Pick<ApplicationGateway, "snapshot" | "subscribe">;
-  agentsList: () => AgentsListResult | null;
-  selectedAgentId?: string | null;
-  signal: AbortSignal;
-}): Promise<RouteLocation | null> {
-  const released = releasedSessionQuery(params.location, params.basePath);
-  if (!released) {
-    return null;
-  }
-  const defaultsKnown = Boolean(
-    params.agentsList()?.mainKey?.trim() ||
-    (params.gateway.snapshot.phase === "connected" && params.gateway.snapshot.hello),
-  );
-  const parsed = parseAgentSessionKey(released.sessionKey);
-  if (released.sessionKey && !defaultsKnown) {
-    await waitForGatewayClient(params.gateway, params.signal);
-  }
-  const defaults = {
-    agentsList: params.agentsList(),
-    hello: params.gateway.snapshot.hello,
-  };
-  const agentId =
-    parsed?.agentId ??
-    (resolvePersistedAgentId(params.selectedAgentId, defaults.agentsList) ||
-      resolveUiDefaultAgentId(defaults));
-  const mainKey = resolveUiConfiguredMainKey(defaults);
-  const pathname = released.sessionKey
-    ? pathForSession(released.face, agentId, released.sessionKey, params.basePath, {
-        mainKey,
-      })
-    : null;
-  const search = new URLSearchParams(params.location.search);
-  search.delete("session");
-  search.delete("face");
-  const nextSearch = search.toString();
-  return {
-    ...params.location,
-    pathname: pathname ?? pathForRoute(released.face, params.basePath),
-    search: nextSearch ? `?${nextSearch}` : "",
-  };
 }
 
 export function normalizeInitialApplicationLocation(
@@ -122,17 +81,21 @@ export function normalizeInitialApplicationLocation(
   return { ...location, pathname: options.pathname, search: search.size ? `?${search}` : "" };
 }
 
+// Home stays out of the connect-time catalog target until a hello shows this
+// operator can open it; restricted operators would otherwise ask for a hidden session.
 export function resolveBootstrapModelCatalogTarget(
   location: RouteLocation,
   basePath: string,
   gatewayUrl: string,
+  home: { visible: boolean; mainKey: string },
 ): ModelCatalogTarget | undefined {
-  if (routeIdFromPath(location.pathname, basePath) === "new-session") {
+  const route = routeIdFromPath(location.pathname, basePath);
+  if (route === "new-session") {
     const agentId = newSessionLocationFromSearch(location.search).agentId;
     return agentId ? { agentId } : {};
   }
   const selection = loadGatewaySessionSelection(gatewayUrl);
-  if (routeIdFromPath(location.pathname, basePath) === "model-providers") {
+  if (route === "model-providers") {
     return selection.selectedAgentId ? { agentId: selection.selectedAgentId } : {};
   }
   const initial = normalizeInitialApplicationLocation(
@@ -140,33 +103,60 @@ export function resolveBootstrapModelCatalogTarget(
     basePath,
     selection.sessionKey,
     selection.selectedAgentId ?? "",
+    home.mainKey,
   );
   const target = sessionRefFromPath(initial.pathname, basePath);
-  if (target?.kind === "literal") {
-    return { agentId: target.agentId, sessionKey: target.sessionKey };
-  }
-  if (target?.kind === "main") {
-    return {
-      agentId: target.agentId,
-      sessionKey: buildAgentMainSessionKey({ agentId: target.agentId }),
-    };
-  }
-  if (target?.kind === "short") {
-    return {
-      agentId: target.agentId,
-      shortId: target.shortId,
-      ...(target.slugHint ? { slugHint: target.slugHint } : {}),
-    };
+  if (target) {
+    const { agentId } = target;
+    const isHome =
+      target.kind === "main" ||
+      (target.kind === "literal" &&
+        parseAgentSessionKey(target.sessionKey)?.rest === home.mainKey.toLowerCase());
+    if (isHome && !home.visible) {
+      return { agentId };
+    }
+    return target.kind === "short"
+      ? { agentId, shortId: target.shortId, slugHint: target.slugHint }
+      : {
+          agentId,
+          sessionKey:
+            target.kind === "main" ? buildAgentMainSessionKey({ agentId }) : target.sessionKey,
+        };
   }
   if (isDefaultChatLanding(location, basePath)) {
-    const agentId =
-      parseAgentSessionKey(selection.sessionKey)?.agentId ?? selection.selectedAgentId;
-    return { sessionKey: selection.sessionKey, ...(agentId ? { agentId } : {}) };
+    const parsed = parseAgentSessionKey(selection.sessionKey);
+    const agentId = parsed?.agentId ?? selection.selectedAgentId;
+    const agentScope = agentId ? { agentId } : {};
+    const isHome =
+      isUiGlobalSessionKey(selection.sessionKey) ||
+      (parsed?.rest ?? selection.sessionKey).toLowerCase() === home.mainKey.toLowerCase();
+    return isHome && !home.visible
+      ? agentScope
+      : { sessionKey: selection.sessionKey, ...agentScope };
   }
   return undefined;
 }
 
-/** Explicit location parts replace a route's default; Workboard keeps its active board path. */
+export function navigateApplicationLink(
+  context: Pick<ApplicationContext, "basePath" | "navigate">,
+  url: URL,
+): boolean {
+  if (
+    url.origin !== location.origin ||
+    (url.pathname === location.pathname && url.search === location.search) ||
+    url.hash.includes("=") ||
+    ["gatewayUrl", "token", "password"].some((key) => url.searchParams.has(key)) ||
+    releasedSessionQuery(url, context.basePath)
+  ) {
+    return false;
+  }
+  const route = routeIdFromPath(url.pathname, context.basePath);
+  if (route) {
+    context.navigate(route, url);
+  }
+  return route !== null;
+}
+
 export function applicationRouteLocation(
   router: Pick<ApplicationRouter, "getState">,
   basePath: string,
@@ -194,10 +184,69 @@ export function applicationRouteLocation(
   return location;
 }
 
-/**
- * Whether the browser still shows the default landing, or the session startup
- * restored for it, once that resolution settles. Navigation meanwhile wins.
- */
+export function createPluginLanding(params: {
+  startup: RouteLocation;
+  basePath: string;
+  history: Pick<RouterHistory, "location" | "listen">;
+  initialRoutingLocation: RouteLocation;
+  setupDecision: Promise<void> | null;
+  resolveInitialLocation: () => Promise<RouteLocation>;
+  signal: AbortSignal;
+  replace: ApplicationContext["replace"];
+}) {
+  const { startup, basePath, history, signal, replace } = params;
+  if (
+    startup.search ||
+    startup.hash ||
+    (startup.pathname !== basePath && startup.pathname !== `${basePath}/`)
+  ) {
+    return undefined;
+  }
+  let eligible = true;
+  let active = false;
+  const cancel = () => {
+    eligible = false;
+    active = false;
+  };
+  const stop = history.listen(cancel);
+  listen(signal, "abort", stop, { once: true });
+  return {
+    cancel,
+    offer: async (page: PluginLanding) => {
+      await params.setupDecision;
+      if (!eligible) {
+        return;
+      }
+      const fallback = await params.resolveInitialLocation();
+      const current = history.location();
+      if (
+        !eligible ||
+        signal.aborted ||
+        page.signal.aborted ||
+        ![startup, params.initialRoutingLocation, fallback].some((location) =>
+          sameRouteLocation(current, location),
+        )
+      ) {
+        return;
+      }
+      eligible = false;
+      replace(page.route, { pathname: page.pathname, search: page.search });
+      active = true;
+      listen(
+        page.signal,
+        "abort",
+        () => {
+          const route = routeIdFromPath(fallback.pathname, basePath);
+          if (active && route && !signal.aborted) {
+            replace(route, fallback);
+          }
+        },
+        { once: true, signal },
+      );
+    },
+  };
+}
+
 export async function isResolvedDefaultLanding(
   resolved: Promise<RouteLocation>,
   history: Pick<RouterHistory, "location">,
@@ -233,9 +282,26 @@ export async function resolveInitialApplicationLocation(params: {
   selectedAgentId?: string | null;
   signal: AbortSignal;
 }): Promise<RouteLocation> {
-  const releasedLocation = await normalizeReleasedSessionQueryLocation(params);
-  if (releasedLocation) {
-    return releasedLocation;
+  const released = releasedSessionQuery(params.location, params.basePath);
+  if (released) {
+    const { gateway, basePath, location } = params;
+    if (
+      released.sessionKey &&
+      !params.agentsList()?.mainKey?.trim() &&
+      !(gateway.snapshot.phase === "connected" && gateway.snapshot.hello)
+    ) {
+      await waitForGatewayClient(gateway, params.signal);
+    }
+    const defaults = { agentsList: params.agentsList(), hello: gateway.snapshot.hello };
+    const mainKey = resolveUiConfiguredMainKey(defaults);
+    const fallbackAgent =
+      resolvePersistedAgentId(params.selectedAgentId, defaults.agentsList) ??
+      resolveUiDefaultAgentId(defaults);
+    return {
+      ...location,
+      pathname: released.path(fallbackAgent, mainKey) ?? pathForRoute(released.face, basePath),
+      search: released.search,
+    };
   }
   if (!isPersistedSessionLanding(params.location, params.basePath)) {
     return params.location;
@@ -281,17 +347,41 @@ export async function resolveInitialApplicationLocation(params: {
       );
     } catch {
       params.signal.throwIfAborted();
-      // Validation is optional during a connection failure. The exact route below
-      // preserves the saved identity without guessing from a shortened key.
     }
     params.signal.throwIfAborted();
     if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
-      // The response belongs to the captured Gateway generation. Re-entering
-      // prevents a reconnect from installing state the replacement never confirmed.
       return resolveInitialApplicationLocation(params);
     }
     if (resolved && !resolved.ok) {
       sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
+    }
+  }
+
+  if ((isMain || resolved?.ok === false) && homeSessionRequiresConfirmation({ hello })) {
+    let available: boolean;
+    try {
+      available = await resolveHomeSession({ client, hello }, { sessionKey, agentId, mainKey });
+    } catch (error) {
+      params.signal.throwIfAborted();
+      const { snapshot } = params.gateway;
+      if (
+        snapshot.phase === "connected" &&
+        snapshot.client === client &&
+        snapshot.hello === hello
+      ) {
+        throw error;
+      }
+      return resolveInitialApplicationLocation(params);
+    }
+    params.signal.throwIfAborted();
+    if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
+      return resolveInitialApplicationLocation(params);
+    }
+    if (!available && !guestWelcomeApplies({ hello })) {
+      return {
+        ...locationForRoute("new-session", params.basePath),
+        search: newSessionSearch(agentId),
+      };
     }
   }
 
@@ -305,7 +395,6 @@ export async function resolveInitialApplicationLocation(params: {
   );
 }
 
-/** Bind route and selection facts to the connection scheduler before roster hydration subscribes. */
 export function subscribeForegroundChatBootstrap({
   router,
   gateway,
@@ -331,8 +420,6 @@ export function subscribeForegroundChatBootstrap({
     const data = asOptionalRecord(match?.data);
     const key =
       data?.kind === "session" && typeof data.sessionKey === "string" ? data.sessionKey : null;
-    // Admission previews have no transcript controller and cannot claim its
-    // bootstrap priority. Resume ordinary scheduling until the real pane mounts.
     const foregroundRoute =
       !isSessionRouteId(match?.routeId) ||
       chatSubmissions.creation ||
@@ -366,7 +453,6 @@ export function subscribeForegroundChatBootstrap({
       client: snapshot.client,
       connected: snapshot.phase === "connected",
     });
-    // Literal routes can settle before hello assigns their storage scope.
     synchronize();
   });
   const stops = [

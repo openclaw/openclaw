@@ -29,12 +29,10 @@ import {
 
 type AnchorScope = SessionTranscriptReadScope & { sessionKey: string };
 
-/** Capture the physical source before discovery or history admission can yield. */
 export async function readSessionTranscriptAnchorsAsync(
   scope: AnchorScope,
   selection: SessionTranscriptAnchorSelection,
   signal?: AbortSignal,
-  /** Consume only a current snapshot, while its original writer FIFO and reader remain retained. */
   onRead?: (facts: SessionTranscriptAnchorFacts) => void,
 ): Promise<SessionTranscriptAnchorFacts> {
   const consume = (facts: SessionTranscriptAnchorFacts) => {
@@ -49,7 +47,6 @@ export async function readSessionTranscriptAnchorsAsync(
     const facts = memory.missing
       ? {
           anchors: [],
-          // Like the SQLite reader, an absent transcript has only the empty root on its path.
           ...(selection.activePathEntryId !== undefined
             ? {
                 onActivePath: selection.activePathEntryId === null,
@@ -151,12 +148,10 @@ export async function readSessionTranscriptAnchorsAsync(
       );
     },
     signal,
-    // Callback acceptance retains writer admission through reader failure and cleanup.
     onRead ? sessionStoreLane : undefined,
   );
 }
 
-/** Reuse a retained physical reader; final consumption keeps its writer FIFO and native witness. */
 export async function readSessionTranscriptAnchorsFromSource(
   source: SessionTranscriptWorkerReadSource & { scope: AnchorScope },
   selection: SessionTranscriptAnchorSelection,
@@ -177,6 +172,7 @@ export async function readSessionTranscriptAnchorsFromSource(
     return facts;
   }
   const options = toDatabaseOptions(resolved);
+  const sessionKey = resolved.sessionKey ?? source.scope.sessionKey;
   const read = async () => {
     const native = onRead ? getOpenClawAgentDatabaseIfOpen(options) : undefined;
     if (native?.db.isTransaction) {
@@ -185,7 +181,7 @@ export async function readSessionTranscriptAnchorsFromSource(
     const revision = native && readSqliteNativeMutationRevision(native.db);
     const facts = await reader.readAnchors(
       {
-        resolved: { ...resolved, sessionKey: resolved.sessionKey ?? source.scope.sessionKey },
+        resolved: { ...resolved, sessionKey },
         selection,
         expectedIdentity,
         preparedEntry: onRead ? readOwnedSessionTranscriptEntry(source.scope) : undefined,
@@ -193,8 +189,6 @@ export async function readSessionTranscriptAnchorsFromSource(
       signal,
     );
     assertCurrent();
-    // Legacy synchronous writers cannot await the FIFO. Its existing native
-    // mutation witness also catches unpublished writes through that handle.
     if (
       onRead &&
       getOpenClawAgentDatabaseIfOpen(options) === native &&
@@ -216,7 +210,7 @@ export async function readSessionTranscriptAnchorsFromSource(
     }
     return onRead
       ? await runOpenClawAgentWriteAdmission(
-          options,
+          { ...options, admissionScope: { chatKeys: [sessionKey] } },
           async (_identity, assertSource) => {
             assertCurrent();
             const facts = await read();

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { containsRedactedSentinel, copyWithPathPatch } from "../lib/config-form-utils.ts";
+import { configSettingId, configSettingTitleId } from "../lib/config-setting-id.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { liveValue } from "../lib/reactive/live-value.ts";
 import { createProgressiveList } from "../lib/reactive/progressive-list.ts";
@@ -36,7 +37,6 @@ type MapParams = ConfigNodeRenderParams & {
   validateKey: (key: string) => boolean;
 };
 
-/** A map that is all its object holds is that setting: the object's own copy heads the row. */
 type MapHeading = { label: string; help?: string };
 
 type MapProps = {
@@ -103,7 +103,11 @@ function ConfigMapRow(
   );
   return (
     <>
-      <div class="settings-row cfg-collection-row">
+      <div
+        id={configSettingId(valuePath())}
+        data-settings-info={configSettingId(valuePath()) ? undefined : ""}
+        class="settings-row cfg-collection-row"
+      >
         <div class="settings-row__text">
           <input
             type="text"
@@ -122,7 +126,6 @@ function ConfigMapRow(
                 target.value = key();
                 return;
               }
-              // A new key must never carry a server-redacted credential sentinel.
               const error =
                 Object.hasOwn(props.params.value, nextKey) || props.params.reservedKeys.has(nextKey)
                   ? t("configForm.renameDuplicateKey")
@@ -133,7 +136,6 @@ function ConfigMapRow(
                       : "";
               if (error) {
                 target.value = key();
-                // The restored key is valid; describe the rejected action, not an invalid field.
                 setRenameError(t("configForm.renameRejected", { reason: error }));
                 return;
               }
@@ -223,7 +225,11 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
   return (
     <Show when={content().visible}>
       <div class="cfg-block cfg-map" aria-busy={visible.pending() ? "true" : undefined}>
-        <div class="settings-row cfg-collection-row">
+        <div
+          id={props.heading ? configSettingId(props.params.path) : undefined}
+          data-settings-info={props.heading && configSettingId(props.params.path) ? undefined : ""}
+          class="settings-row cfg-collection-row"
+        >
           <Show
             when={props.heading}
             fallback={
@@ -244,7 +250,7 @@ export function ConfigMapField(props: MapProps & { heading?: MapHeading }): JSX.
               );
               return (
                 <div class="settings-row__text">
-                  <span class="settings-row__title">
+                  <span class="settings-row__title" id={configSettingTitleId(props.params.path)}>
                     {configLabelInContext(heading().label, props.params.contextLabel)}
                     <Show when={copy().hasHelp}>
                       <ConfigFieldHelp

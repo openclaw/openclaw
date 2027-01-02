@@ -27,7 +27,6 @@ import {
   transcriptEventWithoutCustomDataBytesSql,
 } from "./transcript-payload.js";
 
-/** Admit suffix repairs against their projected bytes without decoding opaque bodies. */
 export function transcriptRetainedDataBytesSql(
   database: EngineConnection,
   retainedIds: readonly string[],
@@ -43,10 +42,6 @@ export function transcriptRetainedDataBytesSql(
     ELSE ${transcriptEventReadBytesSql()} END`;
 }
 
-/**
- * Custom data is opaque to topology and indexing; cleanup keeps it in SQLite.
- * Rows native fields cannot decode keep their data and stay on the exact-byte path.
- */
 export function projectTranscriptRetainedDataSql(
   database: EngineConnection,
   event: AliasableExpression<string>,
@@ -61,7 +56,6 @@ export function projectTranscriptRetainedDataSql(
       ELSE ${event} END`;
 }
 
-/** Stage opaque payloads inside the same transaction before their old suffix rows are removed. */
 export function stageRetainedTranscriptData(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -112,8 +106,6 @@ export function stageRetainedTranscriptData(
   if (copies.length === 0) {
     return undefined;
   }
-  // Staging uses otherwise vacant sequence positions, never another table or persistent format.
-  // All rows are removed before COMMIT; rollback also restores the original suffix atomically.
   const startSeq = readNextTranscriptSeq(database, sessionId) + next.length;
   const sources = new Map<number, number>();
   for (const [offset, copy] of copies.entries()) {
@@ -124,7 +116,6 @@ export function stageRetainedTranscriptData(
   return { startSeq, sources };
 }
 
-/** Copy a transaction-owned payload without materializing it in JavaScript. */
 export function copyRetainedTranscriptPayload(
   database: OpenClawAgentDatabase,
   sessionId: string,

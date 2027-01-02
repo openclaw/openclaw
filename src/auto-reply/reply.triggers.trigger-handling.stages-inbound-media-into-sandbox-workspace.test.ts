@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path, { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -5,7 +6,9 @@ import { readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vitest";
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
 import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
-import { MEDIA_MAX_BYTES } from "../media/store.js";
+import { getMediaDir, MEDIA_MAX_BYTES } from "../media/store.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { CONFIG_DIR } from "../utils.js";
 import { stageSandboxMedia } from "./reply/stage-sandbox-media.js";
 import {
@@ -142,6 +145,7 @@ describe("stageSandboxMedia", () => {
     const projectFile = await m.write("openclaw/keep.txt", "existing project file");
     const missingPath = await m.inbound("missing.png", "small input");
     await fs.unlink(missingPath);
+    const mediaEntries = await fs.readdir(getMediaDir());
     const { ctx, sessionCtx } = createSandboxMediaContexts(missingPath);
     const originalMedia = structuredClone(ctx.media);
 
@@ -149,6 +153,7 @@ describe("stageSandboxMedia", () => {
 
     expect(result.staged).toEqual(new Map());
     expect(ctx.media).toEqual(originalMedia);
+    expect(await fs.readdir(getMediaDir())).toEqual(mediaEntries);
     expect(sessionCtx.media).toEqual(originalMedia);
     expect(await fs.readdir(m.workspaceDir)).toEqual(["keep.txt"]);
     await expect(fs.readFile(projectFile, "utf8")).resolves.toBe("existing project file");
@@ -176,7 +181,10 @@ describe("stageSandboxMedia", () => {
     );
 
     const stagedPath = result.staged.get(0)!;
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir, staged: true });
+    const root = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(root)).toBe(getMediaDir());
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, staged: true });
+    await expectPathMissing(join(workspaceDir, "media", "inbound"));
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("image-bytes");
   });
 
@@ -193,8 +201,52 @@ describe("stageSandboxMedia", () => {
     );
   });
 
+  it("maps the handle of every attachment across a redelivery", async ({ media: m }) => {
+    const deliver = async () => {
+      const uris: string[] = [];
+      for (const name of ["photo", "file_upload", "file_repeat", "file_repeat"]) {
+        const fileName = `${name}---${randomUUID()}.jpg`;
+        await m.inbound(fileName, "jpeg-bytes");
+        uris.push(`media://inbound/${fileName}`);
+      }
+      const { ctx, sessionCtx } = createSandboxMediaContexts(uris[0]!);
+      ctx.MessageSid = "100";
+      ctx.media = uris.map((uri) => ({ path: uri, contentType: "image/jpeg" }));
+      sessionCtx.media = structuredClone(ctx.media);
+      const { staged } = await m.run({ ctx, sessionCtx });
+      return { staged, handles: resolveStagedInputMediaPaths(ctx.media) };
+    };
+    const { staged, handles } = await deliver();
+    expect(new Set(staged.values()).size).toBe(4);
+    expect(handles).toEqual(
+      new Map([
+        ["file_upload.jpg", staged.get(1)],
+        ["file_upload", staged.get(1)],
+      ]),
+    );
+    expect((await deliver()).staged).toEqual(staged);
+  });
+
+  it("declines a handle that two attachments share", async ({ media: m }) => {
+    const copies = new Set<string>();
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const fileName = `file_upload---${randomUUID()}.jpg`;
+      await m.inbound(fileName, "jpeg-bytes");
+      const uri = `media://inbound/${fileName}`;
+      const { ctx, sessionCtx } = createSandboxMediaContexts(uri);
+      ctx.MessageSid = "100";
+      ctx.media = [uri, uri].map((file) => ({ path: file, contentType: "image/jpeg" }));
+      sessionCtx.media = structuredClone(ctx.media);
+      const { staged } = await m.run({ ctx, sessionCtx });
+      expect(new Set(staged.values()).size).toBe(2);
+      expect(resolveStagedInputMediaPaths(ctx.media)).toEqual(new Map());
+      copies.add(staged.get(1)!);
+      await fs.writeFile(join(ctx.media[1]!.workspaceDir!, staged.get(1)!), "edited");
+    }
+    expect(copies.size).toBe(6);
+  });
+
   it("keeps host-staged inbound images available to native vision", async ({ media: m }) => {
-    const { workspaceDir } = m;
     sandboxMocks.ensureSandboxWorkspaceForSession.mockResolvedValue(null);
     const fileName = "host-photo.png";
     await m.inbound(fileName, "host-image-bytes");
@@ -211,12 +263,14 @@ describe("stageSandboxMedia", () => {
     const result = await m.run({ ctx, sessionCtx });
 
     const stagedPath = ctx.media?.[0]?.path ?? "";
+    const workspaceDir = ctx.media?.[0]?.workspaceDir ?? "";
+    expect(dirname(workspaceDir)).toBe(getMediaDir());
     const stagedRelativePath = path.relative(workspaceDir, stagedPath).replaceAll(path.sep, "/");
     expect(stagedRelativePath).toMatch(
       new RegExp(`^media/inbound/openclaw-staged-[0-9a-f-]+/input-${fileName}$`),
     );
     expect(result.staged).toEqual(new Map([[0, stagedPath]]));
-    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, workspaceDir });
+    expect(ctx.media?.[0]).toMatchObject({ path: stagedPath, url: mediaUri, staged: true });
     expect(sessionCtx.media).toEqual(ctx.media);
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("host-image-bytes");
     await expect(fs.readFile(existingProjectFile, "utf8")).resolves.toBe("project-file");
@@ -370,6 +424,26 @@ describe("stageSandboxMedia", () => {
           `Inbound media staging skipped for input-large.bin: file exceeds limit of ${STAGED_INPUT_MAX_BYTES} bytes (got ${size})`,
         );
       }
+    }
+  });
+
+  it("stages a file the channel's declared platform limit admitted", async ({ media: m }) => {
+    const plugin = createChannelTestPluginBase({
+      id: "roomchat",
+      capabilities: { chatTypes: ["direct"], mediaMaxMb: { inbound: 1024 } },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
+    try {
+      const size = STAGED_INPUT_MAX_BYTES + 1;
+      const mediaPath = await m.inbound("large.bin", "");
+      await fs.truncate(mediaPath, size);
+      const { ctx, sessionCtx } = createSandboxMediaContexts(mediaPath);
+      ctx.Surface = "roomchat";
+      const result = await m.run({ ctx, sessionCtx });
+      const stagedPath = expectStaged({ ctx, sessionCtx, result }, m.sandboxDir);
+      await expect(fs.stat(join(m.sandboxDir, stagedPath))).resolves.toMatchObject({ size });
+    } finally {
+      resetPluginRuntimeStateForTest();
     }
   });
 });

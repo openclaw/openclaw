@@ -164,7 +164,6 @@ describe("resident profile display and reference catalog", () => {
         .db.prepare("SELECT display_name FROM user_profiles WHERE id = ?")
         .get(profile.id),
     ).toEqual({ display_name: null });
-    // Earlier versions saved the complete authentication subject as the default name.
     setDisplayName(profile.id, subject, options);
     const catalog = await prepareCatalog(options);
     const bindings = options.bindings(profile.id);
@@ -227,7 +226,7 @@ describe("resident profile display and reference catalog", () => {
     const profile = ensureProfileForEmail("cold@example.test", options);
     const native = vi.spyOn(stateReads, "withExistingOpenClawStateDatabaseReadOnly");
     const queries = spyOnQueries(options);
-    expect(profiles.readUserProfileIdentity(profile.id, options)).toBeUndefined();
+    expect(profiles.readUserProfileId(profile.id, options)).toBeUndefined();
     expect(options.aliases(profile.id)).toEqual(new Set([profile.id]));
     expect(profiles.hasMultipleSessionSharingIdentities(options)).toBe(false);
     expect(() => options.display(profile.id)).toThrow("user profile not found");
@@ -339,7 +338,7 @@ describe("resident profile display and reference catalog", () => {
       const profile = {
         profileId: first.id,
         emails: [email, "retained@example.test"].toSorted(),
-        ...(producer === "github" ? { githubAccountIds: [40] } : {}),
+        ...(producer === "github" ? { githubAccountIds: [40], hasOtherIdentity: true } : {}),
         assignedRole: null,
         githubLogin: producer === "github" ? "first-account" : null,
       };
@@ -393,6 +392,7 @@ describe("resident profile display and reference catalog", () => {
       const after = spyOnQueries(options);
       expect(prepared.readCurrentFacts().profile).toEqual({
         ...profile,
+        ...(producer === "delete" ? { hasOtherIdentity: true } : {}),
         emails: (producer === "github"
           ? ["retained@example.test"]
           : [email, "retained@example.test"]
@@ -663,7 +663,6 @@ describe("resident profile display and reference catalog", () => {
     expect(fs.existsSync(other.path)).toBe(false);
     catalog.release();
     closeOpenClawStateDatabaseByPath(options.path);
-    // Fixture-only external change while closed; no external-process polling contract.
     openOpenClawStateDatabase(options)
       .db.prepare("DELETE FROM user_profiles WHERE id = ?")
       .run(source.id);

@@ -31,7 +31,7 @@ metadata:
 
 # gifgrep
 
-Use `gifgrep` to search GIF providers (Tenor/Giphy), browse in a TUI, download results, and extract stills or sheets.
+Use `gifgrep` to search GIF providers (KLIPY/Giphy), browse in a TUI, download results, and extract stills or sheets.
 
 GIF-Grab (gifgrep workflow)
 
@@ -64,9 +64,9 @@ Stills + sheets
 
 Providers
 
-- `--source auto|tenor|giphy`
+- `--source auto|klipy|giphy`
 - `GIPHY_API_KEY` required for `--source giphy`
-- `TENOR_API_KEY` optional (Tenor demo key used if unset)
+- `KLIPY_API_KEY` required for `--source klipy`, and for `auto` when `GIPHY_API_KEY` is not set
 
 Output
 
@@ -75,7 +75,7 @@ Output
 
 GIF asset hygiene
 
-- Before recommending or using an animated GIF URL, verify it resolves successfully, has `Content-Type: image/gif`, and is actually animated (multiple frames or loop metadata; e.g. inspect with `file`, `identify`, or a small script).
+- Before recommending or using an animated GIF URL, verify it resolves successfully, has `Content-Type: image/gif`, and is actually animated (decode and count at least two frames; a GIF header or loop flag alone is not proof).
 - Record attribution/license/source URL alongside the asset.
 - Do not hotlink when a local asset is needed: download/copy it into the project and reference the local file.
 

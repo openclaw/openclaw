@@ -33,18 +33,11 @@ async function commit<Key extends keyof SessionActorStorageWrites>(
 const patch = (actor: SessionActor, fields: Partial<SessionEntry>) =>
   commit(actor, "session.entry.patch", { operation: { kind: "fields", patch: fields } });
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory conversation opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory conversation allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory conversation opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory conversation allocated a worker"));
 
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
 const lifetime = { assertCurrent() {}, assertReadable() {} };
@@ -168,6 +161,60 @@ describe("memory conversation registry", () => {
         { target: delivery.target, sessionKey: secondKey, sessionId: "second" },
       ]);
     });
+  });
+
+  it("keeps its primary through an unrelated group hint but not a demotion of that primary", async () => {
+    const { actor, created } = await fixture();
+    const original = await primary(created.sessionId);
+    expect(original).toMatchObject({ role: "primary", target: "channel:ops" });
+    const to = "telegram:staff:-100123:topic:7";
+    const hint = {
+      chatType: "direct" as const,
+      delivery: {
+        kind: "external" as const,
+        context: { channel: "telegram", to },
+        route: { channel: "telegram", target: { to } },
+        origin: { provider: "telegram", to },
+      },
+    };
+    await patch(actor, hint);
+    expect(await primary(created.sessionId)).toEqual(original);
+    expect(await list()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "group", role: "related", target: to }),
+      ]),
+    );
+    await patch(actor, { chatType: "group" });
+    expect(await primary(created.sessionId)).toMatchObject({ role: "primary", target: to });
+    await patch(actor, hint);
+    expect(await primary(created.sessionId)).toBeUndefined();
+  });
+
+  it("keeps both owners of canonical Telegram General in an alias lookup", async () => {
+    const target = "telegram:-100123:topic:1";
+    for (const index of [1, 2]) {
+      await createMemoryConversation(`${sessionKey}-${index}`, {
+        entry: {
+          sessionId: `general-${index}`,
+          updatedAt: index,
+          chatType: "group",
+          delivery: {
+            kind: "external",
+            context: { channel: "telegram", to: target, threadId: 1 },
+            route: { channel: "telegram", target: { to: target }, thread: { id: "1" } },
+            origin: { provider: "telegram", to: target, chatType: "group", threadId: 1 },
+          },
+        },
+      });
+    }
+    expect(
+      await registry.resolveCurrentConversationByDelivery(scope, {
+        channel: "telegram",
+        accountId: "default",
+        target,
+        threadId: "1",
+      }),
+    ).toEqual({ ambiguous: true });
   });
 
   it("retains observed identity through generic writes and changes current bindings at rebind/reset", async () => {

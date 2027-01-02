@@ -102,7 +102,6 @@ function migrateProviderContextBudgets(
   }
 }
 
-/** Doctor preserves provider budgets and reports unrepresentable agent caps before validation. */
 export function migrateLegacyContextBudgetConfig(raw: JsonRecord): ContextBudgetConfigMigration {
   if (!hasLegacyContextBudgetConfig(raw)) {
     return { config: raw, changed: false, changes: [], warnings: [] };

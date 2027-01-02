@@ -13,7 +13,6 @@ describe("session observer run bookkeeping", () => {
         sessionId: `session-${index}`,
         runId: `run-${index}`,
         agentId: index === 0 ? "work" : "main",
-        utilityModelRef: "openai/gpt-test",
         startedAt: index,
         lastPersistedAt: undefined,
         revision: index + 1,

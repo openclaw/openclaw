@@ -64,6 +64,14 @@ it("adds ordered system context only for exact selected agent IDs", async () => 
   expect(await hook(promptEvent, {})).toBeUndefined();
 });
 
+it("opts into generation overlap so a failed successor leaves the loaded snapshot serving", async () => {
+  expect(manifest.generationOverlap).toBe(true);
+  const hook = guidance();
+  write("instructions.md", "a".repeat(16385));
+  expect(() => guidance()).toThrow("instruction file 1 could not be loaded");
+  expect(await hook(promptEvent, mainContext)).toEqual({ appendSystemContext: "V1" });
+});
+
 it("retains a registration snapshot until a new registration reads edited files", async () => {
   expect(valid(config())).toBe(true);
   const hook = guidance();
@@ -75,8 +83,16 @@ it("retains a registration snapshot until a new registration reads edited files"
 it.each([
   ["array", []],
   ["unknown field", { extra: true }],
-  ["relative directory", { directory: "relative" }],
-  ["NUL directory", { directory: "/bad\0" }],
+  [
+    "relative directory",
+    { directory: "relative" },
+    "directory must be an absolute operator-controlled path",
+  ],
+  [
+    "NUL directory",
+    { directory: "/bad\0" },
+    "directory must be an absolute operator-controlled path",
+  ],
   ["missing agents", { agents: undefined }],
   ["empty agents", { agents: [] }],
   ["blank agent", { agents: [" "] }],
@@ -87,10 +103,14 @@ it.each([
   ["too many agents", { agents: Array.from({ length: 65 }, (_, i) => `agent-${i}`) }],
   ["null files", { append: null }],
   ["duplicate files", { prepend: ["instructions.md"] }],
-  ["too many files", { append: Array.from({ length: 9 }, (_, i) => `${i}.md`) }],
+  [
+    "too many files",
+    { append: Array.from({ length: 9 }, (_, i) => `${i}.md`) },
+    "configure 1 to 8 instruction files in total",
+  ],
   ["missing files", { append: undefined }],
   ["empty files", { prepend: [], append: [] }],
-])("rejects %s configuration", (_name, extra) => {
+])("rejects %s configuration", (_name, extra, expectedError = "agent-guidance:") => {
   if (Array.isArray(extra)) {
     expect(valid(extra)).toBe(false);
     return;
@@ -99,7 +119,7 @@ it.each([
   if (["unknown field", "empty agents", "missing files", "empty files"].includes(_name)) {
     expect(valid(value)).toBe(false);
   }
-  expect(() => registerGuidance(value)).toThrow("agent-guidance:");
+  expect(() => registerGuidance(value)).toThrow(expectedError);
 });
 
 it.each([
@@ -118,7 +138,6 @@ it.each([" \n", "bad\0text", Buffer.from([0xff]), "a".repeat(16385)])(
   "rejects invalid file content without disclosing text or paths (%#)",
   (content) => {
     write("instructions.md", content);
-    // Allowlisted error text excludes both path separators and the payload's NUL.
     expect(() => guidance()).toThrow(
       /^agent-guidance: instruction file 1 could not be loaded; [\w ,;-]+$/,
     );

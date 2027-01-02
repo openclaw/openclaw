@@ -140,7 +140,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
   setRuntimeConfigSnapshot(cfg);
-  // Shared cleanup retires plugin facts, so each case repeats Gateway startup preparation.
   await preparePluginMetadataMachineStateAsync({ env: process.env });
   const enqueue = sessionEventHandoff.enqueueSessionEventForHost;
   vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockImplementation((...args) => {

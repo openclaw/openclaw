@@ -2,11 +2,7 @@ import type { ReleaseInventorySource } from "./lib/release-plan-source.mts";
 import type { ReleasePlan } from "./release-plan-contract.mjs";
 import type { ReleaseValidationIntent } from "./release-validation-intent.mjs";
 export type { ReleaseInventorySource } from "./lib/release-plan-source.mts";
-export type ReleasePlanIntent =
-  | "publish"
-  | "diagnostic"
-  | "postpublish-confidence"
-  | "main-qualification";
+export type ReleasePlanIntent = "publish" | "postpublish-confidence" | "main-qualification";
 export type MainQualificationValidationIntent = Extract<
   ReleaseValidationIntent,
   "main-daily" | "main-weekly"

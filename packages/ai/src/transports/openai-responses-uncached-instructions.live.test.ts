@@ -1,5 +1,6 @@
 import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { writerState } from "../provider-state.test-support.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
@@ -9,7 +10,6 @@ const LIVE = process.env.OPENCLAW_LIVE_TEST === "1";
 const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
 const describeLive = LIVE && OPENAI_KEY ? describe : describe.skip;
 
-// Padding keeps the prompt above the provider's minimum cacheable prefix.
 const padding = Array.from({ length: 300 }, (_, index) => `Reference note ${index}: none.`).join(
   "\n",
 );
@@ -51,6 +51,7 @@ describeLive("uncached instructions on the real native OpenAI Responses API", ()
             {
               apiKey: OPENAI_KEY,
               sessionId: "live-uncached-instructions",
+              ...writerState("live-uncached-instructions"),
               transport: "sse",
               reasoningEffort: "low",
               maxTokens: 256,
@@ -87,7 +88,6 @@ describeLive("uncached instructions on the real native OpenAI Responses API", ()
       expect(delta.request?.previous_response_id).toEqual(expect.any(String));
       expect(developerTexts(delta.request)).toEqual([]);
       expect(delta.reply).toContain("ALPHA-1");
-      // Only the fixed system prompt is long enough to account for this many cache reads.
       expect(delta.cacheRead, "warm Responses cache reads").toBeGreaterThanOrEqual(1_024);
 
       const changed = await turn(promptB, "Name one even number.");

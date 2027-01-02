@@ -4,7 +4,6 @@ import { loadLibopus } from "libopus-wasm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createRealtimePlaybackFixture } from "./realtime-playback.integration.test-support.js";
 
-// Timing needs 20 ms of audible PCM16, not a particular frequency or phase.
 const tone = () => Buffer.alloc(960, Buffer.from([0xa0, 0x0f, 0xa0, 0x0f, 0x60, 0xf0, 0x60, 0xf0]));
 
 async function createJitterFixture() {
@@ -22,7 +21,6 @@ async function createJitterFixture() {
 async function tick(ms: number, done = () => false) {
   for (let elapsed = 0; elapsed < ms && !done(); elapsed++) {
     await vi.advanceTimersByTimeAsync(1);
-    // The real encoder yields between packet-clock ticks.
     await nextEventLoopTurn();
   }
 }

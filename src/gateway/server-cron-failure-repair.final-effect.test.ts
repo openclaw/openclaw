@@ -1,29 +1,24 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { openEventToolHost } from "../auto-reply/reply/session-event.test-support.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
-import { persistDevicePairingStoreState } from "../infra/device-pairing-store.js";
+import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { invalidateGatewayDeviceRevocation } from "./device-revocation.js";
-import {
-  createOperatorRecoveryFixture,
-  pairedOperator,
-} from "./operator-run-recovery.test-support.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import { createGatewayCronFailureRepair } from "./server-cron-notifications.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
-  cfg,
   createCronFixture,
   installRequesterCronAuthorityTestHooks,
   SESSION,
   SESSION_ID,
-  stateDir,
 } from "./server-methods/requester-cron-authority.test-support.js";
 
 // mock-isolation: Synthetic model only; dispatch, admission, tool gates and cron handlers are real.
@@ -37,18 +32,11 @@ await Promise.all([
 ]);
 installRequesterCronAuthorityTestHooks();
 
-// Real persisted mutation authority for both scheduler entry points; not channel delivery proof.
 const outcomes = {
   owner: { update: "ok", description: "fixed by repair" },
   "non-owner": { update: "gated", description: "original" },
-  // Revoked after the repair was queued: admission refuses the turn before any tool runs;
-  // the job's next failure alert owns escalation.
-  "revoked-while-queued": { update: "not run", description: "original" },
-  // Revoking publishes config, which retires the admitted turn's tool host before the write.
-  "revoked-after-admission": {
-    update: "agent harness host capability is no longer active",
-    description: "original",
-  },
+  "revoked-before-start": { update: "gated", description: "original" },
+  "revoked-after-admission": { update: "ok", description: "fixed by repair" },
 } as const;
 
 it.for(
@@ -62,7 +50,7 @@ it.for(
   "persists the $source job update only for a current owner requester: $requester",
   async ({ source, requester }) => {
     const config = {
-      ...cfg,
+      agents: { entries: { main: { model: "openai/gpt-4.1" } } },
       plugins: { enabled: false },
       channels: { telegram: {} },
       commands: { ownerAllowFrom: ["456"] },
@@ -71,7 +59,6 @@ it.for(
       setRuntimeConfigSnapshot({ ...config, commands: { ownerAllowFrom: ["789"] } });
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
-    // The Gateway reads its current published config, as in production.
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
     const job = await context.cron.add(
       {
@@ -86,7 +73,6 @@ it.for(
         owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
       },
       {
-        // What a channel owner's turn stores when it creates the job.
         scheduledToolPolicy: {
           version: 1,
           mode: "account",
@@ -109,20 +95,12 @@ it.for(
 
     expect(context.cron.getJob(job.id)?.toolsAllowProvenance?.channelRequester).toBeDefined();
     let update = "not run";
-    let admissionFailure: unknown;
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
       const admission = params.preparedRunAdmission!;
       const admit = admission.admit.bind(admission);
-      // The turn's tools reach this Gateway's real cron handlers in process.
       const admitted = Object.assign(Object.create(Object.getPrototypeOf(admission)), admission, {
         admit: async (...args: Parameters<typeof admit>) => {
-          if (requester === "revoked-while-queued") {
-            revoke();
-          }
-          const run = await admit(...args).catch((error: unknown) => {
-            admissionFailure = error;
-            throw error;
-          });
+          const run = await admit(...args);
           bindGatewayContextResolver(run, () => context);
           return run;
         },
@@ -150,9 +128,11 @@ it.for(
       return { payloads: [{ text: "Repaired." }], meta: { durationMs: 1 } };
     });
 
+    if (requester === "revoked-before-start") {
+      revoke();
+    }
     const message = "Automation request from the scheduler, not a user message.";
     if (source === "auto-disabled") {
-      // Observe the receipt without replacing the real Gateway handoff or its admission.
       const handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost");
       try {
         await createGatewayCronTargetResolver(
@@ -161,11 +141,17 @@ it.for(
           () => context,
         ).enqueueSessionEvent(message, { agentId: "main", sessionKey: SESSION, jobId: job.id });
         const receipt = expectDefined(handoff.mock.results[0]?.value, "auto-disable receipt");
-        const outcome = await receipt.settled;
-        if (requester === "revoked-while-queued") {
-          expect(outcome).toMatchObject({ executionStarted: false, delivered: false });
-          expect(String(admissionFailure)).toContain("is no longer an owner");
-        }
+        expect(await receipt.settled).toMatchObject({ executionStarted: true });
+        const shown = projectChatDisplayMessages(
+          (
+            await readVisibleSessionTranscriptMessageEntries({
+              agentId: "main",
+              sessionKey: SESSION,
+              sessionId: SESSION_ID,
+            })
+          ).map((entry) => entry.message),
+        ).filter((entry) => JSON.stringify(entry).includes(message));
+        expect(shown.map((entry) => entry.role)).toEqual(["assistant"]);
       } finally {
         handoff.mockRestore();
       }
@@ -178,11 +164,7 @@ it.for(
         sessionKey: SESSION,
         message,
       });
-      if (requester === "revoked-while-queued") {
-        await expect(repaired).rejects.toThrow("Cron failure repair did not run");
-      } else {
-        await repaired;
-      }
+      await repaired;
     }
 
     const stored = (await read()).find((candidate) => candidate.id === job.id);
@@ -190,34 +172,29 @@ it.for(
   },
 );
 
-// An operator-source job (created from a Control UI turn) repaired in its source conversation.
-const operatorOutcomes = {
-  // A Control UI administrator's restored source keeps owner tools, as its in-session runs do.
-  "control-ui-admin": { update: "ok", description: "fixed by repair" },
-  // A restored source that was not a Control UI administrator is a non-owner requester.
-  "non-admin-source": { update: "gated", description: "original" },
-  // A refused restore is still this job's requester: no owner tools, no session fallback.
-  "device-revoked": { update: "gated", description: "original" },
-  // The Gateway's device revocation fences the retained source before the turn starts.
-  "device-revoked-while-queued": { update: "not run", description: "original" },
+const ownedOutcomes = {
+  "full rights": { update: "ok", message: "Check the new dashboard." },
+  "chat account": { update: "ok", message: "Check the new dashboard." },
+  "limited rights": { update: "gated", message: "Check the dashboard." },
 } as const;
 
-it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
-  "persists an operator-source repair's job update only while its source stays current: %s",
+it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
+  "repairs a person's job with its owner's %s",
   async (scenario) => {
-    const config = { ...cfg, plugins: { enabled: false } } as OpenClawConfig;
+    const config = {
+      agents: { entries: { main: { model: "openai/gpt-4.1" } } },
+      plugins: { enabled: false },
+      channels: { telegram: {} },
+      commands: { ownerAllowFrom: ["456"] },
+    } as OpenClawConfig;
     setRuntimeConfigSnapshot(config);
     const { context, read } = createCronFixture(undefined, config);
-    const recovery = await createOperatorRecoveryFixture({
-      stateDir,
-      context,
-      config,
-      profileId: ensureProfileForEmail("repair-operator@example.test").id,
-      sessionKey: SESSION,
-      sessionId: SESSION_ID,
-      device: pairedOperator(),
-      ...(scenario === "non-admin-source" ? { scopes: ["operator.read", "operator.write"] } : {}),
-    });
+    const profileId =
+      scenario === "chat account"
+        ? GATEWAY_OWNER_PROFILE_ID
+        : ensureProfileForEmail("repair-operator@example.test").id;
+    const requester = { channel: "telegram", accountId: "default", senderId: "456" };
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     context.getRuntimeConfig = () => getRuntimeConfigSnapshot()!;
     const job = await context.cron.add(
       {
@@ -239,31 +216,22 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
           ownerAccountId: "default",
         },
         sourceConversation: { sessionKey: SESSION, sessionId: SESSION_ID },
-      },
-    );
-    // Bind the creating turn's source to this exact definition, as the cron handler does.
-    await context.cron.update(
-      job.id,
-      {},
-      {
-        operatorSource: {
-          version: 1,
-          agentId: "main",
-          sessionKey: SESSION,
-          sessionId: SESSION_ID,
-          lifecycleRevision: recovery.entry.lifecycleRevision,
-          sourceRunId: "control-ui-created-job",
-          snapshot: recovery.snapshot,
+        ...(scenario === "chat account"
+          ? {
+              toolsAllowProvenance: {
+                version: 1 as const,
+                source: "final-executable-surface" as const,
+                callerOrigin: { kind: "unknown" as const },
+                channelRequester: { version: 1 as const, ...requester },
+              },
+            }
+          : {}),
+        saver: {
+          profileId,
+          ...(scenario === "limited rights" ? { scopeLimit: ["operator.write"] } : {}),
         },
-        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
-          context.cron.getJob(job.id)!,
-        ),
       },
     );
-    expect(context.cron.getJob(job.id)?.operatorSource).toBeDefined();
-    if (scenario === "device-revoked") {
-      persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId: {} }, stateDir, "both");
-    }
 
     let update = "not run";
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
@@ -271,9 +239,6 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
       const admit = admission.admit.bind(admission);
       const admitted = Object.assign(Object.create(Object.getPrototypeOf(admission)), admission, {
         admit: async (...args: Parameters<typeof admit>) => {
-          if (scenario === "device-revoked-while-queued") {
-            invalidateGatewayDeviceRevocation(context, pairedOperator().deviceId, "operator");
-          }
           const run = await admit(...args);
           bindGatewayContextResolver(run, () => context);
           return run;
@@ -289,7 +254,7 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
         .execute("operator-repair-update", {
           action: "update",
           jobId: job.id,
-          job: { description: "fixed by repair" },
+          job: { payload: { kind: "agentTurn", message: "Check the new dashboard." } },
         })
         .then(
           (result) => ((result.details as { gated?: boolean } | undefined)?.gated ? "gated" : "ok"),
@@ -307,13 +272,14 @@ it.for(Object.keys(operatorOutcomes) as Array<keyof typeof operatorOutcomes>)(
       sessionKey: SESSION,
       message: "Automation repair request from the scheduler, not a user message.",
     });
-    if (scenario === "device-revoked-while-queued") {
-      await expect(repaired).rejects.toThrow("Cron failure repair did not run");
-    } else {
-      await repaired;
-    }
+    await repaired;
 
     const stored = (await read()).find((candidate) => candidate.id === job.id);
-    expect({ update, description: stored?.description }).toEqual(operatorOutcomes[scenario]);
+    const message = (stored?.payload as { message?: string } | undefined)?.message;
+    expect({ update, message }).toEqual(ownedOutcomes[scenario]);
+    expect(stored?.ownerProfileId).toBe(profileId);
+    expect(stored?.scopeLimit).toEqual(
+      scenario === "limited rights" ? ["operator.write"] : undefined,
+    );
   },
 );

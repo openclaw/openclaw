@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertScheduledCodexAppAuthorityRuntime,
   buildScheduledCodexAppServerConnectionIdentity,
+  resolveScheduledCodexAppAuthProfileId,
 } from "./scheduled-app-authority.js";
 import { canResolveScheduledConfiguredMcpCreatorAuthority } from "./scheduled-configured-mcp-authority.js";
 
@@ -76,6 +77,28 @@ function scheduledConnection(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
+describe("resolveScheduledCodexAppAuthProfileId", () => {
+  it("names the prepared profile but not a configured app-server", () => {
+    expect(resolveScheduledCodexAppAuthProfileId(scheduledAuthority)).toBe("openai:work");
+    expect(
+      resolveScheduledCodexAppAuthProfileId({
+        ...scheduledAuthority,
+        payload: {
+          ...scheduledAuthority.payload,
+          auth: {
+            kind: "configured-app-server",
+            connectionFingerprint: "connection",
+            managedRequirementsFingerprint: "managed-requirements",
+          },
+        },
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveScheduledCodexAppAuthProfileId({ ...scheduledAuthority, payload: { version: 2 } }),
+    ).toBeUndefined();
+  });
+});
+
 describe("assertScheduledCodexAppAuthorityRuntime", () => {
   it("admits the exact cron prepared-profile principal", () => {
     expect(() =>
@@ -125,8 +148,6 @@ describe("assertScheduledCodexAppAuthorityRuntime", () => {
       }),
     ).toBe(connectionIdentity);
 
-    // Configured authority is endpoint-owned; prepared-profile accounts do not
-    // replace it when the endpoint is reauthenticated between scheduled runs.
     for (const accountId of [undefined, "account-1", "account-2"]) {
       expect(() =>
         assertScheduledCodexAppAuthorityRuntime(

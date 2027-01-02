@@ -17,7 +17,6 @@ assert.ok(gc, "The retention child requires --expose-gc");
 await withStateDirEnv("session-row-retention-", async ({ stateDir }) => {
   const retired: WeakRef<SessionEntry>[] = [];
   const control = new WeakRef<SessionEntry>({ sessionId: "uncached", updatedAt: 1 });
-  // Keep row-retention proof independent of cold provider discovery.
   const model = "retention-fixture/model";
   const cfg: OpenClawConfig = {
     agents: {
@@ -61,7 +60,6 @@ await withStateDirEnv("session-row-retention-", async ({ stateDir }) => {
     );
   }
 
-  // A caller may keep the projected response after releasing its input snapshot.
   const result = await populate();
   assert.equal(result.sessions.length, 1);
   const row = result.sessions[0];
@@ -71,7 +69,6 @@ await withStateDirEnv("session-row-retention-", async ({ stateDir }) => {
     gc();
     await setImmediate();
   }
-  // Dereferencing during collection would itself keep the rows alive for that job.
   const retained = retired.flatMap((reference, index) => (reference.deref() ? [index] : []));
   assert.equal(control.deref(), undefined, "The uncached GC control must be collected");
   assert.deepEqual(row.childSessions, [childKey]);

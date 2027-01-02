@@ -1,14 +1,17 @@
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../i18n/index.ts";
+import { markdownContentHtml } from "../lib/markdown-content.ts";
+import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as markdownDetails from "./markdown-details.ts";
+import { toStreamingMarkdownDomParts } from "./markdown-live.ts";
 import { splitStableStreamingMarkdown } from "./markdown-streaming.ts";
 import * as markdownText from "./markdown-text.ts";
+import * as markdownTokens from "./markdown-tokens.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
 const sanitizedInputLengths = vi.hoisted(() => {
-  // Cached markdown sanitizers must be created through this file's factory wrapper.
   vi.resetModules();
   const lengths: number[] = [];
   return lengths;
@@ -53,6 +56,131 @@ beforeAll(async () => {
 });
 
 describe("toStreamingMarkdownParts", () => {
+  it.each([false, true])(
+    "keeps open tables identical to fresh renders (progress: %s)",
+    (progressBars) => {
+      const options = { progressBars, sessionLinks: true, tableInteractions: "enabled" } as const;
+      const header = "| Key | Value | More |\n| :--- | ---: | :---: |\n";
+      const rows =
+        "| a\\|b | **bold** | `c` |\n| agent:main:demo | [go](https://example.org) | 2 |\n";
+      const table = header + rows + "| x | \\(x^2\\) | ok |\n";
+      const key = `table-parity-${progressBars}`;
+      const target = document.createElement("div");
+      const reconciler = new MarkdownDomReconciler(target);
+      onTestFinished(() => reconciler.dispose());
+      const check = (source: string) => {
+        const parts = toStreamingMarkdownDomParts(source, options, key);
+        const expected = streamHtml(source, options);
+        expect(parts.map(markdownContentHtml).join(""), source).toBe(expected);
+        if (reconciler.canPreview(key, source)) {
+          reconciler.preview(source);
+        }
+        reconciler.update(key, source, parts);
+        expect(target.innerHTML.replaceAll("<!---->", ""), source).toBe(expected);
+      };
+      for (let end = header.length; end <= table.length; end++) {
+        check(table.slice(0, end));
+      }
+      for (const suffix of [
+        "| next | `yes` | \\(y\\) |\n| active",
+        "\nParagraph\n\n```text\ncode\n```\n\n" + header + rows,
+        "~~~\ncode",
+        "[^note]: definition",
+        "| <img src=x onerror=alert(1)> | bad | end |",
+      ]) {
+        check(table + suffix);
+      }
+      check(table.replace("bold", "edited"));
+      check(header + rows);
+      check(header + rows + "| new | row | here |\n");
+      reconciler.update(key, table, [toSanitizedMarkdownHtml(table, options), ""]);
+      expect(target.innerHTML.replaceAll("<!---->", "")).toBe(
+        toSanitizedMarkdownHtml(table, options),
+      );
+    },
+  );
+
+  it.each([
+    { where: "a finished row", table: "| Operator |\n| --- |\n| a |\n| \\| |\n", cell: 2 },
+    { where: "a full render", table: "| Operator |\n| --- |\n| #abcdef |\n| \\| |\n", cell: 2 },
+    { where: "the header", table: "| \\| |\n| --- |\n", cell: 0 },
+  ])(
+    "keeps a pipe cell in $where unchanged while the next row starts",
+    ({ where, table, cell }) => {
+      const key = `table-pipe-cell-${where}`;
+      const target = document.createElement("div");
+      const reconciler = new MarkdownDomReconciler(target);
+      onTestFinished(() => reconciler.dispose());
+      const update = (source: string) => {
+        reconciler.update(key, source, toStreamingMarkdownDomParts(source, {}, key));
+        expect(target.innerHTML.replaceAll("<!---->", ""), source).toBe(streamHtml(source));
+      };
+      let source = table;
+      update(source);
+      source += "|";
+      update(source);
+      const finished = target.querySelectorAll("th, td")[cell]!;
+      for (const chunk of [" And", " more", " |\n", "| next"]) {
+        source += chunk;
+        const previewed = reconciler.canPreview(key, source);
+        if (previewed) {
+          reconciler.preview(source);
+        }
+        expect(finished.textContent).toBe("|");
+        expect(previewed).toBe(chunk === " more");
+        update(source);
+      }
+    },
+  );
+
+  it("renders and canonicalizes only appended rows in interleaved streams", () => {
+    const target = document.createElement("div");
+    const reconciler = new MarkdownDomReconciler(target);
+    const render = vi.spyOn(markdownTokens, "renderMarkdownTokens");
+    const serialize = vi.spyOn(Element.prototype, "outerHTML", "get");
+    onTestFinished(() => {
+      render.mockRestore();
+      serialize.mockRestore();
+      reconciler.dispose();
+    });
+    const key = "table-row-work";
+    let source = "A | B\n--- | ---\n";
+    const append = (index: number) => {
+      source += `| **row${index}** | \`value\` |\n`;
+      reconciler.update(key, source, toStreamingMarkdownDomParts(source, {}, key));
+    };
+    append(0);
+    const first = target.querySelector("tbody tr")!;
+    expect(first.textContent).toContain("row0");
+    for (let index = 1; index <= 104; index++) {
+      streamHtml("| A |\n| --- |\n| other |\n", {}, "table-other");
+      render.mockClear();
+      serialize.mockClear();
+      append(index);
+      const cells = render.mock.calls.flatMap(([tokens]) =>
+        tokens.filter((token) => token.type === "td_open"),
+      );
+      expect(cells).toHaveLength(2);
+      expect(
+        serialize.mock.contexts.filter(
+          (node) => node instanceof HTMLTableCellElement && node.localName === "td",
+        ),
+      ).toHaveLength(2);
+    }
+    expect(target.querySelector("tbody tr")).toBe(first);
+    expect(target.innerHTML.replaceAll("<!---->", "")).toBe(toSanitizedMarkdownHtml(source));
+  });
+
+  it("charges table math once across rows and a growing final cell", () => {
+    const prefix = "\\(a\\)\n\n".repeat(198);
+    const key = "table-math";
+    let source = prefix + "| \\(head\\) |\n| --- |\n| \\(first\\) |\n";
+    for (const delta of ["", "| \\(second\\)", " |\n", "| \\(third\\) |"]) {
+      source += delta;
+      expect(streamHtml(source, {}, key)).toBe(streamHtml(source));
+    }
+  });
+
   it("renders completed paragraphs with linear sanitizer input", () => {
     let source = "";
     withSanitizerBudget(() => {
@@ -93,6 +221,36 @@ describe("toStreamingMarkdownParts", () => {
         expect(streamHtml(prefix, {}, "rich-stream-budget")).toBe(expected[index]);
       }
       expect(sanitizedChars()).toBeLessThan(prefixes.at(-1)!.length * 20);
+    });
+  });
+
+  it.each([
+    ["two-space code", "```\n  code\n```\n\n", true],
+    ["four-space code", "```\n    code\n```\n\n", true],
+    ["tabbed code", "```\n\tcode\n```\n\n", true],
+    ["diff markers", "```diff\n-\n+\n```\n\n", true],
+    ["fence after a list", "- item\n\nNext\n\n  ~~~\n    code\n  ~~~\n\n", true],
+    ["nested fence", "- item\n\n  ```\n    code\n  ```\n\n", false],
+    ["indented code after a fence", "```\n    code\n```\n\n    more code\n\n", false],
+    ["blockquote", "> Quoted line\n\n", false],
+  ] as const)("keeps the expected prefix rendering cost for %s", (name, block, reusesPrefix) => {
+    const key = `fenced-prefix-${name}`;
+    const padding = Array.from(
+      { length: 20 },
+      (_, index) => `Paragraph ${index} has **formatted** text.\n\n`,
+    ).join("");
+    const prefix = block + padding;
+    const paragraph = "One more **formatted** paragraph.\n\n";
+    const expected = toSanitizedMarkdownHtml(prefix + paragraph);
+    streamHtml(prefix, {}, key);
+
+    withSanitizerBudget(() => {
+      expect(streamHtml(prefix + paragraph, {}, key)).toBe(expected);
+      if (reusesPrefix) {
+        expect(sanitizedChars()).toBeLessThan(paragraph.length * 2);
+      } else {
+        expect(sanitizedChars()).toBeGreaterThan(padding.length);
+      }
     });
   });
 
@@ -204,6 +362,9 @@ describe("toStreamingMarkdownParts", () => {
       "- first\n\n  continuation\n\n# Done\n\n- next\n\n+ changed marker\n\nAfter\n\n",
       "1. one\n\n    - nested\n\n        code\n\n# Done\n\nAfter\n\n",
       "- before\n\n~~~\n- ~~~\n*literal\n~~~\n\nAfter\n\n",
+      "- item\n\n  ~~~diff\n  -old\n  +new\n  ~~~\n\nAfter\n\n",
+      "- item\n\nNext\n\n  ~~~\n    code\n  ~~~\n\n    indented text\n\nAfter\n\n",
+      "\t~~~\n    indented text\n\t~~~\n\nAfter\n\n",
       "- [x] Safe\n\nDone\n\n- [evil](javascript:alert(1))\n\n<script>alert(1)</script>\n\nAfter\n\n",
       "- one\n\n  - nested\n\n[Docs][ref\\]]\n\n[ref\\]]: /docs",
       "`` multiline\n<details> remains code\n``\n\n<details>\n<summary>Real</summary>",
@@ -321,5 +482,98 @@ describe("toStreamingMarkdownParts", () => {
     } finally {
       await i18n.setLocale("en");
     }
+  });
+});
+
+describe("community LaTeX streaming regressions", () => {
+  it("keeps fenced code after an unmatched display-math opener", () => {
+    const partial = "Opening delimiter example:\n\n$$\n\n";
+    const code = "DO $$\nBEGIN\n  SELECT 1;\nEND $$;";
+    const completed = partial + "```postgresql\n" + code + "\n```\n\nEnd example.";
+    const key = "fence-after-unmatched-math";
+    toStreamingMarkdownParts(partial, {}, key);
+
+    const html = toStreamingMarkdownParts(completed, {}, key).join("");
+    expect(htmlFragment(html).querySelector("pre code")?.textContent?.trim()).toBe(code);
+  });
+
+  it("rescans a backslash that becomes a display opener on the next chunk", () => {
+    const partial = "before\n\n\\";
+    const completed = partial + "[\nx^2\n\n+ y^2\n\\]";
+    const key = "split-bracket-display-opener";
+    toStreamingMarkdownParts(partial, {}, key);
+
+    const html = toStreamingMarkdownParts(completed, {}, key).join("");
+    expect(html).toBe(toStreamingMarkdownParts(completed).join(""));
+    expect(
+      htmlFragment(html).querySelectorAll('openclaw-markdown-math[data-display="true"]'),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    "before\n\n$$\nx^2\n\n+ y^2\n$$\n\nafter",
+    "before\n\n\\[\nx^2\n\n+ y^2\n\\]\n\nafter",
+    "before\n\n`\\(literal\\)` and \\(y^2\\).",
+    "before\n\n$$x^2$$ and text",
+    "before\n\n\\[x^2\\] and text",
+    "before\n\n$$x\\$$ still open\n\n+ y\n$$",
+    "before\n\n$$\nx^2\n> $$\n\n+ y\n$$",
+  ])("keeps keyed and unkeyed math HTML equal at every chunk: %j", (source) => {
+    for (const chunkSize of [1, 7]) {
+      const key = `math-chunks:${source}:${chunkSize}`;
+      for (let end = chunkSize; end < source.length + chunkSize; end += chunkSize) {
+        const prefix = source.slice(0, end);
+        expect(toStreamingMarkdownParts(prefix, {}, key).join("")).toBe(
+          toStreamingMarkdownParts(prefix).join(""),
+        );
+      }
+    }
+  });
+
+  it("keeps parser-rejected distant closers in the reparsed math suffix", () => {
+    const partial = "before\n\n$$\nx" + " ".repeat(4096) + "$$\n\n";
+    const completed = partial + "+ y\n$$";
+    const key = "distant-display-closer";
+    toStreamingMarkdownParts(partial, {}, key);
+    expect(toStreamingMarkdownParts(completed, {}, key).join("")).toBe(
+      toStreamingMarkdownParts(completed).join(""),
+    );
+  });
+
+  it("retires rejected math tails after the bounded search", () => {
+    const source = "\\[\n" + "ordinary line\n\n".repeat(600);
+    const key = "expired-math-tail";
+    splitStableStreamingMarkdown(source.slice(0, 2000), key);
+    const split = splitStableStreamingMarkdown(source, key);
+    expect(split.boundary).toBeGreaterThan(4096);
+    expect(split.tailRepairStart).not.toBeNull();
+  });
+
+  it("keeps bounded multiline math equal across keyed chunks", () => {
+    const source = "before\n\n\\[\n" + "x\n".repeat(2050) + "\\]\n\nafter";
+    const key = "bounded-multiline-display";
+    for (let end = 512; end < source.length + 512; end += 512) {
+      const prefix = source.slice(0, end);
+      expect(toStreamingMarkdownParts(prefix, {}, key).join("")).toBe(
+        toStreamingMarkdownParts(prefix).join(""),
+      );
+    }
+  });
+
+  it("does not close streaming display math on an escaped delimiter", () => {
+    const source = "$$x\\$$ still open";
+    const split = splitStableStreamingMarkdown(source);
+    expect(split.tailRepairStart).toBeNull();
+  });
+
+  it("does not cache past an incomplete inline-math line", () => {
+    const partial = "before\n\nexplanation \\(x";
+    const completed = `${partial}\\)`;
+    const key = "partial-inline-math-line";
+
+    splitStableStreamingMarkdown(partial, key);
+    expect(toStreamingMarkdownParts(completed, {}, key).join("")).toBe(
+      toStreamingMarkdownParts(completed).join(""),
+    );
   });
 });

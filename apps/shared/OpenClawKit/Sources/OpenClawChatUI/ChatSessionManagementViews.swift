@@ -130,6 +130,9 @@ struct ChatSessionInspectorSheet: View {
     @Bindable var viewModel: OpenClawChatViewModel
 
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.openClawChatWindowCommands) private var windowCommands
+    #endif
     @State private var legacySession: OpenClawChatSessionEntry
     private let target: OpenClawChatSessionTarget
     private let sessionID: String?
@@ -202,8 +205,19 @@ struct ChatSessionInspectorSheet: View {
                     }
                     .disabled(self.isMutatingGroup)
                     Toggle("Pinned", isOn: self.pinnedBinding)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
                         .font(OpenClawChatTypography.body)
+                        #if os(macOS)
+                        .disabled(self.windowCommands?.sessionMenuActions.canTogglePin(
+                            self.displayedSession,
+                            at: self.viewModel.sidebarRosterClock.gatewayDate()) != true)
+                        #endif
                     Toggle("Archived", isOn: self.archivedBinding)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
                         .font(OpenClawChatTypography.body)
                         .disabled(!ChatSessionSidebarModel.canArchiveSession(
                             self.displayedSession,
@@ -213,7 +227,12 @@ struct ChatSessionInspectorSheet: View {
 
                 Section("Run") {
                     self.optionalRow("Status", self.details.runState)
-                    self.optionalRow("Model", self.details.model)
+                    self.optionalRow("Model", self.details.model.map {
+                        ChatModelDisplayName.name(
+                            $0,
+                            provider: self.details.provider,
+                            choices: self.viewModel.modelChoices)
+                    })
                     self.optionalRow("Provider", self.details.provider)
                     self.optionalRow("Runtime", self.details.runtime)
                     if let duration = self.details.runDurationMs {
@@ -273,6 +292,8 @@ struct ChatSessionInspectorSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 520, minHeight: 620)
+        #elseif os(iOS)
+            .tint(.primary)
         #endif
     }
 
@@ -304,7 +325,15 @@ struct ChatSessionInspectorSheet: View {
 
     private var pinnedBinding: Binding<Bool> {
         Binding(
-            get: { self.displayedSession.isPinned },
+            get: {
+                #if os(macOS)
+                self.windowCommands?.sessionMenuActions.isPinnedForAction(
+                    self.displayedSession,
+                    at: self.viewModel.sidebarRosterClock.gatewayDate()) ?? self.displayedSession.isPinned
+                #else
+                self.displayedSession.isPinned
+                #endif
+            },
             set: { pinned in
                 guard self.canonicalSession != nil else { return }
                 self.displayedSession.pinned = pinned
@@ -463,6 +492,8 @@ struct ChatSessionGroupsSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 420)
+        #elseif os(iOS)
+            .tint(.primary)
         #endif
     }
 
@@ -576,7 +607,7 @@ final class ChatNewSessionAgentOptions {
 }
 
 @MainActor
-public struct ChatNewSessionOptionsPopover: View {
+struct ChatNewSessionOptionsPopover: View {
     @Bindable var viewModel: OpenClawChatViewModel
     let onComplete: () -> Void
 
@@ -585,7 +616,7 @@ public struct ChatNewSessionOptionsPopover: View {
     @State private var baseRef = ""
     @State private var isCreating = false
 
-    public init(viewModel: OpenClawChatViewModel, onComplete: @escaping () -> Void) {
+    init(viewModel: OpenClawChatViewModel, onComplete: @escaping () -> Void) {
         self.viewModel = viewModel
         self.onComplete = onComplete
     }
@@ -596,15 +627,10 @@ public struct ChatNewSessionOptionsPopover: View {
         }
     }
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("New Thread")
-                    .font(OpenClawChatTypography.headline)
-                Text("Choose an agent and a place to work.")
-                    .font(OpenClawChatTypography.footnote)
-                    .foregroundStyle(.secondary)
-            }
+            Text("New Thread")
+                .font(OpenClawChatTypography.headline)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Agent")
@@ -634,6 +660,9 @@ public struct ChatNewSessionOptionsPopover: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .toggleStyle(.switch)
+                #if os(iOS)
+                .tint(OpenClawChatTheme.switchOn)
+                #endif
                 .disabled(self.agentOptions.isLoading || self.isCreating || self.agentOptions.selectedAgent?
                     .workspaceGit == false)
                 Text(self.agentOptions.selectedAgent?.workspaceGit == false
@@ -689,8 +718,13 @@ public struct ChatNewSessionOptionsPopover: View {
                 Button(action: self.createThread) {
                     Text("Create Thread").font(OpenClawChatTypography.formControl.weight(.medium))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(OpenClawChatTheme.accent)
+                #if os(iOS)
+                .buttonStyle(.bordered)
+                    .tint(.primary)
+                #else
+                    .buttonStyle(.borderedProminent)
+                    .tint(OpenClawChatTheme.accent)
+                #endif
                 .keyboardShortcut(.defaultAction)
                 .disabled(
                     self.agentOptions.isLoading || self.isCreating || self.agentOptions.selectedAgentID.isEmpty || self
@@ -699,6 +733,9 @@ public struct ChatNewSessionOptionsPopover: View {
         }
         .padding(20)
         .frame(width: 360)
+        #if os(iOS)
+        .tint(.primary)
+        #endif
         .task { await self.loadOptions() }
         .onChange(of: self.agentOptions.selectedAgentID) {
             if self.agentOptions.selectedAgent?.workspaceGit == false {

@@ -208,7 +208,6 @@ it.each(["mismatched-time", "nul"])(
     expect(context.existingEntry).toEqual(expected);
     expect(context.targetEntry).toEqual(expected);
     expect(context.labelInUse).toBe(true);
-    // Offline repair revokes the physical proof before another reader admits these rows.
     runSqliteImmediateTransactionSync(db, () =>
       markCanonicalSessionValidationPending(database, [scope.sessionKey]),
     );

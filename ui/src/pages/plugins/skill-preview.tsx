@@ -1,28 +1,29 @@
-import { Show, onSettled } from "solid-js";
+import { Loading, Show, lazy, onSettled } from "solid-js";
 import type {
   PluginsSkillsReadParams,
   PluginsSkillsReadResult,
 } from "../../../../packages/gateway-protocol/src/schema/plugin-skills.ts";
-import { stripFrontmatterBlock } from "../../../../packages/markdown-core/src/frontmatter.js";
-import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import "../../components/modal-dialog.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
-import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import "./custom-elements.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import "../../styles/sidebar-markdown.css";
+import { showPluginMcpPreview, type PluginMcpPreview } from "./mcp-preview.tsx";
 import { renderPluginCapabilitySection as PluginCapabilitySection } from "./overview.tsx";
-import "./skill-preview.css";
+import { PluginPreviewIdentity } from "./preview-identity.tsx";
 import { showPluginToolPreview, type PluginToolPreview } from "./tool-preview.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
+
+const PluginSkillDocument = lazy(() => import("./skill-preview-document.tsx"), {
+  export: "PluginSkillDocument",
+});
 
 type SkillRequest =
   | Omit<Extract<PluginsSkillsReadParams, { source: "installed" }>, "path">
@@ -34,7 +35,6 @@ type SkillDocument =
   | { status: "error"; message: string; retryable: boolean };
 
 type SkillPreviewIdentity = { description?: string; publisher?: string };
-const skillSummarySegmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
 type PluginSkillPreviewState = {
   request: SkillRequest;
   identity?: SkillPreviewIdentity;
@@ -42,7 +42,6 @@ type PluginSkillPreviewState = {
 };
 
 export function createPluginPreview(gateway: Pick<GatewayPageBinding, "capture" | "isCurrent">) {
-  // Preview changes must not rerender the invoking row while the modal owns its focus.
   const { owner, view } = projectCallbackOwner(
     (notify) => createPluginPreviewOwner(gateway, notify),
     (preview) => preview.state,
@@ -55,18 +54,18 @@ function createPluginPreviewOwner(
   onChange: () => void,
 ) {
   let active: PluginSkillPreviewState | null = null;
-  let toolAbort = new AbortController();
+  let capabilityAbort = new AbortController();
   onSettled(() => () => {
     active = null;
-    toolAbort.abort();
+    capabilityAbort.abort();
   });
   const preview = {
     get state() {
       return active;
     },
     async open(request: SkillRequest, identity?: SkillPreviewIdentity): Promise<void> {
-      toolAbort.abort();
-      toolAbort = new AbortController();
+      capabilityAbort.abort();
+      capabilityAbort = new AbortController();
       const pending: PluginSkillPreviewState = {
         request,
         identity,
@@ -81,7 +80,6 @@ function createPluginPreviewOwner(
         skill = { status: "error", message: t("pluginsPage.connectToManage"), retryable: true };
       } else {
         try {
-          // Omitting path reads the declared entry body, without reading sibling bodies.
           const result = await connection.client.request<PluginsSkillsReadResult>(
             "plugins.skills.read",
             request,
@@ -116,7 +114,12 @@ function createPluginPreviewOwner(
 
     openTool(tool: PluginToolPreview): void {
       preview.close();
-      void showPluginToolPreview(tool, toolAbort.signal);
+      void showPluginToolPreview(tool, capabilityAbort.signal);
+    },
+
+    openMcpServer(server: PluginMcpPreview): void {
+      preview.close();
+      void showPluginMcpPreview(server, capabilityAbort.signal);
     },
 
     retry(): void {
@@ -125,11 +128,10 @@ function createPluginPreviewOwner(
       }
     },
 
-    /** Dismissal, route changes and connection changes retire outstanding reads. */
     close(this: void): void {
       active = null;
-      toolAbort.abort();
-      toolAbort = new AbortController();
+      capabilityAbort.abort();
+      capabilityAbort = new AbortController();
       onChange();
     },
   };
@@ -153,16 +155,6 @@ export function PluginSkillPreview(props: {
           return current.status === "ready" ? current : undefined;
         };
         const close = () => props.preview.close();
-        const summary = () => {
-          const description = state().identity?.description?.trim();
-          if (!description) {
-            return undefined;
-          }
-          for (const { segment } of skillSummarySegmenter.segment(description)) {
-            return segment.trim();
-          }
-          return undefined;
-        };
         return (
           <openclaw-modal-dialog
             label={state().request.skillName}
@@ -174,6 +166,7 @@ export function PluginSkillPreview(props: {
               style={{
                 height: "min(660px, 82dvh, var(--openclaw-modal-height-limit))",
                 "overflow-wrap": "anywhere",
+                "grid-template-rows": "auto minmax(min(8rem, 25%), 1fr) auto",
               }}
             >
               <header
@@ -185,53 +178,12 @@ export function PluginSkillPreview(props: {
                   "border-block-end": "1px solid var(--border)",
                 }}
               >
-                <div class="plugin-catalog-row__main" style={{ gap: "12px" }}>
-                  <span
-                    class="plugin-capability__icon"
-                    aria-hidden="true"
-                    style={{
-                      width: "40px",
-                      height: "40px",
-                      flex: "none",
-                      border: "0",
-                      "border-radius": "calc(10px * var(--openclaw-corner-radius-scale))",
-                      background: "color-mix(in srgb, var(--text) 5%, transparent)",
-                      color: "var(--muted)",
-                    }}
-                  >
-                    <Icon name="bookOpenText" />
-                  </span>
-                  <div class="plugin-catalog-row__text" style={{ gap: "3px" }}>
-                    <div
-                      class="plugin-card-title-row"
-                      style={{ "flex-wrap": "wrap", gap: "2px 8px" }}
-                    >
-                      <h2
-                        class="oc-dialog__title"
-                        style={{
-                          "font-size": "var(--control-ui-text-lg)",
-                          "min-height": "0",
-                          "line-height": "1.2",
-                        }}
-                      >
-                        {state().request.skillName}
-                      </h2>
-                      <Show when={state().identity?.publisher}>
-                        {(publisher) => <span class="plugin-card-author">@{publisher()}</span>}
-                      </Show>
-                    </div>
-                    <Show when={summary()}>
-                      {(description) => (
-                        <p
-                          class="installed-plugins-card__summary"
-                          style={{ "min-height": "0", "line-height": "1.35", overflow: "hidden" }}
-                        >
-                          {description()}
-                        </p>
-                      )}
-                    </Show>
-                  </div>
-                </div>
+                <PluginPreviewIdentity
+                  icon="bookOpenText"
+                  title={state().request.skillName}
+                  publisher={state().identity?.publisher}
+                  description={state().identity?.description}
+                />
                 <IconButton
                   size={28}
                   class="oc-dialog__close"
@@ -257,16 +209,17 @@ export function PluginSkillPreview(props: {
                 </Show>
                 <Show when={document()}>
                   {(ready) => (
-                    <SanitizedHtml
-                      tag="article"
-                      class="sidebar-markdown"
-                      html={toSanitizedMarkdownHtml(stripFrontmatterBlock(ready().content), {
-                        mode: "document",
-                        remoteImages: false,
-                        codeBlockChrome: "none",
-                        relativeLinks: false,
-                      })}
-                    />
+                    <Loading
+                      fallback={
+                        <PanelLoadingSkeleton
+                          variant="document"
+                          label={t("common.loading")}
+                          compact
+                        />
+                      }
+                    >
+                      <PluginSkillDocument content={ready().content} />
+                    </Loading>
                   )}
                 </Show>
               </div>

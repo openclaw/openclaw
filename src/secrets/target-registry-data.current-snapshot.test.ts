@@ -1,11 +1,13 @@
-/** Tests target-registry data built from the current runtime snapshot. */
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { resetPluginCache } from "../plugins/plugin-cache.js";
-import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
+import {
+  createPluginManifestRecordFixture,
+  createPluginMetadataSnapshotFixture,
+} from "../plugins/plugin-metadata.test-support.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 
 const tempDirs: string[] = [];
@@ -125,6 +127,43 @@ describe("getSecretTargetRegistry metadata reuse", () => {
     cleanupTrackedTempDirs(tempDirs);
   });
 
+  it.each([false, true])(
+    "uses admitted workspace activation for configless secret targets (%s)",
+    async (enabled) => {
+      const record = { ...writeChannelContract("workspace-owner"), origin: "workspace" as const };
+      const marker = path.join(record.rootDir, "imported");
+      fs.appendFileSync(
+        path.join(record.rootDir, "secret-contract-api.cjs"),
+        `\nrequire("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed");\n`,
+      );
+      const snapshot = createPluginMetadataSnapshotFixture({ plugins: [record] });
+      snapshot.index.plugins = snapshot.index.plugins.map((plugin) => ({ ...plugin, enabled }));
+      metadataMocks.resolvePluginMetadataSnapshot.mockReturnValue({
+        ...snapshot,
+        plugins: [...snapshot.plugins],
+      });
+      const { getSecretTargetRegistry } = await import("./target-registry-data.js");
+      const ids = getSecretTargetRegistry().map((entry) => entry.id);
+      expect(ids.includes("channels.workspace-owner.token")).toBe(enabled);
+      expect(fs.existsSync(marker)).toBe(enabled);
+    },
+  );
+
+  it("does not import disabled workspace secret contracts from a supplied registry", async () => {
+    const record = { ...writeChannelContract("workspace-owner"), origin: "workspace" as const };
+    const marker = path.join(record.rootDir, "imported");
+    fs.appendFileSync(
+      path.join(record.rootDir, "secret-contract-api.cjs"),
+      `\nrequire("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed");\n`,
+    );
+    const { buildSecretTargetRegistryFromPlugins } = await import("./target-registry-data.js");
+    const ids = buildSecretTargetRegistryFromPlugins([record], {
+      config: { channels: { "workspace-owner": {} } },
+    }).map((entry) => entry.id);
+    expect(ids).not.toContain("channels.workspace-owner.token");
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it.each(["bundled", "config"] as const)(
     "rejects a broken %s contract during source docs generation without changing runtime tolerance",
     async (origin) => {
@@ -135,7 +174,6 @@ describe("getSecretTargetRegistry metadata reuse", () => {
         id: "missing",
         rootDir: makeTrackedTempDir("openclaw-target-registry-missing", tempDirs),
       };
-      // A dependency failure can resemble the old missing-artifact message; it is not absence.
       const failure = "Unable to resolve bundled plugin public surface fixture dependency failed";
       fs.writeFileSync(
         path.join(broken.rootDir, "secret-contract-api.cjs"),

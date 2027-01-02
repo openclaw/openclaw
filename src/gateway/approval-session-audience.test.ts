@@ -9,7 +9,9 @@ import {
 
 type GraphNode = {
   registry?: Partial<Record<"controllerSessionKey" | "requesterSessionKey", string | null>>;
-  stored?: Partial<Record<"parentSessionKey" | "spawnedBy", string>>;
+  stored?: Partial<
+    Record<"parentSessionKey" | "spawnedBy" | "$sidebarParentKey" | "$reportsToParent", string>
+  >;
 };
 
 const scoped = (...keys: string[]) =>
@@ -130,6 +132,34 @@ it("canonicalizes and bounds the breadth-first audience using current lineage", 
       },
       ["child", "dashboard-parent", "root"],
     ],
+    ["child", { child: { stored: { $sidebarParentKey: "dragged-under" } } }, ["child"]],
+    [
+      "child",
+      {
+        child: registered("child", "former-supervisor", {
+          $sidebarParentKey: "supervisor",
+          $reportsToParent: "supervisor",
+        }),
+      },
+      ["child", "supervisor"],
+    ],
+    ["child", { child: registered("child", "former-supervisor") }, ["child"]],
+    [
+      "child",
+      { child: { stored: { $sidebarParentKey: "moved-under", $reportsToParent: "supervisor" } } },
+      ["child"],
+    ],
+    [
+      "child",
+      {
+        child: registered("creator", "creator", {
+          $sidebarParentKey: "supervisor",
+          $reportsToParent: "supervisor",
+          parentSessionKey: "stale-parent",
+        }),
+      },
+      ["child", "creator", "supervisor"],
+    ],
     [
       "agent:work:child",
       { child: registered("main", "agent:ops:main") },
@@ -166,6 +196,14 @@ it.each([
     readConfig.mockImplementation(fail);
   }
   expect(await audience(source)).toEqual([expected]);
+});
+
+it("keeps a helper's known parents when its stored entry cannot be read", async () => {
+  graph = { "agent:work:child": registered("controller", "requester") };
+  readEntry.mockImplementationOnce(() => {
+    throw new Error("entry unavailable");
+  });
+  await expectAudience("child", "child", "controller", "requester");
 });
 
 it("retains live and stored ancestors when the optional registry query is unavailable", async () => {

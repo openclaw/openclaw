@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
-# Both guided drivers choose the producer's explicit default "One agent" before
-# accepting its name. Older candidates go directly to the name prompt.
-# Callers provide their log predicate and existing send function/input custody.
+
+
+
 wait_for_first_agent_prompt() {
   local contains_fn="${1:?missing log predicate}"
   local timeout_s="${2:?missing prompt timeout}"
@@ -24,8 +24,8 @@ wait_for_first_agent_prompt() {
     if [[ "$creation_answered" == 0 ]] &&
       "$contains_fn" "What would you like to create?" &&
       "$contains_fn" "One agent"; then
-      # promptFirstOnboardingAgent renders initialValue="one". Acknowledge this
-      # observed menu once; never send an extra Enter to the legacy name prompt.
+
+
       send $'\r' "$send_delay" || return $?
       creation_answered=1
     fi

@@ -9,16 +9,16 @@ import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { AgentScopeControl } from "./agent-scope-control.tsx";
 import type { AgentSelectElement } from "./agent-select.tsx";
 
-function createSelection(setScope = vi.fn(), set = vi.fn()) {
+function createSelection() {
   return {
     state: { selectedId: "main", scopeId: null },
-    set,
-    setScope,
+    set: vi.fn(),
+    setScope: vi.fn(),
     subscribe: vi.fn(),
   } as unknown as AgentSelectionCapability;
 }
 
-async function mountScope(overrides: Partial<Parameters<typeof AgentScopeControl>[0]> = {}) {
+async function mountScope(overrides: Partial<Parameters<typeof AgentScopeControl>[0]>) {
   const { container } = mountSolid(() => (
     <AgentScopeControl agents={configuredAgents} selection={createSelection()} {...overrides} />
   ));

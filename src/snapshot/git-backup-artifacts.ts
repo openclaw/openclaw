@@ -66,7 +66,6 @@ export async function readGitBackupRepositoryState(
   const index = (await requireGit(repositoryPath, ["ls-files", "--stage", "-z"]))
     .split("\0")
     .filter(Boolean);
-  // An alternate index does not isolate commit's merge/sequencer state.
   if (pending.some(Boolean) || index.some((entry) => entry.split("\t")[0]?.split(" ")[2] !== "0")) {
     throw new Error("Git operation is in progress; finish or abort it before creating a backup.");
   }
@@ -141,7 +140,6 @@ async function readOwnedScopeManifest(
     }
     contents = await fs.readFile(file, "utf8");
   } else {
-    // Missing working files may still be owned by the last committed manifest.
     const gitPath = path.join(relative, GIT_BACKUP_MANIFEST).split(path.sep).join("/");
     const entry = state.headFiles.get(gitPath);
     if (!entry?.startsWith("100644 blob ") && !entry?.startsWith("100755 blob ")) {
@@ -183,8 +181,6 @@ export async function prepareScopeUpdate(
   const previousFiles = previous ? gitBackupArtifactFiles(previous) : [];
   const files = manifest ? gitBackupArtifactFiles(manifest) : [];
   const owned = new Set(previousFiles);
-  // Ownership covers declared artifacts, not every file in their directory.
-  // Preflight every scope before any refresh or pruning can remove files.
   for (const file of new Set([...previousFiles, ...files])) {
     const destination = path.join(scopePath, file);
     const stat = await lstatIfExists(destination, "ENOENT");
@@ -248,8 +244,6 @@ export async function applyScopeUpdate(
   if (update.files.length > 0) {
     await fs.mkdir(path.join(scopePath, GIT_BACKUP_TABLES), { recursive: true, mode: 0o700 });
   }
-  // Unlink owned entries instead of overwriting inode bytes: hardlink aliases
-  // outside the backup scope must retain their previous contents.
   for (const file of update.previousFiles) {
     await fs.rm(path.join(scopePath, file), { force: true });
   }

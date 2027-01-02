@@ -28,23 +28,24 @@ type PreparedRuntimeRelocations = {
 };
 type RuntimeRelocations = readonly RuntimeRelocation[] | PreparedRuntimeRelocations;
 
-// Windows cmd-shim (`%~dp0\target`) and PowerShell (`$basedir/target`) references.
 const windowsLauncherRelativePath =
   /(\$(?:basedir_abs|basedir_win|basedir)[/\\]|%~dp0\\)([^"\r\n]+)/gu;
 const SHELL_BASEDIR = new Set(["basedir", "basedir_abs", "basedir_win"]);
 
-// pnpm 11+ shims define `basedir_abs` with `pwd -P` and derive `basedir` from it, so every
-// basedir word resolves physically. Older shims never assign it; a path that merely
-// contains the name (NODE_PATH, the target comment) is not a definition.
 function usesPhysicalBasedir(content: string): boolean {
   return /^[ \t]*basedir_abs=/mu.test(content);
+}
+
+export async function resolveLauncherShellFile(file: string, content: string): Promise<string> {
+  return usesPhysicalBasedir(content)
+    ? path.join(await fs.realpath(path.dirname(file)), path.basename(file))
+    : file;
 }
 
 function isWindowsLauncher(file: string): boolean {
   return /\.(?:cmd|ps1)$/iu.test(file);
 }
 
-/** Directory-relative targets of `$basedir...` words in a POSIX shell launcher. */
 function readShellRelativeTargets(content: string): string[] {
   const targets: string[] = [];
   for (const word of readShellLauncherWords(content)) {
@@ -61,7 +62,6 @@ function readShellRelativeTargets(content: string): string[] {
   return targets;
 }
 
-/** The entry paths a launcher file executes, resolved the way its shell resolves them. */
 export async function resolveRuntimeLauncherTargets(
   file: string,
   entryName: string,
@@ -72,9 +72,7 @@ export async function resolveRuntimeLauncherTargets(
   if (bunLauncher) {
     return [bunLauncher.entryPath];
   }
-  const base = usesPhysicalBasedir(content)
-    ? await fs.realpath(path.dirname(file))
-    : path.dirname(file);
+  const base = path.dirname(await resolveLauncherShellFile(file, content));
   const relatives = isWindowsLauncher(file)
     ? [...content.matchAll(windowsLauncherRelativePath)]
         .map((match) => match[2]!.replaceAll("\\", path.sep))
@@ -85,7 +83,6 @@ export async function resolveRuntimeLauncherTargets(
     .map((relative) => path.resolve(base, relative));
 }
 
-/** Check executable references, not cmd-shim-target metadata that may already be correct. */
 export async function verifyRuntimeLauncher(
   file: string,
   entryName: string,
@@ -95,7 +92,6 @@ export async function verifyRuntimeLauncher(
     return "verified";
   }
   const targets = await resolveRuntimeLauncherTargets(file, entryName);
-  // A format this reader does not recognize proves nothing either way.
   if (targets.length === 0) {
     return "unknown-format";
   }
@@ -105,7 +101,6 @@ export async function verifyRuntimeLauncher(
   return "verified";
 }
 
-/** Prepare once for the whole tree; never cache mutable filesystem observations. */
 export function prepareRuntimeRelocations(
   relocations: RuntimeRelocations,
 ): PreparedRuntimeRelocations {
@@ -131,8 +126,6 @@ export function relocateRuntimePath(value: string, relocations: RuntimeRelocatio
       ? path.join(match.relocation.destinationRoot, path.relative(match.root, value))
       : value;
   }
-  // One-shot callers generally rebase a single root; only tree operations need
-  // an index. Preserve their direct lookup without allocating a prepared plan.
   for (const relocation of relocations) {
     const root = [relocation.sourceRoot, ...(relocation.sourceAliases ?? [])].find((candidate) =>
       isPathInside(candidate, value),
@@ -154,8 +147,6 @@ async function isOptionalPackageLink(file: string): Promise<boolean> {
   const owner = path.dirname(modules);
   const roots = [owner];
   if (path.basename(path.dirname(owner)) === ".pnpm") {
-    // pnpm puts a package's dependencies beside its payload in the virtual store.
-    // Inspect only real payload directories, never follow sibling dependency links.
     for (const entry of await fs.readdir(modules, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) {
         continue;
@@ -203,8 +194,6 @@ export async function relocateRuntimeSymlink(
   if (replacement === link) {
     return;
   }
-  // Copied relative links still describe their original location. Inspect that
-  // source before rebinding; Windows junctions require the final absolute target.
   let type: "junction" | "file" = "file";
   if (process.platform === "win32") {
     try {
@@ -213,8 +202,6 @@ export async function relocateRuntimeSymlink(
       if (!hasErrnoCode(error, "ENOENT") || !(await isOptionalPackageLink(sourceFile))) {
         throw error;
       }
-      // Platform-filtered optional payloads may leave dangling pnpm links.
-      // Keep them absent in the copy instead of publishing a stale staging path.
       assertBeforeMutation?.();
       await fs.unlink(file);
       return;
@@ -243,16 +230,11 @@ export async function relocateRuntimeLauncher(
       entryPath: relocateRuntimePath(bunLauncher.entryPath, prepared),
     });
   } else {
-    // pnpm cmd-shim uses directory-relative references on sh, cmd and PowerShell.
-    // Resolve them before changing the directory; absolute store/runtime paths stay external.
     const sourceDir = path.dirname(sourceFile);
     const destinationDir = path.dirname(destinationFile);
-    // pnpm 12 resolves the bin directory physically, including for not-yet-published groups.
     const shellBase = usesPhysicalBasedir(original)
       ? await canonicalPathFromExistingAncestor(destinationDir)
       : destinationDir;
-    // A launcher rewritten in place (repair) does not move with its directory, so a
-    // relocated root inside that directory (pnpm's home-level shim) still applies.
     const inPlace = sourceDir === destinationDir;
     const relocateRelative = (relative: string, destinationBase: string) => {
       const sourceTarget = path.resolve(sourceDir, relative);
@@ -263,14 +245,12 @@ export async function relocateRuntimeLauncher(
           : relocated;
       return path.relative(destinationBase, target);
     };
-    // Windows launchers can also spell project paths with forward slashes.
     const relocateAbsolute = (value: string, forwardSlashes = false) => {
       let next = value;
       const spell = (root: string) => (forwardSlashes ? root.replaceAll("\\", "/") : root);
       const separator = forwardSlashes ? "/" : path.sep;
       for (const relocation of prepared.rules) {
         for (const sourceRoot of [relocation.sourceRoot, ...(relocation.sourceAliases ?? [])]) {
-          // A callback keeps `$'`, `$&` and similar in a path literal, not replacement tokens.
           const destination = `${spell(relocation.destinationRoot)}${separator}`;
           next = next.replaceAll(`${spell(sourceRoot)}${separator}`, () => destination);
         }
@@ -296,8 +276,6 @@ export async function relocateRuntimeLauncher(
       );
       content = relocateAbsoluteEverySpelling(content);
     } else {
-      // Rewrite each shell word by value, so every quoting form pnpm emits (including
-      // `'\''` for an apostrophe and paths containing `"`, `$` or `\\`) is handled alike.
       content = rewriteShellLauncher(
         original,
         (word) => {
@@ -309,14 +287,11 @@ export async function relocateRuntimeLauncher(
             !hasInnerExpansion(leading.rest)
           ) {
             const replacement = relocateRelative(leading.rest.slice(1), shellBase);
-            // A POSIX file name may contain `\`; only Windows paths use it as a separator.
             const posix = path.sep === "\\" ? replacement.replaceAll("\\", "/") : replacement;
             return joinLeadingExpansion(leading.name, `/${posix}`);
           }
-          // NODE_PATH and other absolute project paths.
           return relocateAbsoluteEverySpelling(word.value);
         },
-        // The cmd-shim-target record is a literal path in a comment.
         (line) => relocateAbsoluteEverySpelling(line),
       );
     }
@@ -351,8 +326,6 @@ async function relocateModulesManifest(
   }
   const { original, manifest } = contents;
   let changed = false;
-  // pnpm writes relative virtual-store paths on POSIX and absolute ones on Windows.
-  // Resolve from the original manifest so external stores keep their exact identity.
   for (const key of ["virtualStoreDir", "storeDir"]) {
     const value = manifest[key];
     if (typeof value === "string") {
@@ -378,7 +351,6 @@ async function relocateModulesManifest(
   }
 }
 
-/** Files rewritten during relocation must never share an inode with the live package. */
 export function resolveRuntimeFileRelocator(file: string) {
   if (path.basename(file) === ".modules.yaml") {
     return relocateModulesManifest;
@@ -389,7 +361,6 @@ export function resolveRuntimeFileRelocator(file: string) {
   return undefined;
 }
 
-/** Rebind copied entries only; following a store symlink would mutate external data. */
 export async function relocateRuntimeTree(
   root: string,
   sourceRoot: string,

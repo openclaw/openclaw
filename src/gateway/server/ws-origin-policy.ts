@@ -1,6 +1,6 @@
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
+import { intersectOperatorScopes, roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import {
   isBrowserCopilotClient,
   isBrowserOperatorUiClient,
@@ -17,14 +17,12 @@ import { resolveProfileActivityViewerId } from "../session-profile-activity-poli
 import { invalidateGatewayPolicyClient } from "./ws-policy-close.js";
 import type { GatewayWsBrowserOrigin, GatewayWsClient } from "./ws-types.js";
 
-/** Retain attested transport facts only for connections governed by browser-origin policy. */
 export function resolveGatewayWsBrowserOrigin(
   params: GatewayWsBrowserOrigin & {
     client: ConnectParams["client"];
     enforceOriginCheckForAnyClient: boolean;
   },
 ): GatewayWsBrowserOrigin | undefined {
-  // Extension origins are bound by device approval, independently of the host allowlist.
   if (isBrowserCopilotClient(params.client) && normalizeChromeExtensionOrigin(params.origin)) {
     return undefined;
   }
@@ -41,10 +39,10 @@ export function resolveGatewayWsBrowserOrigin(
     isLocalClient: params.isLocalClient,
     remoteControlUiIngress: params.remoteControlUiIngress,
     ...(params.openclawIdTunnel ? { openclawIdTunnel: true } : {}),
+    ...(params.managedTailscaleServe ? { managedTailscaleServe: true } : {}),
   };
 }
 
-/** Revocation follows committed publication; unrelated authenticated connections remain live. */
 export function disconnectDisallowedGatewayPolicyClients(
   clients: Iterable<
     Pick<
@@ -78,9 +76,8 @@ export function disconnectDisallowedGatewayPolicyClients(
       try {
         const principal = client.internal?.openclawIdPrincipal;
         if (principal?.kind === "owner" && !isOpenClawIdTunnelPrincipalCurrent(principal)) {
-          throw new Error("OpenClaw ID owner authority changed");
+          throw new Error("OpenClaw ID owner connection changed. Reconnect and try again.");
         }
-        // A linked owner device keeps the owner's grants under its person's profile.
         currentRole = openclawIdSubjectRolePolicy(principal, () =>
           resolveOperatorRolePolicyForProfile(client.authenticatedUserProfile?.profileId, cfg),
         );
@@ -94,9 +91,28 @@ export function disconnectDisallowedGatewayPolicyClients(
             currentRole.accessPolicyPlugin !==
               client.internal?.operatorAccessAuthority?.requiredPolicyPlugin);
       } catch {
-        // A retired profile cannot retain its connection's grants.
         roleAuthorityRevoked = true;
       }
+    }
+    const capped = client.internal?.roleCappedScopes;
+    const roleAccessWidened =
+      capped !== undefined &&
+      (currentRole ? intersectOperatorScopes(capped, currentRole.scopes) : capped).some(
+        (scope) =>
+          !roleScopesAllow({
+            role: "operator",
+            requestedScopes: [scope],
+            allowedScopes: client.connect?.scopes ?? [],
+          }),
+      );
+    if (!roleAuthorityRevoked && roleAccessWidened) {
+      invalidateGatewayPolicyClient(client, {
+        reason: "operator-role-widened",
+        code: 4001,
+        message: "gateway policy changed",
+        revokeSource: false,
+      });
+      continue;
     }
     if (roleAuthorityRevoked || !isGatewayAuthPolicyCurrent(client.authPolicy, cfg)) {
       invalidateGatewayPolicyClient(client, {
@@ -107,8 +123,6 @@ export function disconnectDisallowedGatewayPolicyClients(
       });
       continue;
     }
-    // A presentation refresh fences new requests without revoking accepted work.
-    // Stronger revocation above still runs for retained, already-fenced sources.
     if (!client.invalidated && client.profileActivity && client.connect) {
       const viewerId = resolveProfileActivityViewerId(
         {

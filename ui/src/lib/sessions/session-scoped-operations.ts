@@ -1,5 +1,5 @@
 import type { GatewaySessionMessageSubscriptionOptions } from "@openclaw/gateway-client/browser";
-import { takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
+import { getEarlyGateway } from "../../api/gateway-boot.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   SessionsBranchesListResult,
@@ -9,8 +9,8 @@ import type {
   SessionWorkspaceGetResult,
   SessionWorkspaceListResult,
   SessionWorkspaceSetResult,
+  SessionWorkspaceStatResult,
 } from "../../api/types.ts";
-import { areUiSessionKeysEquivalent, normalizeAgentId } from "./session-key.ts";
 import { buildSessionRequestParams } from "./session-requests.ts";
 import type {
   SessionCompactResult,
@@ -47,7 +47,26 @@ export function preloadSessionMessageSubscriptions(): Promise<SubscriptionRuntim
 
 export function createSessionScopedOperations(host: SessionScopedOperationsHost) {
   const ownedSubscriptions = new Set<SessionMessageSubscription>();
+  const cleanupRetries = new Set<() => Promise<void>>();
   let disposed = false;
+
+  const retainFailedCleanup = (retry: () => Promise<void>) => {
+    cleanupRetries.add(retry);
+    if (disposed) {
+      void retry().catch(() => undefined);
+    }
+    return () => cleanupRetries.delete(retry);
+  };
+
+  const openingRelease = (client: GatewayBrowserClient) => {
+    const dispatch = client.connectSent;
+    const current = () =>
+      !disposed && host.gateway.snapshot.client === client && client.connectSent === dispatch;
+    return async (run: () => Promise<void>) => {
+      const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
+      return runtime.releaseWithRecovery(host.gateway, retainFailedCleanup, current)(run);
+    };
+  };
 
   const requestCurrent = async <T>(method: string, params: unknown): Promise<T | null> => {
     const scope = host.connection.capture();
@@ -78,6 +97,17 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       sessionKey: key,
       path,
       ...(options.messageEntryId ? { messageEntryId: options.messageEntryId } : {}),
+      ...(options.agentId?.trim() ? { agentId: options.agentId.trim() } : {}),
+    });
+
+  const statFiles = (
+    key: string,
+    files: { path: string; messageEntryId?: string }[],
+    options: { agentId?: string | null } = {},
+  ) =>
+    requestCurrent<SessionWorkspaceStatResult>("sessions.files.stat", {
+      sessionKey: key,
+      files,
       ...(options.agentId?.trim() ? { agentId: options.agentId.trim() } : {}),
     });
 
@@ -117,8 +147,6 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       throw new Error(disconnectedError);
     }
     const result = await scope.client.request<T>(method, params);
-    // The gateway response commits destructive work; refresh is connection-scoped
-    // best effort and must never turn that commit into uncertainty or a retry.
     if (host.connection.isCurrent(scope)) {
       await host.reconcileMutation(agentId).catch(() => {});
     }
@@ -185,6 +213,15 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     listFiles,
     rewind,
     setFile,
+    statFiles,
+    bindOpeningPane(key: string) {
+      const early = getEarlyGateway(host.gateway.snapshot.client);
+      return early?.bindPane(key, openingRelease(early.client));
+    },
+    reconcileOpeningLayout(owns: (key: string) => boolean) {
+      const early = getEarlyGateway(host.gateway.snapshot.client);
+      early?.reconcileLayout(owns, openingRelease(early.client));
+    },
     async subscribeMessages(
       key: string,
       options: GatewaySessionMessageSubscriptionOptions = {},
@@ -197,6 +234,7 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
       if (!client || disposed) {
         throw new Error("Session message subscription requires an active Gateway connection");
       }
+      const replaced = "Session message subscription completed on a replaced Gateway connection";
       const dispatch = client.connectSent;
       const isCurrent = () =>
         !disposed &&
@@ -204,34 +242,24 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
           ? host.gateway.snapshot.client === client && client.connectSent === dispatch
           : scope !== null && host.connection.isCurrent(scope));
       if (beforeHello && (!(await dispatch) || !isCurrent())) {
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw new Error(replaced);
       }
-      const normalizedKey = key.trim();
-      const agentId = options.agentId?.trim() ? normalizeAgentId(options.agentId) : null;
-      const { mode, includeApprovals, includeLiveToolOutput, initialHistory } = options;
       const runtime = subscriptionRuntime ?? (await preloadSessionMessageSubscriptions());
       if (!isCurrent()) {
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw new Error(replaced);
       }
-      const early = takeEarlyGatewaySubscription(client, normalizedKey, options);
-      const subscription =
-        (early ? await early : null) ??
-        (await runtime
-          .getGatewaySessionMessageSubscriptionCoordinator(client, {
-            keysEquivalent: areUiSessionKeysEquivalent,
-          })
-          .acquire(normalizedKey, {
-            agentId,
-            includeApprovals,
-            includeLiveToolOutput,
-            mode,
-            initialHistory,
-          }));
+      const subscription = await runtime.acquireSessionMessages(
+        host.gateway,
+        client,
+        key,
+        options,
+        isCurrent,
+        retainFailedCleanup,
+      );
       ownedSubscriptions.add(subscription);
       if (!isCurrent() || (beforeHello && host.gateway.snapshot.phase !== "connected")) {
-        // Retire admission before hello can reuse it; the coordinator retains pending cleanup.
         void unsubscribeMessages(subscription).catch(() => undefined);
-        throw new Error("Session message subscription completed on a replaced Gateway connection");
+        throw new Error(replaced);
       }
       return subscription;
     },
@@ -239,14 +267,17 @@ export function createSessionScopedOperations(host: SessionScopedOperationsHost)
     unsubscribeMessages,
     retireConnection: (previousClient: GatewayBrowserClient | null) => {
       if (previousClient) {
-        // No observer can be acquired before the runtime is installed and its
-        // captured connection revalidated, so a pending import needs no reset.
+        getEarlyGateway(previousClient)?.retire();
         subscriptionRuntime?.resetGatewaySessionMessageSubscriptionCoordinator(previousClient);
       }
       ownedSubscriptions.clear();
+      cleanupRetries.clear();
     },
     dispose: () => {
       disposed = true;
+      for (const retry of cleanupRetries) {
+        void retry().catch(() => undefined);
+      }
       for (const subscription of ownedSubscriptions) {
         void unsubscribeMessages(subscription).catch(() => undefined);
       }

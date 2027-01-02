@@ -276,7 +276,6 @@ it.each(["caught write failure", "queue rejection"] as const)(
       await failureSeen.promise;
       await expectDraining(settled);
       if (partialOutcome === "queue rejection") {
-        // Reject while the sibling still runs, before finally can await the queue.
         partialWrite.resolve();
         await expectDraining(settled);
         expect(order).toEqual(["partial write settled"]);

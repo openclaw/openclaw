@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import {
   authorizationClient,
@@ -19,6 +19,7 @@ const uploads: Array<[string, Record<string, unknown>]> = [
     "sessions.steer",
     "sessions.companion.ask",
   ].map((method): [string, Record<string, unknown>] => [method, { attachments: [attachment] }]),
+  ["chat.imageUpload", { sessionKey: "agent:main:upload-policy", content: "aGVsbG8=" }],
   ["terminal.upload", { name: "report.txt", contentBase64: "aGVsbG8=" }],
   ["users.setAvatar", { avatarBase64: "cGljdHVyZQ==" }],
   ["agents.create", { avatar: "data:image/png;base64,cGljdHVyZQ==" }],
@@ -60,7 +61,6 @@ function setup(config: OpenClawConfig = {}, synthetic = false) {
         : {}),
       ...params,
     };
-    // Exercise the real router; replace only the upload side effect.
     const methodRegistry = createGatewayMethodRegistry([
       {
         name: method,
@@ -131,20 +131,18 @@ describe("Gateway upload admission", () => {
   });
   it("rejects an upload disabled while its lazy handler prepares", async () => {
     const test = setup();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const lazy = createLazyCoreHandlers({
       methods: ["terminal.upload"],
       loadHandlers: async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return { "terminal.upload": test.handler };
       },
     });
     const pending = test.dispatch("terminal.upload", {}, lazy["terminal.upload"]);
-    await entered.promise;
+    await gate.entered;
     test.setConfig({ gateway: { uploads: { enabled: false } } });
-    release.resolve();
+    gate.release();
     expectDisabled(await pending);
     expect(test.handler).not.toHaveBeenCalled();
   });

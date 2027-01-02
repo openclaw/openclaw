@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveGatewayPort } from "../config/paths.js";
 import * as talk from "../config/talk.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
@@ -9,14 +10,13 @@ function collectConfigDiffPaths(
   prefix: string,
   refinementPrefixes: readonly string[],
   paths: string[],
+  emptyParents?: string[],
 ): void {
   if (prev === next) {
     return;
   }
   const prevIsPlainObject = isPlainObject(prev);
   const nextIsPlainObject = isPlainObject(next);
-  // A missing parent normally collapses to one path. Registered boundaries must
-  // survive that collapse so a narrow owner rule can still outrank its fallback.
   if (
     (prevIsPlainObject && nextIsPlainObject) ||
     ((prevIsPlainObject || nextIsPlainObject) &&
@@ -24,7 +24,20 @@ function collectConfigDiffPaths(
   ) {
     const prevRecord = prevIsPlainObject ? prev : {};
     const nextRecord = nextIsPlainObject ? next : {};
-    const keys = new Set([...Object.keys(prevRecord), ...Object.keys(nextRecord)]);
+    const previousKeys = Object.keys(prevRecord);
+    const nextKeys = Object.keys(nextRecord);
+    const keys = new Set([...previousKeys, ...nextKeys]);
+    if (
+      prefix === "models.providers" &&
+      previousKeys.length === keys.size &&
+      nextKeys.length === keys.size &&
+      previousKeys.some((key, index) => key !== nextKeys[index])
+    ) {
+      paths.push(prefix);
+    }
+    if (keys.size === 0 && prevIsPlainObject !== nextIsPlainObject) {
+      emptyParents?.push(prefix || "<root>");
+    }
     for (const key of keys) {
       const prevValue = prevRecord[key];
       const nextValue = nextRecord[key];
@@ -32,13 +45,18 @@ function collectConfigDiffPaths(
         continue;
       }
       const childPrefix = prefix ? `${prefix}.${key}` : key;
-      collectConfigDiffPaths(prevValue, nextValue, childPrefix, refinementPrefixes, paths);
+      collectConfigDiffPaths(
+        prevValue,
+        nextValue,
+        childPrefix,
+        refinementPrefixes,
+        paths,
+        emptyParents,
+      );
     }
     return;
   }
   if (Array.isArray(prev) && Array.isArray(next)) {
-    // Arrays can contain object entries (for example agent bindings);
-    // compare structurally so identical values are not reported as changed.
     if (isDeepStrictEqual(prev, next)) {
       return;
     }
@@ -46,7 +64,6 @@ function collectConfigDiffPaths(
   paths.push(prefix || "<root>");
 }
 
-/** Return dotted config paths whose values differ between two config snapshots. */
 export function diffConfigPaths(
   prev: unknown,
   next: unknown,
@@ -67,15 +84,49 @@ function projectGatewayReloadBoundaries(config: OpenClawConfig) {
   };
 }
 
-/** Preserve declared reload boundaries and derived capability-owner changes. */
+function keepsGatewayListener(
+  path: string,
+  prevConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+): boolean {
+  if (path === "gateway.port") {
+    const env = { ...process.env, OPENCLAW_GATEWAY_PORT: undefined };
+    return resolveGatewayPort(prevConfig, env) === resolveGatewayPort(nextConfig, env);
+  }
+  if (path === "gateway.tailscale" || path === "gateway.tailscale.mode") {
+    const prev = prevConfig.gateway?.tailscale;
+    const next = nextConfig.gateway?.tailscale;
+    return isDeepStrictEqual(
+      { ...prev, mode: prev?.mode ?? "off" },
+      { ...next, mode: next?.mode ?? "off" },
+    );
+  }
+  return false;
+}
+
 export function diffGatewayReloadPaths(
   prevConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
   reloadPrefixes: Iterable<string>,
 ): string[] {
+  return diffGatewayConfigPaths(prevConfig, nextConfig, reloadPrefixes).reloadPaths;
+}
+
+export function diffGatewayConfigPaths(
+  prevConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+  reloadPrefixes: Iterable<string>,
+) {
   const refinementPrefixes = new Set(reloadPrefixes);
-  // Preserve individual plugin owners when the entries dictionary is added or removed.
+  const refineChannelModels = [...refinementPrefixes].some((prefix) =>
+    prefix.startsWith("channels.modelByChannel.*."),
+  );
   for (const config of [prevConfig, nextConfig]) {
+    if (refineChannelModels) {
+      for (const channel of Object.keys(config.channels?.modelByChannel ?? {})) {
+        refinementPrefixes.add(`channels.modelByChannel.${channel}.*`);
+      }
+    }
     for (const pluginId of Object.keys(config.plugins?.entries ?? {})) {
       refinementPrefixes.add(`plugins.entries.${pluginId}`);
     }
@@ -90,7 +141,6 @@ export function diffGatewayReloadPaths(
     [nextConfig, prevConfig],
   ] as const) {
     for (const [agentId, agent] of Object.entries(config.agents?.entries ?? {})) {
-      // Membership changes affect implicit workspace ownership even for empty entries.
       if (!Object.hasOwn(other.agents?.entries ?? {}, agentId)) {
         rosterPaths.push(`agents.entries.${agentId}`);
       }
@@ -99,15 +149,26 @@ export function diffGatewayReloadPaths(
       }
     }
   }
-  const changedPaths = diffConfigPaths(prevConfig, nextConfig, "", [...refinementPrefixes]);
+  const changedPaths: string[] = [];
+  const emptyParents: string[] = [];
+  collectConfigDiffPaths(
+    prevConfig,
+    nextConfig,
+    "",
+    [...refinementPrefixes],
+    changedPaths,
+    emptyParents,
+  );
   const boundaryPaths = diffConfigPaths(
     projectGatewayReloadBoundaries(prevConfig),
     projectGatewayReloadBoundaries(nextConfig),
   );
-  // Effective Talk owners can change without an authored provider key changing.
-  // Ordinary ownership boundaries are already preserved by the reload prefixes.
-  return [
+  const allPaths = [
     ...changedPaths,
     ...[...rosterPaths, ...boundaryPaths].filter((path) => !changedPaths.includes(path)),
   ];
+  return {
+    reloadPaths: allPaths.filter((path) => !keepsGatewayListener(path, prevConfig, nextConfig)),
+    changedPaths: emptyParents.length ? [...new Set([...allPaths, ...emptyParents])] : allPaths,
+  };
 }

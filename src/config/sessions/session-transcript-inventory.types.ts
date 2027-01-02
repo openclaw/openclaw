@@ -92,6 +92,7 @@ export type SessionColdMetadataWorkerResult = { kind: "cold-metadata" } & (
 
 export type SessionColdStorageInventoryWorkerInput = {
   kind: "cold-storage-inventory";
+  detachPreview?: { cutoff: number; admissionIdentities: string[] };
   database: { agentId: string; path: string };
   env: NodeJS.ProcessEnv;
 };

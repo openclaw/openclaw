@@ -14,12 +14,18 @@ type Step = { name: string; conclusion: string };
 const makeStep = (conclusion = "success", name = releaseName): Step => ({ name, conclusion });
 const job = (conclusion = "success", steps = [makeStep()], name = releaseName) => ({
   name,
+  status: "completed",
   conclusion,
   steps,
 });
 const successfulJob = job();
 const failedJob = job("failure", [makeStep("failure")]);
-type Outcome = [conclusion: string | null, detail: string, jobs?: ReturnType<typeof job>[]];
+type Outcome = [
+  qualification: string,
+  upload: string,
+  detail: string,
+  jobs?: ReturnType<typeof job>[],
+];
 const webhookPath = "/api/webhooks/123/synthetic-webhook-token?wait=true";
 type Reply = {
   body?: unknown;
@@ -30,7 +36,7 @@ type Reply = {
 type Options = {
   platform?: "iOS" | "Android";
   event?: Record<string, unknown>;
-  run?: Record<string, unknown>;
+  env?: Record<string, string>;
   jobs?: unknown[];
   responses?: Record<string, Reply | Reply[]>;
   webhook?: string;
@@ -61,20 +67,7 @@ function evaluate(options: Options = {}) {
     eventFile,
     JSON.stringify({
       repository: { full_name: "openclaw/openclaw" },
-      action: "completed",
-      workflow_run: {
-        id: 123,
-        run_attempt: 1,
-        name: `${platform} Store release (weekly)`,
-        path: `.github/workflows/${platform.toLowerCase()}-store-release.yml`,
-        display_title: `${platform} Store release (weekly)`,
-        event: "schedule",
-        head_branch: "main",
-        head_repository: { full_name: "openclaw/openclaw" },
-        status: "completed",
-        conclusion: "success",
-        ...options.run,
-      },
+      schedule: "0 11 * * 1",
       ...options.event,
     }),
   );
@@ -109,10 +102,18 @@ globalThis.fetch = async (url, options = {}) => {
       timeout: 10_000,
       env: {
         PATH: process.env.PATH,
-        GITHUB_EVENT_NAME: "workflow_run",
+        GITHUB_EVENT_NAME: "schedule",
+        GITHUB_REPOSITORY: "openclaw/openclaw",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_WORKFLOW_REF: `openclaw/openclaw/.github/workflows/${platform.toLowerCase()}-store-release.yml@refs/heads/main`,
+        GITHUB_RUN_ID: "123",
+        GITHUB_RUN_ATTEMPT: "1",
+        RELEASE_QUALIFICATION_RESULT: "success",
+        RELEASE_UPLOAD_RESULT: "success",
         GITHUB_EVENT_PATH: eventFile,
         GITHUB_TOKEN: "synthetic-github-token",
         DISCORD_MOBILE_RELEASE_WEBHOOK_URL: options.webhook ?? webhook,
+        ...options.env,
       },
     },
   );
@@ -131,68 +132,89 @@ globalThis.fetch = async (url, options = {}) => {
   };
 }
 
-function expression(value: string, github: Record<string, unknown>) {
-  return runInNewContext(value.replace(/^\$\{\{\s*|\s*\}\}$/gu, ""), { github });
+function expression(value: string, context: Record<string, unknown>) {
+  return runInNewContext(value.replace(/^\$\{\{\s*|\s*\}\}$/gu, ""), context);
 }
 
 describe("scheduled mobile store release notifications", () => {
-  it("keeps webhook credentials behind the scheduled-run guard and trusted default-branch checkout", () => {
-    const workflow = parse(
-      readFileSync(".github/workflows/mobile-store-release-notify.yml", "utf8"),
-    ) as {
-      permissions: Record<string, string>;
-      jobs: {
-        notify: {
-          if: string;
-          environment: string;
-          permissions: Record<string, string>;
-          steps: {
-            uses?: string;
-            with?: Record<string, unknown>;
-            env?: Record<string, string>;
-            run?: string;
-          }[];
+  it.each(["ios", "android"])(
+    "notifies after failed or skipped %s release dependencies with scoped credentials",
+    (platform) => {
+      const workflow = parse(
+        readFileSync(`.github/workflows/${platform}-store-release.yml`, "utf8"),
+      ) as {
+        permissions: Record<string, string>;
+        jobs: {
+          notify: {
+            needs: string[];
+            if: string;
+            environment: string;
+            permissions: Record<string, string>;
+            steps: {
+              uses?: string;
+              with?: Record<string, unknown>;
+              env?: Record<string, string>;
+              run?: string;
+            }[];
+          };
         };
       };
-    };
-    const { notify } = workflow.jobs;
-    expect(workflow.permissions).toEqual({});
-    expect(notify.permissions).toEqual({ contents: "read", actions: "read" });
-    const github = {
-      sha: "a".repeat(40),
-      repository: "openclaw/openclaw",
-      event: {
-        workflow_run: {
-          head_sha: "b".repeat(40),
-          head_repository: { full_name: "openclaw/openclaw" },
-        },
-      },
-    };
-    for (const [event, display_title, expected] of [
-      ["schedule", "iOS Store release (weekly)", true],
-      ["schedule", "Android Store release (weekly)", true],
-      ["schedule", "iOS TestFlight distribution", false],
-      ["workflow_dispatch", "iOS Store release (weekly)", false],
-    ] as const) {
-      Object.assign(github.event.workflow_run, { event, display_title });
-      expect(expression(notify.if, github)).toBe(expected);
-      if (expected) {
-        expect(expression(notify.environment, { event: { workflow_run: { display_title } } })).toBe(
-          display_title.startsWith("iOS") ? "ios-store-release" : "android-store-release",
-        );
+      const { notify } = workflow.jobs;
+      expect(workflow.permissions).toEqual({});
+      expect(notify.needs).toEqual(["qualify", "release"]);
+      expect(notify.environment).toBe(`${platform}-store-release`);
+      expect(notify.permissions).toEqual({ contents: "read", actions: "read" });
+      const github = {
+        sha: "a".repeat(40),
+        repository: "openclaw/openclaw",
+        ref: "refs/heads/main",
+        event_name: "schedule",
+        event: { schedule: "0 11 * * 1" },
+      };
+      for (const [qualification, release] of [
+        ["success", "success"],
+        ["failure", "skipped"],
+        ["success", "failure"],
+        ["cancelled", "skipped"],
+        ["skipped", "skipped"],
+      ]) {
+        let alwaysCalled = false;
+        expect(
+          expression(notify.if, {
+            github,
+            needs: { qualify: { result: qualification }, release: { result: release } },
+            always: () => {
+              alwaysCalled = true;
+              return true;
+            },
+          }),
+        ).toBe(true);
+        expect(alwaysCalled).toBe(true);
       }
-    }
-    const checkout = notify.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
-    expect(checkout?.with?.["persist-credentials"]).toBe(false);
-    const ref = checkout?.with?.ref;
-    expect(expression(String(ref), github)).toBe(github.sha);
-    const send = notify.steps.find(
-      (step) => step.run === "node scripts/github/mobile-store-release-notify.mjs",
-    );
-    expect(send?.env?.DISCORD_MOBILE_RELEASE_WEBHOOK_URL).toBe(
-      "${{ secrets.DISCORD_MOBILE_RELEASE_WEBHOOK_URL }}",
-    );
-  });
+      for (const overrides of [
+        { event_name: "workflow_dispatch" },
+        { event: { schedule: "0 7 * * *" } },
+        { repository: "contributor/openclaw" },
+        { ref: "refs/heads/feature" },
+      ]) {
+        expect(
+          expression(notify.if, { github: { ...github, ...overrides }, always: () => true }),
+        ).toBe(false);
+      }
+      const checkout = notify.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+      expect(checkout?.with?.["persist-credentials"]).toBe(false);
+      expect(expression(String(checkout?.with?.ref), { github })).toBe(github.sha);
+      const send = notify.steps.find(
+        (step) => step.run === "node scripts/github/mobile-store-release-notify.mjs",
+      );
+      expect(send?.env).toEqual({
+        GITHUB_TOKEN: "${{ github.token }}",
+        DISCORD_MOBILE_RELEASE_WEBHOOK_URL: "${{ secrets.DISCORD_MOBILE_RELEASE_WEBHOOK_URL }}",
+        RELEASE_QUALIFICATION_RESULT: "${{ needs.qualify.result }}",
+        RELEASE_UPLOAD_RESULT: "${{ needs.release.result }}",
+      });
+    },
+  );
 
   it.each([
     ["iOS", "Build uploaded and prepared in App Store Connect."],
@@ -214,28 +236,24 @@ describe("scheduled mobile store release notifications", () => {
     expect(result.requests.every((request) => request.abortable)).toBe(true);
   });
 
-  it.each([
-    { event: "workflow_dispatch" },
-    { display_title: "iOS TestFlight distribution" },
-    { head_branch: "feature" },
-    { head_repository: { full_name: "contributor/openclaw" } },
-    { path: ".github/workflows/other.yml" },
-    { status: "in_progress" },
-  ])("does not notify an ineligible run: %j", (run) => {
-    const result = evaluate({ run });
+  it.each<Options>([
+    { env: { GITHUB_EVENT_NAME: "workflow_dispatch" } },
+    { env: { GITHUB_EVENT_NAME: "workflow_run" } },
+    { event: { schedule: "0 7 * * *" } },
+    { env: { GITHUB_REF: "refs/heads/feature" } },
+    { env: { GITHUB_REPOSITORY: "contributor/openclaw" } },
+    {
+      env: { GITHUB_WORKFLOW_REF: "openclaw/openclaw/.github/workflows/other.yml@refs/heads/main" },
+    },
+  ])("does not notify an ineligible run: %j", (options) => {
+    const result = evaluate(options);
     expect(result).toMatchObject({ status: 0, requests: [], posts: [] });
   });
 
-  it("does not notify a completed event from another repository", () => {
-    expect(
-      evaluate({ event: { repository: { full_name: "contributor/openclaw" } } }),
-    ).toMatchObject({ status: 0, requests: [], posts: [] });
-  });
-
-  it("reads every page from the completed attempt, not a later rerun", () => {
+  it("reads every page from the current attempt", () => {
     const path = jobsPath.replace("/attempts/1/", "/attempts/2/");
     const result = evaluate({
-      run: { run_attempt: 2 },
+      env: { GITHUB_RUN_ATTEMPT: "2" },
       responses: {
         [path]: {
           body: { total_count: 2, jobs: [{ name: "qualify / Test", conclusion: "success" }] },
@@ -255,40 +273,83 @@ describe("scheduled mobile store release notifications", () => {
   });
 
   it.each<Outcome>([
-    ["failure", "The workflow failed during Prepare and upload iOS release."],
-    ["unrecognized", "The release outcome could not be confirmed. Check the run."],
-    ["success", "The store release job was skipped. Upload was not started.", [job("skipped", [])]],
     [
+      "success",
+      "failure",
+      "The workflow failed during Prepare and upload iOS release. Store acceptance is unconfirmed.",
+    ],
+    [
+      "success",
       "success",
       "The release outcome could not be confirmed. Check the run. Store acceptance is unconfirmed.",
       [],
     ],
     [
-      "failure",
-      "The workflow failed during Run qualification. The store release job was skipped; upload was not started.",
-      [
-        job("failure", [makeStep("failure", "Run qualification")], "qualify / iPad"),
-        job("skipped", []),
-      ],
-    ],
-    [
+      "success",
       "failure",
       "The workflow failed during Setup Ruby. Upload was not started.",
       [job("failure", [makeStep("failure", "Setup Ruby"), makeStep("skipped")])],
     ],
     [
+      "success",
       "failure",
       "Build uploaded. The workflow failed during Retain release plan and notes.",
       [job("failure", [makeStep("failure", "Retain release plan and notes"), makeStep()])],
     ],
-  ])("reports %s release evidence: %s", (conclusion, reason, jobs) => {
-    const detail = jobs ? reason : `${reason} Store acceptance is unconfirmed.`;
-    const result = evaluate({ run: { conclusion }, jobs: jobs ?? [failedJob] });
+    [
+      "cancelled",
+      "skipped",
+      "The run was cancelled during Run qualification. The store release job was skipped; upload was not started.",
+      [
+        job("cancelled", [makeStep("cancelled", "Run qualification")], "qualify / iPad"),
+        job("skipped", []),
+      ],
+    ],
+    [
+      "skipped",
+      "skipped",
+      "The workflow was skipped. The store release job was skipped; upload was not started.",
+      [job("skipped", [])],
+    ],
+  ])("reports qualification=%s upload=%s: %s", (qualification, upload, detail, jobs) => {
+    const result = evaluate({
+      env: { RELEASE_QUALIFICATION_RESULT: qualification, RELEASE_UPLOAD_RESULT: upload },
+      jobs: jobs ?? [failedJob],
+    });
     expect(result.status, result.output).toBe(0);
     expect(result.posts[0]?.body).toMatchObject({
       content: expect.stringContaining(`⚠️ **iOS release needs attention**\n${detail}`),
       flags: 4,
     });
+  });
+
+  it("reports the Android qualification failure before upload without mistaking the running notifier for a failure", () => {
+    const result = evaluate({
+      platform: "Android",
+      env: { RELEASE_QUALIFICATION_RESULT: "failure", RELEASE_UPLOAD_RESULT: "skipped" },
+      jobs: [
+        { name: "Notify scheduled store release result", status: "in_progress", conclusion: null },
+        job(
+          "failure",
+          [makeStep("failure", "Qualify phone and controlled Wear boundary")],
+          "qualify / qualify",
+        ),
+        job("skipped", [], "Prepare and upload Android release"),
+      ],
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.posts[0]?.body?.content).toBe(
+      "⚠️ **Android release needs attention**\nThe workflow failed during Qualify phone and controlled Wear boundary. The store release job was skipped; upload was not started.\n[**View run ↗**](https://github.com/openclaw/openclaw/actions/runs/123/attempts/1)",
+    );
+  });
+
+  it.each<Record<string, string>>([
+    { GITHUB_RUN_ID: "" },
+    { GITHUB_RUN_ATTEMPT: "0" },
+    { RELEASE_QUALIFICATION_RESULT: "" },
+    { RELEASE_UPLOAD_RESULT: "unknown" },
+  ])("rejects invalid job context before accessing services: %j", (env) => {
+    expect(evaluate({ env })).toMatchObject({ status: 1, requests: [] });
   });
 
   it("reports an unconfirmed result after exhausted metadata retries", () => {

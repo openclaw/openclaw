@@ -4,7 +4,6 @@ import type { CodexCatalogSource } from "./session-catalog-source.js";
 
 export type CodexCatalogSettings = { cwd?: string; modelProvider?: string };
 
-/** Live settings overlay native stored metadata only while a supporting source stays open. */
 export class CodexCatalogSettingsIndex extends CodexCatalogLiveField<CodexCatalogSettings> {
   update(
     threadId: string,

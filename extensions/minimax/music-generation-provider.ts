@@ -13,6 +13,7 @@ import {
   postJsonRequest,
   resolveProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
+import { iterateSseFrames } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -60,6 +61,17 @@ function resolveStreamEnvelopeMaxBytes(maxBytes: number): number {
   );
 }
 
+function musicEventPayloads(event: string) {
+  return event
+    .split(/\r\n|\n|\r/u)
+    .map((line) => line.trimStart())
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice("data:".length).trim())
+    .filter(Boolean)
+    .join("\n")
+    .split(/(?<=\})\n(?=\{|\[DONE\])/u);
+}
+
 export function buildMinimaxMusicGenerationProvider(
   providerId = "minimax",
 ): MusicGenerationProvider {
@@ -67,7 +79,14 @@ export function buildMinimaxMusicGenerationProvider(
     id: providerId,
     label: "MiniMax",
     defaultModel: DEFAULT_MINIMAX_MUSIC_MODEL,
-    models: [DEFAULT_MINIMAX_MUSIC_MODEL, "music-2.6-free", "music-cover", "music-cover-free"],
+    models: [
+      DEFAULT_MINIMAX_MUSIC_MODEL,
+      "music-2.6-free",
+      "music-3.0",
+      "music-3.0-free",
+      "music-cover",
+      "music-cover-free",
+    ],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: providerId, ...ctx }),
     capabilities: {
       generate: {
@@ -177,40 +196,39 @@ export function buildMinimaxMusicGenerationProvider(
           const chunks: Buffer[] = [];
           let decodedBytes = 0;
           let completed = false;
-          const text = new TextDecoder().decode(
-            await readResponseBufferWithDeadline(
-              res,
-              resolveStreamEnvelopeMaxBytes(maxGeneratedMusicBytes),
-            ),
+          let unread: Uint8Array | undefined = await readResponseBufferWithDeadline(
+            res,
+            resolveStreamEnvelopeMaxBytes(maxGeneratedMusicBytes),
           );
-          for (const rawLine of text.split(/\r?\n/u)) {
-            const line = rawLine.trim();
-            if (!line.startsWith("data:")) {
-              continue;
-            }
-            const json = line.slice("data:".length).trim();
-            if (!json || json === "[DONE]") {
-              continue;
-            }
-            const frame = JSON.parse(json) as {
-              data?: {
-                audio?: string;
-                status?: number | string;
-              };
-              base_resp?: MinimaxBaseResp;
-            };
-            assertMinimaxBaseResp(frame.base_resp, "MiniMax music generation failed");
-            if (String(frame.data?.status ?? "") === "2") {
-              completed = true;
-              if (chunks.length > 0) {
+          for await (const { frame: event } of iterateSseFrames(async () => {
+            const value = unread;
+            unread = undefined;
+            return value ? { done: false, value } : { done: true, value };
+          })) {
+            for (const json of musicEventPayloads(event)) {
+              if (!json || json === "[DONE]") {
                 continue;
               }
-            }
-            const audio = normalizeOptionalString(frame.data?.audio);
-            if (audio) {
-              const chunk = decodeHexAudioWithLimit(audio, maxGeneratedMusicBytes - decodedBytes);
-              chunks.push(chunk);
-              decodedBytes += chunk.byteLength;
+              const frame = JSON.parse(json) as {
+                data?: {
+                  audio?: string;
+                  status?: number | string;
+                };
+                base_resp?: MinimaxBaseResp;
+              };
+              assertMinimaxBaseResp(frame.base_resp, "MiniMax music generation failed");
+              if (String(frame.data?.status ?? "") === "2") {
+                completed = true;
+                if (chunks.length > 0) {
+                  continue;
+                }
+              }
+              const audio = normalizeOptionalString(frame.data?.audio);
+              if (audio) {
+                const chunk = decodeHexAudioWithLimit(audio, maxGeneratedMusicBytes - decodedBytes);
+                chunks.push(chunk);
+                decodedBytes += chunk.byteLength;
+              }
             }
           }
           if (!completed) {
@@ -289,22 +307,15 @@ export function buildMinimaxMusicGenerationProvider(
               maxBytes: maxGeneratedMusicBytes,
               validateBinaryResponse: true,
               includeSourceUrl: false,
-              fetchResponse: async ({ timeoutMs }) => {
-                const result = await fetchMinimaxResponse({
+              fetchResponse: ({ timeoutMs }) =>
+                fetchMinimaxResponse({
                   stage: "download",
                   url: audioUrl,
                   init: { method: "GET" },
                   timeoutMs,
                   requestFailedMessage: "MiniMax generated music download failed",
                   policy: requestPolicy,
-                });
-                return {
-                  ...result,
-                  mimeType:
-                    normalizeOptionalString(result.response.headers.get("content-type")) ??
-                    "audio/mpeg",
-                };
-              },
+                }),
             })
           : inlineAudio
             ? {

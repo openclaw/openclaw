@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.ui.design.ClawRowIcon
+import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
 import android.graphics.Rect
 import android.os.Handler
@@ -9,13 +11,22 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,7 +38,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -37,15 +51,19 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -64,6 +82,7 @@ internal data class FoldAwareMenuItem(
   val enabled: Boolean = true,
   val interactionSource: MutableInteractionSource? = null,
   val iconContent: (@Composable () -> Unit)? = null,
+  val startsGroup: Boolean = false,
 )
 
 /** Activity-hosted, non-nested menu. The surrounding Box is its stationary anchor. */
@@ -72,6 +91,7 @@ internal fun FoldAwareDropdownMenu(
   expanded: Boolean,
   onDismissRequest: () -> Unit,
   items: List<FoldAwareMenuItem>,
+  minWidth: Dp = 112.dp,
 ) {
   val activity = LocalActivity.current
   val host = LocalView.current
@@ -117,7 +137,7 @@ internal fun FoldAwareDropdownMenu(
       SideEffect { opening.popupRoot = popupView.rootView }
       // Popup's native layout direction is updated after its first composition.
       CompositionLocalProvider(LocalDensity provides density, LocalLayoutDirection provides direction) {
-        MenuBody(owner, opening, items)
+        MenuBody(owner, opening, items, minWidth)
       }
     }
   }
@@ -128,38 +148,60 @@ private fun MenuBody(
   owner: AnchoredMenuOwner,
   opening: MenuOpening,
   items: List<FoldAwareMenuItem>,
+  minWidth: Dp,
 ) {
   val density = LocalDensity.current
   val scroll = rememberScrollState()
   val maxHeight = opening.bounds?.height ?: opening.geometry.available.height
   Surface(
-    shape = MenuDefaults.shape,
-    color = MenuDefaults.containerColor,
-    tonalElevation = MenuDefaults.TonalElevation,
+    shape = RoundedCornerShape(ClawTheme.radii.panel),
+    color = ClawTheme.colors.surfaceRaised,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
     shadowElevation = MenuDefaults.ShadowElevation,
   ) {
     Layout(
       modifier =
         Modifier
           .heightIn(max = with(density) { maxHeight.toDp() })
-          .padding(vertical = 8.dp)
+          .padding(vertical = 6.dp)
           .verticalScroll(scroll),
       content = {
         items.forEach { item ->
-          DropdownMenuItem(
-            text = {
-              Text(item.label, onTextLayout = { opening.textLayouts[item.id] = it })
-            },
-            leadingIcon = item.iconContent ?: item.icon?.let { icon -> { Icon(icon, contentDescription = null) } },
-            enabled = item.enabled,
-            interactionSource = item.interactionSource,
-            onClick = { owner.accept(opening, item.id) },
-          )
+          Column {
+            if (item.startsGroup) HorizontalDivider(Modifier.padding(horizontal = 18.dp, vertical = 10.dp), color = ClawTheme.colors.border)
+            Row(
+              modifier =
+                Modifier
+                  .padding(horizontal = 6.dp)
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(ClawTheme.radii.card))
+                  .clickable(
+                    interactionSource = item.interactionSource,
+                    indication = LocalIndication.current,
+                    enabled = item.enabled,
+                    role = Role.Button,
+                    onClick = { owner.accept(opening, item.id) },
+                  ).heightIn(min = ClawTheme.spacing.touchTarget)
+                  .alpha(if (item.enabled) 1f else 0.38f)
+                  .padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+              item.iconContent?.let { Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { it() } }
+                ?: item.icon?.let { ClawRowIcon(it) }
+              Text(
+                text = item.label,
+                style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp),
+                onTextLayout = { opening.textLayouts[item.id] = it },
+              )
+            }
+          }
         }
       },
     ) { measurables, constraints ->
-      // Match Compose PaddingNode: vertical 8.dp rounds each edge, not 16.dp once.
-      val padding = 2 * 8.dp.roundToPx()
+      // Match Compose PaddingNode: vertical 6.dp rounds each edge, not 12.dp once.
+      val padding = 2 * 6.dp.roundToPx()
       val limit = minOf(constraints.maxWidth, opening.geometry.available.width, 280.dp.roundToPx())
       if (opening.terminal || measurables.isEmpty() || limit < 112.dp.roundToPx()) {
         owner.cancel(opening)
@@ -167,7 +209,7 @@ private fun MenuBody(
       } else {
         val width =
           opening.bounds?.width
-            ?: measurables.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }.coerceIn(112.dp.roundToPx(), limit)
+            ?: measurables.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }.coerceIn(minOf(minWidth.roundToPx(), limit), limit)
         val rows = measurables.map { it.measure(Constraints.fixedWidth(width)) }
         val bodyHeight = rows.sumOf { it.height }
         val height = opening.bounds?.height ?: minOf(bodyHeight + padding, maxHeight)

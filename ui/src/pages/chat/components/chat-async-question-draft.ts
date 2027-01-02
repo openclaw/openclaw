@@ -2,11 +2,13 @@ import type {
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "../../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  loadDurableComposerStore,
+  readDurableComposerDraft,
+} from "../../../lib/chat/composer-draft-store.ts";
 import { nextDraftRevision } from "../../../lib/chat/outbox-store-draft-state.ts";
 import type { AsyncQuestionDraft } from "./chat-async-question.types.ts";
 
-// Presentation owns these drafts; this adapter only snapshots them into the
-// existing composer store, whose authenticated scope and CAS fence every write.
 export type AsyncQuestionDraftSession = {
   scope: DurableComposerDraftScope;
   drafts: Map<string, AsyncQuestionDraft>;
@@ -23,8 +25,6 @@ export type AsyncQuestionDraftSession = {
   error?: "storage" | "conflict";
   onChange: () => void;
 };
-
-const store = () => import("../../../lib/chat/composer-draft-store.runtime.ts");
 
 function snapshot(session: AsyncQuestionDraftSession): DurableQuestionDraft[] {
   return [...session.drafts].flatMap(([itemId, draft]) =>
@@ -55,7 +55,7 @@ export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): 
     return;
   }
   session.load = (async () => {
-    const result = await (await store()).readDurableComposerDraft(session.scope);
+    const result = await readDurableComposerDraft(session.scope);
     if (result.status === "storage-failed") {
       session.error = "storage";
       session.onChange();
@@ -68,9 +68,6 @@ export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): 
       result.revision !== undefined &&
       result.revision >= (session.intentRevision ?? 0)
     ) {
-      // Deletion/Incognito can retire this scope while its first read is pending.
-      // A newer tombstone fences edits made before that retirement, not just writes
-      // that had already observed the old row. Never mint a fresh revision for them.
       session.drafts.clear();
     }
     const stored = result.status === "found" ? (result.draft.questionDrafts ?? []) : [];
@@ -78,9 +75,6 @@ export function restoreAsyncQuestionDrafts(session: AsyncQuestionDraftSession): 
     for (const draft of stored) {
       const current = session.drafts.get(draft.itemId);
       const admitted = current?.status === "submitted" && current.admittedQueueId;
-      // A user can type while storage opens. Hydration never replaces that newer intent,
-      // and a reused item ID never inherits answers to a different question. An outbox
-      // projection can precede hydration; restore its draft without retiring admission.
       if (
         session.resolved.has(draft.itemId) ||
         current?.edited ||
@@ -129,15 +123,17 @@ export function persistAsyncQuestionDrafts(
       }
       const questionDrafts = snapshot(session);
       const signature = JSON.stringify(questionDrafts);
-      if (signature === session.saved || signature === session.attempted) {
+      if (signature === session.saved) {
+        session.attempted = undefined;
         return;
       }
-      // A failed snapshot stays visible but must not reschedule itself on every render.
-      // Only changed user/history intent may attempt a different snapshot.
+      if (signature === session.attempted) {
+        return;
+      }
       session.attempted = signature;
       const revision = nextDraftRevision(session.revision);
       const writeId = `question:${crypto.randomUUID()}`;
-      const owner = await store();
+      const owner = await loadDurableComposerStore();
       if (session.invalidated) {
         return;
       }
