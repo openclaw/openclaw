@@ -4,7 +4,6 @@ import type {
   SessionsCatalogArchiveParams,
   SessionsCatalogImportParams,
   SessionsCatalogImportResult,
-  SessionsCatalogListResult,
 } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { SidebarNavigationView } from "../app-navigation.ts";
@@ -26,11 +25,9 @@ import { loadSidebarSessionCatalog } from "./app-sidebar-session-catalog-loader.
 import {
   excludeSessionCatalogRows,
   preserveExpandedCatalogHost,
-  refetchExpandedSessionCatalogPages,
   sessionCatalogRequestError,
 } from "./app-sidebar-session-catalog-state.ts";
 import { bindAdoptedCatalogSession } from "./app-sidebar-session-catalogs.ts";
-import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import type {
   SidebarSessionMutationScope,
   SidebarCatalogSessionMutationScope,
@@ -133,6 +130,7 @@ function withdrawFreshSessionCatalogs(
 export function resetSessionCatalogConnection(owner: SessionCatalogResetOwner): void {
   retireSessionCatalogData(owner);
   owner.sessionCatalogRevision += 1;
+  owner.sessionCatalogLive.supportsProfileRelation = false;
   owner.sessionCatalogs = [];
   owner.sessionCatalogRefreshStatus = createPanelRefreshStatus();
   owner.sessionCatalogPageDepths.clear();
@@ -277,58 +275,14 @@ export function applySessionCatalogHostEvent(
   }
   owner.sessionCatalogs = update.catalogs;
   if (update.replay) {
-    void replayFreshSessionCatalogHost(owner, update.replay);
+    void owner.sessionCatalogLive.paging?.replayFreshHost(
+      owner,
+      update.replay,
+      isCurrentSessionCatalogRequest,
+    );
   }
   if (owner.sessionCatalogRowsVisible) {
     owner.requestSessionDataUpdate();
-  }
-}
-
-async function replayFreshSessionCatalogHost(
-  owner: SessionCatalogDataOwner,
-  catalog: SessionCatalog,
-): Promise<void> {
-  const client = owner.sessionCatalogGatewayClient();
-  const agentId = owner.sessionCatalogAgentId;
-  if (!client || !agentId) {
-    return;
-  }
-  const generation = owner.sessionScopeGeneration;
-  const scope = owner.sessionCatalogLive.refreshScope;
-  const host = catalog.hosts[0]!;
-  const pending = preserveExpandedCatalogHost({ ...host, pending: true }, undefined, true);
-  const replaceHost = (replacement: typeof host) => {
-    owner.sessionCatalogs = owner.sessionCatalogs.map((current) =>
-      current.id === catalog.id
-        ? {
-            ...current,
-            hosts: current.hosts.map((entry) =>
-              entry.hostId === host.hostId ? replacement : entry,
-            ),
-          }
-        : current,
-    );
-    owner.requestSessionDataUpdate();
-  };
-  replaceHost(pending);
-  const isCurrent = () =>
-    isCurrentSessionCatalogRequest(owner, client, generation) &&
-    owner.sessionCatalogLive.refreshScope === scope &&
-    owner.sessionCatalogs
-      .find((current) => current.id === catalog.id)
-      ?.hosts.find((entry) => entry.hostId === host.hostId) === pending;
-  const [replayed] = await refetchExpandedSessionCatalogPages({
-    catalogs: [catalog],
-    previousCatalogs: [],
-    client,
-    agentId,
-    profileRelation: owner.sessionCatalogProfileRelation,
-    pageDepths: owner.sessionCatalogPageDepths,
-    isCurrent,
-    canRequestPage: () => isCurrent() && document.visibilityState !== "hidden",
-  });
-  if (isCurrent() && replayed?.hosts[0]) {
-    replaceHost(replayed.hosts[0]);
   }
 }
 
@@ -385,35 +339,28 @@ export async function refreshSessionCatalogs(owner: SessionCatalogDataOwner): Pr
       if (!discoveryClient || !owner.isSessionDataHostConnected) {
         return;
       }
-      while (
-        discoveryGeneration === owner.sessionScopeGeneration &&
-        scope === owner.sessionCatalogLive.refreshScope &&
-        discoveryClient === visibleSessionCatalogClient(owner) &&
-        owner.isSessionDataHostConnected
+      if (
+        !owner.sessionCatalogs.some((catalog) =>
+          catalog.hosts.some((host) => host.nextCursor && !host.pending && !host.error),
+        ) ||
+        !owner.sessionCatalogIdsWithoutVisibleRows().length
       ) {
-        const hiddenIds = new Set(owner.sessionCatalogIdsWithoutVisibleRows());
-        const pages = owner.sessionCatalogs.flatMap((catalog) => {
-          if (!hiddenIds.has(catalog.id) || catalog.pending || catalog.error) {
-            return [];
-          }
-          const hostIds = catalog.hosts
-            .filter((host) => host.nextCursor && !host.pending && !host.error)
-            .map((host) => host.hostId);
-          return hostIds.length > 0 ? [{ catalogId: catalog.id, hostIds }] : [];
-        });
-        if (pages.length === 0) {
-          return;
-        }
-        const revision = owner.sessionCatalogRevision;
-        await Promise.all(
-          pages.map(({ catalogId, hostIds }) =>
-            loadMoreSessionCatalog(owner, catalogId, hostIds, true),
-          ),
-        );
-        if (revision === owner.sessionCatalogRevision) {
-          return;
-        }
+        return;
       }
+      let runtime;
+      try {
+        runtime = loadSidebarSessionCatalog.peek() ?? (await loadSidebarSessionCatalog());
+      } catch {
+        return;
+      }
+      await runtime.discoverCatalogPages(
+        owner,
+        () =>
+          discoveryGeneration === owner.sessionScopeGeneration &&
+          scope === owner.sessionCatalogLive.refreshScope &&
+          discoveryClient === visibleSessionCatalogClient(owner) &&
+          owner.isSessionDataHostConnected,
+      );
     },
     applyError: (error) => {
       withdrawFreshSessionCatalogs(owner, sessionCatalogRequestError(error));
@@ -442,82 +389,28 @@ export async function loadMoreSessionCatalog(
   discovering = false,
 ): Promise<void> {
   owner.synchronizeSessionScope();
-  if (owner.loadingMoreSessionCatalogIds.has(catalogId)) {
-    return;
-  }
-  const catalog = owner.sessionCatalogs.find((candidate) => candidate.id === catalogId);
-  const selectedHostIds = hostIds ? new Set(hostIds) : undefined;
-  const cursors = Object.fromEntries(
-    (catalog?.hosts ?? []).flatMap((host) =>
-      host.nextCursor && (!selectedHostIds || selectedHostIds.has(host.hostId))
-        ? [[host.hostId, host.nextCursor] as const]
-        : [],
-    ),
-  );
-  const retryFresh =
-    catalog?.requiresFreshList && (catalog.error || catalog.hosts.some((host) => host.error));
-  if (!catalog || (Object.keys(cursors).length === 0 && !retryFresh)) {
-    return;
-  }
-  const client = owner.sessionCatalogGatewayClient();
-  const agentId = resolveSessionCatalogAgentId(owner);
-  if (!client || !agentId || agentId !== owner.sessionCatalogAgentId) {
-    return;
-  }
-  if (catalog.requiresFreshList) {
-    if (!retryFresh) {
-      for (const hostId of Object.keys(cursors)) {
-        const key = sessionCatalogHostKey(catalogId, hostId);
-        owner.sessionCatalogPageDepths.set(key, (owner.sessionCatalogPageDepths.get(key) ?? 0) + 1);
-      }
-    }
-    if (owner.sessionCatalogLive.requestGeneration === owner.sessionScopeGeneration) {
-      owner.sessionCatalogLive.refreshPending = true;
-    } else {
-      await owner.refreshSessionCatalogs();
-    }
-    return;
-  }
-  const generation = owner.sessionScopeGeneration;
   const scope = owner.sessionCatalogLive.refreshScope;
-  const isCurrent = () =>
-    isCurrentSessionCatalogRequest(owner, client, generation) &&
-    owner.sessionCatalogLive.refreshScope === scope;
-  owner.loadingMoreSessionCatalogIds = new Set([...owner.loadingMoreSessionCatalogIds, catalogId]);
-  owner.requestSessionDataUpdate();
+  const catalog = owner.sessionCatalogs.find((entry) => entry.id === catalogId);
+  if (!catalog) {
+    return;
+  }
+  let runtime;
   try {
-    const result = await client.request<SessionsCatalogListResult>("sessions.catalog.list", {
-      agentId,
-      catalogId,
-      ...(owner.sessionCatalogProfileRelation && catalog.capabilities.profileRelation
-        ? { profileRelation: owner.sessionCatalogProfileRelation }
-        : {}),
-      hostIds: Object.keys(cursors),
-      cursors,
-    });
-    const { applySessionCatalogPage } = await loadSidebarSessionCatalog();
-    if (!isCurrent()) {
-      return;
-    }
-    applySessionCatalogPage(owner, catalogId, cursors, result, discovering);
+    runtime = loadSidebarSessionCatalog.peek() ?? (await loadSidebarSessionCatalog());
   } catch (error) {
-    if (!isCurrent()) {
-      return;
-    }
-    owner.sessionCatalogs = owner.sessionCatalogs.map((candidate) =>
-      candidate.id === catalogId
-        ? { ...candidate, error: sessionCatalogRequestError(error) }
-        : candidate,
-    );
-    owner.requestSessionDataUpdate();
-    owner.sessionCatalogRevision += 1;
-  } finally {
-    if (isCurrent()) {
-      const loading = new Set(owner.loadingMoreSessionCatalogIds);
-      loading.delete(catalogId);
-      owner.loadingMoreSessionCatalogIds = loading;
+    if (
+      owner.sessionCatalogLive.refreshScope === scope &&
+      owner.sessionCatalogs.includes(catalog)
+    ) {
+      owner.sessionCatalogs = owner.sessionCatalogs.map((entry) =>
+        entry === catalog ? { ...entry, error: sessionCatalogRequestError(error) } : entry,
+      );
       owner.requestSessionDataUpdate();
     }
+    return;
+  }
+  if (owner.sessionCatalogLive.refreshScope === scope && owner.sessionCatalogs.includes(catalog)) {
+    await runtime.loadMoreSessionCatalog(owner, catalogId, hostIds, discovering);
   }
 }
 
@@ -593,14 +486,11 @@ export async function importSessionCatalog(
 }
 
 export function selectSessionCatalogProfileRelation(
-  catalogs: readonly SessionCatalog[],
+  supportsProfileRelation: boolean,
   { ownerId, involvingMe }: { ownerId: string | null; involvingMe: boolean },
   selfId?: string,
 ): SessionCatalogProfileRelation | undefined {
-  if (
-    !catalogs.some((catalog) => catalog.capabilities.profileRelation) ||
-    (!involvingMe && !ownerId)
-  ) {
+  if (!supportsProfileRelation || (!involvingMe && !ownerId)) {
     return undefined;
   }
   return {

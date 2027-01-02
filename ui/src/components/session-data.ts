@@ -6,6 +6,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { readPresenceEntries, type PresencePayload } from "../app/user-profile.ts";
 import type { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -34,7 +35,10 @@ import {
   SessionCatalogLiveState,
   sessionCatalogListClient,
 } from "./app-sidebar-session-catalog-live.ts";
-import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
+import {
+  sessionCatalogHostKey,
+  type SidebarSessionMutationScope,
+} from "./app-sidebar-session-types.ts";
 import { createPanelRefreshStatus, type PanelRefreshStatus } from "./panel-refresh-status-state.ts";
 import {
   selectSessionCatalogProfileRelation,
@@ -68,6 +72,7 @@ import {
 } from "./session-data-events.ts";
 import { SessionLineageOwner } from "./session-lineage.ts";
 import { SessionMutationOwner } from "./session-mutation-scope.ts";
+import { sessionOwnerIdentity } from "./session-owner-filter.ts";
 import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
 
 const chipUnreadQuery = {
@@ -79,7 +84,14 @@ const chipUnreadQuery = {
 } satisfies SessionListScope;
 
 export class SessionDataOwner implements SessionCatalogDataOwner {
-  sessionCatalogs: SessionCatalog[] = [];
+  private catalogSnapshot: SessionCatalog[] = [];
+  get sessionCatalogs() {
+    return this.catalogSnapshot;
+  }
+  set sessionCatalogs(catalogs: SessionCatalog[]) {
+    this.sessionCatalogLive.pendingReplays.retireExcept(catalogs);
+    this.catalogSnapshot = catalogs;
+  }
   pendingCatalogArchives: ReadonlySet<string> = new Set();
   sessionCatalogRefreshStatus: PanelRefreshStatus = createPanelRefreshStatus();
   loadingMoreSessionCatalogIds: ReadonlySet<string> = new Set();
@@ -165,12 +177,18 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
   private presentationScope: readonly unknown[];
   readonly sessionCatalogLive = new SessionCatalogLiveState();
   sessionScopeGeneration = 0;
+  private catalogViewer?: {
+    recoveryScope: string | undefined;
+    presentation: number;
+    profile: string | null | undefined;
+    account: string | null | undefined;
+  };
   private catalogRelationKey: string | undefined;
   get sessionCatalogProfileRelation(): SessionCatalogProfileRelation | undefined {
     return selectSessionCatalogProfileRelation(
-      this.sessionCatalogs,
+      this.sessionCatalogLive.supportsProfileRelation,
       this.inputs.sidebarSessionOwnerFilter(),
-      this.context.gateway.snapshot.selfUser?.id,
+      sessionOwnerIdentity(this.context.gateway).profileId,
     );
   }
   sessionCatalogAgentId: string | null = null;
@@ -494,9 +512,38 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const nextCatalogAgentId =
       resolveSessionCatalogAgentId(this) ??
       (context.gateway.snapshot.phase !== "connected" ? this.sessionCatalogAgentId : null);
-    const relationKey = JSON.stringify(this.sessionCatalogProfileRelation);
+    const { gateway } = context;
+    let viewerChanged = false;
+    if (gateway.snapshot.phase === "connected") {
+      const previous = this.catalogViewer;
+      const { key } = gatewayPresentationScope(gateway);
+      const { client, hello } = gateway.snapshot;
+      const recoveryScope = client?.offlineRecoveryRetired ? undefined : hello?.auth?.recoveryScope;
+      const profile = hello?.auth?.profileActivityViewerId;
+      const retainedAbsence =
+        previous?.account === null &&
+        previous.presentation === key &&
+        previous.profile === profile &&
+        gateway.snapshot.selfUser === undefined;
+      const account =
+        gateway.snapshot.selfUser === null || retainedAbsence
+          ? null
+          : sessionOwnerIdentity(gateway).account;
+      const firstHydration = previous?.account === undefined && typeof account === "string";
+      viewerChanged =
+        previous?.presentation !== key ||
+        previous.recoveryScope !== recoveryScope ||
+        previous.profile !== profile ||
+        (previous.account !== account && !firstHydration);
+      this.catalogViewer = { recoveryScope, presentation: key, profile, account };
+    }
+    const relationKey =
+      gateway.snapshot.phase === "connected"
+        ? JSON.stringify(this.sessionCatalogProfileRelation)
+        : this.catalogRelationKey;
     const relationChanged = relationKey !== this.catalogRelationKey;
     if (
+      !viewerChanged &&
       !relationChanged &&
       nextAgentId === this.sessionScopeAgentId &&
       nextCatalogAgentId === this.sessionCatalogAgentId
@@ -522,9 +569,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionCatalogRevision += 1;
     this.sessionCatalogRefreshStatus = createPanelRefreshStatus();
 
-    if (agentChanged || catalogAgentChanged || relationChanged) {
+    if (agentChanged || catalogAgentChanged || relationChanged || viewerChanged) {
       this.sessionCatalogs =
-        relationChanged && !agentChanged && !catalogAgentChanged
+        relationChanged && !viewerChanged && !agentChanged && !catalogAgentChanged
           ? this.sessionCatalogs.map((catalog) =>
               catalog.capabilities.profileRelation ? { ...catalog, hosts: [] } : catalog,
             )
@@ -672,6 +719,19 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.gatewayConnected = connected;
     this.presenceInstanceId = client?.instanceId;
     if (!connected) {
+      if (this.catalogViewer?.account === undefined && !this.catalogViewer?.profile) {
+        this.sessionCatalogs = this.sessionCatalogs.filter((catalog) => {
+          if (!catalog.shareRoute) {
+            return true;
+          }
+          if (!this.catalogViewer?.recoveryScope) {
+            for (const host of catalog.hosts) {
+              this.sessionCatalogPageDepths.delete(sessionCatalogHostKey(catalog.id, host.hostId));
+            }
+          }
+          return false;
+        });
+      }
       this.presencePayload = undefined;
     } else if (clientChanged || connectionChanged) {
       const presence = readPresenceEntries(gateway.snapshot.hello?.snapshot);

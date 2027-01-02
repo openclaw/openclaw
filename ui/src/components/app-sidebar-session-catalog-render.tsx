@@ -38,7 +38,6 @@ import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
 import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
 import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
-export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
   revealSidebarCatalogSelection,

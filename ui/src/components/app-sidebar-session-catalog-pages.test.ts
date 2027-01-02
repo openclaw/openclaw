@@ -3,7 +3,7 @@ import type {
   SessionCatalog,
   SessionCatalogHost,
 } from "../../../packages/gateway-protocol/src/index.ts";
-import { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
+import { applySessionCatalogPage } from "./app-sidebar-session-catalog-apply.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
 import { SessionDataOwner } from "./session-data.ts";

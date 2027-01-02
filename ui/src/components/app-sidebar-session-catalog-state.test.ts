@@ -6,7 +6,7 @@ import type {
 import { createTestSessionCapability } from "../lib/sessions/session-capability.test-support.ts";
 import { createContext, createGatewayHarness } from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
-import { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
+import { applySessionCatalogPage } from "./app-sidebar-session-catalog-apply.ts";
 import { refetchExpandedSessionCatalogPages } from "./app-sidebar-session-catalog-state.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
