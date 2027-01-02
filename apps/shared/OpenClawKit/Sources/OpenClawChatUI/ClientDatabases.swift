@@ -76,7 +76,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         }
     }
 
-    private var existingHistoryPageQueue: DatabaseQueue? {
+    var existingHistoryPageQueue: DatabaseQueue? {
         let alreadyOpen = self.historyPageQueueState.withLock { state -> DatabaseQueue? in
             if case let .open(queue) = state { return queue }
             return nil

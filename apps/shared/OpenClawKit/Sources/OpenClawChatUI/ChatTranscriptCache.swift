@@ -205,13 +205,17 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     decode: decode)
             }
             if !result.malformedRowIDs.isEmpty {
-                try await self.databases.cacheQueue.write { db in
-                    for rowID in result.malformedRowIDs {
-                        try db.execute(sql: discard, arguments: [rowID])
-                    }
+                return try await self.databases.cacheQueue.write { db in
+                    try Self.readCachedRows(
+                        type,
+                        in: db,
+                        select: select,
+                        discard: discard,
+                        arguments: StatementArguments(arguments),
+                        context: context,
+                        decoder: self.databases.cacheDecoder,
+                        decode: decode)
                 }
-                let count = result.malformedRowIDs.count
-                cacheLogger.error("\(context, privacy: .public) discarded \(count, privacy: .public) malformed rows")
             }
             return result.decoded
         } catch is CancellationError {

@@ -914,6 +914,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         let dir = databases.directoryURL
         try databases.close()
         let historyURL = dir.appendingPathComponent(OpenClawClientDatabases.historyPageCacheFilename)
+        #expect(!FileManager.default.fileExists(atPath: historyURL.path))
         let stateURL = dir.appendingPathComponent(OpenClawClientDatabases.clientStateFilename)
         let cacheURL = dir.appendingPathComponent(OpenClawClientDatabases.gatewayCacheFilename)
         let stateVersionBefore = try await DatabaseQueue(path: stateURL.path)
