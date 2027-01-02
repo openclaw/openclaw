@@ -3948,6 +3948,22 @@ extension ChatViewModelOutboxTests {
         #expect(await MainActor.run { vm.outboxStatesByMessageID.count } == 1)
     }
 
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `a command is queued without waiting for the command list`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false, supportsSlashCommands: true)
+        let commandListGate = DeleteGate()
+        await transport.state.update { $0.commandListGate = commandListGate }
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+
+        vm.input = "/remote-command"
+        vm.send()
+        try await waitForOutboxState { !vm.isSubmittingDraft }
+        #expect(await store.loadCommands().map(\.text) == ["/remote-command"])
+        await commandListGate.open()
+    }
+
     @Test func `double submit during slash validation enqueues once`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
@@ -3958,6 +3974,8 @@ extension ChatViewModelOutboxTests {
 
         await MainActor.run {
             vm.input = "/remote-command"
+            vm.attachments = [OpenClawPendingAttachment(
+                url: nil, data: Data([1]), fileName: "notes.txt", mimeType: "text/plain", preview: nil)]
             vm.send()
         }
         await transport.state.commandListStarted.wait()
