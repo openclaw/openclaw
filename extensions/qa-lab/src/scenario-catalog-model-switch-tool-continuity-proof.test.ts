@@ -23,6 +23,7 @@ async function runToolContinuity(
     rerouted?: boolean;
     effective?: { provider?: string; model?: string };
     laterText?: string;
+    primaryTools?: string[];
     tools?: string[];
     staleCode?: boolean;
     lostPreviousCode?: boolean;
@@ -70,7 +71,7 @@ async function runToolContinuity(
           turnId: `turn-${call}`,
           requested: { provider, model },
           effective: { ...effective, responseModel },
-          successfulToolNames: alternate.tools ?? ["read"],
+          successfulToolNames: (call === 1 ? params.primaryTools : alternate.tools) ?? ["read"],
           rerouted:
             alternate.rerouted ?? (effective.provider !== provider || responseModel !== model),
           terminalDisposition: "visible",
@@ -121,10 +122,15 @@ describe("model-switch tool continuity terminal evidence", () => {
     );
   });
 
-  it("requires both a fresh file read and a successful command from the alternate run", async () => {
-    expect((await runToolContinuity({ tools: ["bash"] })).status).toBe("pass");
-    await expect(runToolContinuity({ tools: ["bash"], staleCode: true })).rejects.toThrow(
-      readError,
+  it.each(["read", "exec", "bash"])("accepts a fresh %s read on both model turns", async (tool) => {
+    const tools = [tool];
+    expect((await runToolContinuity({ primaryTools: tools, tools })).status).toBe("pass");
+    await expect(runToolContinuity({ tools, staleCode: true })).rejects.toThrow(readError);
+  });
+
+  it("requires successful read evidence from both model turns", async () => {
+    await expect(runToolContinuity({ primaryTools: [] })).rejects.toThrow(
+      "default-model run did not return owned successful read evidence",
     );
     await expect(runToolContinuity({ tools: [] })).rejects.toThrow(readError);
   });
