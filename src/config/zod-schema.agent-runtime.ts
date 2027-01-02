@@ -226,6 +226,16 @@ const ToolExecSafeBinProfileSchema = z.strictObject({
   deniedFlags: z.array(z.string()).optional(),
 });
 
+const ToolExecPolicyEntrySchema = z.strictObject({
+  plugin: z.string().trim().min(1),
+  policy: z.string().trim().min(1),
+  role: z.enum(["observe", "restrict"], {
+    error: 'Expected "observe" or "restrict"; "authorize" is not supported.',
+  }),
+  requireExactBinding: z.boolean().optional(),
+  timeoutMs: z.number().int().min(1).max(120_000).optional(),
+});
+
 const ToolExecBaseShape = {
   host: z.enum(["auto", "sandbox", "gateway", "node"]).optional(),
   mode: ExecModeSchema.optional(),
@@ -233,6 +243,7 @@ const ToolExecBaseShape = {
   ask: z.enum(["off", "on-miss", "always"]).optional(),
   node: z.string().optional(),
   allowMachines: z.array(ExecMachineAccessSchema).optional(),
+  policies: z.array(ToolExecPolicyEntrySchema).optional(),
   pathPrepend: z.array(z.string()).optional(),
   safeBins: z.array(z.string()).optional(),
   strictInlineEval: z.boolean().optional(),
@@ -271,9 +282,43 @@ function addExecPolicyModeConflictIssue(
   });
 }
 
+function addExecPoliciesValidationIssues(
+  value: {
+    policies?: Array<{
+      plugin: string;
+      policy: string;
+      role: "observe" | "restrict";
+    }>;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  const policies = value.policies;
+  if (!policies || policies.length === 0) {
+    return;
+  }
+  const seen = new Set<string>();
+  for (let index = 0; index < policies.length; index += 1) {
+    const entry = policies[index];
+    if (!entry) {
+      continue;
+    }
+    const key = `${entry.plugin}\0${entry.policy}`;
+    if (seen.has(key)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["policies", index, "policy"],
+        message: `Duplicate process.exec policy entry "${entry.plugin}/${entry.policy}" in tools.exec.policies.`,
+      });
+    } else {
+      seen.add(key);
+    }
+  }
+}
+
 const ToolExecSchema = z
   .strictObject(ToolExecBaseShape)
-  .superRefine(addExecPolicyModeConflictIssue);
+  .superRefine(addExecPolicyModeConflictIssue)
+  .superRefine(addExecPoliciesValidationIssues);
 
 const ToolFsSchema = z
   .strictObject({

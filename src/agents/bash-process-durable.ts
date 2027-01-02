@@ -19,6 +19,7 @@ import type {
   ReleasedProcess,
   RunExit,
   SpawnInput,
+  TargetLaunch,
   TerminationReason,
 } from "../process/supervisor/types.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
@@ -603,17 +604,30 @@ export async function startDurableExecProcess(
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   );
+  let status: TargetLaunch = "not-started";
+  const initiate = input.initiateSpawn;
   try {
-    await supervisor().launch({
+    const { targetLaunch } = await supervisor().launch({
       id: session.id,
       argv: input.argv,
       cwd: input.cwd,
       env,
       logPath,
       timeoutMs: input.timeoutMs,
+      confirmTarget: Boolean(input.onTargetLaunch),
+      signal: persistence.observationSignal,
       assertCurrent,
-      initiateSpawn: input.initiateSpawn,
+      initiateSpawn: input.onTargetLaunch
+        ? (launch, settlement) => {
+            const submit = () => {
+              status = "unconfirmed";
+              return launch();
+            };
+            return initiate ? initiate(submit, settlement) : submit();
+          }
+        : initiate,
     });
+    status = targetLaunch;
   } catch {
     appendOutput(
       session,
@@ -621,6 +635,7 @@ export async function startDurableExecProcess(
       "Durable launch was not confirmed. Check this process and the systemd user manager or launchd before repeating work.\n",
     );
   }
+  input.onTargetLaunch?.(status);
   const run = bind(
     session,
     record,

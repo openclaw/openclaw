@@ -6,10 +6,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isSupported, readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX } from "../daemon/constants.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { describeLiveProcesses } from "../process/supervisor/service-child-group-ownership.js";
-import type { RunExit } from "../process/supervisor/types.js";
+import type { RunExit, TargetLaunch } from "../process/supervisor/types.js";
 import { escapeXml } from "../shared/xml.js";
 import {
   runDurableControlCommand,
@@ -76,10 +77,10 @@ async function requireDurableProcessHost(): Promise<void> {
   }
 }
 
-async function readStatus(label: string): Promise<WrapperStatus | undefined> {
+async function readStatus(label: string, signal?: AbortSignal): Promise<WrapperStatus | undefined> {
   let text: string;
   try {
-    text = await readFile(file(label, ".status.json"), "utf8");
+    text = await readFile(file(label, ".status.json"), { encoding: "utf8", signal });
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
@@ -204,7 +205,38 @@ async function readDurableProcess(
       };
 }
 
-async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ unitName: string }> {
+async function confirmTargetLaunch(
+  label: string,
+  params: DurableLaunchOptions,
+): Promise<TargetLaunch> {
+  const budget = resolveTimeoutMs("exec.launchd-ack", 1_500);
+  const timeout = AbortSignal.timeout(Math.min(budget, params.timeoutMs || budget));
+  const signal = params.signal ? AbortSignal.any([timeout, params.signal]) : timeout;
+  while (!signal.aborted) {
+    const status = await readStatus(label, signal);
+    if (status?.phase === "exited" && status.reason === "spawn-error") {
+      return "not-started";
+    }
+    if (
+      status &&
+      status.pgid !== undefined &&
+      Number.isSafeInteger(status.pgid) &&
+      status.pgid > 0 &&
+      Number.isFinite(status.startedAt) &&
+      (status.phase === "running" ||
+        (status.phase === "exited" &&
+          (status.reason === "exit" ||
+            status.reason === "signal" ||
+            status.reason === "overall-timeout")))
+    ) {
+      return "admitted";
+    }
+    await sleep(25, undefined, { signal });
+  }
+  return "unconfirmed";
+}
+
+async function launchDurableProcess(params: DurableLaunchOptions) {
   const label = durableProcessUnitName(params.id);
   const digest = createHash("sha256").update(DURABLE_LAUNCHD_WRAPPER_SOURCE).digest("hex");
   const wrapperPath = path.join(directory(), `durable-wrapper-${digest.slice(0, 16)}.cjs`);
@@ -265,7 +297,10 @@ ${environment}<key>WorkingDirectory</key>${strings([directory()])}
   if (result.exitCode !== 0) {
     throw failure();
   }
-  return { unitName: label };
+  const targetLaunch: TargetLaunch = params.confirmTarget
+    ? await confirmTargetLaunch(label, params).catch(() => "unconfirmed" as const)
+    : "unconfirmed";
+  return { unitName: label, targetLaunch };
 }
 
 async function stopDurableProcess(label: string, options: StopOptions = {}): Promise<void> {

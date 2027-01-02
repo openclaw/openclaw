@@ -76,7 +76,7 @@ async function requireDurableProcessHost(env: NodeJS.ProcessEnv = process.env): 
   }
 }
 
-async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ unitName: string }> {
+async function launchDurableProcess(params: DurableLaunchOptions) {
   const unitName = durableProcessUnitName(params.id);
   const manager = await command(["systemctl", "--user", "show-environment"]);
   if (manager.exitCode !== 0) {
@@ -129,7 +129,7 @@ async function launchDurableProcess(params: DurableLaunchOptions): Promise<{ uni
   if (result.exitCode !== 0) {
     throw failure();
   }
-  return { unitName };
+  return { unitName, targetLaunch: "admitted" as const };
 }
 
 async function readDurableProcess(

@@ -1,6 +1,18 @@
+import { isDeepStrictEqual } from "node:util";
+import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  sanitizeExecApprovalDisplayText,
+  sanitizeExecApprovalWarningText,
+} from "../infra/exec-approval-text-sanitize.js";
+import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
+import {
+  PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH,
+  PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
+  resolvePluginApprovalTimeoutMs,
+} from "../infra/plugin-approvals.js";
 import { isPlainObject } from "../utils.js";
 import { cloneHookIsolationValue } from "./hook-isolation.js";
 import type {
@@ -39,7 +51,17 @@ type TrustedToolPolicyDiagnosticEntry = {
 export function hasTrustedToolPolicies(
   registry: TrustedToolPolicyRegistry = getActivePluginRegistry(),
 ): boolean {
-  return copyTrustedPolicyRegistrations(registry).length > 0;
+  return copyTrustedPolicyRegistrations(registry).some(
+    (registration) => !isProcessExecTrustedPolicyRegistration(registration),
+  );
+}
+
+function isProcessExecTrustedPolicyRegistration(registration: TrustedPolicyRegistration): boolean {
+  try {
+    return registration.policy?.target === "process.exec";
+  } catch {
+    return false;
+  }
 }
 
 function unreadableTrustedPolicyRegistration(): TrustedPolicyRegistration {
@@ -89,7 +111,10 @@ function readTrustedPolicy(
 ): PluginTrustedToolPolicyRegistration | undefined {
   try {
     const policy = registration.policy;
-    return policy && typeof policy.evaluate === "function" ? policy : undefined;
+    if (!policy || policy.target === "process.exec") {
+      return undefined;
+    }
+    return typeof policy.evaluate === "function" ? policy : undefined;
   } catch {
     return undefined;
   }
@@ -109,14 +134,16 @@ export function getTrustedToolPolicyMatcherScope(
   registry: TrustedToolPolicyRegistry = getActivePluginRegistry(),
 ): PluginToolMatcherScope | undefined {
   return createPluginToolMatcherScope(
-    copyTrustedPolicyRegistrations(registry).map((registration) => {
-      const policy = readTrustedPolicy(registration);
-      if (!policy) {
-        return undefined;
-      }
-      const matcher = readTrustedPolicyMatcher(policy);
-      return matcher ?? undefined;
-    }),
+    copyTrustedPolicyRegistrations(registry)
+      .filter((registration) => !isProcessExecTrustedPolicyRegistration(registration))
+      .map((registration) => {
+        const policy = readTrustedPolicy(registration);
+        if (!policy) {
+          return undefined;
+        }
+        const matcher = readTrustedPolicyMatcher(policy);
+        return matcher ?? undefined;
+      }),
   );
 }
 
@@ -136,6 +163,108 @@ function readTrustedPolicyId(registration: TrustedPolicyRegistration): string {
 
 function trustedPolicyDefaultBlockReason(registration: TrustedPolicyRegistration): string {
   return `blocked by ${readTrustedPolicyId(registration)}`;
+}
+
+const APPROVAL_SEVERITY_RANK: Record<"info" | "warning" | "critical", number> = {
+  info: 0,
+  warning: 1,
+  critical: 2,
+};
+
+type TrustedToolApprovalRequest = NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
+
+function clampApprovalText(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (Array.from(trimmed).length <= maxLength) {
+    return trimmed;
+  }
+  return `${truncateCodePoints(trimmed, Math.max(1, maxLength - 1))}…`;
+}
+
+const MIN_POLICY_REASON_LENGTH = 6;
+
+function describePolicyApprovals(approvals: TrustedToolApprovalRequest[]): string {
+  const budget = Math.floor((PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH + 1) / approvals.length) - 1;
+  return approvals
+    .map((approval, index) => {
+      const title = sanitizeExecApprovalDisplayText(approval.title).trim();
+      const description = sanitizeExecApprovalWarningText(approval.description).trim();
+      const label =
+        index === 0 || !title || description.includes(title)
+          ? ""
+          : clampApprovalText(
+              title,
+              Math.min(PLUGIN_APPROVAL_TITLE_MAX_LENGTH, Math.floor((budget - 2) / 2)),
+            ) + ": ";
+      return label + clampApprovalText(description, budget - Array.from(label).length);
+    })
+    .join("\n");
+}
+
+function mergeTrustedToolPolicyApprovals(
+  current: TrustedToolApprovalRequest,
+  incoming: TrustedToolApprovalRequest,
+): TrustedToolApprovalRequest {
+  const currentTitle = clampApprovalText(
+    sanitizeExecApprovalDisplayText(current.title),
+    PLUGIN_APPROVAL_TITLE_MAX_LENGTH,
+  );
+  const severity =
+    current.severity && incoming.severity
+      ? APPROVAL_SEVERITY_RANK[incoming.severity] > APPROVAL_SEVERITY_RANK[current.severity]
+        ? incoming.severity
+        : current.severity
+      : (current.severity ?? incoming.severity);
+
+  const timeoutMs = Math.min(
+    resolvePluginApprovalTimeoutMs(current.timeoutMs),
+    resolvePluginApprovalTimeoutMs(incoming.timeoutMs),
+  );
+
+  const currentDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions({
+    allowedDecisions: current.allowedDecisions,
+  });
+  const incomingDecisions = resolveCanonicalPluginApprovalRequestAllowedDecisions({
+    allowedDecisions: incoming.allowedDecisions,
+  });
+  const incomingSet = new Set(incomingDecisions);
+  const compatibleScope =
+    current.pluginId === incoming.pluginId && isDeepStrictEqual(current.scope, incoming.scope);
+  const intersection = currentDecisions.filter(
+    (decision) => incomingSet.has(decision) && (decision !== "allow-always" || compatibleScope),
+  );
+  const allowedDecisions = intersection.length > 0 ? intersection : (["deny"] as const);
+
+  const handlers = [current.onResolution, incoming.onResolution].filter(
+    (handler): handler is NonNullable<TrustedToolApprovalRequest["onResolution"]> =>
+      typeof handler === "function",
+  );
+  const onResolution =
+    handlers.length > 0
+      ? (resolution: Parameters<NonNullable<TrustedToolApprovalRequest["onResolution"]>>[0]) => {
+          for (const handler of handlers) {
+            try {
+              void Promise.resolve(handler(resolution)).catch(() => undefined);
+            } catch {
+              continue;
+            }
+          }
+        }
+      : undefined;
+
+  return {
+    pluginId: current.pluginId === incoming.pluginId ? current.pluginId : "openclaw",
+    ...(compatibleScope && current.scope ? { scope: current.scope } : {}),
+    title: currentTitle,
+    description: current.description,
+    ...(severity ? { severity } : {}),
+    timeoutMs,
+    ...((current.timeoutReason ?? incoming.timeoutReason)
+      ? { timeoutReason: current.timeoutReason ?? incoming.timeoutReason }
+      : {}),
+    allowedDecisions: [...allowedDecisions],
+    ...(onResolution ? { onResolution } : {}),
+  };
 }
 
 function trustedPolicyFailureResult(
@@ -210,6 +339,7 @@ export async function runTrustedToolPolicies(
   const policies = copyTrustedPolicyRegistrations(options?.registry ?? getActivePluginRegistry());
   let adjustedParams = event.params;
   let hasAdjustedParams = false;
+  const approvals: TrustedToolApprovalRequest[] = [];
   let approval: PluginHookBeforeToolCallResult["requireApproval"];
   const sessionExtensionStateCache = new Map<string, Record<string, PluginJsonValue> | undefined>();
   let resolvedSessionConfig: OpenClawConfig | undefined = options?.config;
@@ -240,6 +370,9 @@ export async function runTrustedToolPolicies(
     ...currentDerivedEvent,
   });
   for (const registration of policies) {
+    if (isProcessExecTrustedPolicyRegistration(registration)) {
+      continue;
+    }
     const pluginId = readTrustedPolicyPluginString(registration, "pluginId");
     if (!pluginId) {
       return trustedPolicyFailureResult(registration, "policy owner is unreadable");
@@ -324,8 +457,24 @@ export async function runTrustedToolPolicies(
           await options?.deriveEvent?.(adjustedParams),
         );
       }
-      if ("requireApproval" in decision && isPlainObject(decision.requireApproval) && !approval) {
-        approval = { ...decision.requireApproval, pluginId };
+      if ("requireApproval" in decision && isPlainObject(decision.requireApproval)) {
+        const nextApproval = { ...decision.requireApproval, pluginId };
+        if (
+          typeof nextApproval.title !== "string" ||
+          typeof nextApproval.description !== "string"
+        ) {
+          return trustedPolicyFailureResult(registration, "policy approval text is unreadable");
+        }
+        approvals.push(nextApproval);
+        if (
+          approvals.length * (MIN_POLICY_REASON_LENGTH + 1) - 1 >
+          PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH
+        ) {
+          return trustedPolicyFailureResult(registration, "too many reasons for one approval");
+        }
+        approval = approval
+          ? mergeTrustedToolPolicyApprovals(approval, nextApproval)
+          : nextApproval;
         if (hasAdjustedParams) {
           adjustedParams = cloneHookIsolationValue("before_tool_call", adjustedParams);
         }
@@ -334,6 +483,9 @@ export async function runTrustedToolPolicies(
       ctx.abortSignal?.throwIfAborted();
       return trustedPolicyFailureResult(registration, "policy decision is unreadable");
     }
+  }
+  if (approval && approvals.length > 1) {
+    approval = { ...approval, description: describePolicyApprovals(approvals) };
   }
   if (!hasAdjustedParams && !approval) {
     return undefined;

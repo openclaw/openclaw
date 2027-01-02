@@ -6,6 +6,7 @@ import type {
   ReleasedProcess,
   RunExit,
   SpawnInput,
+  TargetLaunch,
   TerminationReason,
 } from "../process/supervisor/types.js";
 
@@ -19,6 +20,7 @@ export type DurableLaunchOptions = DurableControlOptions &
     argv: string[];
     env: Record<string, string>;
     logPath: string;
+    confirmTarget?: boolean;
   };
 export type DurableProcessObservation =
   | { state: "missing" }
@@ -37,7 +39,7 @@ export type DurableProcessObservation =
 export type DurableProcessSupervisor = {
   unitName(id: string): string;
   requireHost(env?: NodeJS.ProcessEnv): Promise<void>;
-  launch(params: DurableLaunchOptions): Promise<{ unitName: string }>;
+  launch(params: DurableLaunchOptions): Promise<{ unitName: string; targetLaunch: TargetLaunch }>;
   read(unit: string, signal?: AbortSignal): Promise<DurableProcessObservation>;
   stop(unit: string, options?: DurableStopOptions): Promise<void>;
   cleanup(unit: string, options?: DurableStopOptions): Promise<boolean>;

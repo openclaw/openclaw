@@ -59,7 +59,7 @@ import type {
   PluginSessionTurnUnscheduleByTagParams,
   PluginSessionTurnUnscheduleByTagResult,
   PluginToolMetadataRegistration,
-  PluginTrustedToolPolicyRegistration,
+  PluginTrustedToolPolicyInput,
 } from "./host-hooks.js";
 import type { PluginLogger } from "./logger-types.js";
 import type {
@@ -332,7 +332,7 @@ export type OpenClawPluginApi = {
    * @deprecated Use `api.session.workflow.enqueueNextTurnInjection(...)`.
    */
   enqueueNextTurnInjection: OpenClawPluginSessionWorkflowApi["enqueueNextTurnInjection"];
-  registerTrustedToolPolicy: (policy: PluginTrustedToolPolicyRegistration) => void;
+  registerTrustedToolPolicy: (policy: PluginTrustedToolPolicyInput) => void;
   registerToolMetadata: (metadata: PluginToolMetadataRegistration) => void;
   /**
    * Register a generic Control UI contribution descriptor.

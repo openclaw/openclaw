@@ -310,6 +310,7 @@ export async function handleBashChatCommand(params: {
     };
     void sandboxLifetime;
     const execTool = createExecTool({
+      config: params.cfg,
       scopeKey,
       agentId,
       spillOwner: entrySessionId ? { agentId, sessionId: entrySessionId } : undefined,

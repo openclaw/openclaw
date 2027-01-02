@@ -47,6 +47,37 @@ describe("observeAgentRunApprovalWait", () => {
     expect(wait.pending).toBe(false);
   });
 
+  it("keeps one timer pause across overlapping policy and human waits", () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const runId = "mixed-waits";
+    const wait = observeAgentRunApprovalWait({ runId });
+    const changes: boolean[] = [];
+    wait.onChange = (pending) => changes.push(pending);
+    const emit = (phase: string) =>
+      emitAgentEvent({
+        runId,
+        stream: "lifecycle",
+        data: { phase, approvalId: "review", policyEvaluationId: "policy" },
+      });
+    try {
+      emit("waiting-policy");
+      expect(wait.humanApprovalPending).toBe(false);
+      vi.advanceTimersByTime(10);
+      emit("waiting-approval");
+      expect(wait.humanApprovalPending).toBe(true);
+      vi.advanceTimersByTime(20);
+      emit("approval-resolved");
+      expect(wait.humanApprovalPending).toBe(false);
+      expect(wait.pending).toBe(true);
+      vi.advanceTimersByTime(10);
+      emit("policy-resolved");
+      expect(changes).toEqual([true, false]);
+      expect(wait.pausedMs).toBe(40);
+    } finally {
+      wait.dispose();
+    }
+  });
+
   it("does not report a negative pause when the wall clock rolls back", () => {
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
     vi.setSystemTime(100);

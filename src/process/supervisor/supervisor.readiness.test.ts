@@ -13,48 +13,66 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("keeps construction cancellation active after subscribing to output", async () => {
-  vi.useFakeTimers();
-  const ready = createDeferred();
-  const cleanup = createDeferred();
-  const adapter = createStubChildAdapter();
-  const subscribed = createDeferred();
-  const subscribe = adapter.onStdout;
-  adapter.onStdout = (...args) => {
-    subscribe(...args);
-    subscribed.resolve();
-  };
-  const abort = vi.fn();
-  createChild.mockImplementationOnce(async (input) => {
-    input.onSpawnCleanup?.(cleanup.promise);
-    input.abortSignal?.addEventListener("abort", abort, { once: true });
-    return { adapter: { ...adapter, onExit: vi.fn(), onError: vi.fn() }, ready: ready.promise };
-  });
-  const supervisor = createProcessSupervisor();
-  const starting = supervisor.spawn({
-    mode: "child",
-    argv: ["synthetic-child"],
-    runId: "pending-private-input",
-    noOutputTimeoutMs: 10,
-  });
-  await subscribed.promise;
-  adapter.emitStdout("early");
-  await vi.advanceTimersByTimeAsync(10);
-  await vi.advanceTimersToNextTimerAsync();
-  const run = await starting;
-  await expect(run.wait()).resolves.toMatchObject({ reason: "no-output-timeout", stdout: "early" });
-  expect(abort).toHaveBeenCalledOnce();
-  cleanup.resolve();
-  const closed = vi.fn();
-  const shutdown = supervisor.shutdown().then(closed);
-  await Promise.resolve();
-  expect(closed).not.toHaveBeenCalled();
-  expect(adapter.disposeMock).not.toHaveBeenCalled();
-  ready.reject(new Error("private input aborted"));
-  await shutdown;
-  expect(closed).toHaveBeenCalledOnce();
-  expect(adapter.disposeMock).toHaveBeenCalledOnce();
-});
+it.each(["not-started", "unconfirmed", "admitted"] as const)(
+  "reports %s when construction times out after subscribing to output",
+  async (status) => {
+    const onTargetLaunch = vi.fn();
+    const onInputSubmitted = vi.fn();
+    vi.useFakeTimers();
+    const ready = createDeferred();
+    const cleanup = createDeferred();
+    const adapter = createStubChildAdapter();
+    const subscribed = createDeferred();
+    const subscribe = adapter.onStdout;
+    adapter.onStdout = (...args) => {
+      subscribe(...args);
+      subscribed.resolve();
+    };
+    const abort = vi.fn();
+    createChild.mockImplementationOnce(async (input) => {
+      input.onSpawnCleanup?.(cleanup.promise);
+      input.abortSignal?.addEventListener("abort", abort, { once: true });
+      input.onPendingLaunch?.(() => status === "unconfirmed");
+      if (status === "admitted") {
+        input.onTargetAdmitted?.();
+      }
+      return { adapter: { ...adapter, onExit: vi.fn(), onError: vi.fn() }, ready: ready.promise };
+    });
+    const supervisor = createProcessSupervisor();
+    const starting = supervisor.spawn({
+      mode: "child",
+      argv: ["synthetic-child"],
+      runId: "pending-private-input",
+      input: "fixture",
+      onInputSubmitted,
+      onTargetLaunch,
+      noOutputTimeoutMs: 10,
+    });
+    await subscribed.promise;
+    adapter.emitStdout("early");
+    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersToNextTimerAsync();
+    const run = await starting;
+    await expect(run.wait()).resolves.toMatchObject({
+      reason: "no-output-timeout",
+      stdout: "early",
+    });
+    expect(abort).toHaveBeenCalledOnce();
+    expect(onTargetLaunch.mock.calls).toEqual([[status]]);
+    expect(onInputSubmitted).not.toHaveBeenCalled();
+    cleanup.resolve();
+    const closed = vi.fn();
+    const shutdown = supervisor.shutdown().then(closed);
+    await Promise.resolve();
+    expect(closed).not.toHaveBeenCalled();
+    expect(adapter.disposeMock).not.toHaveBeenCalled();
+    ready.reject(new Error("private input aborted"));
+    await shutdown;
+    expect(closed).toHaveBeenCalledOnce();
+    expect(onTargetLaunch).toHaveBeenCalledOnce();
+    expect(adapter.disposeMock).toHaveBeenCalledOnce();
+  },
+);
 
 it("preserves a readiness error while retaining a failed cleanup owner", async () => {
   const ready = createDeferred();

@@ -436,6 +436,7 @@ Paste text. Set `bracketed: true` or `false` to force bracketed paste on or off:
 ## Related
 
 - [Exec Approvals](/tools/exec-approvals) — approval gates for shell commands
+- [Gateway policies](/plugins/hooks/tool-policy#gateway-process-policies)
 - [Sandboxing](/gateway/sandboxing) — running commands in sandboxed environments
 - [Background Process](/gateway/background-process) — long-running exec and process tool
 - [Security](/gateway/security) — tool policy and elevated access

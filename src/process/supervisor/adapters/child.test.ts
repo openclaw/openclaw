@@ -129,8 +129,10 @@ describe("createChildAdapter", () => {
       const failure = new Error("saved credential removed");
       const stub = createStubChild();
       spawnMock.mockResolvedValue(stub.child);
+      const onTargetAdmitted = vi.fn();
       const starting = start({
         argv: ["synthetic-command"],
+        onTargetAdmitted,
         prepareTargetSpawn: async () => {
           preparing.resolve();
           await gate.promise;
@@ -145,6 +147,7 @@ describe("createChildAdapter", () => {
       gate.resolve();
       await outcome;
       expect(spawnMock).toHaveBeenCalledTimes(refused ? 0 : 1);
+      expect(onTargetAdmitted).toHaveBeenCalledTimes(refused ? 0 : 1);
       if (!refused) {
         (await starting).dispose();
       }

@@ -530,6 +530,7 @@ describe("handleBashChatCommand", () => {
         if (inSandbox) {
           expect(createExecToolMock).toHaveBeenCalledWith(
             expect.objectContaining({
+              config: cfg,
               scopeKey: `chat:bash:${sessionKey}`,
               sandboxRequired: true,
               sandbox: expect.objectContaining({
@@ -549,7 +550,7 @@ describe("handleBashChatCommand", () => {
         } else {
           expect(resolveSandboxContextMock).not.toHaveBeenCalled();
           expect(createExecToolMock).toHaveBeenCalledWith(
-            expect.objectContaining({ scopeKey: "chat:bash" }),
+            expect.objectContaining({ scopeKey: "chat:bash", config: cfg }),
           );
           expect(createExecToolMock.mock.calls[0]?.[0]?.sandbox).toBeUndefined();
           expect(execute).toHaveBeenCalledWith(

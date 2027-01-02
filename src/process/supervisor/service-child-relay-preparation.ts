@@ -105,8 +105,9 @@ export function startServiceChildRelayInput(options: {
 }) {
   const { params, child } = options;
   const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
+  const trackLaunch = onArgvSubmitted || params.onTargetAdmitted;
   let unconfirmedLaunch = false;
-  if (onArgvSubmitted) {
+  if (trackLaunch) {
     params.onPendingLaunch?.(() => unconfirmedLaunch);
   }
   const initiateLaunch: SpawnInitiation = (launch, settlement) => {
@@ -132,6 +133,7 @@ export function startServiceChildRelayInput(options: {
     using delivery = options.preparation.transferSecretInput();
     try {
       assertServiceChildSpawn(params, options.onConstructionAbort);
+      unconfirmedLaunch = options.start.type === "start" && Boolean(params.onTargetAdmitted);
       await Promise.race([
         sendServiceChildMessage(child, options.start),
         options.constructionAbort,
@@ -182,7 +184,6 @@ export function startServiceChildRelayInput(options: {
       }
     } catch (error) {
       if (unconfirmedLaunch) {
-        unconfirmedLaunch = false;
         onArgvSubmitted?.();
       }
       options.retire();
@@ -194,7 +195,7 @@ export function startServiceChildRelayInput(options: {
   return {
     stdin,
     ready,
-    initiateLaunch: onArgvSubmitted ? initiateLaunch : params.initiateSpawn,
+    initiateLaunch: trackLaunch ? initiateLaunch : params.initiateSpawn,
     refuseLaunch: () => {
       unconfirmedLaunch = false;
     },

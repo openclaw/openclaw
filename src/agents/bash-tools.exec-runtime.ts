@@ -54,7 +54,12 @@ import {
 } from "./bash-process-registry.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
-import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
+import type { PreparedGatewayLaunch } from "./bash-tools.exec-gateway-launch.js";
+import {
+  execShellRuntimeEnv,
+  prepareHostExecSpawn,
+  resolveExecLaunchEnv,
+} from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
@@ -208,6 +213,7 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  preparedLaunch?: PreparedGatewayLaunch;
   shellArgv?: readonly [string, ...string[]];
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
@@ -245,6 +251,7 @@ export async function runExecProcess({
   runWaitsForExit?: boolean;
   accessLossOwners?: readonly ExecRequestOwner[];
   startupSignal?: AbortSignal;
+  onTargetLaunch?: SpawnInput["onTargetLaunch"];
   onUpdate?: (partialResult: AgentToolResult<ExecToolDetails>) => void;
   onSettledBeforeNotify?: (outcome: ExecProcessOutcome) => void | Promise<void>;
   beforeSpawn?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
@@ -280,10 +287,19 @@ export async function runExecProcess({
   const { context: gatewayContext, resolveGatewayContext } =
     getPluginRuntimeGatewayRequestScope() ?? {};
   const resolveNotificationContext = resolveGatewayContext ?? (() => gatewayContext);
-  const shellRuntimeEnv: Record<string, string> = {
-    ...opts.env,
-    OPENCLAW_SHELL: "exec",
-  };
+  const preparedLaunch = opts.preparedLaunch;
+  if (
+    preparedLaunch &&
+    (opts.sandbox ||
+      opts.durable ||
+      opts.secretEgressBindings ||
+      opts.usePty ||
+      execCommand !== preparedLaunch.command ||
+      opts.workdir !== preparedLaunch.spec.cwd)
+  ) {
+    throw new Error("Gateway launch does not match prepared inputs");
+  }
+  const shellRuntimeEnv = preparedLaunch?.spec.env ?? execShellRuntimeEnv(opts.env);
 
   const taskCleanup =
     opts.startedByRunId && opts.sessionKey && isSubagentSessionKey(opts.sessionKey)
@@ -596,7 +612,10 @@ export async function runExecProcess({
         stdinMode: backendExecSpec.stdinMode,
       };
     }
-    return prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable });
+    return (
+      preparedLaunch?.spec ??
+      prepareHostExecSpawn({ ...opts, env: shellRuntimeEnv, acceptsInput: !durable })
+    );
   };
 
   let durable: DurableExecOptions | undefined;
@@ -677,6 +696,9 @@ export async function runExecProcess({
             grant?.revoke();
           },
           assertCurrent,
+          ...(input.mode === "child" && preparedLaunch
+            ? { prepareTargetSpawn: preparedLaunch.revalidate }
+            : {}),
           ...(input.mode === "child" && prepareSandboxCurrent
             ? { prepareTargetSpawn: async () => prepareSandboxCurrent?.() }
             : {}),
@@ -712,6 +734,7 @@ export async function runExecProcess({
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {
       executionIntent: "agent-tool" as const,
+      onTargetLaunch: opts.onTargetLaunch,
       executionScopeKey: opts.sessionKey ?? opts.scopeKey,
       runId: sessionId,
       ...(opts.sandbox ? { cleanupOwnership: "external" as const, exactEnv: true as const } : {}),

@@ -69,7 +69,7 @@ it("launches an independent user service with private environment, cgroup limits
       timeoutMs: 120_000,
       assertCurrent,
     }),
-  ).resolves.toEqual({ unitName });
+  ).resolves.toEqual({ unitName, targetLaunch: "admitted" });
   const launch = spawn.mock.calls[1]![0];
   expect(launch).toMatchObject({
     mode: "child",

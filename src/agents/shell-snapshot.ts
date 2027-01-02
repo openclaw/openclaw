@@ -62,15 +62,21 @@ const snapshotCache = new LruCache<{ createdAtMs: number; promise: Promise<strin
 );
 let cleanupPromise: Promise<void> | null = null;
 
+export function usesShellSnapshot(
+  opts: Pick<ShellSnapshotWrapOptions, "enabled" | "shell" | "shellArgs">,
+): boolean {
+  return (
+    opts.enabled !== false &&
+    process.platform !== "win32" &&
+    !isExecShellSnapshotDisabled(process.env) &&
+    isSupportedSnapshotShell(opts.shell, opts.shellArgs)
+  );
+}
+
 export async function maybeWrapCommandWithShellSnapshot(
   opts: ShellSnapshotWrapOptions,
 ): Promise<string> {
-  if (
-    opts.enabled === false ||
-    process.platform === "win32" ||
-    isExecShellSnapshotDisabled(process.env) ||
-    !isSupportedSnapshotShell(opts.shell, opts.shellArgs)
-  ) {
+  if (!usesShellSnapshot(opts)) {
     return opts.command;
   }
 

@@ -103,6 +103,38 @@ it("limits standalone script mode to the launchd wrapper", async () => {
   expect(JSON.parse(await fs.readFile(file(".spec.json"), "utf8")).env).toEqual({ HOME: dir });
 });
 
+it.each([
+  ["running", { phase: "running", pgid: 42, startedAt: 1 }, "admitted"],
+  [
+    "quick exit",
+    { phase: "exited", reason: "exit", exitCode: 3, pgid: 42, startedAt: 1 },
+    "admitted",
+  ],
+  ["timeout", { phase: "exited", reason: "overall-timeout", pgid: 42, startedAt: 1 }, "admitted"],
+  ["failed startup", { phase: "exited", reason: "spawn-error" }, "not-started"],
+  ["missing acknowledgement", undefined, "unconfirmed"],
+  ["incomplete acknowledgement", { phase: "running" }, "unconfirmed"],
+] as const)("reports target startup from wrapper status: %s", async (_, record, expected) => {
+  respond("", 0, async () => {
+    if (record) {
+      await status(record);
+    }
+  });
+  if (expected === "unconfirmed") {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "exec.launchd-ack": 10 }));
+  }
+  const launch = await supervisor.launch({
+    id: "quiet-raven:0123456789ab",
+    argv: ["true"],
+    env: {},
+    cwd: dir,
+    logPath: file(".log"),
+    confirmTarget: true,
+  });
+  expect(launch.targetLaunch).toBe(expected);
+  expect(spawn).toHaveBeenCalledOnce();
+});
+
 it("maps launchctl list and wrapper facts; failures stay unknown", async () => {
   respond("", 1);
   await expect(supervisor.read(label)).rejects.toThrow("not confirmed");

@@ -19,6 +19,7 @@ import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-comma
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
+import { resolveConfiguredProcessExecPolicies } from "../plugins/process-exec-policy.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
   isSecretEgressProxyActive,
@@ -35,7 +36,9 @@ import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
+import { GatewayLaunchBindingError } from "./bash-tools.exec-gateway-launch.js";
 import {
+  createGatewayProcessExecAudit,
   processGatewayAllowlist,
   resolveGatewayShellArgv,
 } from "./bash-tools.exec-host-gateway.js";
@@ -331,10 +334,33 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         modePolicy.security,
         approvalPolicy?.security ?? modePolicy.security,
       );
+      const processExecPolicies =
+        host === "gateway" ? resolveConfiguredProcessExecPolicies(defaults?.config, agentId) : [];
+      const gatewayAudit = (env: Record<string, string>, workdir?: string) =>
+        createGatewayProcessExecAudit({
+          processExecPolicies,
+          runId: defaults?.runId,
+          agentId,
+          sessionId: defaults?.sessionId,
+          sessionKey: defaults?.sessionKey,
+          toolCallId,
+          command: params.command,
+          env,
+          workdir,
+        });
+      const auditHostDenial = () => {
+        if (processExecPolicies.length) {
+          gatewayAudit({ ...defaults?.preparedLocalToolEnv }, params.workdir ?? defaults?.cwd).emit(
+            "deny",
+            "host-denied",
+          );
+        }
+      };
       if (
         security === "deny" &&
         (host !== "sandbox" || defaults?.mode === "deny" || explicitSecurity === "deny")
       ) {
+        auditHostDenial();
         throw execDeniedError(`exec denied: host=${host} security=deny`);
       }
       const hostPolicyAllowsFullBypass =
@@ -355,6 +381,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       const autoReview = modePolicy.autoReview && ask === modePolicy.ask && !bypassApprovals;
       if (placed && approvalPolicy?.security === "deny") {
+        auditHostDenial();
         throw execDeniedError("exec denied: host=gateway security=deny");
       }
       // A device command is reviewed like host=node on that device, which also
@@ -389,6 +416,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       await rejectUnsafeExecControlShellCommand(
         params.command,
         shellArgv ? { platform: process.platform, shellArgv } : host,
+        host === "gateway" ? auditHostDenial : undefined,
       );
       if (host === "gateway") {
         await defaults?.sandbox?.settleWorkspace?.();
@@ -611,7 +639,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         ]);
 
         const title = resolveExecTitle(params);
-        if (host === "gateway" && !bypassApprovals) {
+        if (host === "gateway" && (!bypassApprovals || processExecPolicies.length > 0)) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
             shellArgv,
@@ -627,6 +655,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             pty: params.pty === true && !sandbox,
             safeBins,
             safeBinProfiles,
+            bypassApprovals,
+            ...(processExecPolicies.length > 0 ? { processExecPolicies } : {}),
             scopeKey: defaults?.scopeKey,
             approvalFollowupText: defaults?.approvalFollowupText,
             approvalFollowup: defaults?.approvalFollowup,
@@ -719,6 +749,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
+          preparedLaunch: gatewayApproval?.preparedLaunch,
           shellArgv,
           workdir,
           env,
@@ -757,6 +788,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           deadlineSource,
           processContinuationAvailable: backgroundAvailable,
           startupSignal: signal,
+          onTargetLaunch: gatewayApproval?.settleLaunch,
           onUpdate,
           beforeSpawn: gatewayApproval?.revalidateBeforeExecution,
           assertCurrent: gatewayApproval?.assertCurrent,
@@ -769,6 +801,14 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         });
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
+        gatewayApproval?.settleLaunch?.(
+          signal?.aborted
+            ? "run-aborted"
+            : error instanceof GatewayLaunchBindingError ||
+                error instanceof ExecProcessPreflightError
+              ? "binding-changed"
+              : "spawn-failed",
+        );
         gatewayApproval?.releaseSpawn?.();
         discardPreparedSandboxWorkdir?.();
         return finish(ExecProcessPreflightError.unwrap(error));

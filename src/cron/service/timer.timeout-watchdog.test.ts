@@ -433,12 +433,19 @@ it("keeps timed-out cron runs from being overwritten by late cancellation", asyn
   }
 });
 
-it.each([false, true])(
-  "reports a pending exec approval in the timeout error (resolved before deadline: %s)",
-  async (resolved) => {
+it.each([
+  { policy: false, human: "pending" },
+  { policy: false, human: "resolved" },
+  { policy: true, human: "none" },
+  { policy: true, human: "pending" },
+  { policy: true, human: "resolved" },
+])(
+  "reports only a pending human approval at timeout (policy: $policy, human: $human)",
+  async ({ policy, human }) => {
+    const scenario = [policy, human].join("-");
     resetActiveCronTaskRunsForTests();
-    const job = agentJob(`approval-wait-timeout-${resolved}`, 1);
-    const agentRunId = `agent-run-approval-${resolved}`;
+    const job = agentJob(`approval-wait-timeout-${scenario}`, 1);
+    const agentRunId = `agent-run-approval-${scenario}`;
     const runner = pendingRunner(({ onExecutionStarted }) =>
       onExecutionStarted?.({ ...attribution(job.id), runId: agentRunId }),
     );
@@ -455,8 +462,17 @@ it.each([false, true])(
           stream: "lifecycle",
           data: { phase, approvalId: "approval-1" },
         });
-      emitApproval("waiting-approval");
-      if (resolved) {
+      if (policy) {
+        emitAgentEvent({
+          runId: agentRunId,
+          stream: "lifecycle",
+          data: { phase: "waiting-policy", policyEvaluationId: "check" },
+        });
+      }
+      if (human !== "none") {
+        emitApproval("waiting-approval");
+      }
+      if (human === "resolved") {
         emitApproval("approval-resolved");
       }
       await advance(1_010);
@@ -467,8 +483,9 @@ it.each([false, true])(
       expect(record?.error).toContain(
         "cron: job execution timed out (last phase: tool-execution-started)",
       );
-      if (resolved) {
+      if (human !== "pending") {
         expect(record?.error).not.toContain("while waiting for command approval");
+        expect(record?.error).not.toContain("have a reviewer available");
       } else {
         expect(record?.error).toContain("while waiting for command approval");
         expect(record?.error).toContain("have a reviewer available");

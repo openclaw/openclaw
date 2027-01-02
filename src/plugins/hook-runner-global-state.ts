@@ -161,8 +161,8 @@ function withReplacedLoansFromGateway(registry: PluginRegistry): TrustedPolicyHo
         coversByKey(
           registry.trustedToolPolicies.filter((p) => p.pluginId === id),
           published.trustedToolPolicies.filter((p) => p.pluginId === id),
-          (p) => p.policy.id,
-          (p) => p.policy.matcher,
+          (p) => `${p.policy.target ?? "tool"}:${p.policy.id}`,
+          (p) => (p.policy.target === "process.exec" ? undefined : p.policy.matcher),
         ),
     ),
   );

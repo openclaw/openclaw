@@ -499,7 +499,11 @@ describe("host-hook fixture plugin contract", () => {
   it("scopes trusted policies through canonical OpenClaw tool ids", async () => {
     const evaluate = vi.fn(() => ({ block: true, blockReason: "covered" }));
     const registry = policyRegistry(evaluate);
-    expectDefined(registry.trustedToolPolicies[0], "trusted policy").policy.matcher = ["exec"];
+    const { policy } = expectDefined(registry.trustedToolPolicies[0], "trusted policy");
+    if (policy.target === "process.exec") {
+      throw new Error("Expected a registered tool policy");
+    }
+    policy.matcher = ["exec"];
 
     using matcherCopies = vi.spyOn(Array, "from");
     await expect(

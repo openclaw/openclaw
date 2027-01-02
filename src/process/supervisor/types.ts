@@ -65,7 +65,10 @@ export type SpawnSecretInput = {
   createData: () => Buffer;
 };
 
+export type TargetLaunch = "not-started" | "unconfirmed" | "admitted";
+
 export type ProcessAdapterConstruction = {
+  onTargetAdmitted?: () => void;
   onPendingLaunch?: (mayHaveStarted: () => boolean) => void;
   sandboxTransport?: true;
   executionIntent?: ProcessExecutionIntent;
@@ -116,6 +119,7 @@ export type ProcessAdapterStartup<Adapter extends SpawnProcessAdapter> = {
 };
 
 type SpawnBaseInput = {
+  onTargetLaunch?: (status: TargetLaunch) => void;
   workerMemoryBoundary?: "sandbox";
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;

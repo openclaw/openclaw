@@ -97,7 +97,7 @@ export function createCronAgentWatchdog(params: {
     timeoutId = setTimeout(() => {
       const phase = activeExecution?.phase;
       setTimedOut(
-        timeoutErrorMessage(activeExecution, approvalWait?.pending),
+        timeoutErrorMessage(activeExecution, approvalWait?.humanApprovalPending),
         state === "executing" &&
           params.executionKind !== "command" &&
           phase !== undefined &&

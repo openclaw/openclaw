@@ -10,6 +10,10 @@ import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getShellConfig } from "./shell-utils.js";
 
+export function execShellRuntimeEnv(env: Record<string, string>) {
+  return { ...env, OPENCLAW_SHELL: "exec" };
+}
+
 export async function prepareHostExecSpawn(params: {
   command: string;
   execCommand?: string;
@@ -20,12 +24,13 @@ export async function prepareHostExecSpawn(params: {
   pathPrepend?: string[];
   githubProfileDir?: string;
   usePty: boolean;
+  shellConfig?: Awaited<ReturnType<typeof getShellConfig>>;
   acceptsInput?: boolean;
 }) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
     const { shell, args: shellArgs } = params.shellArgv
       ? { shell: params.shellArgv[0], args: params.shellArgv.slice(1) }
-      : await getShellConfig();
+      : (params.shellConfig ?? (await getShellConfig()));
     const env = omitGatewayCredentialEnv(params.env);
     let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;
