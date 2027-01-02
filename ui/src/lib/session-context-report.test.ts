@@ -397,7 +397,14 @@ it.each([target.used, undefined])(
       sessions: [
         {
           ...response({ ...report, generatedAt }).sessions[0],
-          usage: { totalCost, missingCostEntries: 0, input: 10, output: 5, cacheRead: 30 },
+          usage: {
+            totalCost,
+            missingCostEntries: 0,
+            input: 10,
+            output: 5,
+            cacheRead: 30,
+            cacheWrite: 0,
+          },
         },
       ],
     });
