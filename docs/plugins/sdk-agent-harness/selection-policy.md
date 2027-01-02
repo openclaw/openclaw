@@ -38,6 +38,21 @@ property to `"NATIVE_THREAD_BUSY"`. It is not a constructor option, so set it in
 retries for up to 10 minutes, then ends with a resend notice. Leave `code` unset for any refusal that
 can follow native work or that a retry would not clear.
 
+### Disabled in Models settings
+
+Set `disabledInModels: true` on an `AgentHarnessSupport` result with `supported: false` only if enabling the agent in Models settings would make the route usable.
+First check route ownership or provider approval, the requested runtime, endpoint overrides, and auth and transport compatibility.
+If another check fails, omit the flag so chat doesn't suggest a fix that won't work.
+
+For an explicit runtime, OpenClaw uses the flag only with a model ID and a matching or provider-approved harness.
+OpenClaw checks that `harness.id === provider` or that `modelProvider.runtimePolicy.compatibleIds` includes `harness.id`.
+CLI runtime aliases and declared `fallbackRuntime: "openclaw"` take precedence. Otherwise, unrelated providers and unapproved custom endpoints produce the usual unsupported-harness error.
+In `auto`, OpenClaw uses the flag only when model lookup finds no model and the candidate's `harness.id` matches the provider.
+
+When the flag applies, OpenClaw internally throws a `FailoverError` with `reason: "model_not_found"`.
+The message names the agent by `harness.label` and tells the user to enable it in Models settings or choose another model.
+OpenClaw tries the next eligible model in the fallback chain. If the requested model is the only candidate, the turn fails with that message and OpenClaw doesn't switch that model to the embedded runtime or another provider route.
+
 ### Debug a surprising choice
 
 Enable `agents/harness` debug logging and inspect the `agent harness selected` record. It

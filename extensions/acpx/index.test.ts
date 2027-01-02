@@ -323,7 +323,24 @@ describe("acpx plugin", () => {
       ...config,
       plugins: { entries: { acpx: { config: pluginConfig } } },
     };
-    expect(opencode.supports(selection).supported).toBe(false);
+    const disabledSupport = { supported: false, disabledInModels: true };
+    expect(opencode.supports(selection)).toMatchObject(disabledSupport);
+    expect(vibe.supports(shared)).toMatchObject(disabledSupport);
+    for (const result of [
+      opencode.supports({ ...selection, provider: "other" }),
+      vibe.supports({ ...shared, modelProvider: { endpointOverrides: "present" } }),
+      vibe.supports({
+        ...shared,
+        modelProvider: { ...onboarded, preparedAuth: { source: "direct" } },
+      }),
+      vibe.supports({
+        ...shared,
+        modelProvider: { ...onboarded, requestTransportOverrides: "present" },
+      }),
+    ]) {
+      expect(result.supported).toBe(false);
+      expect(result).not.toHaveProperty("disabledInModels");
+    }
     await expect(opencode.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
     });

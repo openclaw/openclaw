@@ -20,6 +20,7 @@ type AgentHarnessAvailabilityDecision = {
   kind: "available" | "implicit-unavailable" | "implicit-unsupported" | "declared-fallback";
   policy: AgentHarnessPolicy;
   support?: AgentHarnessSupport;
+  routePolicyCompatible?: boolean;
 };
 
 export function resolveAvailableAgentHarnessPolicy(
@@ -62,14 +63,17 @@ export function resolveAgentHarnessAvailabilityDecision(
   if (params.provider === undefined) {
     return { kind: "available", policy };
   }
+  const supportContext = buildAgentHarnessSupportContext({
+    ...params,
+    provider,
+    requestedRuntime: policy.runtime,
+    providerOwnership: params.resolveProviderOwnership?.(),
+  });
+  const routePolicyCompatible =
+    supportContext.modelProvider?.runtimePolicy?.compatibleIds?.includes(policy.runtime) === true;
   const support = resolveAgentHarnessSupport(
     registered.harness,
-    buildAgentHarnessSupportContext({
-      ...params,
-      provider,
-      requestedRuntime: policy.runtime,
-      providerOwnership: params.resolveProviderOwnership?.(),
-    }),
+    supportContext,
     params.mode === "projection",
   );
   if (!support.supported && !policy.forcedByEnvironment) {
@@ -78,8 +82,9 @@ export function resolveAgentHarnessAvailabilityDecision(
         kind: implicit ? "implicit-unsupported" : "declared-fallback",
         policy: { ...policy, runtime: "openclaw" },
         support,
+        routePolicyCompatible,
       };
     }
   }
-  return { kind: "available", policy, support };
+  return { kind: "available", policy, support, routePolicyCompatible };
 }

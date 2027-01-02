@@ -76,6 +76,7 @@ import {
   createEmbeddedRunHandle,
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
+import { FailoverError } from "../failover/error.js";
 import { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
@@ -113,6 +114,7 @@ import {
   runAgentHarnessAttempt,
   runAgentHarnessSettledTurnFinalization,
   selectAgentHarness,
+  selectAgentHarnessDecision,
   selectAgentHarnessForPreparedModelProviders,
 } from "./selection.js";
 import { registerSelectionQueueInputCases } from "./selection.queue-input.cases.js";
@@ -2890,5 +2892,49 @@ describe("selectAgentHarness", () => {
         agentHarnessRuntimeOverride: "google-gemini-cli",
       }),
     ).toThrow('Requested agent harness "google-gemini-cli" is not registered');
+  });
+
+  it.each([
+    ["acp-opencode", "OpenCode", "acp-opencode", "opencode/big-pickle"],
+    ["acp-vibe", "Mistral Vibe", "mistral", "mistral-large-4"],
+  ])("reports disabled %s only on compatible routes", (id, label, provider, modelId) => {
+    let disabledInModels: true | undefined = true;
+    registerHarness({
+      id,
+      label,
+      supports: () => ({ supported: false, disabledInModels, reason: "disabled" }),
+    });
+    const route = {
+      provider,
+      modelId,
+      agentHarnessRuntimeOverride: id,
+      preparedModelProvider: true,
+    };
+    const modelProvider =
+      provider === id ? undefined : { runtimePolicy: { compatibleIds: ["openclaw", id] } };
+    try {
+      selectAgentHarnessDecision({ ...route, modelProvider });
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(FailoverError);
+      expect(err).toMatchObject({
+        reason: "model_not_found",
+        provider,
+        model: modelId,
+        userMessage: `${label} is disabled. Enable it in Models settings or choose another model.`,
+      });
+    }
+    if (provider !== id) {
+      expect(() => selectAgentHarnessDecision(route)).toThrow(
+        "does not support mistral/mistral-large-4",
+      );
+    }
+    expect(() =>
+      selectAgentHarnessDecision({ ...route, provider: "openai", modelId: "gpt-5.5" }),
+    ).toThrow("does not support openai/gpt-5.5 (disabled).");
+    disabledInModels = undefined;
+    expect(() => selectAgentHarnessDecision({ ...route, modelProvider })).toThrow(
+      "does not support",
+    );
   });
 });
