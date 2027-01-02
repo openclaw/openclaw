@@ -67,7 +67,7 @@ export function countMatchingHintWildcards(
 }
 
 export function findWildcardHintMatch<T>(params: {
-  uiHints: Record<string, T>;
+  uiHints: Record<string, T> | [string, T][];
   path: string;
   targetParts?: readonly string[];
   splitPath: (path: string) => string[];
@@ -84,7 +84,8 @@ export function findWildcardHintMatch<T>(params: {
       }
     | undefined;
 
-  for (const [hintPath, hint] of Object.entries(params.uiHints)) {
+  const entries = Array.isArray(params.uiHints) ? params.uiHints : Object.entries(params.uiHints);
+  for (const [hintPath, hint] of entries) {
     if (params.acceptHint && !params.acceptHint(hint)) {
       continue;
     }
