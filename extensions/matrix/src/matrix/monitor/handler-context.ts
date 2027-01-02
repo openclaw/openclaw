@@ -7,7 +7,6 @@ import {
   resolveChannelContextVisibilityMode,
 } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMatrixReplyToEventId } from "../relations.js";
 import { resolveMatrixAckReactionConfig } from "./ack-config.js";
 import { resolveMatrixAllowListMatch } from "./allowlist.js";
@@ -163,7 +162,6 @@ export async function resolveMatrixInboundContext(config: {
     timestamp: eventTs ?? undefined,
     body: textWithId,
   });
-  const groupSystemPrompt = normalizeOptionalString(roomConfig?.systemPrompt);
   const quoteHidden = Boolean(
     replyContext &&
     !evaluateSupplementalContextVisibility({
@@ -203,7 +201,6 @@ export async function resolveMatrixInboundContext(config: {
         starterBody: threadContext?.threadStarterBody,
         senderAllowed: threadContext ? true : undefined,
       },
-      groupSystemPrompt: isRoom ? groupSystemPrompt : undefined,
     },
     media: await toInboundMediaFactsWithMetadata(
       media

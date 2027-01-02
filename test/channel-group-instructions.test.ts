@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { feishuPlugin } from "../extensions/feishu/api.js";
 import { googlechatPlugin } from "../extensions/googlechat/api.js";
 import { imessagePlugin } from "../extensions/imessage/api.js";
 import { ircPlugin } from "../extensions/irc/api.js";
 import { linePlugin } from "../extensions/line/api.js";
+import { matrixPlugin } from "../extensions/matrix/api.js";
 import { nextcloudTalkPlugin } from "../extensions/nextcloud-talk/api.js";
 import { finalizeInboundContext } from "../src/auto-reply/reply/inbound-context.js";
 import {
@@ -22,7 +24,14 @@ import { normalizeSessionDeliveryState } from "../src/utils/delivery-context.sha
 type Rules = Record<string, { systemPrompt?: string; requireMention?: boolean }>;
 type Chat = Pick<
   MsgContext,
-  "From" | "OriginatingTo" | "ChatType" | "GroupSubject" | "GroupSpace" | "GroupPolicyChannel"
+  | "From"
+  | "OriginatingTo"
+  | "ChatType"
+  | "GroupSubject"
+  | "GroupChannel"
+  | "GroupSpace"
+  | "GroupPolicyChannel"
+  | "MessageThreadId"
 >;
 type Channel = {
   id: string;
@@ -155,15 +164,68 @@ const channels: Channel[] = [
     entryWithoutPrompt: "Any",
     ownAfterAnotherGroup: undefined,
   },
+  {
+    id: "matrix",
+    map: "groups",
+    own: "!Ops:example.org",
+    other: "!Random:example.org",
+    otherCase: "!ops:example.org",
+    unknown: "room:!elsewhere:example.org",
+    group: (id) => ({
+      From: `matrix:channel:${id}`,
+      OriginatingTo: `room:${id}`,
+      ChatType: "channel",
+      GroupSubject: "Operations",
+      GroupChannel: id,
+    }),
+    direct: (id) => ({
+      From: `matrix:@user${id}:example.org`,
+      OriginatingTo: `room:!Dm${id}:example.org`,
+      ChatType: "direct",
+    }),
+    wildcard: "Any",
+    entryWithoutPrompt: undefined,
+    otherCaseRule: "Any",
+    ownAfterAnotherGroup: "Own",
+  },
+  {
+    id: "feishu",
+    map: "groups",
+    own: "oc_ops1",
+    other: "oc_random2",
+    otherCase: "OC_Ops1",
+    unknown: "chat:oc_elsewhere",
+    group: (id) => ({
+      From: "feishu:ou_user1",
+      OriginatingTo: `chat:${id}`,
+      ChatType: "group",
+      GroupSubject: "Operations",
+    }),
+    direct: (id) => ({
+      From: `feishu:ou_user${id}`,
+      OriginatingTo: `user:ou_user${id}`,
+      ChatType: "direct",
+    }),
+    wildcard: "Any",
+    entryWithoutPrompt: undefined,
+    otherCaseRule: "Own",
+    ownAfterAnotherGroup: "Own",
+  },
 ];
 
 describe.each(channels)("$id group instructions", (channel) => {
   beforeEach(() => {
     setActivePluginRegistry(
       createTestRegistry(
-        [googlechatPlugin, ircPlugin, linePlugin, nextcloudTalkPlugin, imessagePlugin].map(
-          (plugin) => ({ pluginId: plugin.id, source: "test", plugin }),
-        ),
+        [
+          googlechatPlugin,
+          ircPlugin,
+          linePlugin,
+          nextcloudTalkPlugin,
+          imessagePlugin,
+          matrixPlugin,
+          feishuPlugin,
+        ].map((plugin) => ({ pluginId: plugin.id, source: "test", plugin })),
       ),
     );
   });
@@ -209,6 +271,7 @@ describe.each(channels)("$id group instructions", (channel) => {
     to: string | undefined,
     latest: Chat,
     accountId = "default",
+    threadId?: string,
   ) => {
     const ctx = message(latest, accountId);
     const sessionEntry: SessionEntry = {
@@ -217,7 +280,12 @@ describe.each(channels)("$id group instructions", (channel) => {
       chatType: "direct",
       ...deriveSessionMetaPatch({ ctx, sessionKey: "agent:main:main" }),
       delivery: normalizeSessionDeliveryState({
-        context: { channel: channel.id, to: latest.OriginatingTo, accountId },
+        context: {
+          channel: channel.id,
+          to: latest.OriginatingTo,
+          accountId,
+          threadId: latest.MessageThreadId,
+        },
         origin: deriveSessionOrigin(ctx),
       }),
     };
@@ -233,6 +301,7 @@ describe.each(channels)("$id group instructions", (channel) => {
             OriginatingChannel: channel.id,
             OriginatingTo: to,
             AccountId: accountId,
+            MessageThreadId: threadId,
           },
           sessionEntry,
         }),
@@ -287,6 +356,19 @@ describe.each(channels)("$id group instructions", (channel) => {
     expect(followUp(config(rules), own.OriginatingTo, other)).toBe(channel.ownAfterAnotherGroup);
   });
 
+  it.runIf(channel.id === "matrix" || channel.id === "feishu")(
+    "uses the group's rule in a thread or topic",
+    () => {
+      const cfg = config(rules);
+      const thread = { ...own, MessageThreadId: "$Root1" };
+      expect(live(cfg, thread)).toBe("Own");
+      for (const latest of [thread, { ...own, MessageThreadId: "$Root2" }, own, other]) {
+        expect(followUp(cfg, own.OriginatingTo, latest, "default", "$Root1")).toBe("Own");
+      }
+      expect(followUp(cfg, undefined, thread)).toBe("Own");
+    },
+  );
+
   it("keeps each account's own rules", () => {
     const cfg = config(
       { [channel.own]: { systemPrompt: "Shared" } },
@@ -338,6 +420,27 @@ it("picks no Google Chat rule when an older session could match two spaces", () 
       chatType: "channel",
       recorded: true,
       groupId: "spaces/abc",
+    }),
+  ).toBeUndefined();
+});
+
+it("picks no Matrix wildcard while a room alias is unresolved", () => {
+  expect(
+    matrixPlugin.groups?.resolveSystemPrompt?.({
+      cfg: {
+        channels: {
+          matrix: {
+            groups: {
+              "*": { systemPrompt: "Any" },
+              "#ops:example.org": { systemPrompt: "Own" },
+            },
+          },
+        },
+      },
+      chatType: "channel",
+      recorded: true,
+      groupId: "!Ops:example.org",
+      groupChannel: "!Ops:example.org",
     }),
   ).toBeUndefined();
 });
