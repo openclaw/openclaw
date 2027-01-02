@@ -53,6 +53,7 @@ import {
   recordContextEngineAssemblySnapshot,
   type ContextEngineAssemblySnapshot,
 } from "./context-engine-assembly-attempt.js";
+import { assembleContextEngine } from "./context-engine-assembly.js";
 import type { ContextEngineTurnAttemptFacts } from "./context-engine-turn-attempt.js";
 import { captureContextEngineTurnOperatorSource } from "./context-engine-turn-authority.js";
 
@@ -204,6 +205,7 @@ type HarnessContextEngineAssemblyParams = Omit<
   modelId: string;
   prompt?: string;
   beforePrompt?: () => Promise<void>;
+  abortSignal?: AbortSignal;
   runtimeContext?: ContextEngineRuntimeContext;
   transcriptReadFence?: UserTurnTranscriptAdmissionReceipt;
   promptBudget?: {
@@ -301,21 +303,25 @@ async function assembleHarnessContextEngineWithinSourceScope(
     if (params.prompt !== undefined && params.beforePrompt) {
       await params.beforePrompt();
     }
-    return contextEngine.assemble({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
-      messages,
-      tokenBudget,
-      ...(params.availableTools ? { availableTools: params.availableTools } : {}),
-      ...(params.citationsMode ? { citationsMode: params.citationsMode } : {}),
-      model: params.modelId,
-      runtimeSettings: {
-        ...runtimeSettings,
-        limits: { ...runtimeSettings.limits, promptTokenBudget: tokenBudget ?? null },
+    return assembleContextEngine(
+      contextEngine,
+      {
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        messages,
+        tokenBudget,
+        ...(params.availableTools ? { availableTools: params.availableTools } : {}),
+        ...(params.citationsMode ? { citationsMode: params.citationsMode } : {}),
+        model: params.modelId,
+        runtimeSettings: {
+          ...runtimeSettings,
+          limits: { ...runtimeSettings.limits, promptTokenBudget: tokenBudget ?? null },
+        },
+        runtimeContext,
+        ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
       },
-      runtimeContext,
-      ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
-    });
+      params.abortSignal,
+    );
   };
   const result =
     contextEngine.info.id === "legacy"
@@ -416,6 +422,7 @@ export async function prepareHarnessContextEnginePrompt(
       bounded = prepareAssembly(assembled.result);
       snapshot = assembled.snapshot;
     } catch (error) {
+      params.abortSignal?.throwIfAborted();
       if (handingOff) {
         throw error;
       }
