@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { recordOccurrence } from "./claim-occurrence.js";
+import { readClaimOccurrence, recordOccurrence } from "./claim-occurrence.js";
 import type { LoadedRecord } from "./model.js";
 import type { GateEntry } from "./recall-gate.js";
 
@@ -79,11 +79,16 @@ function pageLine(page: Pick<Page, "record" | "recentClaims">): string {
 
 function claimLine(record: LoadedRecord, indent = "", limit = CLAIM_PREVIEW): string {
   const kind = record.metadata.claim_kind ?? "claim";
-  const when = recordOccurrence(record.metadata);
+  const occurrence = readClaimOccurrence(record.metadata);
+  const when = recordOccurrence(record.metadata, occurrence ?? null);
   const attribution = record.metadata.attribution;
   if (attribution?.startsWith("Document: ")) {
     const file = promptLabel(attribution.slice("Document: ".length), HANDLE_MAX) ?? "a document";
-    return `${indent}- ${kind} saved from ${file} (id ${record.id}). Inspect this record by ID to check the cited lines before answering.`;
+    const correction =
+      occurrence?.originalPeriod && when && when !== occurrence.originalPeriod
+        ? ` The event date was corrected separately to ${when}.`
+        : "";
+    return `${indent}- ${kind} saved from ${file} (id ${record.id}).${correction} Inspect this record by ID to check the cited lines before answering.`;
   }
   const text = promptLabel(record.title, limit) ?? `(id ${record.id})`;
   return `${indent}- ${kind}${when ? " (" + when + ")" : ""}: ${text}`;

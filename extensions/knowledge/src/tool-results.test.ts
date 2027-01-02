@@ -455,6 +455,11 @@ it("keeps a date-corrected line apart from the same sentence on another line", a
     reason: "The agenda gives the day.",
     replacement: { kind: "claim", occurred_at: "2025-01-15" },
   });
+  const index = await new KnowledgeStorage(f.config).memoryIndex(
+    { asOf: Date.now() },
+    accessFor(toolContext(f.api)),
+  );
+  expect.soft(index.text).toContain("2025-01-15");
   const fromFile = (line: number) =>
     tool("knowledge_remember", {
       requestId: randomUUID(),
