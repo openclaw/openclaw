@@ -1,7 +1,7 @@
 import os from "node:os";
+import { hasNonEmptyString, isRecord } from "@openclaw/normalization-core";
 import type { Command } from "commander";
 import { requireTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
-import type { DevicePairSetupCodeResult } from "../../packages/gateway-protocol/src/schema/devices.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
@@ -46,6 +46,36 @@ type QrCliOptions = {
 
 const LIMITED_TRANSPORT_WARNING =
   "This Gateway URL uses plaintext ws://, so the setup code was limited for safety. Use wss:// or Tailscale Serve, then generate a new code for full access.";
+
+type RemoteQrSetupReply = {
+  setupCode: string;
+  auth: "token" | "password" | "trusted-proxy";
+  urlSource: string;
+  access?: "full" | "limited" | "node";
+  accessDowngraded?: boolean;
+};
+
+function isRemoteQrSetupReply(reply: unknown): reply is RemoteQrSetupReply {
+  if (!isRecord(reply)) {
+    return false;
+  }
+  const { access, accessDowngraded, auth, urlSource } = reply;
+  return (
+    hasNonEmptyString(reply.setupCode) &&
+    (auth === "token" || auth === "password" || auth === "trusted-proxy") &&
+    hasNonEmptyString(urlSource) &&
+    (access === undefined || access === "full" || access === "limited" || access === "node") &&
+    (accessDowngraded === undefined || typeof accessDowngraded === "boolean")
+  );
+}
+
+function decodeRemoteSetupCode(setupCode: string): ReturnType<typeof decodePairingSetupCode> {
+  try {
+    return decodePairingSetupCode(setupCode);
+  } catch (error) {
+    throwExpectedCliError(error instanceof Error ? error.message : String(error));
+  }
+}
 
 function shouldResolveLocalGatewayPasswordSecret(
   cfg: OpenClawConfig,
@@ -92,7 +122,7 @@ async function resolveRemoteQrSetup(
     remoteTokenFallback: "remote-only",
     remotePasswordFallback: "remote-only",
   });
-  const result = await callGateway<DevicePairSetupCodeResult>({
+  const result: unknown = await callGateway({
     method: "device.pair.setupCode",
     config: { ...cfg, gateway: { ...cfg.gateway, mode: "remote" } },
     ignoreEnvUrlOverride: true,
@@ -108,7 +138,12 @@ async function resolveRemoteQrSetup(
       bootstrapProfile: opts.voiceNode ? "voice-node" : opts.limited ? "limited" : undefined,
     },
   });
-  const payload = decodePairingSetupCode(result.setupCode);
+  if (!isRemoteQrSetupReply(result)) {
+    throwExpectedCliError(
+      "The remote Gateway returned an invalid setup code response. Check that it is running a matching version, then try again.",
+    );
+  }
+  const payload = decodeRemoteSetupCode(result.setupCode);
   if (!publicUrl && url.startsWith("wss://") && tlsFingerprint) {
     payload.tlsFingerprint = tlsFingerprint;
   }
