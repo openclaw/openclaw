@@ -284,7 +284,7 @@ class SidebarNavigationAccessibilityTest {
         hasActiveRun = true,
       )
     val other = ChatSessionEntry(key = "agent:main:dashboard:notes", displayName = "Product notes", updatedAtMs = 40, lastActivityAt = 40)
-    showSidebar(sessions = listOf(parent, child, other), activeSessionKey = other.key)
+    showSidebar(activeSessionKey = other.key) { listOf(parent, child, other) }
     // The collapsed section announces its hidden child's work with its expansion state.
     composeRule
       .onNodeWithText("Recent")
@@ -323,6 +323,44 @@ class SidebarNavigationAccessibilityTest {
   }
 
   @Test
+  fun commandWaitAndUnreadAreAnnouncedTogetherAndClearIndependently() {
+    val parent = ChatSessionEntry(key = "agent:main:dashboard:release", displayName = "Release planning", updatedAtMs = 50, lastActivityAt = 50)
+    val child =
+      ChatSessionEntry(
+        key = "agent:main:subagent:build",
+        displayName = "Nightly build",
+        updatedAtMs = 40,
+        lastActivityAt = 40,
+        parentSessionKey = parent.key,
+        status = "done",
+        hasActiveRun = false,
+        unread = true,
+        yieldWaitReasons = listOf("background-command"),
+      )
+    val childState = mutableStateOf(child)
+    showSidebar(activeSessionKey = parent.key) { listOf(parent, childState.value) }
+
+    fun state(label: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label)
+    val waiting = "Waiting for a background command"
+    val unread = "Needs attention"
+    val mixed = "$waiting, $unread"
+    composeRule.onNodeWithText("Recent").assert(state("Collapsed, $mixed")).performClick()
+    composeRule
+      .onNode(state(mixed) and hasAnyAncestor(hasTestTag("sidebar-session-children-toggle")), useUnmergedTree = true)
+      .assertExists()
+    composeRule.onNodeWithTag("sidebar-session-children-toggle").performClick()
+
+    val row = composeRule.onNodeWithText("Nightly build")
+    row.assertIsDisplayed().assert(state(mixed))
+    composeRule.runOnIdle { childState.value = child.copy(unread = false) }
+    row.assert(state(waiting))
+    composeRule.runOnIdle { childState.value = child }
+    row.assert(state(mixed))
+    composeRule.runOnIdle { childState.value = child.copy(yieldWaitReasons = null) }
+    row.assert(state(unread))
+  }
+
+  @Test
   fun anOpenChildSessionKeepsItsParentExpanded() {
     val parent = ChatSessionEntry(key = "agent:main:dashboard:release", displayName = "Release planning", updatedAtMs = 50, lastActivityAt = 50)
     val child =
@@ -333,7 +371,7 @@ class SidebarNavigationAccessibilityTest {
         lastActivityAt = 90,
         parentSessionKey = parent.key,
       )
-    showSidebar(sessions = listOf(parent, child), activeSessionKey = child.key)
+    showSidebar(activeSessionKey = child.key) { listOf(parent, child) }
     composeRule.onNodeWithText("Recent").performClick()
 
     composeRule.onNodeWithText("Draft changelog").assertIsDisplayed()
@@ -358,8 +396,8 @@ class SidebarNavigationAccessibilityTest {
   private fun newPrefs() = SecurePrefs(app, app.getSharedPreferences("sidebar-reorder-secure", Context.MODE_PRIVATE))
 
   private fun showSidebar(
-    sessions: List<ChatSessionEntry> = emptyList(),
     activeSessionKey: String = "agent:main:test",
+    sessions: () -> List<ChatSessionEntry> = { emptyList() },
   ) {
     composeRule.setContent {
       if (mounted.value) {
@@ -369,7 +407,7 @@ class SidebarNavigationAccessibilityTest {
             viewModel = model,
             agents = emptyList(),
             selectedAgentId = "main",
-            sessions = sessions,
+            sessions = sessions(),
             activeSessionKey = activeSessionKey,
             activeDestination = SidebarDestination.Home,
             connection = GatewayConnectionDisplay(false, "Offline", null),

@@ -301,6 +301,7 @@ internal enum class SidebarSessionActivity {
   Queued,
   Running,
   WaitingForCommand,
+  WaitingForCommandUnread,
   Unread,
   Failed,
 }
@@ -321,13 +322,15 @@ internal fun sidebarSessionActivity(
     !lastRunError.isNullOrBlank() || normalizedStatus in sidebarFailureStatuses -> SidebarSessionActivity.Failed
     normalizedStatus == "queued" && active -> SidebarSessionActivity.Queued
     continuing || active -> SidebarSessionActivity.Running
+    waitingForCommand && unread -> SidebarSessionActivity.WaitingForCommandUnread
     waitingForCommand -> SidebarSessionActivity.WaitingForCommand
     unread -> SidebarSessionActivity.Unread
     else -> null
   }
 }
 
-internal fun ChatSessionEntry.sidebarActivity(): SidebarSessionActivity? = sidebarSessionActivity(status, lastRunError, hasActiveRun, unread == true, waitingForCommand = isWaitingForBackgroundCommand())
+internal fun ChatSessionEntry.sidebarActivity(continuing: Boolean = false): SidebarSessionActivity? =
+  sidebarSessionActivity(status, lastRunError, hasActiveRun, unread == true, continuing, waitingForCommand = isWaitingForBackgroundCommand())
 
 internal fun sidebarSessionActivityLabel(activity: SidebarSessionActivity): String =
   when (activity) {
@@ -335,6 +338,8 @@ internal fun sidebarSessionActivityLabel(activity: SidebarSessionActivity): Stri
     SidebarSessionActivity.Queued -> nativeString("Queued")
     SidebarSessionActivity.Running -> nativeString("Working")
     SidebarSessionActivity.WaitingForCommand -> nativeString("Waiting for a background command")
+    SidebarSessionActivity.WaitingForCommandUnread ->
+      listOf(SidebarSessionActivity.WaitingForCommand, SidebarSessionActivity.Unread).joinToString(", ", transform = ::sidebarSessionActivityLabel)
     SidebarSessionActivity.Unread -> nativeString("Needs attention")
   }
 
@@ -364,24 +369,31 @@ internal fun SidebarSessionActivityIndicator(
       )
     }
 
-    SidebarSessionActivity.WaitingForCommand -> {
-      Canvas(Modifier.size(15.dp).clearAndSetSemantics { stateDescription = sidebarSessionActivityLabel(activity) }) {
-        val dashes = PathEffect.dashPathEffect(floatArrayOf(2.805.dp.toPx(), 2.3.dp.toPx()))
-        drawCircle(palette.muted, radius = 6.5.dp.toPx(), style = Stroke(2.dp.toPx(), pathEffect = dashes))
+    SidebarSessionActivity.WaitingForCommand,
+    SidebarSessionActivity.WaitingForCommandUnread,
+    -> {
+      Row(
+        modifier = Modifier.clearAndSetSemantics { stateDescription = sidebarSessionActivityLabel(activity) },
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Canvas(Modifier.size(15.dp)) {
+          val dashes = PathEffect.dashPathEffect(floatArrayOf(2.805.dp.toPx(), 2.3.dp.toPx()))
+          drawCircle(palette.muted, radius = 6.5.dp.toPx(), style = Stroke(2.dp.toPx(), pathEffect = dashes))
+        }
+        if (activity == SidebarSessionActivity.WaitingForCommandUnread) SidebarUnreadDot()
       }
     }
 
     SidebarSessionActivity.Unread -> {
-      Box(
-        modifier =
-          Modifier
-            .size(7.dp)
-            .clip(CircleShape)
-            .background(ClawTheme.colors.primary)
-            .clearAndSetSemantics { stateDescription = nativeString("Needs attention") },
-      )
+      SidebarUnreadDot(Modifier.clearAndSetSemantics { stateDescription = sidebarSessionActivityLabel(activity) })
     }
   }
+}
+
+@Composable
+private fun SidebarUnreadDot(modifier: Modifier = Modifier) {
+  Box(modifier.size(7.dp).clip(CircleShape).background(ClawTheme.colors.primary))
 }
 
 /** Disclosure for a session row that owns nested child sessions. */

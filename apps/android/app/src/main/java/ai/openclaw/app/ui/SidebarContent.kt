@@ -14,7 +14,6 @@ import ai.openclaw.app.chat.SIDEBAR_SESSION_PAGE_SIZE
 import ai.openclaw.app.chat.SIDEBAR_SESSION_SEE_LESS_THRESHOLD
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.chat.isSessionRunActive
-import ai.openclaw.app.chat.isWaitingForBackgroundCommand
 import ai.openclaw.app.chat.normalizeSidebarSectionOrder
 import ai.openclaw.app.defaultSidebarPageOrder
 import ai.openclaw.app.defaultSidebarVisiblePages
@@ -262,7 +261,15 @@ internal fun SidebarSessionPresentation.collapsedSectionChildActivity(roots: Lis
 private fun hiddenChildActivity(descendants: List<ChatSessionEntry>): SidebarSessionActivity? {
   // Classify each child as its own row would; a failed child keeps its failure on that row.
   val activities = descendants.mapNotNullTo(mutableSetOf()) { it.sidebarActivity() }
-  return listOf(SidebarSessionActivity.Running, SidebarSessionActivity.Queued, SidebarSessionActivity.WaitingForCommand, SidebarSessionActivity.Unread).firstOrNull { it in activities }
+  return when {
+    SidebarSessionActivity.Running in activities -> SidebarSessionActivity.Running
+    SidebarSessionActivity.Queued in activities -> SidebarSessionActivity.Queued
+    SidebarSessionActivity.WaitingForCommandUnread in activities -> SidebarSessionActivity.WaitingForCommandUnread
+    SidebarSessionActivity.WaitingForCommand in activities && SidebarSessionActivity.Unread in activities -> SidebarSessionActivity.WaitingForCommandUnread
+    SidebarSessionActivity.WaitingForCommand in activities -> SidebarSessionActivity.WaitingForCommand
+    SidebarSessionActivity.Unread in activities -> SidebarSessionActivity.Unread
+    else -> null
+  }
 }
 
 /**
@@ -1533,23 +1540,18 @@ private fun SidebarCatalogSessionRow(
   val pinned = liveSession?.pinned == true
   val draggableSession = liveSession?.takeIf { nextPinned != null }
   val activity =
-    sidebarSessionActivity(
-      // Adopted rows use Gateway state; unadopted catalogs also call their running state "active".
-      status =
-        if (liveSession != null) {
-          liveSession.status
-        } else {
-          session.status
-            .trim()
-            .lowercase()
-            .let { if (it == "active") "running" else it }
-        },
-      lastRunError = liveSession?.lastRunError,
-      hasActiveRun = liveSession?.hasActiveRun,
-      unread = liveSession?.unread == true,
-      continuing = continuing,
-      waitingForCommand = liveSession?.isWaitingForBackgroundCommand() == true,
-    )
+    if (liveSession != null) {
+      liveSession.sidebarActivity(continuing = continuing)
+    } else {
+      val status = session.status.trim().lowercase()
+      sidebarSessionActivity(
+        status = if (status == "active") "running" else status,
+        lastRunError = null,
+        hasActiveRun = null,
+        unread = false,
+        continuing = continuing,
+      )
+    }
   SidebarRowSurface(
     selected = selected,
     stateDescription = attention?.status,

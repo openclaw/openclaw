@@ -337,7 +337,8 @@ class SidebarShellLogicTest {
       )
 
     fun subtitle(session: ChatSessionEntry) = sessionListSubtitle(session, fallback = "Main", activeRunLabel = "Working", nowMs = 1_000)
-    assertEquals(SidebarSessionActivity.WaitingForCommand, waiting.sidebarActivity())
+    assertEquals(SidebarSessionActivity.WaitingForCommandUnread, waiting.sidebarActivity())
+    assertEquals(SidebarSessionActivity.WaitingForCommand, waiting.copy(unread = false).sidebarActivity())
     assertEquals("Waiting for a background command", subtitle(waiting))
     val resumed = waiting.copy(status = "running", hasActiveRun = true)
     assertEquals(SidebarSessionActivity.Running, resumed.sidebarActivity())
@@ -532,9 +533,12 @@ class SidebarShellLogicTest {
     assertNull(activityFor(idle.copy(status = "failed", unread = true)))
     assertEquals(SidebarSessionActivity.Unread, activityFor(idle.copy(unread = true)))
     val queued = session("agent:main:subagent:queued", 30).copy(status = "queued", hasActiveRun = true)
-    assertEquals(SidebarSessionActivity.Queued, activityFor(idle.copy(unread = true), queued))
     val waiting = idle.copy(yieldWaitReasons = listOf("background-command"))
-    assertEquals(SidebarSessionActivity.WaitingForCommand, activityFor(session("agent:main:subagent:unread", 20).copy(unread = true), waiting))
+    val unread = session("agent:main:subagent:unread", 20).copy(unread = true)
+    assertEquals(SidebarSessionActivity.WaitingForCommand, activityFor(waiting))
+    assertEquals(SidebarSessionActivity.WaitingForCommandUnread, activityFor(waiting.copy(unread = true)))
+    assertEquals(SidebarSessionActivity.WaitingForCommandUnread, activityFor(unread, waiting))
+    assertEquals(SidebarSessionActivity.Queued, activityFor(queued, unread, waiting))
     assertEquals(
       SidebarSessionActivity.Running,
       activityFor(queued, session("agent:main:subagent:busy", 20).copy(status = "running")),
