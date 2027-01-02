@@ -10,15 +10,19 @@ it("skips plain text and checklists but keeps links, references and autolinks", 
   );
   expect(findMarkdownLinkSourceSpans("- [x] done\n- [ ] next")).toEqual([]);
   expect(findMarkdownLinkSourceSpans("](/path) ]: text")).toEqual([]);
+  expect(findMarkdownLinkSourceSpans("Use <name>")).toEqual([]);
+  expect(findMarkdownLinkSourceSpans("<https://example.org")).toEqual([]);
   expect(fromMarkdown).not.toHaveBeenCalled();
 
   expect(findMarkdownLinkSourceSpans("x [a](b)")).toEqual([[2, 8]]);
+  expect(findMarkdownLinkSourceSpans("<a@b>")).toEqual([[0, 5]]);
+  expect(findMarkdownLinkSourceSpans("<ab:x>")).toEqual([[0, 6]]);
   expect(findMarkdownLinkSourceSpans("x <https://example.org>")).toEqual([[2, 23]]);
   expect(findMarkdownLinkSourceSpans("[id]\n\n[id]: /url")).toEqual([
     [0, 4],
     [6, 16],
   ]);
-  expect(fromMarkdown).toHaveBeenCalledTimes(3);
+  expect(fromMarkdown).toHaveBeenCalledTimes(5);
 });
 
 it("keeps outer authored spans and exact nested, autolink and reference destinations", () => {
