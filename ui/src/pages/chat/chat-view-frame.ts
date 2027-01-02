@@ -289,7 +289,16 @@ export function createChatViewFrame(
       ? t("chat.composer.workspaceRestoring")
       : chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
-  const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
+  const gatewayFollowUp = inputDisplay.queuedInputs.some(
+    (input) =>
+      !input.paused && input.runId !== props.runError?.runId && isRealUserInput(input.message),
+  );
+  const retiredFailures = createMemo(() =>
+    projectChatFailureRetirements(props, queue, gatewayFollowUp),
+  );
+  if (gatewayFollowUp && props.runError) {
+    retiredFailures();
+  }
   const threadMessages = createMemo(() => {
     const current = presentation?.() ?? props;
     const { workspaceConflict } = current;
