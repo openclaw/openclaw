@@ -1,3 +1,4 @@
+import type { WASocket } from "baileys";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { describe, expect, it, vi } from "vitest";
@@ -631,6 +632,162 @@ describe("web monitor inbox socket lifecycle", () => {
 
     await listener.close();
   });
+
+  it("does not relay a card that expired during reconnect", async () => {
+    const socketRef = createSocketRef();
+    const { listener, sock } = await startInboxMonitor(
+      vi.fn(async () => {}),
+      {
+        socketRef,
+        shouldRetryDisconnect: () => true,
+        disconnectRetryPolicy: fastReconnectPolicy(2),
+      },
+    );
+    const relayMessage = vi
+      .fn<WASocket["relayMessage"]>()
+      .mockRejectedValueOnce(new Error("connection closed"));
+    Object.assign(sock, { relayMessage });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    sleepWithAbortMock.mockImplementationOnce(async () => {
+      clock.mockReturnValue(60_000);
+      socketRef.current = sock as unknown as WASocket;
+    });
+    try {
+      await expect(
+        listener.sendMessage("+1555", "/approve expiring deny", undefined, undefined, {
+          approvalCard: {
+            title: "Scout requests permission",
+            body: "Run hostname?",
+            expiresAtMs: 60_000,
+            buttons: [{ text: "Deny", id: "private" }],
+            token: "00000000-0000-4000-8000-000000000003",
+          },
+        }),
+      ).rejects.toThrow("approval expired");
+      expect(relayMessage).toHaveBeenCalledOnce();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+      await listener.close();
+    }
+  });
+
+  it("keeps the manual approval command for retries after an own card upsert", async () => {
+    const baileysCache = createBaileysCacheSupport();
+    const { listener, sock } = await startInboxMonitor(
+      vi.fn(async () => {}),
+      {
+        recentMessageKeys: baileysCache.recentMessageKeys,
+      },
+    );
+    const relayMessage = vi.fn<WASocket["relayMessage"]>(async () => "accepted");
+    Object.assign(sock, { relayMessage });
+    const fallback = "Exec approval required\n/approve exec-replay deny";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await listener.sendMessage("+1555", fallback, undefined, undefined, {
+        approvalCard: {
+          title: "Scout requests permission",
+          body: "Run hostname?",
+          expiresAtMs: Date.now() + 120_000,
+          buttons: [{ text: "Deny", id: "private" }],
+          token: "00000000-0000-4000-8000-000000000002",
+        },
+      });
+      const [remoteJid, message, { messageId: id }] = relayMessage.mock.calls[0]!;
+      const key = { remoteJid, id, fromMe: true };
+      sock.ev.emit("messages.upsert", { type: "notify", messages: [{ key, message }] });
+      await waitForInboundWorkDrained();
+
+      await expect(baileysCache.socketOptions.getMessage(key)).resolves.toEqual({
+        conversation: fallback,
+      });
+    } finally {
+      vi.useRealTimers();
+      await listener.close();
+    }
+  });
+
+  it.each(["accepted", "rejected", "expired", "detached", "closed", "shutdown"])(
+    "keeps one in-flight approval after socket timeout: %s",
+    async (outcome) => {
+      const socketRef = createSocketRef();
+      const shutdown = new AbortController();
+      const baileysCache = createBaileysCacheSupport();
+      const { listener, sock } = await startInboxMonitor(
+        vi.fn(async () => {}),
+        {
+          socketRef,
+          disconnectRetryAbortSignal: shutdown.signal,
+          recentMessageKeys: baileysCache.recentMessageKeys,
+        },
+      );
+      const relay = Promise.withResolvers<string>();
+      const started = Promise.withResolvers<void>();
+      const relayMessage = vi.fn<WASocket["relayMessage"]>(() => {
+        started.resolve();
+        return relay.promise;
+      });
+      Object.assign(sock, { relayMessage });
+      const timeout = DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs;
+      const fallback = "Exec approval required\n/approve exec-late deny";
+      vi.useFakeTimers();
+      try {
+        const sent = listener.sendMessage("+1555", fallback, undefined, undefined, {
+          approvalCard: {
+            title: "Scout requests permission",
+            body: "Run hostname?",
+            expiresAtMs: Date.now() + 2 * timeout,
+            buttons: [{ text: "Deny", id: "private" }],
+            token: "00000000-0000-4000-8000-000000000001",
+          },
+        });
+        const observed = sent.catch((error: unknown) => error);
+        await Promise.race([started.promise, observed]);
+        if (outcome === "detached") {
+          socketRef.current = null;
+        }
+        await vi.advanceTimersByTimeAsync(timeout);
+        const [remoteJid, , { messageId }] = relayMessage.mock.calls[0]!;
+        if (outcome === "accepted") {
+          relay.resolve("accepted");
+          await expect(sent).resolves.toMatchObject({ messageId, providerAccepted: true });
+          await expect(
+            baileysCache.socketOptions.getMessage({ remoteJid, id: messageId }),
+          ).resolves.toEqual({
+            conversation: fallback,
+          });
+          expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, remoteJid, messageId!)).toMatchObject(
+            {
+              fromMe: true,
+              body: "Scout requests permission\nRun hostname?\nExpires in 2 minutes",
+            },
+          );
+        } else if (outcome === "rejected") {
+          relay.reject(new Error("not accepted"));
+          await expect(sent).rejects.toThrow("not accepted");
+        } else {
+          if (outcome === "closed") {
+            sock.ev.emit("connection.update", { connection: "close" });
+          } else if (outcome === "shutdown") {
+            shutdown.abort();
+          } else if (outcome === "expired") {
+            await vi.advanceTimersByTimeAsync(timeout);
+          }
+          await expect(sent).rejects.toMatchObject({
+            name: "WhatsAppSocketOperationTimeoutError",
+            deliveryState: "unknown",
+          });
+        }
+        expect(relayMessage).toHaveBeenCalledOnce();
+        expect(sock.sendMessage).not.toHaveBeenCalled();
+      } finally {
+        relay.resolve("settled");
+        vi.useRealTimers();
+        await listener.close();
+      }
+    },
+  );
 
   it("socket session suppresses self-echo after a late accepted send", async () => {
     const onMessage = vi.fn(async () => undefined);

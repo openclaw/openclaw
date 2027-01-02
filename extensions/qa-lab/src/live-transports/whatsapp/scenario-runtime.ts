@@ -81,12 +81,28 @@ async function runWhatsAppScenarioAttempt(params: {
     const requestedDecision = scenarioRun.decision;
     const timeoutMs = scenario.timeoutMs;
     const token = scenarioRun.token;
-    async function waitForWhatsAppApprovalMessage(state: "pending" | "resolved") {
-      function matchesWhatsAppApprovalText(text: string) {
+    async function waitForWhatsAppApprovalMessage(
+      state: "pending" | "resolved",
+      pendingId?: string,
+    ) {
+      function matchesWhatsAppApproval(message: WhatsAppQaDriverObservedMessage) {
+        const { text } = message;
         if (state === "pending") {
+          if (approvalKind === "exec" && resolvedTarget.target === "dm") {
+            const commands = text.match(/^\/approve\b.*$/gm);
+            return (
+              text.includes(token) &&
+              commands?.length === 1 &&
+              commands[0] === `/approve ${approvalId} deny` &&
+              message.replyButtons?.length === 2 &&
+              message.replyButtons.includes("Allow once") &&
+              message.replyButtons.includes("Deny")
+            );
+          }
           const heading =
             approvalKind === "exec" ? "Exec approval required" : "Plugin approval required";
           return (
+            !message.replyButtons?.length &&
             text.includes(heading) &&
             text.includes(approvalId) &&
             text.includes(token) &&
@@ -95,17 +111,19 @@ async function runWhatsAppScenarioAttempt(params: {
           );
         }
         const decision = requestedDecision ?? "allow-once";
-        const decisionText =
-          approvalKind === "exec"
-            ? decision
-            : decision === "allow-once"
-              ? "allowed once"
-              : "denied";
-        const heading =
-          approvalKind === "exec"
-            ? `Exec approval ${decisionText}`
-            : `Plugin approval ${decisionText}`;
-        return text.includes(approvalId) && text.includes(heading);
+        if (approvalKind === "exec") {
+          const label = decision === "allow-once" ? "Allowed once" : "Denied";
+          const receipt =
+            resolvedTarget.target === "dm"
+              ? `${label}: \`\`\`printf '%s\\n' '${token}'\`\`\``
+              : `${label}.`;
+          return (
+            (text === receipt && Boolean(pendingId) && message.quoted?.messageId === pendingId) ||
+            text === `${label}. ID: ${approvalId}`
+          );
+        }
+        const decisionText = decision === "allow-once" ? "allowed once" : "denied";
+        return text.includes(approvalId) && text.includes(`Plugin approval ${decisionText}`);
       }
       return await waitForWhatsAppObservedMessage(
         driver,
@@ -115,7 +133,7 @@ async function runWhatsAppScenarioAttempt(params: {
           match: (message) => {
             const fromExpectedSender =
               !message.fromPhoneE164 || message.fromPhoneE164 === sutPhoneE164;
-            return fromExpectedSender && matchesWhatsAppApprovalText(message.text);
+            return fromExpectedSender && matchesWhatsAppApproval(message);
           },
         },
         () => {
@@ -129,7 +147,7 @@ async function runWhatsAppScenarioAttempt(params: {
           const formatted = messages.slice(-5).map((message, index) => {
             const fromExpectedSender =
               !message.fromPhoneE164 || message.fromPhoneE164 === sutPhoneE164;
-            const approvalTextMatches = matchesWhatsAppApprovalText(message.text);
+            const approvalTextMatches = matchesWhatsAppApproval(message);
             return [
               `#${index + 1}`,
               `observedAt=${message.observedAt}`,
@@ -146,7 +164,7 @@ async function runWhatsAppScenarioAttempt(params: {
       );
     }
     const pending = await waitForWhatsAppApprovalMessage("pending");
-    const resolvedPromise = waitForWhatsAppApprovalMessage("resolved");
+    const resolvedPromise = waitForWhatsAppApprovalMessage("resolved", pending.messageId);
     try {
       if (scenarioRun.decisionMode === "reaction") {
         if (!pending.fromJid || !pending.messageId) {

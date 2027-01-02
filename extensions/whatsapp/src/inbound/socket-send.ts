@@ -1,13 +1,8 @@
 import { generateMessageIDV2 } from "baileys";
-import type {
-  AnyMessageContent,
-  MiscMessageGenerationOptions,
-  ReachoutTimelockState,
-  WAMessage,
-  WASocket,
-} from "baileys";
+import type { AnyMessageContent, ReachoutTimelockState, WAMessage, WASocket } from "baileys";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { isWhatsAppNewsletterJid } from "../normalize-target.js";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { isDirectUserJid, isWhatsAppNewsletterJid } from "../normalize-target.js";
 import {
   DEFAULT_RECONNECT_POLICY,
   computeBackoff,
@@ -18,6 +13,7 @@ import { formatError } from "../session.js";
 import {
   createWhatsAppSocketOperationTimeoutAdapter,
   isWhatsAppSocketOperationTimeoutError,
+  type WhatsAppSocketMessageOptions,
   type WhatsAppSocketOperationAdapter,
 } from "../socket-timing.js";
 import { toWhatsappJid, toWhatsappJidWithLid } from "../targets-runtime.js";
@@ -41,9 +37,10 @@ function disconnectedBeforeSend() {
   });
 }
 
-function isDirectUserJid(jid: string): boolean {
-  return /^(\d+)(?::\d+)?@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/i.test(jid.trim());
-}
+type TrackedSend = {
+  mayHaveRelayed: boolean;
+  timedOut?: Promise<WAMessage | undefined>;
+};
 
 function getActiveReachoutTimelock(
   state: ReachoutTimelockState | undefined,
@@ -95,8 +92,13 @@ export function createWhatsAppSocketSender(
   options: SocketSendOptions,
   session: {
     getCurrentSock: () => WASocket | null;
-    rememberOutboundMessage: (jid: string, result: WAMessage | undefined) => void;
+    rememberOutboundMessage: (
+      jid: string,
+      result: WAMessage | undefined,
+      retryText?: string,
+    ) => void;
     sendOperationTimeoutMs: number;
+    closed?: AbortSignal;
   },
 ) {
   const { getCurrentSock, rememberOutboundMessage, sendOperationTimeoutMs } = session;
@@ -107,16 +109,7 @@ export function createWhatsAppSocketSender(
       ? disconnectRetryPolicy.maxAttempts
       : DEFAULT_RECONNECT_POLICY.maxAttempts;
 
-  const trackLateAcceptedSend = (jid: string, promise: Promise<WAMessage | undefined>) => {
-    void promise.then(
-      (result) => {
-        rememberOutboundMessage(jid, result);
-      },
-      () => {},
-    );
-  };
-
-  const currentSocketOperations = (currentSock: WASocket, send?: { mayHaveRelayed: boolean }) =>
+  const currentSocketOperations = (currentSock: WASocket, send?: TrackedSend) =>
     createWhatsAppSocketOperationTimeoutAdapter(currentSock, sendOperationTimeoutMs, {
       assertCurrent: () => {
         if (getCurrentSock() !== currentSock) {
@@ -128,7 +121,11 @@ export function createWhatsAppSocketSender(
           send.mayHaveRelayed = true;
         }
       },
-      onSendMessageTimeout: ({ jid, promise }) => trackLateAcceptedSend(jid, promise),
+      onSendMessageTimeout: ({ promise }) => {
+        if (send) {
+          send.timedOut = promise;
+        }
+      },
     });
 
   let reachoutTimeLock: ReachoutTimelockState | undefined;
@@ -207,14 +204,16 @@ export function createWhatsAppSocketSender(
   const sendTrackedMessage = async (
     jid: string,
     content: AnyMessageContent,
-    sendOptions?: MiscMessageGenerationOptions,
+    sendOptions?: WhatsAppSocketMessageOptions,
   ) => {
-    const trackedOptions: MiscMessageGenerationOptions = {
+    const trackedOptions: WhatsAppSocketMessageOptions = {
       ...sendOptions,
       messageId: sendOptions?.messageId || generateMessageIDV2(getCurrentSock()?.user?.id),
     };
+    const card = trackedOptions.approvalCard;
+    const retryText = card && "text" in content ? content.text : undefined;
     let lastError: unknown;
-    const send = { mayHaveRelayed: false };
+    const send: TrackedSend = { mayHaveRelayed: false };
     for (let attempt = 1; ; attempt += 1) {
       const currentSock = getCurrentSock();
       if (currentSock) {
@@ -226,12 +225,33 @@ export function createWhatsAppSocketSender(
             content,
             trackedOptions,
           );
-          rememberOutboundMessage(jid, result);
+          rememberOutboundMessage(jid, result, retryText);
           if (!("react" in content) && !isWhatsAppNewsletterJid(jid)) {
             void socketOperations.sendPresenceUpdate("paused", jid).catch(() => {});
           }
           return result;
         } catch (error) {
+          if (send.timedOut) {
+            void send.timedOut.then(
+              (result) => rememberOutboundMessage(jid, result, retryText),
+              () => {},
+            );
+            const remainingMs = card && send.mayHaveRelayed ? card.expiresAtMs - Date.now() : 0;
+            if (remainingMs <= 0 || getCurrentSock() !== currentSock) {
+              throw error;
+            }
+            const shutdown = options.disconnectRetryAbortSignal;
+            const closed = session.closed;
+            const unconfirmed = (): never => {
+              throw error;
+            };
+            return await raceWithTimeout(send.timedOut, remainingMs, unconfirmed, {
+              ref: false,
+              signal:
+                closed && shutdown ? AbortSignal.any([closed, shutdown]) : (closed ?? shutdown),
+              onAbort: unconfirmed,
+            });
+          }
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
             throw markMediaUploadNotDispatched(error, earlierSendMayHaveRelayed);
           }

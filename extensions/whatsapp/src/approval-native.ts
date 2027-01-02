@@ -3,9 +3,11 @@ import { createLazyChannelApprovalNativeRuntimeAdapterAsync } from "openclaw/plu
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildApprovalReactionPromptPayloadForRequest } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import { buildTypedApprovalPresentation } from "openclaw/plugin-sdk/approval-reply-runtime";
-import type {
-  ExecApprovalRequest,
-  PluginApprovalRequest,
+import {
+  buildApprovalResolvedReplyPayload,
+  formatApprovalDecisionLabel,
+  type ExecApprovalRequest,
+  type PluginApprovalRequest,
 } from "openclaw/plugin-sdk/approval-runtime";
 import type { ChannelApprovalCapability } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -15,6 +17,7 @@ import {
   resolveWhatsAppAccount,
 } from "./accounts.js";
 import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-auth.js";
+import { formatWhatsAppApprovalFallback, isWhatsAppExecShortcut } from "./approval-buttons.js";
 import { isWhatsAppGroupJid, normalizeWhatsAppMessagingTarget } from "./normalize-target.js";
 
 function isWhatsAppApprovalTransportEnabled(params: {
@@ -50,6 +53,12 @@ const whatsappApproval = createApproverRestrictedNativeApprovalCapabilityFromFor
     exec: {
       buildPendingPayload: ({ request, nowMs }) =>
         buildWhatsAppPendingPayload({ request, nowMs }, "exec"),
+      buildResolvedPayload: ({ resolved }) =>
+        buildApprovalResolvedReplyPayload({
+          approvalId: resolved.id,
+          approvalSlug: resolved.id.slice(0, 8),
+          text: `${formatApprovalDecisionLabel(resolved.decision)}. ID: ${resolved.id}`,
+        }),
     },
     plugin: {
       buildPendingPayload: ({ request, nowMs }) =>
@@ -79,7 +88,11 @@ function buildWhatsAppPendingPayload(
   params: { request: ExecApprovalRequest | PluginApprovalRequest; nowMs: number },
   approvalKind: ChannelApprovalKind,
 ) {
-  const payload = buildApprovalReactionPromptPayloadForRequest(params);
+  const payload = buildApprovalReactionPromptPayloadForRequest({
+    ...params,
+    isExecReactionAllowed: isWhatsAppExecShortcut,
+    formatCompactExecFallback: formatWhatsAppApprovalFallback,
+  });
   return {
     ...payload,
     presentation: buildTypedApprovalPresentation({

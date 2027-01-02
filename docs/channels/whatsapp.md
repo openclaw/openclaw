@@ -146,7 +146,7 @@ meowcaller pair --store "$state_dir/wa-voip.db"
 
 ## Approval prompts
 
-WhatsApp can show exec and plugin approval prompts that you answer with `👍`/`👎` reactions:
+Check the command and host. If buttons appear, tap **Allow once** or **Deny**. You can also react with `👍` or `👎`, or send the displayed `/approve` command. Permanent command approval requires `/approve <id> allow-always` when offered.
 
 ```json5
 {
@@ -164,9 +164,9 @@ WhatsApp can show exec and plugin approval prompts that you answer with `👍`/`
 }
 ```
 
-`approvals.exec` and `approvals.plugin` are independent. Session mode covers approvals that originate from WhatsApp; target mode sends only to the listed targets.
+Route each independently: `session` follows WhatsApp requests; `targets` uses listed recipients.
 
-Approvers must be in `allowFrom` (or `"*"`). In groups, they must also pass `groupPolicy` and `groupAllowFrom`. `defaultTo` does not make someone an approver. Manual `/approve` commands use normal sender authorization.
+Approvers need `allowFrom` (or `"*"`), plus `groupPolicy` and `groupAllowFrom` in groups. `defaultTo` grants nothing. `/approve` checks sender authorization.
 
 <a id="question-reactions" />
 

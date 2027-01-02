@@ -54,7 +54,11 @@ describe("whatsapp approval capability", () => {
     });
     const text = payload?.text ?? "";
 
-    expect(text).toContain("/approve exec-1 allow-once");
+    expect(text).toContain("Reply with:\n/approve exec-1 deny\nOr replace deny with allow-once.");
+    expect(text.match(/exec-1/g)).toHaveLength(1);
+    expect(text).toContain("**Host:** gateway");
+    expect(text).toContain("**CWD:** /tmp/work");
+    expect(text).toContain("**Expires in:**");
     expect(text).toContain("React with:");
     expect(text).toContain("👍 Allow Once");
     expect(text).toContain("👎 Deny");
@@ -62,7 +66,7 @@ describe("whatsapp approval capability", () => {
     expect(text).not.toContain("1️⃣ Allow Once");
     expect(text).not.toContain("2️⃣ Allow Always");
     expect(text).not.toContain("3️⃣ Deny");
-    expect(text.indexOf("React with:")).toBeLessThan(text.indexOf("/approve exec-1 allow-once"));
+    expect(text.indexOf("React with:")).toBeLessThan(text.indexOf("/approve exec-1 deny"));
     expect(payload?.presentation).toMatchObject({
       blocks: [
         {
@@ -73,6 +77,17 @@ describe("whatsapp approval capability", () => {
         },
       ],
     });
+  });
+
+  it("keeps one exact ID on a forwarded receipt without disclosing the approver", () => {
+    const id = "exec-00123456789";
+    const payload = whatsappApprovalCapability.render?.exec?.buildResolvedPayload?.({
+      cfg: buildConfig(),
+      resolved: { id, decision: "deny", ts: 1, resolvedBy: "WhatsApp approval (+15551230000)" },
+      target: { channel: "whatsapp", to: "+15551230000", source: "target" },
+    });
+    expect(payload?.text).toBe(`Denied. ID: ${id}`);
+    expect(payload?.channelData?.execApproval).toMatchObject({ approvalId: id, state: "resolved" });
   });
 
   it("renders target-mode plugin prompts with concrete thumbs-only reaction choices", () => {

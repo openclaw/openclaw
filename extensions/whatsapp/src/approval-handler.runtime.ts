@@ -1,4 +1,5 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
+import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   buildChannelApprovalExpiredText,
   buildChannelApprovalResolvedText,
@@ -10,15 +11,25 @@ import {
   buildApprovalReactionPendingContent,
   type ApprovalReactionPendingContent,
 } from "openclaw/plugin-sdk/approval-reaction-runtime";
+import { truncateExecApprovalCommand } from "openclaw/plugin-sdk/approval-reply-runtime";
+import { formatApprovalDecisionLabel } from "openclaw/plugin-sdk/approval-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import { resolveDefaultWhatsAppAccountId } from "./accounts.js";
+import { resolveDefaultWhatsAppAccountId, resolveWhatsAppAccount } from "./accounts.js";
+import { getWhatsAppApprovalApprovers } from "./approval-auth.js";
+import {
+  buildWhatsAppApprovalCard,
+  formatWhatsAppApprovalFallback,
+  isWhatsAppExecShortcut,
+  type WhatsAppApprovalCard,
+} from "./approval-buttons.js";
 import {
   registerWhatsAppApprovalReactionTarget,
   unregisterWhatsAppApprovalReactionTarget,
 } from "./approval-reactions.js";
-import { normalizeWhatsAppMessagingTarget } from "./normalize-target.js";
+import { isWhatsAppGroupJid, normalizeWhatsAppMessagingTarget } from "./normalize-target.js";
 import { getWhatsAppRuntime } from "./runtime.js";
-import { sendMessageWhatsApp, sendTypingWhatsApp } from "./send.js";
+import { sendMessageWhatsApp } from "./send.js";
+import { isWhatsAppSocketOperationTimeoutError } from "./socket-timing.js";
 
 const log = createSubsystemLogger("whatsapp/approvals");
 
@@ -31,10 +42,22 @@ type PendingWhatsAppApprovalEntry = {
   to: string;
   remoteJid: string;
   messageId: string;
+  buttonToken?: string;
+  commandText?: string;
 };
 type WhatsAppFinalPayload = {
   text: string;
 };
+
+function formatExecReceipt(label: string, entry: PendingWhatsAppApprovalEntry): string {
+  if (!entry.buttonToken || !entry.commandText) {
+    return `${label}.`;
+  }
+  const command = truncateExecApprovalCommand(entry.commandText, 120);
+  return command.includes("`")
+    ? `${label}:\n\`\`\`\n${command}\n\`\`\``
+    : `${label}: \`${command}\``;
+}
 
 export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapterAsync<
   ApprovalReactionPendingContent,
@@ -49,14 +72,29 @@ export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
     shouldHandle: ({ context }) => Boolean(context),
   },
   presentation: {
-    buildPendingPayload: buildApprovalReactionPendingContent,
-    buildResolvedResult: ({ request, resolved, view }) => ({
+    buildPendingPayload: (params) =>
+      buildApprovalReactionPendingContent({
+        ...params,
+        isExecReactionAllowed: isWhatsAppExecShortcut,
+        formatCompactExecFallback: formatWhatsAppApprovalFallback,
+      }),
+    buildResolvedResult: ({ request, resolved, view, entry }) => ({
       kind: "update",
-      payload: { text: buildChannelApprovalResolvedText({ request, resolved, view }) },
+      payload: {
+        text:
+          view.approvalKind === "exec"
+            ? formatExecReceipt(formatApprovalDecisionLabel(view.decision), entry)
+            : buildChannelApprovalResolvedText({ request, resolved, view }),
+      },
     }),
-    buildExpiredResult: ({ request, view }) => ({
+    buildExpiredResult: ({ request, view, entry }) => ({
       kind: "update",
-      payload: { text: buildChannelApprovalExpiredText({ request, view }) },
+      payload: {
+        text:
+          view.approvalKind === "exec"
+            ? formatExecReceipt("Approval expired", entry)
+            : buildChannelApprovalExpiredText({ request, view }),
+      },
     }),
   },
   transport: {
@@ -80,35 +118,64 @@ export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
         target: prepared,
       };
     },
-    deliverPending: async ({ cfg, preparedTarget, pendingPayload }) => {
-      const verbose = getWhatsAppRuntime().logging.shouldLogVerbose();
-      await sendTypingWhatsApp(preparedTarget.to, {
+    deliverPending: async ({
+      cfg,
+      preparedTarget,
+      pendingPayload,
+      view,
+      request,
+      onDeliveryUncertain,
+    }) => {
+      const { to, accountId } = preparedTarget;
+      if (view.approvalKind === "exec" && view.expiresAtMs <= Date.now()) {
+        return null;
+      }
+      let approvalCard: WhatsAppApprovalCard | undefined;
+      if (
+        view.approvalKind === "exec" &&
+        view.approvalId === request.id &&
+        !isWhatsAppGroupJid(to) &&
+        getWhatsAppApprovalApprovers({ cfg, accountId }).length > 0 &&
+        resolveWhatsAppAccount({ cfg, accountId }).replyToMode !== "off"
+      ) {
+        const agent = view.agentId ? resolveAgentConfig(cfg, view.agentId) : undefined;
+        approvalCard = buildWhatsAppApprovalCard({
+          view,
+          agentName: agent?.name?.trim() || agent?.identity?.name,
+          decisions: pendingPayload.reactionPayload.allowedDecisions,
+        });
+      }
+      const result = await sendMessageWhatsApp(to, pendingPayload.reactionPayload.text ?? "", {
         cfg,
-        accountId: preparedTarget.accountId,
-      }).catch(() => {});
-      const result = await sendMessageWhatsApp(
-        preparedTarget.to,
-        pendingPayload.reactionPayload.text ?? "",
-        {
-          cfg,
-          verbose,
-          accountId: preparedTarget.accountId,
-          preserveLeadingWhitespace: true,
-        },
-      );
+        verbose: getWhatsAppRuntime().logging.shouldLogVerbose(),
+        accountId,
+        preserveLeadingWhitespace: true,
+        ...(approvalCard ? { approvalCard } : {}),
+      }).catch((error: unknown) => {
+        if (approvalCard && isWhatsAppSocketOperationTimeoutError(error)) {
+          onDeliveryUncertain?.();
+        }
+        throw error;
+      });
       if (!result.messageId) {
         return null;
       }
       return {
-        accountId: preparedTarget.accountId,
-        to: preparedTarget.to,
+        accountId,
+        to,
         remoteJid: result.toJid,
         messageId: result.messageId,
+        ...(view.approvalKind === "exec" ? { commandText: view.commandText } : {}),
+        ...(approvalCard ? { buttonToken: approvalCard.token } : {}),
       };
     },
-    updateEntry: async ({ cfg, entry, payload }) => {
+    updateEntry: async ({ cfg, entry, payload, approvalKind, request }) => {
       const verbose = getWhatsAppRuntime().logging.shouldLogVerbose();
-      await sendMessageWhatsApp(entry.to, payload.text, {
+      const unquoted =
+        approvalKind === "exec" &&
+        resolveWhatsAppAccount({ cfg, accountId: entry.accountId }).replyToMode === "off";
+      const text = unquoted ? `${payload.text} ID: ${request.id}` : payload.text;
+      await sendMessageWhatsApp(entry.to, text, {
         cfg,
         verbose,
         accountId: entry.accountId,
@@ -117,6 +184,9 @@ export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
           id: entry.messageId,
           remoteJid: entry.remoteJid,
           fromMe: true,
+          ...(approvalKind === "exec"
+            ? { messageText: entry.commandText || "Exec approval required" }
+            : {}),
         },
       });
     },
@@ -130,6 +200,7 @@ export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
         approvalId: request.id,
         approvalKind: view.approvalKind,
         allowedDecisions: pendingPayload.reactionPayload.allowedDecisions,
+        buttonToken: entry.buttonToken,
         ttlMs: Math.max(1, view.expiresAtMs - Date.now()),
       }))
         ? true

@@ -145,6 +145,11 @@ export function createWebSendApi(params: {
       const accountId = sendOptions?.accountId ?? params.defaultAccountId;
       return await runAcceptedSend(kind, accountId, async (capture) => {
         const sendPayload = async (content: AnyMessageContent) => {
+          if (sendOptions?.approvalCard) {
+            return await params.sock.sendMessage(jid, content, {
+              approvalCard: sendOptions.approvalCard,
+            });
+          }
           const key = sendOptions?.quotedMessageKey;
           const quotedOpts = buildQuotedMessageOptions(
             {

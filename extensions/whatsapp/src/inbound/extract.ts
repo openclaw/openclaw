@@ -394,6 +394,15 @@ export function extractLocationData(
   return null;
 }
 
+export function extractMessagePreview(source: WhatsAppInboundMessageSource): string | undefined {
+  const projection = resolveWhatsAppInboundMessageProjection(source);
+  const card = unwrapMessage(projection)?.interactiveMessage;
+  return card
+    ? [card.header?.title, card.body?.text, card.footer?.text].filter(Boolean).join("\n").trim() ||
+        undefined
+    : extractText(projection);
+}
+
 export function describeReplyContext(
   source: WhatsAppInboundMessageSource,
   options?: { authDir?: string },
@@ -430,7 +439,7 @@ export function describeReplyContext(
   const quotedProjection = projectWhatsAppInboundMessage(quoted);
   const location = extractLocationData(quotedProjection);
   const locationText = location ? formatLocationText(location) : undefined;
-  const text = extractText(quotedProjection);
+  const text = extractMessagePreview(quotedProjection);
   const body = [text, locationText].filter(Boolean).join("\n").trim();
   const mediaKind = extractMediaKind(quotedProjection);
   const media = mediaKind

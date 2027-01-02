@@ -14,11 +14,12 @@ import {
 import { resolveEquivalentWhatsAppDirectChatJids, resolveJidToE164 } from "../targets-runtime.js";
 import {
   rememberWhatsAppBaileysCacheEntry,
+  type WhatsAppBaileysCacheSource,
   type WhatsAppBaileysMessageCache,
 } from "./baileys-cache.js";
 import { rememberRecentOutboundMessage } from "./dedupe.js";
 import type { WhatsAppReadReceiptTarget } from "./durable-receive.js";
-import { extractText } from "./extract.js";
+import { extractMessagePreview } from "./extract.js";
 import {
   attachEmitterListener,
   closeInboundMonitorSocket,
@@ -52,6 +53,8 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
   );
 
   const { promise: onClose, resolve: resolveClose } = createDeferred<WebListenerCloseReason>();
+  const closed = new AbortController();
+  void onClose.then(() => closed.abort());
 
   const presence = options.selfChatMode ? "unavailable" : "available";
   try {
@@ -102,6 +105,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     remoteJid: string | null | undefined,
     messageId: string | null | undefined,
     message: proto.IMessage | null | undefined,
+    source: WhatsAppBaileysCacheSource = "upsert",
   ) => {
     if (!options.recentMessageKeys || !remoteJid || !messageId || !message) {
       return;
@@ -111,10 +115,15 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       `${remoteJid}:${messageId}`,
       message,
       BAILEYS_MESSAGE_TTL_MS,
+      source,
     );
   };
 
-  const rememberOutboundMessage = (remoteJid: string, result: WAMessage | undefined) => {
+  const rememberOutboundMessage = (
+    remoteJid: string,
+    result: WAMessage | undefined,
+    retryText?: string,
+  ) => {
     const messageId = result?.key?.id;
     if (!messageId) {
       return;
@@ -125,10 +134,14 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       messageId,
     });
     const message = result?.message;
-    rememberBaileysMessage(remoteJid, messageId, message);
+    if (message?.interactiveMessage && retryText) {
+      rememberBaileysMessage(remoteJid, messageId, { conversation: retryText }, "retry-fallback");
+    } else {
+      rememberBaileysMessage(remoteJid, messageId, message, "replace");
+    }
     cacheInboundMessageMeta(options.accountId, remoteJid, messageId, {
       fromMe: true,
-      body: extractText(message ?? undefined),
+      body: extractMessagePreview(message ?? undefined),
     });
   };
 
@@ -136,6 +149,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     getCurrentSock,
     rememberOutboundMessage,
     sendOperationTimeoutMs,
+    closed: closed.signal,
   });
 
   const markRead = async (target: WhatsAppReadReceiptTarget) => {
@@ -177,6 +191,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     detachConnectionUpdate ??= attachSockListener("connection.update", handleConnectionUpdate);
   };
   const stop = () => {
+    closed.abort();
     detachConnectionUpdate?.();
     detachConnectionUpdate = undefined;
   };
