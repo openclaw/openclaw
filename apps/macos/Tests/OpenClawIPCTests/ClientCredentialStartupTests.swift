@@ -200,6 +200,15 @@ struct ClientCredentialStartupTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
     }
 
+    @Test func `a database path containing the schema wording does not hide the versions`() {
+        let error = NewerStateSchemaError(
+            credentialDiagnostic: "1 OpenClaw database schema(s) are newer than this build. " +
+                "state database /Volumes/uses schema 48; this build supports 48/openclaw.sqlite " +
+                "uses schema 52; this build supports 42; writer build test.")
+        #expect(error?.required == 52)
+        #expect(error?.supported == 42)
+    }
+
     @Test func `unrelated schema text is not a newer OpenClaw schema refusal`() {
         #expect(NewerStateSchemaError(
             credentialDiagnostic: "Unrelated tool uses schema 50; this build supports 48.") == nil)
