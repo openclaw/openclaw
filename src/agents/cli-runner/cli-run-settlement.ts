@@ -120,7 +120,10 @@ export function buildCliSessionBinding(
       ? { mcpResumeHash: context.preparedBackend.mcpResumeHash }
       : {}),
     ...(reseedReceipt ? { reseedReceipt } : {}),
-    ...(context.transcriptCursor && !output.terminalInterruption
+    ...(context.transcriptCursor &&
+    (!output.terminalInterruption ||
+      (context.reusableCliSession.mode === "invalidate" &&
+        context.cliHistoryAdmission?.invalidatesNativeSession))
       ? {
           transcriptCursor: {
             ...context.transcriptCursor,
