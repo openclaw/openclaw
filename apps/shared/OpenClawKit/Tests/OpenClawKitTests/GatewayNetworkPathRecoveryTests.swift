@@ -762,8 +762,10 @@ struct GatewayNetworkPathRecoveryTests {
         await channel.announceRestart()
         let started = ContinuousClock.now
         await #expect(throws: GatewayConnectAuthError.self) { try await channel.connect() }
+        let answered = ContinuousClock.now
         let retry = try #require(await channel.nextRetry())
         #expect(started.duration(to: retry) >= .seconds(20))
+        #expect(answered.duration(to: retry) <= .seconds(24))
         await channel.shutdown()
     }
 
