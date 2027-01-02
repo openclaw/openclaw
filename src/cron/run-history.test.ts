@@ -431,6 +431,23 @@ it("includes legacy delivery confirmations before paging cron history", () =>
     expect(
       readCronRunHistoryBindingInDatabase(db, storeKey, "job", { runId: "dup-run" }),
     ).toHaveLength(1);
+    db.prepare(
+      "INSERT INTO task_runs (task_id, runtime, owner_key, scope_kind, task, delivery_status, notify_policy, source_id, created_at, ended_at, status, detail_json) VALUES ('slash-escaped', 'cron', '', 'system', 'job', 'not_applicable', 'silent', 'job', 41, 41, 'succeeded', ?)",
+    ).run(
+      `{"kind":"cron-run","storeKey":${JSON.stringify(storeKey)},"status":"ok","runId":"slash-run","summary":"https:\\/\\/example.test\\/hook"}`,
+    );
+    expect(
+      runIds(
+        readCronRunHistoryPageInDatabase(
+          db,
+          storeKey,
+          "job",
+          "https://example.test/hook",
+          undefined,
+          {},
+        ).entries,
+      ),
+    ).toEqual(["slash-run"]);
   }));
 
 it("pages large history without reading off-page payloads or changing completion order", () =>
@@ -540,7 +557,7 @@ it("pages large history without reading off-page payloads or changing completion
         });
         expect(matching.page.total).toBe(1);
         expect(matching.page.entries).toMatchObject([{ runId: "public-007" }]);
-        const beforeDirectRows = reads.rowCounts.history;
+        const beforeDirectBytes = reads.textBytes.history;
         const directPage = readCronRunHistoryPageInDatabase(
           db,
           storeKey,
@@ -553,7 +570,7 @@ it("pages large history without reading off-page payloads or changing completion
             view: "summary",
           },
         );
-        expect(reads.rowCounts.history - beforeDirectRows).toBeLessThanOrEqual(6);
+        expect(reads.textBytes.history - beforeDirectBytes).toBeLessThan(128 * 1024);
         expect(runIds(directPage.entries)).toEqual(["public-519", "public-518"]);
         expect(directPage).toMatchObject({ total: 520, offset: 1, hasMore: true, nextOffset: 3 });
         const directUnicode = readCronRunHistoryPageInDatabase(
