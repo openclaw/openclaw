@@ -65,7 +65,7 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
               };
           const route = {
             api: ctx.providerConfig?.api ?? template?.api ?? defaults?.api,
-            baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? defaults?.baseUrl,
+            baseUrl: ctx.providerConfig?.baseUrl?.trim() || template?.baseUrl || defaults?.baseUrl,
           };
           return isFireworksNativeModel(route)
             ? {
@@ -73,8 +73,6 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
                 compat: {
                   ...template?.compat,
                   supportsUsageInStreaming: true,
-                  supportsPromptCacheKey: true,
-                  supportsLongCacheRetention: false,
                 },
               }
             : defaults;

@@ -155,6 +155,7 @@ it.each<[string, string, Record<string, ModelProviderConfig>, boolean]>([
     false,
   ],
   ["blank model URL", glmId, { fireworks: configured([{ ...saved, baseUrl: " " }]) }, false],
+  ["blank provider URL", customId, { fireworks: configured([], " ") }, true],
   ["proxy alias", glmId, { "fireworks-ai": configured([saved], proxy) }, true],
   ["native router independent of template", customId, { fireworks: configured([saved]) }, true],
 ])("serializes Fireworks preferences for %s", async (_name, id, providers, enabled) => {

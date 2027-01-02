@@ -88,6 +88,11 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
   ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
   ["synthesized router", {}, { id: customId }, "synthetic-session"],
   ["templated router", {}, { id: customId, compat: {} }, "synthetic-session"],
+  [
+    "inherited router cache opt-out",
+    {},
+    { id: customId, compat: { supportsPromptCacheKey: false, supportsLongCacheRetention: true } },
+  ],
   ["templated proxy", {}, { id: customId, baseUrl: proxy, compat: {} }],
   [
     "router independent of its template's opt-out",
@@ -142,6 +147,9 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
       expect(model).not.toHaveProperty("promptCacheKeyScope");
     } else {
       expect(model).toHaveProperty("promptCacheKeyScope", "session");
+    }
+    if (overrides.compat?.supportsLongCacheRetention) {
+      expect(model.compat?.supportsLongCacheRetention).toBe(true);
     }
     let serializedPayload = "";
     const stream = await (wrapModel(model, streamSimple) ?? streamSimple)(
