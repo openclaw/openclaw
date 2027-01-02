@@ -46,7 +46,7 @@ type Scenario = {
   route: "chat" | "scheduled";
   silences?: number;
   toolOutlivesRun?: boolean;
-  limitsRetries?: boolean | "window";
+  limitsRetries?: boolean | "window" | "short-window";
   secondAccountAnswers?: boolean;
   followup?: string;
   message?: string;
@@ -147,8 +147,8 @@ function scenarioAgent({
   if (!refusal) {
     return backup !== "none"
       ? "main"
-      : scenarioLimitsRetries === "window"
-        ? "windowed"
+      : typeof scenarioLimitsRetries === "string"
+        ? scenarioLimitsRetries
         : scenarioLimitsRetries
           ? "limited"
           : "solo";
@@ -435,9 +435,14 @@ async function startSuite() {
       retry: { provider: { maxRetries: 1 } },
     });
   }
-  await state.writeJson("agents/windowed/agent/settings.json", {
-    retry: { provider: { maxRetryWindowMs: 180_000 } },
-  });
+  for (const [agentId, maxRetryWindowMs] of [
+    ["window", 180_000],
+    ["short-window", 1],
+  ] as const) {
+    await state.writeJson(`agents/${agentId}/agent/settings.json`, {
+      retry: { provider: { maxRetryWindowMs } },
+    });
+  }
   const token = randomUUID();
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
@@ -455,7 +460,11 @@ async function startSuite() {
           model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
         },
         limited: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
-        windowed: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        window: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        "short-window": {
+          workspace: state.workspaceDir,
+          model: { primary: primaryRef, fallbacks: [] },
+        },
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
@@ -1181,19 +1190,22 @@ it.each([
   },
 );
 
-it(
-  "stops a closing request at the configured retry count",
+it.each([
+  { limit: "count", limitsRetries: true, requests: 4 },
+  { limit: "window", limitsRetries: "short-window", requests: 3 },
+] as const)(
+  "stops a closing request at the configured retry $limit",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async () => {
+  async ({ limitsRetries, requests }) => {
     const outcome = await runSilentTurn({
       route: "chat",
       backup: "none",
       emptyAnswer: true,
-      limitsRetries: true,
+      limitsRetries,
       silences: 9,
     });
     expect(outcome.status).toBe("error");
-    expect(outcome.models).toHaveLength(4);
+    expect(outcome.models).toHaveLength(requests);
     expect(outcome.effects).toEqual(["ran"]);
   },
 );
