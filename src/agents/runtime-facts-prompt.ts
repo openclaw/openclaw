@@ -88,8 +88,6 @@ const SNAPSHOTS: readonly Snapshot[] = [
   { kind: "runtime-instruction", headings: [REMINDER_OFFERS_HEADING], absent: REMINDER_OFFERS_OFF },
 ];
 
-const EMBEDDED_RESULTS = new RegExp(`\\n\\n(?=${PENDING_RESULTS_HEADING}\\n)`);
-
 function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
   const heading = text.split("\n", 1)[0]!;
   return SNAPSHOTS.findIndex(
@@ -109,14 +107,9 @@ export function omitCarriedSnapshots(
       continue;
     }
     for (const fragment of readRuntimeContextFragments(message)) {
-      if (snapshotSlot(fragment) < 0) {
-        continue;
-      }
-      for (const text of fragment.text.split(EMBEDDED_RESULTS)) {
-        const slot = snapshotSlot({ kind: fragment.kind, text });
-        if (slot >= 0 && !sent.has(slot)) {
-          sent.set(slot, text);
-        }
+      const slot = snapshotSlot(fragment);
+      if (slot >= 0 && !sent.has(slot)) {
+        sent.set(slot, fragment.text);
       }
     }
   }
@@ -152,13 +145,12 @@ export async function buildRuntimeFactsContext(
     runId: params.runId,
     includeSpawnContext: canSpawn,
   });
-  for (const [text, heading] of [
-    [subagentContext?.lists, SUBAGENT_SNAPSHOT_HEADINGS[0]],
-    [subagentContext?.results, PENDING_RESULTS_HEADING],
-  ]) {
-    if (text || canSpawn) {
-      facts.push({ kind: "conversation-data", text: text ?? `${heading}\nnone` });
-    }
+  const { lists, results } = subagentContext ?? {};
+  if (lists || results || canSpawn) {
+    facts.push(
+      { kind: "conversation-data", text: lists ?? `${SUBAGENT_SNAPSHOT_HEADINGS[0]}\nnone` },
+      { kind: "conversation-data", text: results ?? `${PENDING_RESULTS_HEADING}\nnone` },
+    );
   }
   const media = await buildMediaTaskRuntimeContext({ ...params, includeEmptySnapshots: true });
   if (media) {

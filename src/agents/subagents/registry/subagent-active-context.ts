@@ -33,8 +33,9 @@ export const SUBAGENT_SNAPSHOT_HEADINGS = [
   "## Active Subagents",
   "## Recently Completed Subagents",
   "## Recent Subagents",
+  "## Child results awaiting delivery",
 ] as const;
-export const PENDING_RESULTS_HEADING = "## Child results awaiting delivery";
+export const PENDING_RESULTS_HEADING = "## Child Results Awaiting Delivery";
 const [ACTIVE_HEADING, RECENT_HEADING, MIXED_RECENT_HEADING] = SUBAGENT_SNAPSHOT_HEADINGS;
 
 function formatPendingResult(entry: SubagentRunRecord): string {

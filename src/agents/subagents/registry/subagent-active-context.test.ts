@@ -8,11 +8,7 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import {
-  buildRuntimeContextCustomMessage,
-  buildSystemUpdateMessage,
-} from "../../embedded-agent-runner/run/runtime-context-prompt.js";
-import { projectRuntimeContextFragments } from "../../internal-runtime-context.js";
+import { buildRuntimeContextCustomMessage } from "../../embedded-agent-runner/run/runtime-context-prompt.js";
 import { buildRuntimeFactsContext, omitCarriedSnapshots } from "../../runtime-facts-prompt.js";
 import type { SubagentRunRecordOverrides } from "../../subagent-test-fixtures.test-helpers.js";
 import { buildActiveSubagentRuntimeContext } from "./subagent-active-context.js";
@@ -34,6 +30,16 @@ const promptFor = async (
   });
   return context && [context.lists, context.results].filter(Boolean).join("\n\n");
 };
+const turnFacts = (...tools: string[]) =>
+  buildRuntimeFactsContext({
+    cfg: {},
+    sessionKey: parent,
+    agentId: "main",
+    executionHost: false,
+    capabilityToolNames: new Set(tools),
+  });
+const carry = (fragments: Awaited<ReturnType<typeof turnFacts>>) =>
+  buildRuntimeContextCustomMessage("ignored", fragments);
 function seed(overrides: SubagentRunRecordOverrides) {
   seedSubagentRunForReadTest({
     childSessionKey: `agent:main:subagent:${overrides.runId}`,
@@ -205,16 +211,7 @@ it("labels a recent private consumption as delivery=consumed_privately", async (
 });
 
 it("resends waiting results only when they change, not when the subagent lists do", async () => {
-  const facts = () =>
-    buildRuntimeFactsContext({
-      cfg: {},
-      sessionKey: parent,
-      agentId: "main",
-      executionHost: false,
-      capabilityToolNames: new Set(["sessions_spawn"]),
-    });
-  const carry = (fragments: Awaited<ReturnType<typeof facts>>) =>
-    buildRuntimeContextCustomMessage("ignored", fragments);
+  const facts = () => turnFacts("sessions_spawn");
   const headings = (fragments: Awaited<ReturnType<typeof facts>>) =>
     fragments.map((fragment) => fragment.text.split("\n", 1)[0]);
 
@@ -227,47 +224,68 @@ it("resends waiting results only when they change, not when the subagent lists d
 
   const afterCompaction = omitCarriedSnapshots([])(second);
   expect(afterCompaction).toEqual(second);
-  expect(headings(afterCompaction)).toContain("## Child results awaiting delivery");
+  expect(headings(afterCompaction)).toContain("## Child Results Awaiting Delivery");
 
   await resetSubagentRegistryForTests({ persist: false });
   const cleared = omitCarriedSnapshots([carry(first), carry(changed)])(await facts());
   expect(cleared.map((fragment) => fragment.text)).toEqual([
     "## Active Subagents\nnone",
-    "## Child results awaiting delivery\nnone",
+    "## Child Results Awaiting Delivery\nnone",
   ]);
 });
 
-it("reads waiting results out of the combined snapshots older versions stored", async () => {
-  const facts = async () =>
-    (
-      await buildRuntimeFactsContext({
-        cfg: {},
-        sessionKey: parent,
-        agentId: "main",
-        executionHost: false,
-        capabilityToolNames: new Set(["sessions_spawn"]),
-      })
-    ).slice(0, 2);
-  seedResult({ runId: "first" });
-  const firstOnly = await facts();
-  seedResult({ runId: "second" });
-  seed({ runId: "helper", execution: { status: "running", startedAt: Date.now() } });
-  const both = await facts();
-  const combined = [
-    {
-      kind: "conversation-data" as const,
-      text: both.map((fragment) => fragment.text).join("\n\n"),
+it("resends a waiting result once after notes stored by 2026.12", async () => {
+  const storedList =
+    '## Recently Completed Subagents\nLast 30m, newest first:\n- session=agent:main:subagent:finished-helper; run=finished-helper; status=done; execution=finished; delivery=not_required; label_json="helper task"; task_json="helper task"';
+  const storedRow =
+    '- run_json="persisted-outstanding-result"; session_json="agent:main:subagent:gw-prompt-recent"; outcome=ok; delivery=failed; requester_continuation=none; task_json="read the retained result"; result_json="Fixture result from the older version."; result_truncated=false';
+  const stored = [
+    `${storedList}\n\n## Child results awaiting delivery\n${storedRow}`,
+    storedList,
+  ].map((text) => ({
+    role: "custom",
+    customType: "openclaw.runtime-context",
+    content: text,
+    display: false,
+    details: {
+      source: "openclaw-runtime-context",
+      runtimeContextCarrier: true,
+      fragments: [{ kind: "conversation-data", text }],
     },
-  ];
-  for (const carry of [
-    (fragments: typeof both) => buildRuntimeContextCustomMessage("ignored", fragments),
-    (fragments: typeof both) =>
-      buildSystemUpdateMessage(projectRuntimeContextFragments(fragments), "runtime-context", false),
-  ]) {
-    const omit = omitCarriedSnapshots([carry(firstOnly.slice(1)), carry(combined)]);
-    expect(omit(firstOnly)).toEqual(firstOnly);
-    expect(omit(both)).toEqual([]);
-  }
+  }));
+  seedResult({
+    runId: "persisted-outstanding-result",
+    childSessionKey: "agent:main:subagent:gw-prompt-recent",
+    task: "read the retained result",
+    execution: {
+      status: "terminal",
+      endedAt: Date.now() - 7_200_000,
+      outcome: { status: "ok" },
+    },
+    completion: {
+      required: true,
+      resultText: "Fixture result from the older version.",
+      terminalReply: { disposition: "visible", text: "Fixture result from the older version." },
+    },
+    delivery: { status: "failed" },
+  });
+  const current = await turnFacts("sessions_spawn");
+  const sent = omitCarriedSnapshots(stored)(current);
+  expect(sent.map((fragment) => fragment.text).join("\n")).toContain(storedRow);
+  expect(omitCarriedSnapshots([...stored, carry(sent)])(current)).toEqual([]);
+});
+
+it("clears the carried list when a turn without spawning only has a waiting result", async () => {
+  seed({ runId: "helper", execution: { status: "running", startedAt: Date.now() } });
+  const spawning = await turnFacts("sessions_spawn");
+  expect(spawning[0]?.text).toContain("run=helper");
+  await resetSubagentRegistryForTests({ persist: false });
+  seedResult({ runId: "waiting" });
+  const sent = omitCarriedSnapshots([carry(spawning)])(await turnFacts());
+  expect(sent.map((fragment) => fragment.text)).toEqual([
+    "## Active Subagents\nnone",
+    expect.stringContaining('run_json="waiting"'),
+  ]);
 });
 
 it("labels a private consumption consumed_privately while its requester wake remains", async () => {
@@ -280,7 +298,7 @@ it("labels a private consumption consumed_privately while its requester wake rem
   expectText(
     await promptFor(),
     [
-      "## Child results awaiting delivery",
+      "## Child Results Awaiting Delivery",
       "delivery=consumed_privately; requester_continuation=pending;",
     ],
     ["delivery=delivered;"],
@@ -307,7 +325,7 @@ it.each([
 
     const prompt = await promptFor({ includeSpawnContext: false });
     if (outstanding) {
-      expect(prompt).toContain("## Child results awaiting delivery");
+      expect(prompt).toContain("## Child Results Awaiting Delivery");
       expect(prompt).toContain("child result");
     } else {
       expect(prompt).toBeUndefined();
@@ -349,7 +367,7 @@ it.each([
         capabilityToolNames: new Set<string>(),
       });
       const prompt = facts.map((fragment) => fragment.text).join("\n");
-      const results = ["## Child results awaiting delivery", "batch result a", "batch result b"];
+      const results = ["## Child Results Awaiting Delivery", "batch result a", "batch result b"];
       const visible = outstanding || runId !== continuationRunId;
       expectText(prompt, visible ? results : [], visible ? [] : results);
     }
