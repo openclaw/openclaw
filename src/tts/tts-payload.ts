@@ -113,7 +113,9 @@ export async function maybeApplyTtsToPayloadCore(
   },
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<ReplyPayload> {
-  if (!isSpeechRuntimeAvailable()) {
+  const speechAvailable = isSpeechRuntimeAvailable();
+  const isFinal = !params.kind || params.kind === "final";
+  if (!speechAvailable && (isFinal || !getReplyPayloadMetadata(params.payload)?.tts?.text)) {
     return applyExplicitSpeechVisibleFallback(params.payload, params.channel);
   }
   if (params.payload.isCompactionNotice) {
@@ -139,7 +141,9 @@ export async function maybeApplyTtsToPayloadCore(
   if (!explicitTts && (autoMode === "off" || ttsMetadata?.commandReply)) {
     return params.payload;
   }
-  const activeProvider = await resolveTtsProviderAsync(config, prefsPath);
+  const activeProvider = speechAvailable
+    ? await resolveTtsProviderAsync(config, prefsPath)
+    : undefined;
 
   const reply = resolveSendableOutboundReplyParts(params.payload);
   const text = reply.text;
@@ -147,6 +151,7 @@ export async function maybeApplyTtsToPayloadCore(
     cfg,
     providerConfigs: config.providerConfigs,
     preferredProviderId: activeProvider,
+    ...(speechAvailable ? {} : { providers: [] }),
   };
   const directives =
     ttsMetadata?.tts || ttsMetadata?.ttsDirectivesParsed
@@ -179,7 +184,7 @@ export async function maybeApplyTtsToPayloadCore(
   }
 
   const mode = config.mode;
-  if (mode === "final" && params.kind && params.kind !== "final") {
+  if (mode === "final" && !isFinal) {
     return nextPayload;
   }
 
@@ -201,7 +206,7 @@ export async function maybeApplyTtsToPayloadCore(
     return nextPayload;
   }
 
-  if (textForAudio.length > maxLength) {
+  if (textForAudio.length > maxLength && (speechAvailable || !summarize)) {
     if (!summarize) {
       logVerbose(
         `TTS: truncating long text (${textForAudio.length} > ${maxLength}), summarization disabled.`,
@@ -249,6 +254,10 @@ export async function maybeApplyTtsToPayloadCore(
   }
   if (!explicitTtsText && normalizedTextForAudio.length < 10) {
     return nextPayload;
+  }
+
+  if (!speechAvailable) {
+    return applyExplicitSpeechVisibleFallback(nextPayload, params.channel, explicitTtsText);
   }
 
   const ttsStart = Date.now();

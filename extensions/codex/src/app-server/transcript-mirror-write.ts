@@ -7,6 +7,7 @@ import {
   type AgentMessage,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { applyAssistantDeliveryDirectives } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
@@ -377,6 +378,9 @@ function prepareMirrorMessage(
     privateCompletion: Reflect.get(message, "excludeFromContext") === true,
     message: messageToAppend,
   });
+  if (messageToAppend.role === "assistant") {
+    messageToAppend = applyAssistantDeliveryDirectives(structuredClone(messageToAppend));
+  }
   if (Buffer.byteLength(JSON.stringify(messageToAppend), "utf8") > MAX_MIRROR_MESSAGE_BYTES) {
     throw new CodexMirrorPayloadTooLargeError();
   }

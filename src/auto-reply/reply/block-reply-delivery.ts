@@ -11,6 +11,7 @@ import {
 type BlockReplyDelivery = {
   outcome: ReplyDispatchDeliveryOutcome;
   pending?: boolean;
+  settled?: true;
   source?: BlockReplySource;
 };
 

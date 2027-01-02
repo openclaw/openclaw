@@ -5,6 +5,7 @@ import {
   addReplyPayloadMediaFailures,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
   isRenderablePayload,
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
@@ -102,7 +103,9 @@ export function createBlockReplyDeliveryHandler(params: {
   currentMessageId?: string;
   replyThreading?: ReplyThreadingPolicy;
   normalizeStreamingText: (payload: ReplyPayload) => { text?: string; skip: boolean };
-  applyReplyToMode: (payload: ReplyPayload) => ReplyPayload;
+  applyReplyToMode: ((payload: ReplyPayload) => ReplyPayload) & {
+    releaseUnsent?: (payload?: ReplyPayload) => void;
+  };
   normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   typingSignals: TypingSignaler;
   reasoningPayloadsEnabled?: boolean;
@@ -115,6 +118,7 @@ export function createBlockReplyDeliveryHandler(params: {
   payload: ReplyPayload,
   options?: BlockReplyContext & { completed?: boolean },
 ) => Promise<void> {
+  const quotedPayloads = new Map<string, ReplyPayload>();
   const sendDirectBlockReply = async (payload: ReplyPayload, context?: BlockReplyContext) => {
     const attempt: DirectBlockDelivery = { payload, outcome: "failed-deliver", pending: true };
     params.directBlockDeliveries.push(attempt);
@@ -126,9 +130,13 @@ export function createBlockReplyDeliveryHandler(params: {
       throw error;
     });
     Object.assign(attempt, delivery, { pending: delivery.pending === true });
+    if (delivery.settled && context?.deliveryIntentId !== undefined) {
+      params.applyReplyToMode.releaseUnsent?.(quotedPayloads.get(context.deliveryIntentId));
+    }
     if (
       context?.deliveryIntentId !== undefined &&
       !delivery.pending &&
+      !delivery.settled &&
       shouldRetryReplyDispatch(delivery.outcome)
     ) {
       throw new ReplyDispatchDeliveryError(delivery.outcome);
@@ -177,6 +185,7 @@ export function createBlockReplyDeliveryHandler(params: {
     if (
       skip &&
       !hasOutboundReplyContent({ ...payload, text: undefined }) &&
+      !hasReplyPayloadSpeechContent(payload) &&
       !payload.audioAsVoice
     ) {
       return undefined;
@@ -224,10 +233,22 @@ export function createBlockReplyDeliveryHandler(params: {
     if (isSilent) {
       mediaNormalizedPayload.text = undefined;
     }
+    const intentId = options?.deliveryIntentId;
+    if (
+      intentId !== undefined &&
+      !hasOutboundReplyContent(mediaNormalizedPayload, { trimText: true })
+    ) {
+      return undefined;
+    }
     const blockPayload = copyReplyPayloadMetadata(
       payload,
-      params.applyReplyToMode(mediaNormalizedPayload),
+      intentId !== undefined && quotedPayloads.has(intentId)
+        ? mediaNormalizedPayload
+        : params.applyReplyToMode(mediaNormalizedPayload),
     );
+    if (intentId !== undefined && blockPayload.replyToId && !quotedPayloads.has(intentId)) {
+      quotedPayloads.set(intentId, mediaNormalizedPayload);
+    }
     if (blockPayload.text?.trim() !== payload.text?.trim()) {
       setReplyPayloadMetadata(blockPayload, {
         blockSourceText: undefined,
@@ -236,7 +257,12 @@ export function createBlockReplyDeliveryHandler(params: {
     }
     const blockHasNonTextContent = hasOutboundReplyContent({ ...blockPayload, text: undefined });
 
-    if (!blockPayload.text && !blockHasNonTextContent && !blockPayload.audioAsVoice) {
+    if (
+      !blockPayload.text &&
+      !blockHasNonTextContent &&
+      !hasReplyPayloadSpeechContent(blockPayload) &&
+      !blockPayload.audioAsVoice
+    ) {
       return undefined;
     }
 

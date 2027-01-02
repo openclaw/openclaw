@@ -1,5 +1,4 @@
 import {
-  deliverAgentHarnessUserInputPrompt,
   embeddedAgentLog,
   formatErrorMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
@@ -10,6 +9,8 @@ import {
   createNativeSessionBindingScope,
   withContextHandoff,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { buildSavedAssistantReply } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
+import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import type {
   TranscriptEntryAnchor,
   SessionTranscriptWriteLockParams,
@@ -358,6 +359,7 @@ async function deliverAsyncMessageBestEffort(params: {
     .join(":")}`;
   const target = params.params.sessionTarget;
   let text: string | undefined;
+  let savedDelivery: AssistantMessage["openclawDelivery"];
   let omitted = params.omittedMirrorIdentities?.has(mirrorIdentity) === true;
   if (target && !omitted) {
     let result: CodexAppServerTranscriptMirrorResult;
@@ -387,9 +389,11 @@ async function deliverAsyncMessageBestEffort(params: {
     }
 
     omitted = result.omittedMirrorIdentities?.has(mirrorIdentity) === true;
-    text = readMirroredAssistantText(
-      result.messagesPresent.find((message) => readMirrorIdentity(message) === mirrorIdentity),
+    const persisted = result.messagesPresent.find(
+      (message) => readMirrorIdentity(message) === mirrorIdentity,
     );
+    savedDelivery = persisted?.role === "assistant" ? persisted.openclawDelivery : undefined;
+    text = readMirroredAssistantText(persisted) ?? (savedDelivery ? "" : undefined);
   } else if (!omitted) {
     if (!params.params.onBlockReply) {
       return "retry";
@@ -403,11 +407,7 @@ async function deliverAsyncMessageBestEffort(params: {
   const onBlockReply = params.params.onBlockReply;
   if (onBlockReply && replyText !== undefined) {
     try {
-      await deliverAgentHarnessUserInputPrompt(
-        { onBlockReply: (payload) => onBlockReply(payload, { deliveryIntentId }) },
-        [],
-        { intro: replyText },
-      );
+      await onBlockReply(buildSavedAssistantReply(replyText, savedDelivery), { deliveryIntentId });
     } catch (error) {
       const warning = target
         ? "failed to deliver persisted codex async agent message"

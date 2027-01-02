@@ -126,7 +126,7 @@ export function createReplyToModeFilterForChannel(
   const adapter = getLoadedChannelThreadingAdapter(normalized);
   const allowExplicitReplyTagsWhenOff =
     adapter?.allowExplicitReplyTagsWhenOff ?? adapter?.allowTagsWhenOff ?? Boolean(normalized);
-  let hasThreaded = false;
+  let threadedPayload: ReplyPayload | undefined;
   const apply = (payload: ReplyPayload, preview = false): ReplyPayload => {
     const isStatusNotice = isReplyPayloadStatusNotice(payload);
     if (!payload.replyToId) {
@@ -147,7 +147,7 @@ export function createReplyToModeFilterForChannel(
       return payload;
     }
     if (isSingleUseReplyToMode(mode) && !isStatusNotice) {
-      if (hasThreaded) {
+      if (threadedPayload) {
         return setReplyPayloadMetadata(
           copyReplyPayloadMetadata(payload, {
             ...payload,
@@ -159,13 +159,16 @@ export function createReplyToModeFilterForChannel(
         );
       }
       if (!preview) {
-        hasThreaded = true;
+        threadedPayload = payload;
       }
     }
     return payload;
   };
   return Object.assign((payload: ReplyPayload) => apply(payload), {
     preview: (payload: ReplyPayload) => apply(payload, true),
+    releaseUnsent: (payload?: ReplyPayload) => {
+      threadedPayload = threadedPayload === payload ? undefined : threadedPayload;
+    },
   });
 }
 

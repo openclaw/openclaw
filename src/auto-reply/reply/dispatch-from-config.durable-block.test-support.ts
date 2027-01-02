@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { deliverAgentHarnessUserInputPrompt } from "../../agents/harness/user-input-bridge.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import {
@@ -242,6 +243,54 @@ export function registerDurableBlockRoutingTests(): void {
       );
     },
   );
+
+  it.each([
+    { name: "saved speech facts", payload: { text: "" } },
+    { name: "tagged text", payload: { text: "[[tts:text]]Spoken update.[[/tts:text]]" } },
+  ])("settles a durable block that TTS leaves silent ($name)", async ({ payload }) => {
+    setNoAbort();
+    mocks.routeReply.mockReset().mockResolvedValue({ ok: true, delivered: false });
+    ttsMocks.maybeApplyTtsToPayload.mockImplementationOnce(async (params) => ({
+      ...(params as { payload: ReplyPayload }).payload,
+      text: undefined,
+    }));
+    installThreadingTestPlugin({ id: "telegram" });
+    const directBlockDeliveries: DirectBlockDelivery[] = [];
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "telegram:999",
+      }),
+      cfg: automaticDirectReplyConfig,
+      dispatcher: createDispatcher(),
+      replyResolver: async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const send = createBlockReplyDeliveryHandler({
+          onBlockReply: requireBlockReplyHandler(opts?.onBlockReply),
+          normalizeStreamingText: ({ text }) => ({ text, skip: !text }),
+          applyReplyToMode: (reply) => reply,
+          typingSignals: createQuietTypingSignaler(),
+          blockStreamingEnabled: false,
+          blockReplyPipeline: null,
+          directBlockDeliveries,
+        });
+        await send(
+          setReplyPayloadMetadata(
+            { ...payload },
+            { tts: { tagged: true, text: "Spoken update." } },
+          ),
+          { deliveryIntentId: "block-reply:v1:codex-app-server:thread:turn:silent" },
+        );
+        return undefined;
+      },
+    });
+
+    expect(mocks.routeReply).not.toHaveBeenCalled();
+    expect(directBlockDeliveries).toMatchObject([
+      { outcome: "delivered-not-visible", pending: false },
+    ]);
+  });
 
   it("keeps same-channel stable block delivery on the resolved source account", async () => {
     setNoAbort();

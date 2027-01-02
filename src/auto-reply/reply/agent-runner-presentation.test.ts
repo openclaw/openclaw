@@ -4,6 +4,8 @@ import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloa
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
+  buildSavedAssistantReply,
+  getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
@@ -13,6 +15,7 @@ import { createAgentTurnPresentation } from "./agent-runner-presentation.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import { createReplyToModeFilterForChannel } from "./reply-threading.js";
 import { createTypingSignaler } from "./typing-mode.js";
 import { createTypingController } from "./typing.js";
 
@@ -27,6 +30,8 @@ function createPresentation(
     onBlockReply?: GetReplyOptions["onBlockReply"];
     onPreparedBlockReply?: GetReplyOptions["onPreparedBlockReply"];
     pipeline?: AgentTurnParams["blockReplyPipeline"];
+    blockStreamingEnabled?: boolean;
+    applyReplyToMode?: AgentTurnParams["applyReplyToMode"];
   } = {},
 ) {
   const typing = createTypingController({});
@@ -45,9 +50,9 @@ function createPresentation(
         mode: "never",
       }),
     replyOperation: options.replyOperation,
-    blockStreamingEnabled: true,
+    blockStreamingEnabled: options.blockStreamingEnabled ?? true,
     blockReplyPipeline: options.pipeline ?? null,
-    applyReplyToMode: (payload: ReplyPayload) => payload,
+    applyReplyToMode: options.applyReplyToMode ?? ((payload: ReplyPayload) => payload),
   } as unknown as AgentTurnParams;
   const presentation = createAgentTurnPresentation({
     turn,
@@ -114,6 +119,64 @@ it.each(["direct", "buffered"] as const)(
     }
   },
 );
+
+it.each([true, false])(
+  "retries a speech-only async update through the block handler (streaming=%s)",
+  async (blockStreamingEnabled) => {
+    const onPreparedBlockReply = vi
+      .fn<NonNullable<GetReplyOptions["onPreparedBlockReply"]>>()
+      .mockRejectedValueOnce(new Error("channel unavailable"))
+      .mockResolvedValue(undefined);
+    const presentation = createPresentation({ onPreparedBlockReply, blockStreamingEnabled });
+    const handler = expectDefined(presentation.blockReplyHandler, "block reply handler");
+    const context = { deliveryIntentId: "block-reply:v1:codex-app-server:thread:turn:item" };
+    const tts = { tagged: true as const, text: "Spoken update." };
+    const send = async (saved: { replyToCurrent: true; tts?: typeof tts }) =>
+      await handler(buildSavedAssistantReply("", saved), context);
+    try {
+      await expect(send({ replyToCurrent: true, tts })).rejects.toThrow("channel unavailable");
+      await send({ replyToCurrent: true, tts });
+      expect(onPreparedBlockReply).toHaveBeenCalledTimes(2);
+      for (const [plan] of onPreparedBlockReply.mock.calls) {
+        expect(plan.payload).toMatchObject({ text: "", replyToCurrent: true, replyToTag: true });
+        expect(getReplyPayloadMetadata(plan.payload)?.tts).toEqual(tts);
+      }
+
+      await send({ replyToCurrent: true });
+      await handler(setReplyPayloadMetadata({ text: "NO_REPLY" }, { silentReply: true }), context);
+      expect(onPreparedBlockReply).toHaveBeenCalledTimes(2);
+    } finally {
+      presentation.typing.cleanup();
+    }
+  },
+);
+
+it.each([
+  { mode: "first", quotes: ["message-7", "message-7", undefined] },
+  { mode: "batched", quotes: ["message-7", "message-7", undefined] },
+  { mode: "all", quotes: ["message-7", "message-7", "message-8"] },
+  { mode: "off", quotes: ["message-7", "message-7", "message-8"] },
+] as const)("keeps an async update's quote on retry (replyToMode=$mode)", async (scenario) => {
+  const onBlockReply = vi
+    .fn<NonNullable<GetReplyOptions["onBlockReply"]>>()
+    .mockRejectedValueOnce(new Error("channel unavailable"))
+    .mockResolvedValue(undefined);
+  const presentation = createPresentation({
+    onBlockReply,
+    applyReplyToMode: createReplyToModeFilterForChannel(scenario.mode, "telegram"),
+  });
+  const handler = expectDefined(presentation.blockReplyHandler, "block reply handler");
+  const send = async (item: string, replyToId: string) =>
+    await handler(buildSavedAssistantReply("Update.", { replyToId }), { deliveryIntentId: item });
+  try {
+    await expect(send("update-1", "message-7")).rejects.toThrow("channel unavailable");
+    await send("update-1", "message-7");
+    await send("update-2", "message-8");
+    expect(onBlockReply.mock.calls.map(([payload]) => payload.replyToId)).toEqual(scenario.quotes);
+  } finally {
+    presentation.typing.cleanup();
+  }
+});
 
 it("refreshes typing for whitespace appended while typing sends are failing", async () => {
   vi.useFakeTimers();
