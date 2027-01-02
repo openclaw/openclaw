@@ -354,9 +354,14 @@ pub fn build(
 
 pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        let _ = app.run_on_main_thread(move || {
+            if window.state::<DesktopState>().is_quitting() {
+                return;
+            }
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        });
     }
 }
 
@@ -626,6 +631,44 @@ fn toggle_autostart(app: &AppHandle, item: &CheckMenuItem<tauri::Wry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an isolated native X11 display and session bus"]
+    fn queued_window_reveal_respects_quit_at_delivery() {
+        use tauri::RunEvent;
+
+        let state = DesktopState::new(tauri::Url::parse("tauri://localhost/").unwrap());
+        let app = tauri::Builder::default()
+            .any_thread()
+            .manage(state.clone())
+            .build(tauri::generate_context!())
+            .unwrap();
+        let window = tauri::WindowBuilder::new(&app, "main")
+            .visible(false)
+            .build()
+            .unwrap();
+        let queue_reveal = |app: &AppHandle| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| show_window(app));
+            });
+        };
+        let code = app.run_return(move |app, event| match event {
+            RunEvent::Ready => queue_reveal(app),
+            RunEvent::MainEventsCleared if !state.is_quitting() => {
+                assert!(window.is_visible().unwrap());
+                window.hide().unwrap();
+                queue_reveal(app);
+                assert!(state.claim_quit());
+            }
+            RunEvent::MainEventsCleared => {
+                assert!(!window.is_visible().unwrap());
+                app.exit(0);
+            }
+            _ => {}
+        });
+        assert_eq!(code, 0);
+    }
 
     #[test]
     fn linux_shortcut_support_follows_x11_session_facts() {
