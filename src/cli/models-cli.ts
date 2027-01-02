@@ -721,6 +721,7 @@ export function registerModelsCli(program: Command) {
     );
 
   const order = auth.command("order").description("Manage per-agent auth profile order overrides");
+  applyParentDefaultHelpAction(order.helpCommand(true));
 
   order
     .command("get")

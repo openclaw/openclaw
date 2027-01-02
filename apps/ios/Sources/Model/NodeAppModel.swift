@@ -1029,6 +1029,7 @@ final class NodeAppModel {
                   let binding = self.sidebarCredentialBinding else { return nil }
             return (cache, gatewayID, binding)
         }
+        let privateImages = incognito ? OpenClawChatImageMemory() : nil
         return IOSGatewayChatTransport(
             gateway: self.operatorSession,
             widgetGateway: self.nodeGateway,
@@ -1036,6 +1037,21 @@ final class NodeAppModel {
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             imageCacheProvider: incognito ? nil : imageCacheProvider,
+            imageScopeProvider: { [weak self] target in
+                guard let self, !self.isResettingClientDatabases,
+                      let memory = privateImages ?? self.clientDatabases?.mediaCache?.decodedImages,
+                      let gatewayID = self.chatTranscriptCacheGatewayID,
+                      let binding = self.sidebarCredentialBinding else { return nil }
+                return OpenClawChatImageScope(memory: memory) { id in
+                    OpenClawChatMediaCacheKey(
+                        gatewayID: gatewayID,
+                        credentialBinding: binding,
+                        sessionKey: target.sessionKey,
+                        agentID: target.agentID,
+                        artifactID: id,
+                        variant: .intermediate)
+                }
+            },
             sourceResourceLoader: IOSSourceResourceLoader(
                 gateway: self.operatorSession, connectionProvider: connectionProvider),
             subscriptions: self.chatMessageSubscriptions,

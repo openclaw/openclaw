@@ -3,7 +3,12 @@ import { Type } from "typebox";
 import type { ResearchRequest } from "./contract.js";
 import type { ResearchExecution } from "./execution.js";
 import type { ResearchMemo } from "./jobs.js";
-import { runPortableResearch, SearchRefused, type ResearchIO } from "./portable.js";
+import {
+  runPortableResearch,
+  SearchRefused,
+  TemporarySearchFailure,
+  type ResearchIO,
+} from "./portable.js";
 import { parseValue } from "./validation.js";
 
 const fetchSchema = Type.Object(
@@ -34,7 +39,20 @@ const toolEnvelopeSchema = Type.Object(
     ok: Type.Boolean(),
     error: Type.Optional(Type.Object({ code: Type.String() }, { additionalProperties: true })),
     retrievedAt: Type.Optional(Type.String()),
-    output: Type.Optional(Type.Object({ details: Type.Unknown() }, { additionalProperties: true })),
+    output: Type.Optional(
+      Type.Object(
+        {
+          details: Type.Unknown(),
+          metadata: Type.Optional(
+            Type.Object(
+              { retryable: Type.Optional(Type.Boolean()) },
+              { additionalProperties: true },
+            ),
+          ),
+        },
+        { additionalProperties: true },
+      ),
+    ),
   },
   { additionalProperties: true },
 );
@@ -52,11 +70,16 @@ export async function executePortableResearch(
     signal?.throwIfAborted();
     context.assertInvocationCurrent();
   };
-  const invoke = async (name: string, args: Record<string, unknown>, workSignal: AbortSignal) => {
+  const invoke = async (
+    name: string,
+    args: Record<string, unknown>,
+    workSignal: AbortSignal,
+    retry = false,
+  ) => {
     assertCurrent();
     const response = parseValue(
       toolEnvelopeSchema,
-      await memo(`${name}:${JSON.stringify(args)}`, async () => {
+      await memo(`${name}:${JSON.stringify(args)}${retry ? ":retry" : ""}`, async () => {
         const receipt = parseValue(
           toolEnvelopeSchema,
           await api.runtime.gateway.request(
@@ -92,7 +115,11 @@ export async function executePortableResearch(
     if (!response.ok || !response.output) {
       throw new Error(`${name} unavailable under current tool policy`);
     }
-    return { details: response.output.details, retrievedAt: response.retrievedAt };
+    return {
+      details: response.output.details,
+      retryable: response.output.metadata?.retryable,
+      retrievedAt: response.retrievedAt,
+    };
   };
   const report = await runPortableResearch(
     request,
@@ -142,11 +169,25 @@ export async function executePortableResearch(
           },
         };
       },
-      search: async (query, workSignal) => {
-        const result = parseValue(
-          searchSchema,
-          (await invoke("web_search", { query, count: 5 }, workSignal)).details,
+      search: async (query, workSignal, retry) => {
+        const { details, retryable } = await invoke(
+          "web_search",
+          { query, count: 5 },
+          workSignal,
+          retry,
         );
+        if (
+          details &&
+          typeof details === "object" &&
+          "kind" in details &&
+          details.kind === "error" &&
+          "error" in details &&
+          details.error === "provider_error" &&
+          retryable === true
+        ) {
+          throw new TemporarySearchFailure();
+        }
+        const result = parseValue(searchSchema, details);
         const hits = "results" in result ? result.results : (result.citations ?? []);
         return hits.map((hit) => ({ url: hit.url, title: hit.title ?? hit.url }));
       },

@@ -66,6 +66,7 @@ export type DiagnosticRuntimeMeasurementFields =
 type PostgresStatementTiming = {
   operation: string;
   store: string;
+  backendPid?: number;
   namespace?: string;
   collection?: string;
   startedAt: number;
@@ -81,6 +82,9 @@ export type PostgresWorkerTiming = {
 
 export type PostgresStatementBatch = {
   failed?: true;
+  bridgeMs?: number;
+  roundTrips?: number;
+  statementMs?: number;
   statements: PostgresStatementTiming[];
   dropped: number;
 };
