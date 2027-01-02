@@ -74,24 +74,43 @@ describe("prompt updates for a section with few changed lines", () => {
     expect(update).toContain("## Notices\nSecond.");
   });
 
-  it("sends the whole section again once an earlier partial update has left the history", () => {
-    const start = tools.slice(0, 12);
-    const added = Array.from({ length: 70 }, (_, index) => tool(`late_${index}`));
-    const states = [start, [...start, "- Note."]];
-    for (const line of added) {
-      states.push([...states.at(-1)!, line]);
-    }
-    const prompts = states.map(prompt);
-    const sent = prompts
-      .slice(1)
-      .map((current, index) =>
-        buildSystemUpdateMessage(updateOf(prompts[index]!, current), "prompt-update", false),
-      );
-    const [prefix, renderedPrefix] = [prompts[0]!, prompts.at(-1)!];
-    expect(reconcilePromptUpdate({ prefix, renderedPrefix, history: sent })).toBeUndefined();
-    const update = reconcilePromptUpdate({ prefix, renderedPrefix, history: sent.slice(1) });
+  it.each([
+    [12, 70],
+    [40, 1],
+  ])(
+    "sends all of %i lines and %i later ones once an update has left the history",
+    (kept, late) => {
+      const start = tools.slice(0, kept);
+      const added = Array.from({ length: late }, (_, index) => tool(`late_${index}`));
+      const states = [start, [...start, "- Note."]];
+      for (const line of added) {
+        states.push([...states.at(-1)!, line]);
+      }
+      const prompts = states.map(prompt);
+      const sent = prompts
+        .slice(1)
+        .map((current, index) =>
+          buildSystemUpdateMessage(updateOf(prompts[index]!, current), "prompt-update", false),
+        );
+      const [prefix, renderedPrefix] = [prompts[0]!, prompts.at(-1)!];
+      expect(reconcilePromptUpdate({ prefix, renderedPrefix, history: sent })).toBeUndefined();
+      const update = reconcilePromptUpdate({ prefix, renderedPrefix, history: sent.slice(1) });
+      expect(update).not.toContain("Partial update");
+      expect(update).toContain([...start, "- Note.", ...added].join("\n"));
+    },
+  );
+
+  it("sends the whole section when the chat still has two with that heading", () => {
+    const fresh = updateOf(prompt(without("tool_7")), prompt(tools));
+    expect(fresh).toContain("Partial update");
+    const update = reconcilePromptUpdate({
+      prefix: prompt(tools).replace("## Tooling\n", "## Tooling\nShare it.\n## Tooling\n"),
+      renderedPrefix: prompt(tools),
+      history: [],
+      fresh,
+    });
     expect(update).not.toContain("Partial update");
-    expect(update).toContain([...start, "- Note.", ...added].join("\n"));
+    expect(update).toContain(tools.join("\n"));
   });
 
   it("sends a section with a quoted code example in full", () => {
