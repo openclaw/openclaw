@@ -3,6 +3,9 @@ import type { EmbeddedAgentMeta } from "../types.js";
 import type {
   EmbeddedContextAccountingEvent,
   ReadOverflowSystemPrompt,
+  RejectedPrompt,
+  SummaryFallback,
+  SummaryHandOff,
 } from "./internal-params.js";
 
 // Capture only these scalars, never the model's headers or the request history.
@@ -27,6 +30,9 @@ export function captureOverflowSystemPrompt(
 
 export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?: boolean) {
   let settledToolEffects = initialSettledToolEffects;
+  let summaryHandOff: SummaryHandOff | undefined;
+  let summaryFallbackSpent = false;
+  let rejectedPrompt: RejectedPrompt | undefined;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
@@ -34,14 +40,33 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     // SAFETY: Only the active attempt's budget callback can supply its route-checked reader.
     readOverflowSystemPrompt: undefined as ReadOverflowSystemPrompt | undefined,
     lastCompactionTokensAfter: undefined as number | undefined,
+    get rejectedPrompt() {
+      return rejectedPrompt;
+    },
+    set rejectedPrompt(rejected: RejectedPrompt | undefined) {
+      rejectedPrompt = rejected;
+    },
     // SAFETY: The snapshot starts absent; typed accounting events supply its later values.
     currentContextSnapshot: undefined as { tokens: number | undefined } | undefined,
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
     overflowRecoveryAttempted: false,
     rejectedHistoryCompactionAttempted: false,
+    requestTooLargeRecoveryAttempted: false,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
     repetitiveOutputContinueAttempted: false,
+    handOffSummary(next: SummaryHandOff | undefined, fallbacksFailed = false) {
+      summaryHandOff = next;
+      summaryFallbackSpent ||= fallbacksFailed;
+    },
+    takeSummaryFallback(): SummaryFallback | undefined {
+      const handOff = summaryHandOff;
+      summaryHandOff = undefined;
+      if (handOff) {
+        return { handOff };
+      }
+      return summaryFallbackSpent ? undefined : {};
+    },
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;
@@ -54,8 +79,10 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
       if (event.kind === "compaction") {
         state.autoCompactionCount += 1;
         state.lastCompactionTokensAfter = tokens;
+        rejectedPrompt = undefined;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
+        state.requestTooLargeRecoveryAttempted = false;
         state.degenerateOutputRetryAttempted = false;
       }
     },

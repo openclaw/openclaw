@@ -63,6 +63,7 @@ export class QaGatewayChildLifecycle {
   private readonly keepTemp = process.env.OPENCLAW_QA_KEEP_TEMP === "1";
 
   repoRoot?: string;
+  onProcessSpawn?: (process: { kind: "gateway" | "cli"; pid: number }) => void;
 
   get signal() {
     return this.cancellation.signal;
@@ -98,6 +99,9 @@ export class QaGatewayChildLifecycle {
     }
     this.spawned ||= child.pid !== undefined;
     this.processes.add(owned);
+    if (child.pid !== undefined) {
+      this.onProcessSpawn?.({ kind, pid: child.pid });
+    }
     return owned;
   }
 

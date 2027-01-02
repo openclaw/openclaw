@@ -214,6 +214,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 params.replyOptions?.onRunVerbosityResolved?.(settings);
               },
               onObservedReplyDelivery: state.markObservedReplyDelivery,
+              onExecRequestOwnersCaptured: state.noteExecRequestOwners,
+              questionPromptsHidden:
+                state.sendPolicyDenied || state.suppressAcpChildUserDelivery || deferFinalTtsText,
               typingPolicy: typing.typingPolicy,
               suppressTyping: typing.suppressTyping,
               onPartialReply: deferFinalTtsText
@@ -466,6 +469,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 );
                 return pending;
               },
+              progressCardVisibleInChat: state.progressCardVisibleInChat,
               onPlanUpdate: async (payload) => {
                 if (isDispatchOperationAborted()) {
                   return;
@@ -546,7 +550,18 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         2_048,
       );
     }
+    const operation = state.getDispatchReplyOperation();
+    const answered =
+      !failedAgentRun &&
+      operation?.sourceReplyDelivered === true &&
+      operation.result?.kind !== "failed";
     failDispatchReplyOperation(error, "failed");
+    if (answered) {
+      await state.markObservedReplyDelivery().catch((observerError: unknown) => {
+        logVerbose(`observed reply delivery callback failed: ${String(observerError)}`);
+      });
+      return undefined;
+    }
     if (!didDeliverVisiblePartialReply) {
       return adopted &&
         isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&

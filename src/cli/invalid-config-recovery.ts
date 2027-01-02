@@ -1,7 +1,7 @@
 import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { ExitError, type RuntimeEnv } from "../runtime.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatConfigRecoveryCommand } from "./config-recovery-hints.js";
 import { isTerminalInteractive } from "./terminal-interactivity.js";
 
 export async function offerInvalidConfigRecovery(params: {
@@ -9,7 +9,7 @@ export async function offerInvalidConfigRecovery(params: {
   runDoctor?: () => Promise<void>;
   retry: () => Promise<void>;
 }): Promise<boolean> {
-  const command = formatCliCommand("openclaw doctor --fix");
+  const command = formatConfigRecoveryCommand("openclaw doctor --fix");
   const printCommand = () =>
     withoutFileLogging(() =>
       params.runtime.error(`Run "${command}" to repair the config, then retry.`),
@@ -20,7 +20,23 @@ export async function offerInvalidConfigRecovery(params: {
   }
 
   const { promptYesNo } = await import("./prompt.js");
-  if (!(await promptYesNo(`Run "${command}" now?`, true))) {
+  const question = `Run "${command}" now?`;
+  let consent: boolean;
+  if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), 30_000);
+    consent = await promptYesNo(question, true, deadline.signal)
+      .catch((error: unknown) => {
+        if (!deadline.signal.aborted) {
+          throw error;
+        }
+        return false;
+      })
+      .finally(() => clearTimeout(timer));
+  } else {
+    consent = await promptYesNo(question, true);
+  }
+  if (!consent) {
     printCommand();
     return false;
   }

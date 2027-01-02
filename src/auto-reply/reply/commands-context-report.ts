@@ -14,14 +14,10 @@ import {
   resolveBootstrapTotalMaxChars,
 } from "../../agents/embedded-agent-helpers/bootstrap.js";
 import { estimateMessageChars } from "../../agents/embedded-agent-runner/tool-result-char-estimator.js";
-import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
-import { selectModelCatalogRuntimeEntry } from "../../agents/model-catalog-view.js";
-import { resolveModelContextWindowProfile } from "../../agents/model-context-window.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { readModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
-import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import {
   resolveProjectedSessionContextBudgetStatus,
   resolveProjectedSessionContextTokens,
@@ -49,8 +45,9 @@ import {
   latestRunCacheHitRate,
   promptCacheHitRate,
 } from "../../shared/prompt-cache-hit-rate.js";
-import { formatUsd } from "../../utils/usage-format.js";
+import { formatUsd, formatUsdLowerBound } from "../../utils/usage-format.js";
 import type { ReplyPayload } from "../types.js";
+import { resolveCommandContextModel } from "./commands-context-model.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { renderContextTreemapPng } from "./context-treemap.js";
 
@@ -180,7 +177,9 @@ function formatContextBudget(params: {
         totalRate === null ? null : `${formatPromptCacheHitRate(totalRate)} cache`,
         total.totalCost === 0 && total.missingCostEntries > 0
           ? "unpriced"
-          : `${partial ? "≥ " : ""}${formatUsd(total.totalCost)}`,
+          : partial
+            ? `≥ ${formatUsdLowerBound(total.totalCost)}`
+            : formatUsd(total.totalCost),
       ].filter(Boolean)
     : [];
   if (latestRun.length || sessionTotal.length) {
@@ -336,50 +335,18 @@ async function resolveReportContextTokens(
   model: string,
 ): Promise<number | null> {
   const agentId = resolveContextReportAgentId(params);
-  const runtime = resolveEffectiveAgentRuntime({
-    cfg: params.cfg,
+  const { runtime, profile, modelContextTokens } = await resolveCommandContextModel(
+    params,
     agentId,
-    sessionKey: params.sessionKey,
-    sessionEntry: targetSessionEntry,
-    provider: params.provider,
-    modelId: model,
-  });
-  const { getPreparedModelCatalogSnapshot } =
-    await import("../../agents/prepared-model-catalog.js");
-  const catalog = getPreparedModelCatalogSnapshot({
-    config: params.cfg,
-    agentId,
-    agentDir: params.agentDir,
-    workspaceDir: params.workspaceDir,
-  });
-  const entry = findModelInCatalog(catalog?.entries ?? [], params.provider, model);
-  const modelEntry = entry
-    ? selectModelCatalogRuntimeEntry({
-        entry,
-        routeVariants: catalog?.routeVariants ?? [],
-        runtimeId: runtime,
-        allowApiFallback: false,
-      }).entry
-    : catalog
-      ? undefined
-      : findModelInCatalog(
-          (params.thinkingCatalog ?? []).filter((candidate) =>
-            candidate.nativeRuntime
-              ? candidate.nativeRuntime === runtime
-              : ["openclaw", "auto", candidate.provider].includes(runtime),
-          ),
-          params.provider,
-          model,
-        );
+    targetSessionEntry,
+    model,
+  );
   const modelContext = resolveModelContextTokenProjection({
     cfg: params.cfg,
     provider: params.provider,
     model,
-    modelContextTokens: modelEntry?.contextTokens,
-    modelContextWindow: resolveModelContextWindowProfile({
-      catalogEntry: modelEntry,
-      selected: targetSessionEntry?.contextWindow,
-    }).contextTokens,
+    modelContextTokens,
+    modelContextWindow: profile.contextTokens,
     allowCacheLookup: false,
   });
   return (
@@ -546,7 +513,11 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     const status = f.missing ? "MISSING" : f.truncated ? "TRUNCATED" : "OK";
     const raw = f.missing ? "0" : formatCharsAndTokens(f.rawChars);
     const injected = f.missing ? "0" : formatCharsAndTokens(f.injectedChars);
-    return `- ${label}: ${status} | raw ${raw} | injected ${injected}`;
+    const budget = f.profileBudget;
+    const profileLimit = budget
+      ? ` | profile limit ${formatInt(Math.min(budget.maxChars, budget.remainingChars))} chars`
+      : "";
+    return `- ${label}: ${status} | raw ${raw} | injected ${injected}${profileLimit}`;
   });
 
   const sandboxLine = `Sandbox: mode=${report.sandbox?.mode ?? "unknown"} sandboxed=${report.sandbox?.sandboxed ?? false}`;
@@ -595,12 +566,18 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     perFile > 0 ? `${perFile} file(s) exceeded max/file` : null,
     total > 0 ? `${total} file(s) hit max/total` : null,
   ].filter(Boolean);
+  const profileLimited = truncatedBootstrapFiles.some((file) => file.profileBudget);
+  const warningLabel = profileLimited
+    ? "Bootstrap context reached a workspace budget"
+    : "Bootstrap context is over configured limits";
   const bootstrapWarningLines =
     truncatedBootstrapFiles.length > 0
       ? [
-          `⚠ Bootstrap context is over configured limits: ${truncatedBootstrapFiles.length} file(s) truncated (${formatInt(bootstrapAnalysis.totals.rawChars)} raw chars -> ${formatInt(bootstrapAnalysis.totals.injectedChars)} injected chars).`,
+          `⚠ ${warningLabel}: ${truncatedBootstrapFiles.length} file(s) truncated (${formatInt(bootstrapAnalysis.totals.rawChars)} raw chars -> ${formatInt(bootstrapAnalysis.totals.injectedChars)} injected chars).`,
           ...(truncationCauseParts.length ? [`Causes: ${truncationCauseParts.join("; ")}.`] : []),
-          "Tip: increase this agent's `agents.entries.*.bootstrapMaxChars` / `agents.entries.*.bootstrapTotalMaxChars` override, or the matching `agents.defaults.*` fallback, if this truncation is not intentional.",
+          profileLimited
+            ? "Setting either `bootstrapMaxChars` or `bootstrapTotalMaxChars` explicitly replaces the profile workspace budget."
+            : "Tip: increase this agent's `agents.entries.*.bootstrapMaxChars` / `agents.entries.*.bootstrapTotalMaxChars` override, or the matching `agents.defaults.*` fallback, if this truncation is not intentional.",
         ]
       : [];
   const contextWindowLabel = session.contextTokens != null ? formatInt(session.contextTokens) : "?";
@@ -643,8 +620,15 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     const currentTurnChars = report.currentTurn
       ? report.currentTurn.promptChars + report.currentTurn.runtimeContextChars
       : 0;
+    const toolDescriptionChars = report.tools.entries.reduce(
+      (sum, tool) => sum + (tool.summaryChars ?? 0),
+      0,
+    );
     const trackedPromptChars =
-      report.systemPrompt.chars + report.tools.schemaChars + currentTurnChars;
+      report.systemPrompt.chars +
+      report.tools.schemaChars +
+      toolDescriptionChars +
+      currentTurnChars;
     const trackedPromptLine = `Tracked prompt estimate: ${formatCharsAndTokens(trackedPromptChars)}`;
     const actualContextLine =
       cachedContextUsageTokens != null

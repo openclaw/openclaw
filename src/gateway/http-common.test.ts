@@ -25,13 +25,16 @@ import {
 } from "./http-common.js";
 import { makeMockHttpReqRes, makeMockHttpResponse } from "./test-http-response.js";
 
-const readJsonBodyMock = vi.hoisted(() => vi.fn());
+const readJsonBodyWithLimitMock = vi.hoisted(() => vi.fn());
 
 // mock-isolation: Drive body-read failures without loading hook config or dispatch state.
-vi.mock("./hooks.js", () => ({ readJsonBody: readJsonBodyMock }));
+vi.mock("../infra/http-body.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/http-body.js")>()),
+  readJsonBodyWithLimit: readJsonBodyWithLimitMock,
+}));
 
 beforeEach(() => {
-  readJsonBodyMock.mockReset();
+  readJsonBodyWithLimitMock.mockReset();
   resetDiagnosticEventsForTest();
 });
 
@@ -50,7 +53,7 @@ const errorBody = (message: string, type = "invalid_request_error") => ({
 });
 
 function mockDisconnect(
-  socket = new EventEmitter(),
+  socket: EventEmitter,
   resSocket: EventEmitter | null = socket,
   controller = new AbortController(),
 ) {
@@ -101,10 +104,10 @@ it("sendRateLimited responds with 429 and no Retry-After when retryAfterMs is om
 
 describe("readJsonBodyOrError", () => {
   it.each([
-    ["payload too large", 413, "Payload too large"],
-    ["request body timeout", 408, "Request body timeout"],
-  ] as const)("rejects %s with complete response", async (error, status, message) => {
-    readJsonBodyMock.mockResolvedValueOnce({ ok: false, error });
+    ["PAYLOAD_TOO_LARGE", 413, "Payload too large"],
+    ["REQUEST_BODY_TIMEOUT", 408, "Request body timeout"],
+  ] as const)("rejects %s with complete response", async (code, status, message) => {
+    readJsonBodyWithLimitMock.mockResolvedValueOnce({ ok: false, code, error: message });
     const events: DiagnosticEventPayload[] = [];
     const stop = onDiagnosticEvent((event) => events.push(event));
     const tasks: Promise<unknown>[] = [];
@@ -139,7 +142,11 @@ describe("readJsonBodyOrError", () => {
   });
 
   it("responds with 400 for other parse failures", async () => {
-    readJsonBodyMock.mockResolvedValueOnce({ ok: false, error: "bad json" });
+    readJsonBodyWithLimitMock.mockResolvedValueOnce({
+      ok: false,
+      code: "INVALID_JSON",
+      error: "bad json",
+    });
     const { res, end } = makeMockHttpResponse();
     const destroy = vi.spyOn(res.req, "destroy");
     expect(await readJsonBodyOrError(res.req, res, 1024)).toBeUndefined();

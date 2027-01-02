@@ -2,9 +2,7 @@ import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  attachInternalToolResultContentSource,
   getInternalToolResultContentSource,
-  isKnownCleanToolResult,
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentLoopConfig, AgentMessage } from "./types.js";
@@ -28,7 +26,10 @@ const memoryRecallTools = new Set([
 ]);
 
 function unresolvedRecall(message: ToolResultMessage): boolean {
-  if (!memoryRecallTools.has(message.toolName) || isKnownCleanToolResult(message)) {
+  if (
+    !memoryRecallTools.has(message.toolName) ||
+    asOptionalRecord(Reflect.get(message, "__openclaw"))?.turnTainted === false
+  ) {
     return false;
   }
   const details = asOptionalRecord(message.details);
@@ -64,7 +65,7 @@ export function createTurnTaintReader() {
   let overlappingResults: Map<string, string> | undefined;
   return (message: AgentMessage): boolean | undefined => {
     if (message.role === "user") {
-      return false;
+      return asOptionalRecord(Reflect.get(message, "provenance"))?.mcpTask === true;
     }
     if (messageTaintsTurn(message)) {
       return true;
@@ -144,19 +145,17 @@ export function withToolResultContentSource<T extends ToolResultMessage>(
   message: T,
   source: ObservedToolResultContentSource | undefined,
 ): T {
-  if (!source) {
-    return memoryRecallTools.has(message.toolName)
-      ? attachInternalToolResultContentSource(message, "clean")
-      : message;
+  if (!source && !memoryRecallTools.has(message.toolName)) {
+    return message;
   }
-  if (source === "untrusted-memory") {
-    return attachInternalToolResultContentSource(message, source);
-  }
+  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
   return {
     ...message,
     __openclaw: {
-      ...asOptionalRecord(Reflect.get(message, "__openclaw")),
-      resultContentSource: source,
+      ...metadata,
+      ...(source === "network"
+        ? { resultContentSource: source }
+        : { turnTainted: source === "untrusted-memory" || metadata?.turnTainted === true }),
     },
   };
 }

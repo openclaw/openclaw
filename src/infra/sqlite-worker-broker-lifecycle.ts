@@ -1,9 +1,12 @@
+import os from "node:os";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
+import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
+import { extractErrorCode, readErrorCause } from "./errors.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
@@ -23,7 +26,10 @@ import {
   createSqliteLifecycleAggregateError,
   throwSqliteLifecycleErrors,
 } from "./sqlite-lifecycle-errors.js";
-import { SQLITE_WORKER_ADMISSION_TIMEOUT_MS } from "./sqlite-worker-broker-admission.js";
+import {
+  hasSqliteWorkerStoreCapacity,
+  SQLITE_WORKER_ADMISSION_TIMEOUT_MS,
+} from "./sqlite-worker-broker-admission.js";
 import { receiveSqliteWorkerReply } from "./sqlite-worker-broker-reply.js";
 import type {
   Actor,
@@ -35,8 +41,13 @@ import type {
 } from "./sqlite-worker-broker.types.js";
 import { SqliteWorkerError, type SqliteWorkerReply } from "./sqlite-worker-contract.js";
 import type { SqliteWorkerInputAdmission } from "./sqlite-worker-input-admission.js";
+import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { SqliteWorkerSlotCustody } from "./sqlite-worker-request-custody.js";
-import { createCpuTrackedWorker, receiveWorkerMemoryPort } from "./worker-cpu.js";
+import {
+  createCpuTrackedWorker,
+  markWorkerRetirement,
+  receiveWorkerMemoryPort,
+} from "./worker-cpu.js";
 
 type SqliteWorkerEvents = {
   on(event: "message", listener: (reply: SqliteWorkerReply) => void): unknown;
@@ -120,9 +131,16 @@ export function createSqliteWorkerLifecycle({
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
     const shareWorkers = explicitSqliteCloseReleasesNativeResources;
-    const pool = [...slots].filter((slot) => slot.carrierClass === options.carrierClass);
+    const pool = [...slots].filter(
+      (slot) =>
+        slot.carrierClass === options.carrierClass &&
+        slot.postgresWriter === options.postgresWriter,
+    );
     const maxWorkers =
-      options.carrierClass && options.carrierClass !== "agent" ? 1 : limits.maxWorkers;
+      options.postgresWriter !== undefined ||
+      (options.carrierClass && options.carrierClass !== "agent")
+        ? 1
+        : limits.maxWorkers;
     const available = pool.filter(
       (slot) => !slot.custody.retired && slot.runtimeGeneration === options.runtimeGeneration,
     );
@@ -134,7 +152,9 @@ export function createSqliteWorkerLifecycle({
       !pool.some((slot) => slot.borrowedGenerationSlot);
     if (
       !borrowedGenerationSlot &&
-      (shareWorkers ? pool.length >= maxWorkers : slots.size >= limits.maxStores)
+      (shareWorkers
+        ? pool.length >= maxWorkers
+        : !hasSqliteWorkerStoreCapacity(slots, limits.maxStores, options.postgresStore))
     ) {
       if (!available.length || !shareWorkers) {
         const retiring = (shareWorkers ? pool : [...slots]).filter((slot) => slot.custody.retired);
@@ -194,7 +214,13 @@ export function createSqliteWorkerLifecycle({
   function createSlot(
     options: Pick<
       PreparedSqliteWorkerOpen,
-      "carrierUrl" | "runtimeGeneration" | "assertCurrent" | "signal" | "carrierClass"
+      | "carrierUrl"
+      | "runtimeGeneration"
+      | "assertCurrent"
+      | "signal"
+      | "carrierClass"
+      | "postgresWriter"
+      | "postgresStore"
     >,
     borrowedGenerationSlot: boolean,
     createReplyOwner: (slot: Slot) => SqliteWorkerReplyOwner,
@@ -203,7 +229,7 @@ export function createSqliteWorkerLifecycle({
     ensureSqliteLibrarySelected();
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
-    const { carrierUrl } = options;
+    const { carrierUrl, postgresWriter } = options;
     const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
     const hostedKey =
       options.carrierClass !== "external"
@@ -226,7 +252,16 @@ export function createSqliteWorkerLifecycle({
               resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
               env: resolveNodeCompileCacheEnv(),
               execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
-              workerData: { postgresPool },
+              workerData: {
+                postgresPool,
+                lowerPostgresWriterPriority:
+                  postgresWriter !== undefined &&
+                  process.platform === "linux" &&
+                  !process.versions.bun &&
+                  os.availableParallelism() <= 2,
+                dedicatedPostgresWriter:
+                  !explicitSqliteCloseReleasesNativeResources && postgresWriter !== undefined,
+              },
               transferList: postgresPoolTransferList(postgresPool),
             },
             () => slot.current?.observation.requestClass,
@@ -238,6 +273,8 @@ export function createSqliteWorkerLifecycle({
       trackSqliteDatabaseAdmissionWorker(worker);
     }
     const slot: Slot = {
+      postgresStore: explicitSqliteCloseReleasesNativeResources ? undefined : options.postgresStore,
+      postgresWriter,
       carrierClass: options.carrierClass,
       postgresPoolSent: postgresPool !== undefined,
       custody: new SqliteWorkerSlotCustody(),
@@ -260,10 +297,44 @@ export function createSqliteWorkerLifecycle({
         slot.receiveReply(reply);
       }
     });
-    events.on("error", (error) => fail(slot, error));
-    events.on("messageerror", (error) => fail(slot, error));
+    let departureReported = false;
+    const reportDeparture = (event: "error" | "messageerror" | number, error?: Error) => {
+      const isEndpoint = isHostedWorkerEndpoint(worker);
+      if (departureReported || slot.custody.retired || (isEndpoint && worker.isStopping())) {
+        return;
+      }
+      departureReported = true;
+      try {
+        const oom =
+          event === "error" &&
+          (extractErrorCode(error) === "ERR_WORKER_OUT_OF_MEMORY" ||
+            (isEndpoint && extractErrorCode(readErrorCause(error)) === "ERR_WORKER_OUT_OF_MEMORY"));
+        const exitCode =
+          typeof event === "number" ? event : isEndpoint ? worker.executionExitCode : undefined;
+        const observation = slot.current?.observation;
+        getChildLogger({ subsystem: "infra/sqlite-worker" }).warn(
+          "SQLite store worker left without a retirement request",
+          {
+            reason: oom ? "ERR_WORKER_OUT_OF_MEMORY" : typeof event === "number" ? "exit" : event,
+            exitCode,
+            requestClass: normalizeWorkerRequestClass(observation?.requestClass),
+            threadId: observation?.threadId,
+          },
+        );
+      } catch {}
+    };
+    const onError = (event: "error" | "messageerror", error: Error) => {
+      if (!isHostedWorkerEndpoint(worker)) {
+        markWorkerRetirement(worker, "failure");
+      }
+      reportDeparture(event, error);
+      fail(slot, error);
+    };
+    events.on("error", (error) => onError("error", error));
+    events.on("messageerror", (error) => onError("messageerror", error));
     events.once("exit", (code) => {
       slot.exited = true;
+      reportDeparture(code);
       fail(slot, new Error(`SQLite worker exited with code ${code}`));
       for (const actor of slot.actors) {
         actor.backendClosed = true;
@@ -501,8 +572,9 @@ export function createSqliteWorkerLifecycle({
     slot.custody.retire();
     slot.retiring ??= (async () => {
       if (!slot.exited) {
-        if (
-          isHostedWorkerEndpoint(slot.worker) &&
+        if (!isHostedWorkerEndpoint(slot.worker)) {
+          markWorkerRetirement(slot.worker, slot.failed ? "failure" : "closed");
+        } else if (
           explicitSqliteCloseReleasesNativeResources &&
           !slot.failed &&
           !slot.pendingOpens &&

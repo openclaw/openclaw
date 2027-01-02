@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-azure-realtime-conversation
+extends: openclaw/base
+appliesTo:
+  providers: [openai]
+  runtimes: [embedded]
+  tasks: [realtime]
+  classes: ["openclaw:openai-azure-realtime-conversation"]
+spec:
+  common:
+    behavior:
+      realtime:
+        mode: conversation
+        inputTranscriptionModel: whisper-1

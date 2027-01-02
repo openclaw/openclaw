@@ -28,6 +28,7 @@ import {
   hasBundledMatrixReplacementRelation,
   markTrackedRoomIfFirst,
   resolveMatrixCurrentContent,
+  resolveMatrixReasoningPayloadsEnabled,
   shouldDeferMatrixAudioPreflightForRoomIngress,
 } from "./handler-helpers.js";
 import {
@@ -161,6 +162,12 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
 
         const relates = asOptionalRecord(content["m.relates_to"]);
         if (relates?.rel_type === RelationType.Replace) {
+          logger.info("skipping room message", {
+            roomId,
+            eventId,
+            reason: "replacement",
+            targetEventId: typeof relates.event_id === "string" ? relates.event_id : undefined,
+          });
           return undefined;
         }
         if (hasBundledMatrixReplacementRelation(event)) {
@@ -277,6 +284,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         ctxPayload,
         replyTarget,
         sharedDmContextNotice,
+        showJoinedReaction,
       } = inboundContext;
       const mediaLocalRoots = getAgentScopedMediaLocalRoots(cfg, _route.agentId);
       const { onModelSelected, ...prefixOptions } = createReplyPrefixOptions({
@@ -324,6 +332,12 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       });
       const { draftStream } = draftController;
       draftControllerRef = draftController;
+      const reasoningPayloadsEnabled = await resolveMatrixReasoningPayloadsEnabled({
+        cfg,
+        agentId: _route.agentId,
+        storePath,
+        sessionKey: ctxPayload.SessionKey,
+      });
       const replyDispatcher = createMatrixReplyDispatcher({
         cfg,
         prefixOptions,
@@ -340,6 +354,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         replyToEventId: replyToEventId ?? undefined,
         accountId: _route.accountId,
         mediaLocalRoots,
+        reasoningPayloadsEnabled,
         logVerboseMessage,
       });
       const { deliverReply, onReplyError, turnDispatcherOptions } = replyDispatcher;
@@ -441,6 +456,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             replyOptions: {
               skillFilter: roomConfig?.skills,
               disableBlockStreaming: !blockStreamingEnabled,
+              reasoningPayloadsEnabled,
               onPartialReply: draftStream
                 ? (payload) => draftController.onPartialReply(payload.text ?? "")
                 : undefined,
@@ -497,6 +513,13 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       }
       const { dispatchResult } = turnResult;
       const { queuedFinal } = dispatchResult;
+      if (
+        dispatchResult.deferredToActiveRun === "steer" &&
+        !dispatchResult.sendPolicyDenied &&
+        dispatchResult.sourceReplyDeliveryMode !== "message_tool_only"
+      ) {
+        void showJoinedReaction();
+      }
       const failedDeliveryKind = draftController.previewLifecycle.finalFailed
         ? "final"
         : !queuedFinal && replyDispatcher.nonFinalReplyDeliveryFailed()

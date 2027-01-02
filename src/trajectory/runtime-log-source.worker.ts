@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
@@ -6,6 +8,7 @@ import {
   iterateSqliteQuerySync,
 } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import { withSqliteDatabaseWriteScope } from "../infra/sqlite-database-admission.js";
 import { readSqliteTextEncoding } from "../infra/sqlite-schema-admission.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { resolveDatabasePathKeyAsync } from "../infra/sqlite-worker-identity.js";
@@ -129,14 +132,25 @@ export function retireTrajectoryLogSource(
     throw new Error("The trajectory source does not match the imported events");
   }
   const db = getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events">>(database);
-  executeSqliteQuerySync(
-    database,
-    db.deleteFrom("trajectory_runtime_events").where("session_id", "=", sessionId),
+  withSqliteDatabaseWriteScope(database, [], () =>
+    executeSqliteQuerySync(
+      database,
+      db.deleteFrom("trajectory_runtime_events").where("session_id", "=", sessionId),
+    ),
   );
 }
 
-export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sourcePath: string) {
-  const files = await trajectoryLogFiles(await resolveDatabasePathKeyAsync(sourcePath));
+export async function embedTrajectoryLogsInSnapshot(
+  database: DatabaseSync,
+  sourcePath: string,
+  trajectoryDirectory?: string,
+) {
+  const files = trajectoryDirectory
+    ? (await readdir(trajectoryDirectory))
+        .filter((name) => /^[a-f0-9]{64}\.log$/.test(name))
+        .toSorted()
+        .map((name) => path.join(trajectoryDirectory, name))
+    : await trajectoryLogFiles(await resolveDatabasePathKeyAsync(sourcePath));
   if (!files.length) {
     return;
   }

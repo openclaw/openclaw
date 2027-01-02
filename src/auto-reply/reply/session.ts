@@ -30,6 +30,7 @@ import {
 import { commitReplySessionInitialization } from "../../config/sessions/session-accessor.js";
 import { buildNewSessionCreationFields } from "../../config/sessions/session-diff-baseline-capture.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { selectSessionModelOverride } from "../../config/sessions/session-entry-selection.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
@@ -76,8 +77,10 @@ import {
   MODEL_SELECTION_LOCKED_RESET_MESSAGE,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  shouldDeferImplicitReset,
+} from "../../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { prepareChannelParticipantObservation } from "../../sessions/session-participant-input.js";
@@ -102,6 +105,7 @@ import {
   resolveBoundAcpSessionForCommandReset,
 } from "./session-conversation-binding.js";
 import {
+  dropSessionKeyDeliveryTarget,
   maybeRetireLegacyMainDeliveryRoute,
   resolveSessionDeliveryRoute,
 } from "./session-delivery.js";
@@ -138,7 +142,7 @@ import {
   stopSessionResetWork,
 } from "./session-reset-cleanup.js";
 import { resolveAuthorizedSessionResetCommand } from "./session-reset-command.js";
-import { runReplySessionRolloverMutation } from "./session-rollover-mutation.js";
+import { runReplySessionRolloverMutation, type StopChildren } from "./session-rollover-mutation.js";
 import {
   resolveReplySessionFreshness,
   resolveReplySessionRolloverState,
@@ -193,7 +197,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   while (rollover.kind !== "complete") {
     const candidate = rollover;
     let preparedOutcome: InitSessionStateAttemptOutcome | undefined;
-    let stopResetSubagents = async (applyParentStop: () => Promise<boolean>) => {
+    let stopResetSubagents: StopChildren = async (applyParentStop) => {
       await applyParentStop();
       return { stopped: 0, failed: 0 };
     };
@@ -207,7 +211,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
         assertOperatorAccessProgramAllowed(params.operatorAuthority, candidate.cyberAccessProgram);
         return preparedOutcome === undefined;
       },
-      stopChildren: async (applyParentStop) => await stopResetSubagents(applyParentStop),
+      stopChildren: async (...args) => await stopResetSubagents(...args),
       prepare: async () => {
         const currentEntry = await readSessionEntryReadOnlyInWorker({
           agentId: attemptContext.agentId,
@@ -222,7 +226,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
           return;
         }
         if (candidate.resetTriggered) {
-          stopResetSubagents = async (applyParentStop) => {
+          stopResetSubagents = async (applyParentStop, onSaveWait) => {
             const current = await runLockedAttempt();
             if (
               current.kind === "complete" ||
@@ -243,6 +247,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                 cfg: params.cfg,
                 sessionKey: candidate.sessionKey,
                 agentId: attemptContext.agentId,
+                storePath: attemptContext.storePath,
                 assertCurrent: cleanup.assertCurrent,
                 beforeKill: async () => {
                   assertOperatorAccessProgramAllowed(
@@ -251,6 +256,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
                   );
                   return await applyParentStop();
                 },
+                onSaveWait,
               });
             } finally {
               cleanup.release();
@@ -498,19 +504,14 @@ async function initSessionStateAttemptLocked(
       canReuseExistingEntry) ||
       (entryFreshness?.fresh ?? false)) &&
       !terminalMainTranscriptNewerThanRegistry);
-  const activeReplyOperation = getSessionControllerOperation(
-    sessionKey,
+  const deferImplicitRollover = shouldDeferImplicitReset(
     captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
+    !resetTriggered && !freshEntry && canReuseExistingEntry && entryFreshness?.fresh === false
+      ? entry?.sessionId
+      : undefined,
   );
-  const deferImplicitRolloverForActiveRun =
-    !resetTriggered &&
-    !freshEntry &&
-    canReuseExistingEntry &&
-    entryFreshness?.fresh === false &&
-    activeReplyOperation?.phase !== "queued" &&
-    activeReplyOperation?.sessionId === entry?.sessionId;
-  const effectiveFreshEntry = deferImplicitRolloverForActiveRun || freshEntry;
-  const retainPendingResetMarker = deferImplicitRolloverForActiveRun && entry?.updatedAt === 0;
+  const effectiveFreshEntry = deferImplicitRollover || freshEntry;
+  const retainPendingResetMarker = deferImplicitRollover && entry?.updatedAt === 0;
   const previousSessionEntry =
     (resetTriggered || !effectiveFreshEntry) && entry ? { ...entry } : undefined;
   const previousSessionEndReason = resetTriggered
@@ -576,8 +577,20 @@ async function initSessionStateAttemptLocked(
   const originatingChannelRaw = ctx.OriginatingChannel as string | undefined;
   const isInterSession = isInterSessionInputProvenance(ctx.InputProvenance);
   const pinnedMainDmRoute = params.pinnedMainDmRouteSessionKey === sessionKey;
-  const keepDeliveryRoute = isSystemEvent || pinnedMainDmRoute;
-  const deliverySource = pinnedMainDmRoute ? (baseEntry ?? entry) : baseEntry;
+  const storedTarget =
+    isNewSession &&
+    !isSystemEvent &&
+    ctx.MessageThreadId == null &&
+    ctx.TransportThreadId == null &&
+    !ctx.AccountId &&
+    (!ctx.OriginatingTo || [sessionKey, ctx.SessionKey].includes(ctx.OriginatingTo)) &&
+    isInternalMessageChannel(originatingChannelRaw ?? ctx.Provider)
+      ? normalizeOptionalString(deliveryContextFromSession(entry)?.to)
+      : undefined;
+  const retainedExternalEntry = storedTarget && storedTarget !== sessionKey ? entry : undefined;
+  const preserveRoute = pinnedMainDmRoute || Boolean(retainedExternalEntry);
+  const keepDeliveryRoute = isSystemEvent || preserveRoute;
+  const deliverySource = preserveRoute ? (baseEntry ?? entry) : baseEntry;
   let deliveryContext = deliveryContextFromSession(deliverySource);
   const baseDeliveryOrigin = sessionDeliveryOrigin(deliverySource);
   if (!keepDeliveryRoute) {
@@ -626,6 +639,13 @@ async function initSessionStateAttemptLocked(
   let sessionEntry: SessionEntry = {
     ...baseEntry,
     ...preservedState,
+    ...(retainedExternalEntry && {
+      chatType: retainedExternalEntry.chatType,
+      groupId: retainedExternalEntry.groupId,
+      subject: retainedExternalEntry.subject,
+      groupChannel: retainedExternalEntry.groupChannel,
+      space: retainedExternalEntry.space,
+    }),
     ...creationStamp,
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
@@ -663,10 +683,13 @@ async function initSessionStateAttemptLocked(
     existing: sessionEntry,
     groupResolution,
     skipSystemEventOrigin: isSystemEvent,
-    keepDeliveryRoute: pinnedMainDmRoute,
+    keepDeliveryRoute: preserveRoute,
   });
   if (metaPatch) {
     sessionEntry = { ...sessionEntry, ...metaPatch };
+  }
+  if (!keepDeliveryRoute) {
+    sessionEntry.delivery = dropSessionKeyDeliveryTarget(sessionEntry.delivery);
   }
   sessionEntry.chatType ||= "direct";
   const threadLabel = normalizeOptionalString(ctx.ThreadLabel);
@@ -691,11 +714,7 @@ async function initSessionStateAttemptLocked(
     sessionEntry.totalTokens = 0;
     sessionEntry.totalTokensFresh = true;
     sessionEntry.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    sessionEntry.inputTokens = undefined;
-    sessionEntry.outputTokens = undefined;
-    sessionEntry.estimatedCostUsd = undefined;
-    sessionEntry.cacheRead = undefined;
-    sessionEntry.cacheWrite = undefined;
+    Object.assign(sessionEntry, SESSION_RUN_USAGE_CLEAR_PATCH);
     sessionEntry.contextTokens = undefined;
     sessionEntry.contextTokensSource = undefined;
     sessionEntry.contextBudgetStatus = undefined;
@@ -719,6 +738,11 @@ async function initSessionStateAttemptLocked(
     sessionCtxForState.ConversationRouteContextObserved === true
       ? (conversationRouteContextFromMsgContext(sessionCtxForState) ?? null)
       : undefined;
+  let bindSessionCreation = params.bindSessionCreation;
+  if (entry && bindSessionCreation && params.adoptConcurrentSessionCreation) {
+    await params.adoptConcurrentSessionCreation();
+    bindSessionCreation = undefined;
+  }
   const committed = await measureDiagnosticsTimelineSpan("reply.session.commit", () => {
     if (
       entry &&
@@ -726,7 +750,7 @@ async function initSessionStateAttemptLocked(
       !previousSessionEntry &&
       !prepareParentFork &&
       !retiredLegacyMainDelivery &&
-      !params.bindSessionCreation &&
+      !bindSessionCreation &&
       routeContext === undefined &&
       !conversationIdentityFromSessionEntry(sessionEntry) &&
       // SAFETY: sessionEntry is assembled solely from SessionEntry fields.
@@ -747,7 +771,7 @@ async function initSessionStateAttemptLocked(
       return { ok: true as const, sessionEntry: entry, sessionStoreView };
     }
     return commitReplySessionInitialization({
-      bindCreation: params.bindSessionCreation,
+      bindCreation: bindSessionCreation,
       onCreated: params.onSessionCreated,
       ...sessionTarget,
       commitGuard: () => {
@@ -772,6 +796,7 @@ async function initSessionStateAttemptLocked(
             return await prepareReplySessionParentFork({
               ...sessionTarget,
               alreadyForked,
+              config: cfg,
               parentSessionKey,
               readEntry,
               sessionEntry: entryToCommit,

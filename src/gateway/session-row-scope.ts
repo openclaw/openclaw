@@ -1,6 +1,10 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import {
+  listAgentIds,
+  resolveConfiguredAgentIdSelector,
+  withAgentRosterFactsBatch,
+} from "../agents/agent-scope-config.js";
 import { applyGatewaySessionStoreAdmission } from "../config/sessions/combined-store-gateway.js";
 import type { CombinedSessionStoreScopeTargets } from "../config/sessions/combined-store.types.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
@@ -239,6 +243,9 @@ export function selectMatchingSessionRows<T extends SessionRowScopeTarget>(
   if (!candidates) {
     return [];
   }
+  if (candidates === rows) {
+    return Array.from(rows.values());
+  }
   const selected: T[] = [];
   for (const id of candidates.keys()) {
     const row = rows.get(id);
@@ -365,9 +372,14 @@ export function prepareSessionRowScopes(
     }),
   );
   const select = (options: { agentId?: string; configuredAgentsOnly?: boolean }) => {
-    const requestedAgentId = options.agentId?.trim()
-      ? normalizeAgentId(options.agentId)
-      : undefined;
+    let requestedAgentId: string | undefined;
+    if (options.agentId?.trim()) {
+      const resolved = resolveConfiguredAgentIdSelector(cfg, options.agentId);
+      if (resolved === undefined) {
+        throw new Error(`Unknown agent id "${options.agentId}"`);
+      }
+      requestedAgentId = resolved;
+    }
     const scope = requestedAgentId
       ? (agents.get(requestedAgentId) ?? {
           targets: [],
@@ -387,6 +399,9 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    selectedStore(locator: string, agentId: string) {
+      return preparedPaths.get(locator)?.byAgent.get(agentId)?.[0];
+    },
     singleAgentStore(agentId: string) {
       const store = sharingStores.get(agentId);
       const scope = agents.get(agentId);
@@ -441,7 +456,11 @@ export function createSessionRowEntrySelector(owner: {
     });
   }
   function selectEntries(query: records.Query = {}, metadataPrepared = false) {
-    if (!owner.isActive() || query.candidateSessionIdsOrKeys?.size === 0) {
+    if (
+      !owner.isActive() ||
+      query.candidateSessionIdsOrKeys?.size === 0 ||
+      query.usageOwnerCandidates?.idsOrKeys.size === 0
+    ) {
       return [];
     }
     const task = getMainThreadTaskName();
@@ -451,7 +470,7 @@ export function createSessionRowEntrySelector(owner: {
     recordSessionRowSelection(
       query.candidateSessionIdsOrKeys
         ? "running-candidate"
-        : query.sessionIdOrKey
+        : query.sessionIdOrKey || query.usageOwnerCandidates
           ? "session-id"
           : query.parentSessionKey
             ? "parent"
@@ -519,6 +538,9 @@ function selectSessionRowEntries(
   } else if (parent) {
     const parentKey = typeof parent === "string" ? parent : parent.key;
     keys = new Set<string>();
+    for (const key of query.sidebarChildKeys ?? []) {
+      keys.add(key);
+    }
     const addReference = (ref: string) => {
       for (const id of byParent.get(ref) ?? []) {
         const row = rows.get(id);
@@ -546,7 +568,9 @@ function selectSessionRowEntries(
     }
   }
   const identities =
-    query.candidateSessionIdsOrKeys ?? (query.sessionIdOrKey ? [query.sessionIdOrKey] : undefined);
+    query.usageOwnerCandidates?.idsOrKeys ??
+    query.candidateSessionIdsOrKeys ??
+    (query.sessionIdOrKey ? [query.sessionIdOrKey] : undefined);
   if (identities) {
     for (const id of dirty) {
       const row = rows.get(id);
@@ -563,6 +587,11 @@ function selectSessionRowEntries(
       const indexed = { ...query, key: identity };
       for (const row of [...matching(indexed, "id"), ...matching(indexed)]) {
         keys.add(row.key);
+      }
+      if (query.usageOwnerCandidates?.includeHistory) {
+        for (const row of matching(indexed, "usage-history")) {
+          keys.add(row.key);
+        }
       }
     }
   }

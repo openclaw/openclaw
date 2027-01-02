@@ -24,6 +24,30 @@ function gitRepo(prefix: string, format?: string) {
 }
 
 describe("shrink-ratchet", () => {
+  it("keeps index checks, pruning and release runs strict when main CI reports debt", () => {
+    const args = { staged: false, prune: false };
+    const env = {
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_BASE_REF: "main",
+    };
+    expect(ratchet.reportsMainRatchets(args, env)).toBe(true);
+    expect(ratchet.reportsMainRatchets({ ...args, staged: true }, env)).toBe(false);
+    expect(ratchet.reportsMainRatchets({ ...args, prune: true }, env)).toBe(false);
+    expect(
+      ratchet.reportsMainRatchets(args, { ...env, GITHUB_BASE_REF: "release/2026.11.4" }),
+    ).toBe(false);
+    const main = {
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "schedule",
+      GITHUB_REF: "refs/heads/main",
+    };
+    expect(ratchet.reportsMainRatchets(args, main)).toBe(true);
+    expect(
+      ratchet.reportsMainRatchets(args, { ...main, GITHUB_EVENT_NAME: "workflow_dispatch" }),
+    ).toBe(false);
+  });
+
   it.each(["sha1", "sha256"])(
     "requires an exact %s commit and benchmarks the selected checkout",
     (format) => {

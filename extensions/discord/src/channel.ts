@@ -63,6 +63,7 @@ import { prepareDiscordConversationRouteOwnersAsync } from "./conversation-route
 import { shouldSuppressLocalDiscordExecApprovalPrompt } from "./exec-approvals.js";
 import {
   resolveDiscordGroupRequireMention,
+  resolveDiscordGroupSystemPrompt,
   resolveDiscordGroupToolPolicy,
 } from "./group-policy.js";
 import { withDiscordRequestAuthority } from "./internal/request-authority.js";
@@ -179,6 +180,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       groups: {
         resolveRequireMention: resolveDiscordGroupRequireMention,
         resolveToolPolicy: resolveDiscordGroupToolPolicy,
+        resolveSystemPrompt: resolveDiscordGroupSystemPrompt,
       },
       mentions: {
         stripPatterns: () => ["<@!?\\d+>"],
@@ -678,6 +680,8 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             : currentMessagingTarget,
           currentChatType,
           currentMessagingTarget,
+          currentThreadTs:
+            context.MessageThreadId == null ? undefined : String(context.MessageThreadId),
           currentMessageId: normalizeDiscordSnowflake(context.CurrentMessageId ?? "") ?? undefined,
           hasRepliedRef,
         };

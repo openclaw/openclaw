@@ -35,6 +35,7 @@ import {
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
 import { LabelChoices } from "./view-label-choices.tsx";
+import { SessionDirectoryError } from "./view-sessions-scope.tsx";
 
 const workboardCardModalTitleId = "workboard-card-modal-title";
 const workboardCardModalDescriptionId = "workboard-card-modal-description";
@@ -191,6 +192,9 @@ function CardModalContent(props: WorkboardProps) {
       resolution?.status === "resolved" ? [resolution.session] : (resolution?.candidates ?? []);
     const rows = new Map(roster());
     const normalizeKey = workboardHost().sessions.normalizeKey;
+    for (const session of props.draftSessions ?? []) {
+      rows.set(normalizeKey(session.key), session);
+    }
     for (const session of candidates) {
       rows.set(normalizeKey(session.key), session);
     }
@@ -397,6 +401,11 @@ function CardModalContent(props: WorkboardProps) {
                   }}
                   class="workboard-session-select"
                 />
+                <SessionDirectoryError
+                  error={props.directoryError}
+                  disabled={draftFieldsBusy() || !props.client}
+                  onRetry={props.onRetryDirectory}
+                />
               </div>
               <DraftChoices<WorkboardPriority>
                 {...{
@@ -462,7 +471,7 @@ function CardModalContent(props: WorkboardProps) {
               </section>
             ) : undefined}
           </div>
-          <openclaw-modal-actions class="workboard-modal__actions">
+          <openclaw-modal-actions class="modal-actions--wide workboard-modal__actions">
             <button
               class="btn"
               type="button"

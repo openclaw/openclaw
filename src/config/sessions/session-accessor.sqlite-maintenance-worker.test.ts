@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { statSync, symlinkSync } from "node:fs";
+import { readFileSync, statSync, symlinkSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -50,15 +51,24 @@ import { observeSessionMaintenanceCompletion } from "./session-accessor.sqlite-m
 import * as maintenanceKick from "./session-accessor.sqlite-maintenance-kick.js";
 import { registerSessionMaintenancePreparationTests } from "./session-accessor.sqlite-maintenance-preparation.test-support.js";
 import { registerSessionMaintenanceProtectionTests } from "./session-accessor.sqlite-maintenance-protection.test-support.js";
+import { emptySessionEntryMaintenancePlan } from "./session-accessor.sqlite-maintenance-store.js";
 import * as maintenance from "./session-accessor.sqlite-maintenance.js";
 import {
   maintenanceFixture,
   maintenancePolicy,
+  observeSessionMaintenanceChanges,
   observeSessionMaintenancePlanningWorker,
 } from "./session-accessor.sqlite-maintenance.test-support.js";
 import * as reclamationRun from "./session-accessor.sqlite-reclamation-run.js";
 import * as reclamation from "./session-accessor.sqlite-reclamation.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { readRetainedSessionColdFiles } from "./session-cold-storage-reset-files.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
+import {
+  maintenanceConfig as coldStorageConfig,
+  setTranscriptActivity,
+} from "./session-cold-storage.test-support.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "./store-maintenance-preserve.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -378,7 +388,10 @@ describe("automatic worker planning protections", () => {
     }
     seed(sibling, `unprotected-${protection}`, 1);
     const run = async () => {
-      const completed = observeMaintenance();
+      const completed = observeSessionMaintenanceChanges(
+        resolveOpenClawAgentSqlitePath({ agentId: "main" }),
+        sibling,
+      );
       await patchSessionEntryCore(
         active,
         () => ({
@@ -704,6 +717,55 @@ it("publishes only committed removal keys after Worker finalization", async () =
   });
 });
 
+it("keeps SQLite cleanup failures distinguishable in the maintenance log", async () => {
+  await withMaintenanceFixture(async ({ state, databaseOptions }) => {
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const file = state.path("maintenance.log");
+    const fixture = state.path("cleanup.sqlite");
+    using writer = new DatabaseSync(fixture);
+    using peer = new DatabaseSync(fixture);
+    writer.exec("CREATE TABLE items (id INTEGER); BEGIN IMMEDIATE");
+    const plan = emptySessionEntryMaintenancePlan();
+    plan.entryRemovals.push({ sessionKey: "agent:main:expired", expectedEntry: undefined });
+    const deleteSessions = vi.spyOn(deletion, "withSqliteSessionDeletions");
+    logging.setLoggerOverride({ level: "warn", file });
+    try {
+      deleteSessions.mockImplementationOnce(async () => {
+        peer.exec("INSERT INTO items VALUES (1)");
+        throw new Error("expected a write lock");
+      });
+      deleteSessions.mockImplementationOnce(async () => {
+        try {
+          peer.exec("SELECT * FROM missing");
+        } catch (cause) {
+          throw new Error("deletion failed", { cause });
+        }
+        throw new Error("expected a missing table");
+      });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await maintenance.finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
+          { ...databaseOptions, path: database.path },
+          [plan],
+        );
+      }
+      await logging.flushLogger();
+      const warnings = readFileSync(file, "utf8")
+        .split("\n")
+        .filter((line) => line.includes("SQLite session maintenance cleanup failed"))
+        .map((line) => JSON.parse(line)["2"].error);
+      expect(warnings).toMatchObject([
+        { message: "database is locked", code: "ERR_SQLITE_ERROR", errcode: 5 },
+        {
+          message: "deletion failed",
+          cause: { message: "no such table: missing", code: "ERR_SQLITE_ERROR", errcode: 1 },
+        },
+      ]);
+    } finally {
+      logging.setLoggerOverride(null);
+    }
+  });
+});
+
 it("retires the committed MCP generation after a deletion companion rejects", async () => {
   await withMaintenanceFixture(async ({ seed, databaseOptions }) => {
     const removed = seed("agent:main:postcommit-mcp", "postcommit-mcp", 1);
@@ -844,6 +906,42 @@ it("invalidates the retained maintenance age when a worker commits a backdate", 
     await maintain(active, "after managed backdate", policy, {}, (result) => result.archived === 1);
     expect(loadSessionEntry(managedVictim)?.archivedAt).toEqual(expect.any(Number));
     expect(loadSessionEntry(active)?.archivedAt).toBeUndefined();
+  });
+});
+
+it("reclaims a stale synthetic session whose transcript is in cold storage", async () => {
+  await withMaintenanceFixture(async ({ seed, scope, databaseOptions }) => {
+    const active = seed("agent:main:cold-maintenance-active", "active");
+    const stale = scope("agent:main:subagent:cold-maintenance-stale");
+    replaceSessionEntrySync(stale, { sessionId: "cold-stale", updatedAt: 1 });
+    replaceTranscriptEventsSync({ ...stale, sessionId: "cold-stale" }, [
+      { type: "session", id: "cold-stale", content: "synthetic cold maintenance" },
+    ]);
+    setTranscriptActivity(databaseOptions, "cold-stale");
+    await expect(
+      runSessionColdStorageMaintenance({ config: coldStorageConfig(active.storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const coldFile = readSessionColdTranscript(database.db, "cold-stale");
+    expect(coldFile?.storage).toBe("file");
+
+    await maintain(
+      active,
+      "updated",
+      maintenancePolicy("1h"),
+      {},
+      (completed) => "archivedTranscripts" in completed,
+    );
+
+    expect(
+      database.db
+        .prepare("SELECT session_key FROM session_nodes WHERE session_key = ?")
+        .all(stale.sessionKey),
+    ).toEqual([]);
+    expect(readSessionColdTranscript(database.db, "cold-stale")).toBeUndefined();
+    expect(readRetainedSessionColdFiles(database)).toEqual([
+      expect.objectContaining({ archive_name: coldFile?.archive_name }),
+    ]);
   });
 });
 

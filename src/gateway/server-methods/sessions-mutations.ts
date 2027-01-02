@@ -62,8 +62,29 @@ import { projectSessionPatchManyResult } from "./sessions-patch-response.js";
 import { getDeferredSelfSnoozeChat } from "./sessions-patch-self-snooze.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import { sharingExpectedEntry } from "./sessions-sharing-authority.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+function filterSidebarParent(
+  entry: { $sidebarParentKey?: string; $reportsToParent?: string },
+  agentId: string,
+  { context, client }: Pick<GatewayRequestHandlerOptions, "context" | "client">,
+) {
+  const parentKey = entry.$sidebarParentKey;
+  delete entry.$reportsToParent;
+  if (parentKey) {
+    const projection = getSessionRowProjection(context);
+    const parent = projection?.sharingTargetState({ key: parentKey, agentId });
+    const readable =
+      projection &&
+      parent?.status === "ready" &&
+      parent.target.canonicalKey === parentKey &&
+      prepareSessionRowSharing(projection.getPolicyConfig(), client).canReadTarget(parent.target);
+    if (!readable) {
+      delete entry.$sidebarParentKey;
+    }
+  }
+}
 
 function createSessionPatchHandler(
   method: "sessions.patch" | "sessions.patchMany",
@@ -159,6 +180,7 @@ function createSessionPatchHandler(
         });
         void preparingOperator.catch(() => {});
       }
+      let responseBaseline: string | undefined;
       const executed = await executeSessionPatchMutations({
         client,
         context,
@@ -170,6 +192,12 @@ function createSessionPatchHandler(
         operatorAuthority: preparingOperator,
         followSharingRegistration: sessionMutationAuthorization?.followRegistration,
         readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
+        onResponseBaseline: request.many
+          ? undefined
+          : (json) => {
+              responseBaseline = json;
+            },
+        onLabelCommitted: request.many ? undefined : options.onSessionLabelCommitted,
         onCreatedSessionCommitted: request.many
           ? undefined
           : sessionMutationAuthorization?.recordCreatedSession,
@@ -196,12 +224,20 @@ function createSessionPatchHandler(
       }
       archivedSessionsCommitted = executed.archivedSessionsCommitted;
       if (request.many) {
+        options.onSessionLabelCommitted?.();
         if (archive.caller) {
           assertCurrent();
           archive.caller.assertCurrent();
         }
         diagnostics?.scope("response");
-        respond(true, projectSessionPatchManyResult(targets, executed.outcomes), undefined);
+        respond(
+          true,
+          {
+            ...projectSessionPatchManyResult(targets, executed.outcomes),
+            ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+          },
+          undefined,
+        );
         return;
       }
       const outcome = executed.outcomes[0]!;
@@ -261,6 +297,7 @@ function createSessionPatchHandler(
       archive.caller?.assertCurrent();
       const result = projectSessionPatchResult({
         ...prepared,
+        operatorPolicy: executed.operatorPolicy,
         cfg: executed.cfg,
         preparedAcpMeta: acpMeta ?? null,
         entry: {
@@ -270,14 +307,34 @@ function createSessionPatchHandler(
         modelCatalog: catalog?.entries,
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
+      const baseline = responseBaseline;
+      if (baseline) {
+        Object.defineProperty(result.entry, "sessionDiffBaseline", {
+          configurable: true,
+          enumerable: true,
+          get() {
+            const value: unknown = JSON.parse(baseline);
+            Object.defineProperty(this, "sessionDiffBaseline", {
+              configurable: true,
+              enumerable: true,
+              writable: true,
+              value,
+            });
+            return value;
+          },
+        });
+      }
+      filterSidebarParent(result.entry, agentId, { context, client });
       if (!usesLegacySessionPins(client)) {
         delete result.entry.pinnedAt;
       }
       respond(
         true,
-        outcome.archiveUndoToken
-          ? { ...result, archiveUndoToken: outcome.archiveUndoToken }
-          : result,
+        {
+          ...result,
+          ...(outcome.archiveUndoToken ? { archiveUndoToken: outcome.archiveUndoToken } : {}),
+          ...(executed.automationPause ? { automationPause: executed.automationPause } : {}),
+        },
         undefined,
       );
     } finally {
@@ -711,6 +768,9 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         return;
       }
       const deleted = "incognitoDeleted" in result;
+      if (!deleted) {
+        filterSidebarParent(result.entry, result.agentId, { context, client });
+      }
       respond(
         true,
         {

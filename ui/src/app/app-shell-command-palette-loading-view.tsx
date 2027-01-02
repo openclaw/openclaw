@@ -1,4 +1,4 @@
-import { createMemo, lazy, Show } from "solid-js";
+import { createMemo, lazy } from "solid-js";
 import { COMMAND_PALETTE_DIALOG_STYLE } from "../components/command-palette-contract.ts";
 import { CommandPaletteDock, CommandPaletteInput } from "../components/command-palette-input.tsx";
 import { t } from "../lib/reactive/i18n.ts";
@@ -60,11 +60,6 @@ export function CommandPaletteLoading(props: {
               onPaste={(event) => props.state.handlePaste(event)}
               readOnly={props.state.submitRequested()}
             />
-            <Show when={props.state.mode() === "search"}>
-              <div class="cmd-palette__empty" role="status">
-                {t("common.loading")}
-              </div>
-            </Show>
           </div>
           <CommandPaletteDock
             mode={props.state.mode()}

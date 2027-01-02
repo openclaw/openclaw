@@ -14,6 +14,7 @@ import {
   type AgentHarnessAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sha256Hex as hashText } from "openclaw/plugin-sdk/node-crypto-runtime";
+import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { AgentsApiEvent, AgentsApiItem } from "./agentsapi-client.js";
 import {
@@ -60,6 +61,7 @@ export class AgentsApiNativeToolProjection {
 
   constructor(
     private readonly params: AgentHarnessAttemptParamsV2,
+    private readonly history: SessionTurnHistory,
     private readonly remoteSessionId: string,
     private readonly emit: (event: AgentEvent) => void | Promise<void>,
     private readonly assertCurrent: () => void,
@@ -143,6 +145,7 @@ export class AgentsApiNativeToolProjection {
     if (canonical && recordTranscript && !state.callRecorded) {
       state.callRecorded = await recordAgentsApiNativeToolInvocation(
         this.params,
+        this.history,
         this.remoteSessionId,
         turnId,
         item,
@@ -157,24 +160,15 @@ export class AgentsApiNativeToolProjection {
     return true;
   }
 
-  async reconcileRemaining(
-    turnId: string,
-    status: string | undefined,
-    currentItemIds: ReadonlySet<string>,
-  ): Promise<boolean> {
+  async reconcileRemaining(turnId: string, status: string | undefined): Promise<void> {
     this.assertCurrent();
-    let transcriptReady = true;
     for (const state of this.items.values()) {
       if (state.turnId !== turnId || (state.resultRecorded && state.canonicalTerminalObserved)) {
         continue;
       }
-      if (!state.resultRecorded && !currentItemIds.has(state.item.id)) {
-        transcriptReady = false;
-      }
       await this.finishTool(state, status, true);
       state.terminal = true;
     }
-    return transcriptReady;
   }
 
   async observeOutput(event: AgentsApiEvent): Promise<void> {
@@ -183,9 +177,9 @@ export class AgentsApiNativeToolProjection {
     if (
       !state ||
       state.terminal ||
-      state.recoveredPartial ||
       state.item.type !== "command_execution" ||
-      !event.delta
+      !event.delta ||
+      state.recoveredPartial
     ) {
       return;
     }
@@ -307,16 +301,23 @@ export class AgentsApiNativeToolProjection {
       ...(meta ? { meta } : {}),
       isError: outcome.isError,
     });
-    if (canonical && recordTranscript && state.canonicalItem && !state.resultRecorded) {
+    const awaitsSavedOutput =
+      !canonical &&
+      state.recoveredPartial &&
+      item.type === "command_execution" &&
+      item.output == null;
+    if (recordTranscript && !savedItemUnavailable && !awaitsSavedOutput && !state.resultRecorded) {
       state.resultRecorded = await recordAgentsApiNativeToolTranscript(
         this.params,
+        this.history,
         this.remoteSessionId,
         state.turnId,
-        state.canonicalItem,
+        item,
         this.assertCurrent,
         this.nextTimestamp,
         { enclosingStatus, capturedOutput, captureTruncated },
       );
+      state.callRecorded ||= state.resultRecorded;
     }
     if (
       canonical &&

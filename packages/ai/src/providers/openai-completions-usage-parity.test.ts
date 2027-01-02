@@ -368,6 +368,42 @@ describe.each(["package", "managed"])("%s Chat Completions usage", (name) => {
 });
 
 describe.each(["package", "managed"])("%s Chat Completions cache split", (name) => {
+  it.each([
+    [undefined, unavailable, undefined],
+    [{}, unavailable, unavailable],
+    [wireUsage(0, 0), available, unavailable],
+    [wireUsage(0, 0, { cached_tokens: 0 }), available, available],
+    [
+      wireUsage(100, 20, { cached_tokens: 25, prompt_tokens_details: { cached_tokens: 0 } }),
+      available,
+      available,
+    ],
+  ] as const)("classifies Mistral usage %j in both transports", async (usage, report, cache) => {
+    for (const streaming of [true, false]) {
+      if (streaming) {
+        installUsageChunk({ usage });
+      } else {
+        const message = { role: "assistant", content: "OK" };
+        const choices = [{ index: 0, message, finish_reason: "stop" }];
+        configureAiTransportHost({
+          buildModelFetch: () => async () => Response.json({ choices, usage }),
+        });
+      }
+      const route = {
+        ...model,
+        provider: "mistral",
+        id: "mistral-large-latest",
+        baseUrl: "https://api.mistral.ai/v1",
+        params: { streaming },
+      };
+      const result = await createFixtureStream(route, name === "managed").result();
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.usageReport).toEqual(report);
+      expect(result.usage.cacheRead).toBe(0);
+      expect(result.usage.cacheTelemetry).toEqual(cache);
+    }
+  });
+
   it("keeps the billed buckets of a split larger than the prompt without measuring reuse", async () => {
     installUsageChunk({
       usage: wireUsage(100, 20, {

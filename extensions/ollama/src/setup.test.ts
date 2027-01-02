@@ -90,8 +90,20 @@ describe("ollama setup", () => {
               api: "ollama" as const,
               maxTokens,
               models: [
-                { ...buildOllamaModelDefinition("configured", 131_072), maxTokens: 8192 },
-                { ...buildOllamaModelDefinition(exact, 131_072), maxTokens: 8192 },
+                {
+                  ...buildOllamaModelDefinition("configured", 65_536),
+                  contextTokens: 21_000,
+                  params: { num_ctx: 22_000 },
+                  maxTokens: 8192,
+                },
+                {
+                  ...buildOllamaModelDefinition(exact, 131_072),
+                  maxTokens: 8192,
+                  contextTokens: 12_288,
+                  params: { num_ctx: 12_345 },
+                  api: "ollama" as const,
+                  baseUrl,
+                },
                 { ...buildOllamaModelDefinition("explicit", 131_072), maxTokens: 512 },
                 {
                   ...buildOllamaModelDefinition("setup-model:latest", 131_072),
@@ -128,6 +140,23 @@ describe("ollama setup", () => {
           contextTokens: 32_768,
           maxTokens: expected,
         });
+        const configured = provider?.models?.find((row) => row.id === pinned);
+        if (providerLimit === undefined) {
+          expect(configured?.contextTokens).toBe(32_768);
+          expect(configured?.params).toBeUndefined();
+        } else {
+          expect(configured).toMatchObject({
+            contextWindow: 131_072,
+            contextTokens: 21_000,
+            params: { num_ctx: 22_000 },
+          });
+        }
+        const matching = provider?.models?.find((row) => row.id === exact);
+        const sameServer = providerLimit !== undefined;
+        expect(matching?.baseUrl).toBe(sameServer ? baseUrl : undefined);
+        expect(matching?.api).toBe(sameServer ? "ollama" : undefined);
+        expect(matching?.contextTokens).toBe(sameServer ? 12_288 : 32_768);
+        expect(matching?.params).toEqual(sameServer ? { num_ctx: 12_345 } : undefined);
         for (const tag of [pinned, exact]) {
           expect(provider?.models?.find((row) => row.id === tag)?.maxTokens).toBe(override);
         }
@@ -346,11 +375,18 @@ describe("ollama setup", () => {
     );
   });
 
-  it("saves vision for a new picker row when the previous host had Gemma's :latest tag", async () => {
-    const oldModel = buildOllamaModelDefinition("gemma4:latest", undefined, ["vision"]);
+  it.each([
+    { saved: "gemma4:latest", inputs: ["vision"], vision: true, expected: ["text", "image"] },
+    { saved: "gemma4", inputs: ["vision"], vision: true, expected: ["text", "image"] },
+    { saved: "gemma4", inputs: ["vision"], vision: false, expected: ["text"] },
+    { saved: "gemma4", inputs: [], vision: true, expected: ["text"] },
+  ])("checks a download after $saved ($inputs) with vision=$vision", async (test) => {
+    const oldModel = buildOllamaModelDefinition(test.saved, undefined, test.inputs);
     const previous = { baseUrl: "http://old-host:11434", maxTokens: 4096, models: [oldModel] };
     const cfg = { models: { providers: { ollama: previous } } };
-    const fetchMock = createOllamaFetchMock({ capabilities: { gemma4: ["completion", "vision"] } });
+    const fetchMock = createOllamaFetchMock({
+      capabilities: { gemma4: test.vision ? ["completion", "vision"] : ["completion"] },
+    });
     vi.stubGlobal("fetch", fetchMock);
     const prompter = createLocalPrompter({
       confirm: vi.fn().mockResolvedValueOnce(false),
@@ -371,8 +407,10 @@ describe("ollama setup", () => {
       prompter,
     });
     const rows = config.models?.providers?.ollama?.models;
-    expect(rows?.find((row) => row.id === "gemma4:latest")).toEqual(oldModel);
-    expect(rows?.find((row) => row.id === "gemma4")?.input).toEqual(["text", "image"]);
+    if (test.saved === "gemma4:latest") {
+      expect(rows?.find((row) => row.id === test.saved)).toEqual(oldModel);
+    }
+    expect(rows?.find((row) => row.id === "gemma4")?.input).toEqual(test.expected);
   });
 
   it("skips a broken model and continues setup when one inspection fails", async () => {
@@ -848,11 +886,14 @@ describe("Ollama non-interactive onboarding", () => {
   });
 
   it.each([
-    { status: 401, expected: "qwen3:0.6b" },
-    { status: 503, expected: "gpt-oss:120b-cloud" },
+    { customModelId: undefined, status: 401, expected: "qwen3:0.6b" },
+    { customModelId: undefined, status: 503, expected: "gpt-oss:120b-cloud" },
+    { customModelId: "qwen3:nope", status: 401, expected: "qwen3:0.6b" },
+    { customModelId: "qwen3:nope", status: 200, expected: "gpt-oss:120b-cloud" },
+    { customModelId: "qwen3:nope", status: 503, expected: "gpt-oss:120b-cloud" },
   ])(
-    "auto-selects $expected when the account check returns $status",
-    async ({ status, expected }) => {
+    "selects $expected for request $customModelId when the account check returns $status",
+    async ({ customModelId, status, expected }) => {
       const cloud = "gpt-oss:120b-cloud";
       const local = "qwen3:0.6b";
       const { configure } = startNonInteractive({
@@ -862,26 +903,42 @@ describe("Ollama non-interactive onboarding", () => {
         ],
         show: { [cloud]: 131_072, [local]: 40_960 },
         meResponse: new Response(null, { status }),
+        pullResponse: jsonResponse({ error: "model not found" }, 404),
       });
-      const config = await configure();
+      const config = await configure({ customModelId });
       expect(config.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
     },
   );
 
-  it("does not pull a signed-out Cloud alias as the suggested model during automatic fallback", async () => {
-    const { configure, fetchMock } = startNonInteractive({
-      tagModels: [
-        { name: "gemma4:latest", remote_host: "https://ollama.com" },
-        { name: "team-model", remote_host: "http://ollama.internal:11434" },
-      ],
-      meResponse: new Response(null, { status: 401 }),
-    });
-    const config = await configure();
-    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model" });
-    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
-  });
+  it.each([
+    { customModelId: undefined, tagCapabilities: undefined, contextWindow: 2_048 },
+    { customModelId: "qwen3:nope", tagCapabilities: ["embedding"], contextWindow: 32_768 },
+  ])(
+    "keeps inspected chat capabilities when skipping a Cloud alias for $customModelId",
+    async ({ customModelId, tagCapabilities, contextWindow }) => {
+      const { configure, fetchMock } = startNonInteractive({
+        tagModels: [
+          { name: "gemma4:latest", remote_host: "https://ollama.com" },
+          {
+            name: "team-model",
+            remote_host: "http://ollama.internal:11434",
+            capabilities: tagCapabilities,
+          },
+        ],
+        capabilities: { "team-model": ["embedding", "completion", "tools"] },
+        show: { "team-model": contextWindow },
+        meResponse: new Response(null, { status: 401 }),
+        pullResponse: jsonResponse({ error: "model not found" }, 404),
+      });
+      const config = await configure({ customModelId });
+      expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model" });
+      expect(
+        fetchMock.mock.calls
+          .filter(([input]) => requestUrl(input).endsWith("/api/pull"))
+          .map(([, init]) => JSON.parse(requestBodyText(init?.body))),
+      ).toEqual(customModelId ? [expect.objectContaining({ model: customModelId })] : []);
+    },
+  );
 
   it("rejects a signed-out Cloud-only inventory before automatic setup or destructive reset", async () => {
     const { configure, runtime, fetchMock } = startNonInteractive({
@@ -1026,38 +1083,48 @@ describe("Ollama non-interactive onboarding", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
-  it("does not persist unavailable local models when the model pull ends before success", async () => {
+  it.each([undefined, "tiny-chat"])("keeps incomplete-pull fallback behavior: %s", async (tag) => {
     const { body, error } = {
       body: '{"status":"pulling manifest"}\n',
       error: "Failed to download missing-model: pull stream ended before success",
     };
 
-    const { configure, runtime, nextConfig } = startNonInteractive({
-      tags: [],
-      pullResponse: new Response(body, { status: 200 }),
-      fallbackCapabilities: true,
-    });
-
-    await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
-      [
-        "No Ollama chat models are available at http://127.0.0.1:11434.",
-        "Pull a chat model first, then re-run setup.",
-      ].join("\n"),
+    const previousConfig = createDefaultOllamaConfig("ollama/existing-chat");
+    const originalConfig = structuredClone(previousConfig);
+    const { configure, runtime, nextConfig } = startNonInteractive(
+      {
+        tags: tag ? [tag] : [],
+        show: { "tiny-chat": 2_048 },
+        pullResponse: new Response(body, { status: 200 }),
+        fallbackCapabilities: true,
+      },
+      previousConfig,
     );
+
+    if (tag) {
+      const config = await configure({ customModelId: "missing-model" });
+      expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/tiny-chat" });
+    } else {
+      await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
+        "No Ollama chat models",
+      );
+    }
     expect(runtime.error).toHaveBeenCalledWith(error);
     expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
     expect(runtime.exit).not.toHaveBeenCalled();
-    expect(nextConfig).toEqual({});
+    expect(nextConfig).toEqual(originalConfig);
   });
 
-  it("handles embedding models before chat when a requested download fails", async () => {
+  it("skips embedding and undersized models when a requested download fails", async () => {
     const embeddingNames = Array.from({ length: 201 }, (_, index) => `embedding-${index}`);
     const { configure, runtime } = startNonInteractive(
       {
         fallbackCapabilities: true,
-        tags: [...embeddingNames, "qwen2.5-coder:7b"],
+        tags: [...embeddingNames, "tiny-chat", "qwen2.5-coder:7b"],
+        show: { "tiny-chat": 2_048, "qwen2.5-coder:7b": 32_768 },
         capabilities: {
           ...Object.fromEntries(embeddingNames.map((name) => [name, ["embedding", "tools"]])),
+          "tiny-chat": ["completion"],
           "qwen2.5-coder:7b": ["tools"],
         },
         pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
@@ -1082,33 +1149,120 @@ describe("Ollama non-interactive onboarding", () => {
     expect(result.models?.providers?.ollama?.apiKey).toBe("ollama-local");
   });
 
-  it("uses the smallest capable discovered model as the non-interactive default", async () => {
-    const { fetchMock, configure } = startNonInteractive({
-      fallbackCapabilities: true,
-      tags: [],
-      tagModels: [
-        { name: "qwen3:4b-instruct", size: 2_497_293_803 },
-        { name: "gemma4:latest", size: 9_608_350_718 },
-        { name: "llama3.2:latest", size: 2_019_393_189 },
-      ],
-      show: {
-        "qwen3:4b-instruct": 262_144,
-        "gemma4:latest": 131_072,
-        "llama3.2:latest": 131_072,
-      },
-      capabilities: {
-        "qwen3:4b-instruct": ["completion", "tools", "thinking"],
-        "gemma4:latest": ["completion", "tools", "thinking"],
-        "llama3.2:latest": ["completion", "tools"],
-      },
-    });
-    const result = await configure();
+  it.each([true, false])(
+    "keeps reset download and fallback behavior: success=%s",
+    async (success) => {
+      const { configure, runtime, fetchMock } = startNonInteractive({
+        tags: ["plain-chat"],
+        show: { "plain-chat": 2_048, gemma4: 131_072 },
+        capabilities: { "plain-chat": ["completion"], gemma4: ["completion", "tools"] },
+        pullResponse: success ? undefined : new Response('{"error":"disk full"}\n'),
+      });
+      await expect(
+        validateOllamaNonInteractive({
+          authChoice: "ollama",
+          config: {},
+          baseConfig: {},
+          opts: {},
+          runtime,
+          resolveApiKey: async () => null,
+        }),
+      ).resolves.toBe(true);
+      const pulls = () =>
+        fetchMock.mock.calls
+          .filter(([input]) => requestUrl(input).endsWith("/api/pull"))
+          .map(([, init]) => JSON.parse(requestBodyText(init?.body)).model);
+      expect(pulls()).toEqual([]);
+      const config = await configure({ reset: true });
+      expect(config.agents?.defaults?.model).toEqual({
+        primary: success ? "ollama/gemma4" : "ollama/plain-chat",
+      });
+      expect(pulls()).toEqual(["gemma4"]);
+    },
+  );
 
-    expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
-    expect(result.agents?.defaults?.model).toEqual({ primary: "ollama/llama3.2:latest" });
-  });
+  it.each([
+    { capped: [], primary: "ollama/qwen3:4b-instruct", expected: "llama3.2:latest", gemma: true },
+    {
+      capped: ["llama3.2:latest"],
+      primary: "ollama/qwen3:4b-instruct",
+      expected: "qwen3:4b-instruct",
+      gemma: true,
+    },
+    ...[true, false].map((gemma) => ({
+      capped: ["llama3.2:latest", "qwen3:4b-instruct", ...(gemma ? ["gemma4:latest"] : [])],
+      primary: gemma ? "ollama/plain-chat" : "ollama/fast",
+      expected: "plain-chat",
+      gemma,
+    })),
+    {
+      capped: ["llama3.2:latest", "qwen3:4b-instruct", "gemma4:latest"],
+      primary: "openai/gpt-4o",
+      expected: "plain-chat",
+      gemma: true,
+    },
+  ])(
+    "selects a usable automatic default from $primary with $capped capped and gemma=$gemma",
+    async ({ capped, primary, expected, gemma }) => {
+      const previousConfig = createDefaultOllamaConfig(primary);
+      const { fetchMock, configure } = startNonInteractive(
+        {
+          fallbackCapabilities: true,
+          tagModels: [
+            { name: "qwen3:4b-instruct", size: 2_497_293_803 },
+            { name: "gemma4:latest", size: 9_608_350_718 },
+            { name: "llama3.2:latest", size: 2_019_393_189 },
+            { name: "plain-chat", size: 135_000_000 },
+          ].filter((model) => gemma || model.name !== "gemma4:latest"),
+          show: {
+            "qwen3:4b-instruct": 262_144,
+            "gemma4:latest": 131_072,
+            "llama3.2:latest": 131_072,
+            "plain-chat": 8_192,
+          },
+          capabilities: {
+            "qwen3:4b-instruct": ["completion", "tools", "thinking"],
+            "gemma4:latest": ["completion", "tools", "thinking"],
+            "llama3.2:latest": ["completion", "tools"],
+            "plain-chat": ["completion"],
+          },
+        },
+        capped.length === 0
+          ? {}
+          : {
+              ...previousConfig,
+              agents: {
+                defaults: {
+                  ...previousConfig.agents.defaults,
+                  models: { "ollama/plain-chat": { alias: "fast" } },
+                },
+              },
+              models: {
+                providers: {
+                  ollama: {
+                    ...previousConfig.models.providers.ollama,
+                    models: capped.map((id) => ({
+                      ...buildOllamaModelDefinition(id, 131_072),
+                      contextTokens: 2_048,
+                    })),
+                  },
+                },
+              },
+            },
+      );
+      const result = await configure();
+
+      expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
+        "http://127.0.0.1:11434/api/pull",
+      );
+      expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
+      for (const id of capped) {
+        expect(
+          result.models?.providers?.ollama?.models.find((model) => model.id === id)?.contextTokens,
+        ).toBe(2_048);
+      }
+    },
+  );
 
   it("preserves the capabilities of an explicitly selected model beyond the discovery limit", async () => {
     const modelId = "gemma4:e2b";

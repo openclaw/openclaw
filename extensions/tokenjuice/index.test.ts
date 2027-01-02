@@ -87,6 +87,17 @@ describe("tokenjuice plugin", () => {
     expect(toolResultHandler).toHaveBeenCalledTimes(1);
   });
 
+  it("bounds cumulative work from densely repeated short whitespace runs", async () => {
+    const middleware = createTokenjuiceAgentToolResultMiddleware({ warn: vi.fn() });
+    const context = { runtime: "openclaw" } as const;
+    const padding = "\u2003".repeat(12);
+
+    await middleware(toolEvent("exec", completed, `xx${padding}`.repeat(18_500)), context);
+    expect(toolResultHandler).toHaveBeenCalledOnce();
+    await middleware(toolEvent("exec", completed, `x${padding} `.repeat(18_500)), context);
+    expect(toolResultHandler).toHaveBeenCalledTimes(1);
+  });
+
   it("counts raw whitespace inside an escape before the reducer strips it", async () => {
     const text = `head\x1b]0;${" ".repeat(512)}title\x07tail`;
     const middleware = createTokenjuiceAgentToolResultMiddleware({ warn: vi.fn() });

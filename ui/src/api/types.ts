@@ -8,6 +8,7 @@ import type {
   CronRunsParams,
   ErrorShape,
   SessionsFilesListResult as ProtocolSessionsFilesListResult,
+  SessionsPatchResult as ProtocolSessionsPatchResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   SessionEntryArchiveReason,
@@ -99,6 +100,7 @@ export type ConfigSnapshot = {
   hash?: string | null;
   configRevisionHash?: string | null;
   appliedConfigHash?: string | null;
+  applyFailed?: boolean;
   parsed?: unknown;
   valid?: boolean | null;
   sourceConfig?: Record<string, unknown> | null;
@@ -142,6 +144,7 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
   sidebarRoot?: GatewaySessionRow["sidebarRoot"];
+  $sidebarParentKey?: GatewaySessionRow["sidebarParentKey"];
   snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;
@@ -168,7 +171,8 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   reasoningLevel?: string;
   elevatedLevel?: string;
 }> &
-  Pick<GatewayWireSessionsPatchResult, "resolved">;
+  Pick<GatewayWireSessionsPatchResult, "resolved"> &
+  Pick<ProtocolSessionsPatchResult, "automationPause">;
 
 export type { SessionsUsageResult } from "../pages/usage/data-types.ts";
 

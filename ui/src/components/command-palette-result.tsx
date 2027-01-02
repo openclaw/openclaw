@@ -95,6 +95,7 @@ function renderSnippet(text: string, query: string) {
 export function CommandPaletteResult(props: {
   item: CommandPaletteItem;
   query: string;
+  channelLabel?: string;
   agent?: GatewayAgentRow;
   identity?: AgentIdentityResult | null;
   pluginIconUrls?: Readonly<Record<string, string>>;
@@ -102,7 +103,7 @@ export function CommandPaletteResult(props: {
   registerPluginIcon?: (readId: () => string) => () => void;
 }) {
   const session = () => props.item.session;
-  const archived = () => props.item.category === "archived";
+  const archived = () => props.item.category === "archived" || session()?.archived;
   const owner = () => session()?.owner?.actor;
   const agentName = () =>
     props.agent ? normalizeAgentLabel(props.agent, props.identity) : undefined;
@@ -181,6 +182,10 @@ export function CommandPaletteResult(props: {
         <Show when={session()}>
           <span class="cmd-palette__item-meta">
             {agentName()}
+            <Show when={props.channelLabel}>
+              {(channel) => <> · {t("sessionsView.viaChannel", { channel: channel() })}</>}
+            </Show>
+            <Show when={archived() && props.item.messageHit}> · {t("palette.archived")}</Show>
             <Show when={owner()?.id}>
               <span aria-hidden="true"> · </span>
               {t("sessionsView.ownedBy", { name: owner()!.label || owner()!.id! })}

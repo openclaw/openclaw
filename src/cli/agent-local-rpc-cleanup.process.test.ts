@@ -249,7 +249,7 @@ it(
       expect(result.stderr).not.toContain("completion delivery failed");
       expect(result.stderr).not.toContain("CLI cleanup failed");
       expect(result.stderr).not.toContain("agent cleanup timed out");
-      expect(result.stderr).toContain("agent database clean-close receipt: written");
+      expect(result.stderr).toContain("agent database clean-close receipt: clean");
     } finally {
       await fs.writeFile(release, "ready");
       await fs

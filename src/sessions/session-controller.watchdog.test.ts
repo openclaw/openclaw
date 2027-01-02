@@ -82,6 +82,7 @@ function watchdogFixture(
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
+  vi.spyOn(performance, "now").mockImplementation(() => Date.now());
   setDiagnosticsEnabledForProcess(false);
 });
 afterEach(() => {
@@ -89,6 +90,7 @@ afterEach(() => {
   releasePlacementProvider = undefined;
   testing.resetSessionControllerForTest();
   resetDiagnosticEventsForTest();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -162,24 +164,31 @@ describe("nested compaction attempts", () => {
     watchdog.close();
   });
 
-  it("lets quiet compaction outlast the stall window while Stop still cancels it", async () => {
-    const { operation, cancel } = running();
-    operation.watchdog.attachAttempt({ assertCurrent() {} });
-    const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
-    compaction.setExecutionDeadline(10 * 60_000);
-    const summaryAt = 7 * 60_000;
-    await tickAt(operation.watchdog, summaryAt);
-    expect(cancel).not.toHaveBeenCalled();
-    compaction.close();
-    await tickAt(operation.watchdog, summaryAt + abortMs - 1);
-    expect(cancel).not.toHaveBeenCalled();
+  it.each(["parented", "standalone"] as const)(
+    "lets quiet %s compaction outlast the stall window while Stop still cancels it",
+    async (shape) => {
+      const { operation, cancel } = running();
+      if (shape === "parented") {
+        operation.watchdog.attachAttempt({ assertCurrent() {} });
+      }
+      const compaction = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      compaction.setExecutionDeadline(10 * 60_000);
+      const summaryAt = 7 * 60_000;
+      await tickAt(operation.watchdog, summaryAt);
+      expect(cancel).not.toHaveBeenCalled();
+      compaction.close();
+      await tickAt(operation.watchdog, summaryAt + 1_000);
+      expect(cancel).not.toHaveBeenCalled();
+      await tickAt(operation.watchdog, summaryAt + abortMs - 1);
+      expect(cancel).not.toHaveBeenCalled();
 
-    const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
-    next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
-    operation.abort(createAgentRunDirectAbortError("rpc"));
-    expect(operation.abortSignal.aborted).toBe(true);
-    expect(next.isCurrent()).toBe(false);
-  });
+      const next = operation.watchdog.attachAttempt({ nested: true, assertCurrent() {} });
+      next.setExecutionDeadline(summaryAt + abortMs + 10 * 60_000);
+      operation.abort(createAgentRunDirectAbortError("rpc"));
+      expect(operation.abortSignal.aborted).toBe(true);
+      expect(next.isCurrent()).toBe(false);
+    },
+  );
 });
 
 describe("execution deadline recovery", () => {
@@ -697,7 +706,7 @@ describe("operation-owned watchdog through controller admission", () => {
     });
     try {
       await started.promise;
-      await tickAt(operation.watchdog, SESSION_WATCHDOG_QUIET_TOOL_MS);
+      await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_QUIET_TOOL_MS);
       await rejected;
       expect(operation.watchdog.snapshot().tools).toEqual([]);
       expect(log).toHaveBeenCalledWith(

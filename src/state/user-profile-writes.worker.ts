@@ -27,7 +27,6 @@ import {
   USER_PROFILE_AVATAR_MIME_TYPES,
 } from "../shared/avatar-limits.js";
 import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
-import { CHANNEL_IDENTITY_PROVIDER } from "./user-channel-identities.js";
 import type { UserGitHubConnectionCommit } from "./user-github-connections.types.js";
 import { ensureUserPreferencesSchema } from "./user-preferences.store.js";
 import { assertProfilesAreNotDelegated } from "./user-profile-delegation.worker.js";
@@ -49,6 +48,7 @@ import {
   type UserProfileMutationOptions,
 } from "./user-profile-mutation.js";
 import {
+  CHANNEL_IDENTITY_PROVIDER,
   insertUserProfile,
   selectUserProfileEmailAlias,
   setUserProfileEmailBinding,
@@ -95,6 +95,7 @@ type PendingPublication = {
   display: Set<string>;
   profiles: Set<string>;
   identities: Set<string>;
+  modelAccountLinks?: Set<string>;
   githubConnections: UserGitHubConnectionCommit;
 };
 
@@ -240,6 +241,7 @@ export function createUserProfileWriteOperation<Input, Output>(
             }),
             after: ids.map((id) => [id, after.get(id)]),
             emailBindings,
+            ...(current.modelAccountLinks && { modelAccountLinks: [...current.modelAccountLinks] }),
             ...(current.githubConnections.changedOwners.length ||
             current.githubConnections.retiredProfileIds.length
               ? { githubConnections: current.githubConnections }
@@ -298,6 +300,11 @@ export function createUserProfileWriteOperation<Input, Output>(
       },
       authority: (...ids) => ids.forEach((id) => pending?.profiles.add(id)),
       identity: (...ids) => ids.forEach((id) => pending?.identities.add(id)),
+      modelAccountLinks: (id) => {
+        if (pending) {
+          (pending.modelAccountLinks ??= new Set()).add(id);
+        }
+      },
       publish: (...ids) => ids.forEach((id) => pending?.display.add(id)),
       publishGitHubConnections: (receipt) => {
         pending?.githubConnections.changedOwners.push(...receipt.changedOwners);

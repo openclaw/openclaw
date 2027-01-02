@@ -35,9 +35,11 @@ import { getPluginRuntimeLoadContextState } from "../plugins/runtime/load-contex
 import { resolveManifestSyntheticAuthProviderRefState } from "../plugins/synthetic-auth.runtime.js";
 import { resolveNonEnvSecretRefApiKeyMarker } from "../secrets/provider-credential-values.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
+import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import {
@@ -384,8 +386,16 @@ export async function runProviderCatalogWithTimeout(
 ): Promise<Awaited<ReturnType<typeof runProviderCatalog>> | undefined> {
   const timeoutMs = params.timeoutMs;
   let active = true;
+  const cleanup = new AsyncDisposableStack();
   const catalogParams = {
     ...params,
+    deferCleanup: (release: () => Promise<void>) => {
+      if (cleanup.disposed) {
+        return false;
+      }
+      cleanup.defer(release);
+      return true;
+    },
     isActive: () => active && params.isActive?.() !== false,
     reportCatalogOutcome: (outcome: ProviderCatalogOutcome) => {
       if (active && params.isActive?.() !== false) {
@@ -405,6 +415,7 @@ export async function runProviderCatalogWithTimeout(
     return prepared.finalizeCatalogResult ? prepared.finalizeCatalogResult(result) : result;
   };
   try {
+    await using _ = cleanup;
     const providerTimeouts = Object.fromEntries(
       Object.entries(params.config?.models?.providers ?? {})
         .flatMap(([id, config]): [string, number][] =>
@@ -664,14 +675,17 @@ export async function resolveImplicitProviders(
       },
     });
   }
-  const authStore =
+  const scopeAuthStore = (store: AuthProfileStore) =>
+    scopeModelCatalogAuth({ store, config: discoveryAuthConfig, agentDir: params.agentDir, env });
+  const authStore = scopeAuthStore(
     params.authStore ??
-    (discoveryProviders.length > 0
-      ? await ensureAuthProfileStoreAsync(params.agentDir, {
-          allowKeychainPrompt: false,
-          externalCliProviderIds: providerDiscoveryProviderIds,
-        })
-      : { version: 1, profiles: {} });
+      (discoveryProviders.length > 0
+        ? await ensureAuthProfileStoreAsync(params.agentDir, {
+            allowKeychainPrompt: false,
+            externalCliProviderIds: providerDiscoveryProviderIds,
+          })
+        : { version: 1, profiles: {} }),
+  );
   const authInputs = [
     env,
     authStore,
@@ -758,5 +772,7 @@ export async function resolveImplicitProviders(
       });
     }
   }
-  return resolvePluginImplicitProviders(context, discoveryProviders, preparedStaticConfigs);
+  return catalogAuthProfileScope.run(scopeAuthStore, () =>
+    resolvePluginImplicitProviders(context, discoveryProviders, preparedStaticConfigs),
+  );
 }

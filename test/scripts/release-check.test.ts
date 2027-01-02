@@ -103,7 +103,7 @@ function runReleaseCheck(
   command: CommandFixture,
   root: string,
   toolingRoot: string,
-  args: string[] = [],
+  args: string[],
 ) {
   return command.run(process.execPath, [...nodeArgs(toolingRoot), ...args], {
     cwd: root,
@@ -257,6 +257,10 @@ console.log(JSON.stringify({
         ...packedFiles,
         "package.json": packageJson,
         "dist/index.js": "export {};",
+        "skills/model-usage/SKILL.md": "# Model usage\n",
+        "skills/model-usage/scripts/model_usage.mjs": "export {};\n",
+        "skills/model-usage/scripts/model_usage.py": "pass\n",
+        "skills/model-usage/scripts/json-reader.mjs": "export {};\n",
         "dist/control-ui/index.html": "<html></html>",
         "dist/control-ui/assets/app.js.br": "prepared Brotli fixture",
         "pnpm-workspace.yaml": "nodeLinker: isolated\nverifyDepsBeforeRun: false\n",

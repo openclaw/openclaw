@@ -34,6 +34,7 @@ it.each([
   const host = privateHost({
     sessionKey: key,
     hasPendingInitialTurn: () => initialTurnPending,
+    hasPendingStoredInitialTurn: () => initialTurnPending,
     chatMessage: "Keep this unsent text",
     requestHandlers: {
       "chat.history": () => response.promise,

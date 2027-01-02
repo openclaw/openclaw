@@ -5,6 +5,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { beforeAll, describe, expect, it } from "vitest";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import { streamSimple } from "../llm/stream.js";
@@ -23,9 +27,12 @@ import {
   buildInlineProviderModels,
   completeInlineProviderModel,
 } from "./embedded-agent-runner/model.inline-provider.js";
-import { resolveInitialThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "./model-profile-thinking.test-support.js";
 
 const pluginRoot = path.resolve(import.meta.dirname, "../../extensions/xai");
 const modelId = "grok-4.3";
@@ -154,43 +161,42 @@ describe("Grok catalog profile ownership", () => {
     expect(select()).toStrictEqual({ ...low, requestedProfileDefault: true });
     expect(select({ preparedModelProfile: undefined })).toStrictEqual(low);
     expect(select({ level: "low" })).toStrictEqual(low);
-    expect(select({ level: "off" })).toStrictEqual({
-      requestedLevel: "off",
-      level: "off",
-      supported: true,
-    });
+    expect(select({ level: "off" })).toStrictEqual(expectedThinking("off", "off", true));
     const alternate = prepareThinkingProfileFixture({
       ...route,
       runtime: "embedded",
       level: "high",
     });
-    expect(select({ preparedModelProfile: alternate })).toStrictEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(select({ preparedModelProfile: alternate })).toStrictEqual(
+      expectedProfileThinking("high", "high", true),
+    );
     expect(
       select({ preparedModelProfile: alternate, catalog: [structuredClone(row)] }),
     ).toStrictEqual(low);
     const start = { ...route, agentRuntime: route.runtime, model: row };
-    const standalone = resolveInitialThinkLevel(start);
+    const standalone = resolveAttemptThinkLevel(prepareThinkingAttemptFixture(start));
     expect(
-      resolveInitialThinkLevel({
-        ...start,
-        preparedModelProfile: prepareCandidateModelProfile(route),
-      }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...start,
+          preparedModelProfile: prepareCandidateModelProfile(route),
+        }),
+      ),
     ).toBe(standalone);
     expect(
-      resolveInitialThinkLevel({ ...start, requested: "off", preparedModelProfile: alternate }),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({
+          ...start,
+          requested: "off",
+          preparedModelProfile: alternate,
+        }),
+      ),
     ).toBe("off");
     expect(row.compat?.defaultThinkingLevel).toBe("low");
     const restricted = { ...row, thinkingLevelMap: { low: null } };
-    expect(select({ catalog: [restricted] })).toStrictEqual({
-      requestedLevel: "medium",
-      level: "medium",
-      supported: true,
-    });
+    expect(select({ catalog: [restricted] })).toStrictEqual(
+      expectedThinking("medium", "medium", true),
+    );
   });
 
   it("preserves the complete standalone catalog while marking only the admitted rows", () => {
@@ -297,12 +303,7 @@ describe("Grok catalog profile ownership", () => {
           const listed = { ...row, compat: { supportedReasoningEfforts: ["low", "high"] } };
           expect(select({ ...selected, catalog: [listed] })).toStrictEqual(high);
           const changed = select(selected);
-          expect(changed).toStrictEqual({
-            requestedLevel: "medium",
-            level: "medium",
-            supported: true,
-            requestedProfileDefault: true,
-          });
+          expect(changed).toStrictEqual(expectedProfileThinking("medium", "medium", true));
           const explicit = select({ ...selected, level: "low" });
           expect(explicit).toStrictEqual(low);
           for (const [choice, effort] of [
@@ -365,17 +366,13 @@ describe("Grok catalog profile ownership", () => {
 
   it("honors listed efforts and disabled reasoning over the prepared profile", () => {
     const compat = { supportedReasoningEfforts: ["none", "high"] };
-    expect(select({ catalog: [{ ...fixture.row, compat }] })).toStrictEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-    });
+    expect(select({ catalog: [{ ...fixture.row, compat }] })).toStrictEqual(
+      expectedThinking("high", "high", true),
+    );
     const stamped = { supportedReasoningEfforts: ["none", "low", "medium", "high"] };
     expect(select({ catalog: [{ ...fixture.row, compat: stamped }] })).toStrictEqual(low);
-    expect(select({ catalog: [{ ...fixture.row, reasoning: false }] })).toStrictEqual({
-      requestedLevel: "off",
-      level: "off",
-      supported: true,
-    });
+    expect(select({ catalog: [{ ...fixture.row, reasoning: false }] })).toStrictEqual(
+      expectedThinking("off", "off", true),
+    );
   });
 });

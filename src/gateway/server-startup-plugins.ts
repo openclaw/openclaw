@@ -6,15 +6,19 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { normalizeUpdateChannel } from "../infra/update-channels.js";
 import { installationRoot } from "../infra/update-immutable-install.js";
+import { seedHostUpdateSchedule } from "../infra/update-status-state.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
-  collectRegisteredEmbeddingProviderIds,
   collectUnregisteredConfiguredMemoryEmbeddingProviders,
   listAmbientOnlyConfiguredChannelIds,
 } from "../plugins/channel-plugin-ids.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
-import { getRegisteredEmbeddingProvider } from "../plugins/embedding-providers.js";
+import {
+  collectRegisteredEmbeddingProviderIds,
+  getRegisteredEmbeddingProvider,
+} from "../plugins/embedding-providers.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
 import { pluginIndexWriteLeaseOptions } from "../plugins/plugin-lifecycle-lease-identity.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";
@@ -228,7 +232,9 @@ export async function prepareGatewayPluginBootstrap(params: {
       : new Set<string>();
 
   const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-  let externallyManaged = Boolean(await readInstallOwner(installRoot));
+  const owner = await readInstallOwner(installRoot);
+  seedHostUpdateSchedule(normalizeUpdateChannel(params.cfgAtStart.update?.channel), owner);
+  let externallyManaged = Boolean(owner);
   if (!externallyManaged && installRoot) {
     try {
       externallyManaged = Boolean(await installationRoot(installRoot));

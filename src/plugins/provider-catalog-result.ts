@@ -39,14 +39,27 @@ export function copyProviderCatalogOutcomes(
       if (modelOrder.length > 0) {
         outcome.modelOrder = modelOrder;
       }
-      if (entry.listedModelIds) {
+      if (
+        entry.listedModelIds &&
+        (entry.listingScope !== "discovery-only" || Number.isFinite(entry.listingValidUntil))
+      ) {
         outcome.listedModelIds = copyModelIds(entry.listedModelIds);
+        if (Number.isFinite(entry.listingValidUntil)) {
+          outcome.listingValidUntil = entry.listingValidUntil;
+        }
       }
       if (entry.modelIdCatalog) {
         outcome.modelIdCatalog = {
           baseUrl: entry.modelIdCatalog.baseUrl,
           modelIds: copyModelIds(entry.modelIdCatalog.modelIds),
         };
+        const exclusions = entry.modelIdCatalog.chatExclusions;
+        if (exclusions) {
+          outcome.modelIdCatalog.chatExclusions = {
+            requestScope: exclusions.requestScope,
+            modelIds: copyModelIds(exclusions.modelIds),
+          };
+        }
         if (entry.modelIdCatalog.aliases) {
           outcome.modelIdCatalog.aliases = copyModelIds(entry.modelIdCatalog.aliases);
         }

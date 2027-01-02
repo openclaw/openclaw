@@ -2,11 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -23,6 +19,7 @@ import {
 } from "./code-mode.test-support.js";
 import { installMessageToolTerminalHook } from "./embedded-agent-runner/run/message-tool-terminal.js";
 import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 import { Agent } from "./runtime/index.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { createReadTool } from "./sessions/tools/read.js";
@@ -254,10 +251,7 @@ it.for([
       settled = true;
     });
     const beforeSettlement = async (event: Promise<unknown>) =>
-      await withinTest(
-        awaitGateBeforeSettlement(event, running, "Agent settled before the held operation"),
-        signal,
-      );
+      await waitForGate(event, running, "Agent settled before the held operation", signal);
     try {
       if (held) {
         await beforeSettlement(

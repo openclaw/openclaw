@@ -3,7 +3,7 @@ import type {
   EnvironmentsListResult,
   SystemInfoResult,
 } from "@openclaw/gateway-protocol";
-import { createEffect, createMemo, createSignal, latest, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import { GATEWAY_EVENT_DEVICE_PAIR_CHANGED } from "../../../../src/gateway/events.js";
 import type { PresenceEntry } from "../../api/types.ts";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
@@ -15,6 +15,7 @@ import {
 } from "../../app/operator-access.ts";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
 import { readPresenceEntries } from "../../app/user-profile.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
@@ -46,6 +47,7 @@ import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";
 import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
+import { SshEditor, type Machine } from "./ssh-machines.tsx";
 import {
   createDeviceInventoryRead,
   type InventoryReadReceipt,
@@ -85,6 +87,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let execApprovalsTarget: "gateway" | "node" = "gateway";
   let execApprovalsTargetNodeId: string | null = null;
   let routeDataInitialized = false;
+  let inventoryPresented = false;
+  const inventoryReads = new Set<"nodes" | "devices">();
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
   const pageData = projectMutableSource(
@@ -92,6 +96,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     (readState) => readState(),
   );
   publishData = pageData.publish;
+  const [editing, setEditing] = createSignal<Machine>();
   const configProjection = projectRuntimeConfig(context.runtimeConfig);
   const dialogs = createDevicesDialogs({
     canManagePairing: () => gatewayBinding.connected && canManagePairing,
@@ -184,6 +189,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   });
   const approvalsSnapshot = createMemo(() => pageData.read().execApprovalsSnapshot);
   const configRead = createMemo(() => configProjection.read());
+  const canEditBindings = () => canAdmin && Boolean(context.runtimeConfig.state.configForm);
   const policyActions = createDevicePolicyActions({
     scope: () => ({
       state: pageData.read(),
@@ -192,7 +198,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       target: execApprovalsTarget === "node" ? execApprovalsTargetNodeId : null,
     }),
     canSave: () => canAdmin && gatewayBinding.connected,
-    canEdit: () => canAdmin,
+    canEdit: canEditBindings,
     runtimeConfig: () => context.runtimeConfig,
     isCurrent: (view) =>
       view.state === dataState &&
@@ -257,7 +263,15 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     publishData();
   }
 
+  let savedHash: string | undefined;
   function syncConfigCustody() {
+    const hash = context.runtimeConfig.state.configSnapshot?.hash;
+    if (hash && hash !== savedHash) {
+      if (savedHash && gatewayBinding.connected && canRead) {
+        refreshNodeInventory(true);
+      }
+      savedHash = hash;
+    }
     if (currentConfigObject(context.runtimeConfig.state)) {
       configGateway = gatewayBinding.gateway;
       configClient = gatewayBinding.client;
@@ -391,14 +405,17 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     canManagePairing = nextPairing;
     if (!canRead) {
       dataState.nodes = [];
+      dataState.nodesLoadError = null;
       clearInventorySamples();
     }
     if (!canManagePairing) {
       dataState.devicesList = null;
       dataState.devicesError = null;
+      dataState.devicesLoadError = null;
       dialogs.cancel();
     }
     if (!canAdmin) {
+      setEditing(undefined);
       dataState.execApprovalsSnapshot = null;
       dataState.execApprovalsForm = null;
       dataState.execApprovalsDirty = false;
@@ -423,6 +440,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       void presenceTask.run();
       return;
     }
+    inventoryPresented ||= data.devices.connected && data.devices.client !== null;
     policyActions.retire();
     dataState = {
       ...data.devices,
@@ -439,6 +457,9 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function resetServerState(snapshot: ApplicationGatewaySnapshot) {
+    inventoryPresented = false;
+    inventoryReads.clear();
+    setEditing(undefined);
     policyActions.retire();
     inventoryActions.retire();
     dialogs.cancel();
@@ -533,12 +554,19 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const state = dataState;
     const epoch = gatewayBinding.epoch;
     const queued = kind === "nodes" ? state.nodesLoading : state.devicesLoading;
-    const result = runPageTask((current) =>
-      kind === "nodes" ? loadNodes(current, { quiet }) : loadDevices(current, { quiet }),
-    );
+    const setRead = kind === "nodes" ? setNodesRead : setDevicesRead;
+    const presentRead = () => {
+      if (state === dataState && !inventoryPresented) {
+        inventoryReads.add(kind);
+        setRead(null);
+        publishData();
+      }
+    };
+    const load = kind === "nodes" ? loadNodes : loadDevices;
+    const result = runPageTask((current) => load(current, { quiet, onSettled: presentRead }));
     if (!queued) {
       const receipt = { gateway, state, epoch, result };
-      (kind === "nodes" ? setNodesRead : setDevicesRead)(receipt);
+      setRead(receipt);
     }
     return result;
   }
@@ -615,15 +643,23 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
 
   function viewProps(): DevicesProps {
     const devices = pageData.read();
-    const config = configRead().state;
+    const { state: config, canPatch } = configRead();
     const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
+    const waitingForInventory =
+      (gatewaySnapshot.phase === "connecting" && !gatewaySnapshot.lastError) ||
+      (devices.connected &&
+        devices.client !== null &&
+        ((canRead && !inventoryReads.has("nodes")) ||
+          (canManagePairing && !inventoryReads.has("devices"))));
+    inventoryPresented ||= routeDataInitialized && !waitingForInventory;
     return {
       configRead: policyReads.config,
       execApprovalsRead: policyReads.approvals,
       loading: devices.nodesLoading,
-      initialInventoryReady: routeDataInitialized,
+      initialInventoryReady: inventoryPresented,
       inventoryRead,
       inventoryScope: devices,
+      onEditSsh: (machine) => setEditing(machine),
       onReloadInventory: () => {
         refreshNodeInventory();
         if (canManagePairing) {
@@ -638,15 +674,20 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       gatewaySystemInfo: gatewaySystemInfo(),
       desktopEnvironments: desktopEnvironments(),
       lastError: devices.lastError,
+      nodesLoadError: devices.nodesLoadError,
       devicesLoading: devices.devicesLoading,
       devicesError: devices.devicesError,
+      devicesLoadError: devices.devicesLoadError,
       devicesList: devices.devicesList,
       devicesDeciding: devices.devicesDeciding,
       canPairDevice: canAdmin,
       canManagePairing,
       canAdmin,
+      canEditBindings: canEditBindings(),
       roleAllowsAdmin,
       configForm: bindingConfig(config),
+      sshConfig:
+        canAdmin && gatewayBinding.connected && canPatch ? context.runtimeConfig : undefined,
       ...devicePolicyViewProps(devices, config, canRead && gatewayBinding.connected),
       execApprovalsSnapshot: approvalsSnapshot(),
       execApprovalsTarget,
@@ -674,8 +715,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
           void dialogs.confirmInventoryRemoval({ kind: "stale", entries });
         }
       },
-      onDeviceRotate: (device, role, scopes) =>
-        void dialogs.reportRotationOutcome(device, role, scopes),
+      onDeviceRotate: (device, role) => void dialogs.reportRotationOutcome(device, role),
       onDeviceRevoke: (device, role) => void dialogs.confirmTokenRevoke(device, role),
       onDeviceRename: (device) => void dialogs.editAlias(device),
       onLoadConfig: () => void context.runtimeConfig.discardDraft({ reloadOnly: true }),
@@ -700,6 +740,18 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     <openclaw-devices-page>
       <SettingsPageHeader
         title={titleForRoute("devices", t)}
+        actions={
+          <button
+            class="btn"
+            title={
+              view().connected && !view().canPairDevice ? t("devices.pairing.adminRequired") : ""
+            }
+            disabled={!view().connected || !view().canPairDevice}
+            onClick={() => view().onDevicePairSetupOpen()}
+          >
+            <Icon name="plus" /> {t("devices.pairing.button")}
+          </button>
+        }
         subtitle={
           <>
             {subtitleForRoute("devices", t)}{" "}
@@ -714,6 +766,16 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
           execApprovalsSaving={policyActions.approvalsSaving() || view().execApprovalsSaving}
         />
       </SettingsWorkspace>
+      <Show when={editing()} keyed>
+        {(machine) => (
+          <SshEditor
+            machine={machine}
+            config={view().sshConfig}
+            saved={gatewayBinding.connected && Boolean(view().savedConfig)}
+            close={() => setEditing(undefined)}
+          />
+        )}
+      </Show>
     </openclaw-devices-page>
   );
 }

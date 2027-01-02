@@ -271,6 +271,67 @@ describe("Telegram native argument menus", () => {
     expect(latest?.text).toContain(sentMenu().text);
   });
 
+  it("reads and records a menu in the agent's global chat", async () => {
+    const store = join(process.env.OPENCLAW_STATE_DIR!, `${randomUUID()}.json`);
+    const cfg = commandConfig({
+      session: { store, scope: "global" },
+      agents: {
+        ownership: "explicit",
+        defaults: { model: "native-test/plain" },
+        entries: { main: {}, alpha: {} },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    for (const [sessionKey, fastMode] of [
+      ["agent:alpha:main", false],
+      ["global", true],
+    ] as const) {
+      await upsertSessionEntry({
+        agentId: "alpha",
+        storePath: store,
+        sessionKey,
+        entry: { sessionId: `alpha-${fastMode}`, updatedAt: 1, fastMode },
+      });
+    }
+    await dispatchCommand(cfg, "/fast", 3116, {}, true);
+    expect(sentMenu().text).toContain("Current fast mode: on");
+    const latest = await readLatestAssistantTextByIdentity({
+      agentId: "alpha",
+      sessionKey: "global",
+      sessionId: "alpha-true",
+      storePath: store,
+    });
+    expect(latest?.text).toContain(sentMenu().text);
+  });
+
+  it("uses the routed agent cutoff in both the /fast status and button", async () => {
+    const cfg = commandConfig({
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          model: "native-test/plain",
+          models: { "native-test/plain": { params: { fastAutoOnSeconds: 30 } } },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            fastModeDefault: "auto",
+            models: { "native-test/plain": { params: { fastAutoOnSeconds: 15 } } },
+          },
+        },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    await dispatchCommand(cfg, "/fast", 3115, {}, true);
+    const menu = sentMenu();
+    expect(menu.text).toContain("Current fast mode: auto (15 sec)");
+    expect(menu.text).not.toContain("30 sec");
+    expect(menu.reply_markup.inline_keyboard.flat()).toContainEqual({
+      text: "auto (15 sec)",
+      callback_data: "tgcmd:/fast auto",
+    });
+  });
+
   it.each(["parent", "off"] as const)(
     "uses the %s model settings for a DM-topic keyboard",
     async (thinking) => {
@@ -513,7 +574,7 @@ describe("Telegram registered plugin delivery", () => {
     await bot.handleUpdate({ update_id: 3211, message: groupCommand("/plug", 77) });
     expect(effects().filter(({ method }) => method === "sendDocument")).toHaveLength(1);
     expect(effects().at(-1)?.payload).toMatchObject({
-      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try sending this file again.",
+      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try again.",
       message_thread_id: 77,
     });
   });
@@ -679,6 +740,27 @@ describe("Telegram registered plugin delivery", () => {
       "First command",
       "Previous reply was First command",
     ]);
+  });
+
+  it("gives a plugin the global chat with its own session", async () => {
+    const cfg = pluginConfig();
+    cfg.session = { ...cfg.session, scope: "global" };
+    for (const sessionKey of ["agent:main:main", "global"]) {
+      await upsertSessionEntry({
+        agentId: "main",
+        storePath: cfg.session.store!,
+        sessionKey,
+        entry: { sessionId: `plugin-${sessionKey.replaceAll(":", "-")}`, updatedAt: 1 },
+      });
+    }
+    registerCommand(
+      async (ctx) => ({
+        text: [ctx.sessionKey, ctx.sessionTarget?.sessionKey, ctx.sessionId].join(" "),
+      }),
+      { progress: false },
+    );
+    await dispatchCommand(cfg, "/plug", 3207);
+    expectOnlyMessage({ text: "global global plugin-global" });
   });
 
   it("lets a plugin read the persisted forum transcript despite a stale legacy file", async () => {

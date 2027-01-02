@@ -22,7 +22,7 @@ enum NativeUsageChange: Equatable {
 struct NativeUsageNames: Equatable {
     var agents: [String: String] = [:]
     /// A successful catalog can contain no display names; nil means it has not been loaded.
-    var models: [String: String]?
+    var models: [String: [OpenClawChatModelChoice]]?
     /// Provider display names by `providerKey`, as the Gateway names them in `usage.status`.
     var providers: [String: String] = [:]
     /// Provider keys in a stable order: plan providers as the Gateway lists them, then any others by name.
@@ -33,10 +33,9 @@ struct NativeUsageNames: Equatable {
         self.agents[id] ?? id
     }
 
-    /// The catalog name, like the chat model picker shows it. A model outside the catalog keeps its ID.
     func model(_ id: String, provider: String?) -> String {
-        if let provider, let name = self.models?[provider + "/" + id] { return name }
-        return self.models?[id] ?? id
+        let choices = self.models?[ChatModelDisplayName.bareID(id)] ?? []
+        return ChatModelDisplayName.name(id, provider: provider, choices: choices)
     }
 
     /// One login can report usage under more than one ID (`anthropic`, `claude-cli`). IDs that share a

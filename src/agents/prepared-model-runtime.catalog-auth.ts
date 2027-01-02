@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { listManifestSyntheticAuthProviderRefs } from "../plugins/synthetic-auth.runtime.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -26,6 +26,7 @@ import type {
   PreparedModelCatalogAuth,
   PreparedModelRuntimeAuth,
   PreparedModelRuntimeAuthScope,
+  SelectedAccountCatalogOutcome,
 } from "./prepared-model-runtime-auth.js";
 import type { PreparedModelRuntimeCatalogAccessParams } from "./prepared-model-runtime.catalog-contract.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
@@ -49,7 +50,7 @@ type AccountCatalogCredential =
   | { source: "direct"; provider: string; credential: ReturnType<typeof readDirectBinding> };
 type AccountCatalogObservation = AccountCatalogCredential & {
   pending?: { refresh: boolean; promise: Promise<AccountCatalogObservation> };
-  outcomes?: readonly ProviderCatalogOutcome[];
+  outcomes?: readonly SelectedAccountCatalogOutcome[];
   serviceTierObservations?: readonly (ModelServiceTierObservation & { expiresAt: number })[];
 };
 
@@ -73,6 +74,7 @@ export function createPreparedAccountCatalogAccess(
 ): PreparedAccountCatalogAccess {
   const ownerIsCurrent = () => !retirementSignal?.aborted && isCurrent();
   const accounts = new Map<string, AccountCatalogObservation>();
+  let availabilityExpiry = Infinity;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleExpiry = () => {
     clearTimeout(expiryTimer);
@@ -80,7 +82,7 @@ export function createPreparedAccountCatalogAccess(
     if (!onChanged || !ownerIsCurrent()) {
       return;
     }
-    let nextExpiry = Infinity;
+    let nextExpiry = availabilityExpiry;
     for (const account of accounts.values()) {
       for (const observation of account.serviceTierObservations ?? []) {
         nextExpiry = Math.min(nextExpiry, observation.expiresAt);
@@ -96,7 +98,10 @@ export function createPreparedAccountCatalogAccess(
           return;
         }
         const now = Date.now();
-        let changed = false;
+        let changed = availabilityExpiry <= now;
+        if (changed) {
+          availabilityExpiry = Infinity;
+        }
         for (const account of accounts.values()) {
           const previous = account.serviceTierObservations;
           account.serviceTierObservations = previous?.filter(({ expiresAt }) => expiresAt > now);
@@ -107,7 +112,7 @@ export function createPreparedAccountCatalogAccess(
           onChanged();
         }
       },
-      Math.max(0, nextExpiry - Date.now()),
+      Math.min(MAX_TIMER_TIMEOUT_MS, Math.max(0, nextExpiry - Date.now())),
     );
     expiryTimer.unref();
   };
@@ -149,6 +154,12 @@ export function createPreparedAccountCatalogAccess(
     { once: true },
   );
   return {
+    invalidateAt(at) {
+      if (onChanged && ownerIsCurrent() && at < availabilityExpiry) {
+        availabilityExpiry = at;
+        runInDetachedAsyncContext(scheduleExpiry);
+      }
+    },
     reconcileAuth(authStore, includesProvider, profileIds) {
       if (!ownerIsCurrent()) {
         return;
@@ -172,6 +183,17 @@ export function createPreparedAccountCatalogAccess(
           deleteAccount(identityKey);
         }
       }
+    },
+    readPublishedOutcomes(profileId, credential) {
+      if (!ownerIsCurrent()) {
+        throw new PreparedModelRuntimePublicationSupersededError(
+          "Selected account catalog changed",
+        );
+      }
+      const account = accounts.get(`profile:${profileId}`);
+      return account && isDeepStrictEqual(account.credential, credential)
+        ? account.outcomes
+        : undefined;
     },
     readServiceTierObservations(params) {
       if (!ownerIsCurrent()) {

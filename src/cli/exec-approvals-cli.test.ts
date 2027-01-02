@@ -96,6 +96,72 @@ describe("exec approvals CLI", () => {
     expect(output.join("")).not.toContain("for the main agent");
   });
 
+  it.each(["", "help"])("prints help for approvals grants %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerExecApprovalsCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["approvals", "grants", subcommand] : ["approvals", "grants"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw approvals grants [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
+  it.each(["", "help"])("prints help for approvals allowlist %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerExecApprovalsCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["approvals", "allowlist", subcommand] : ["approvals", "allowlist"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw approvals allowlist [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it.each([
     ["gateway", ["--gateway"]],
     ["node", ["--node", "macbook"]],
@@ -121,6 +187,17 @@ describe("exec approvals CLI", () => {
     },
   );
 
+  it.each(["", "   "])("rejects --node=%j before replacing approvals", async (node) => {
+    const file = policyFile({ version: 1, agents: {} });
+    const update = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+    await expect(
+      runApprovalsCommand(["approvals", "set", "--node", node, "--file", file]),
+    ).rejects.toThrow("__exit__:1");
+    expect(update).not.toHaveBeenCalled();
+    expect(callGatewayFromCli).not.toHaveBeenCalled();
+    expect(runtimeErrors).toEqual(["--node must not be blank"]);
+  });
+
   it("renders an unstored fresh-install policy as defaults instead of absent", async () => {
     localSnapshot.exists = false;
 
@@ -143,6 +220,73 @@ describe("exec approvals CLI", () => {
       await runApprovalsCommand(["approvals", "get"]);
 
       expect(loggedOutput()).toContain(`allowAlways=${label}`);
+    },
+  );
+
+  it.each(["busybox", "/usr/bin/toybox"])(
+    "warns about broad %s grants in human output only",
+    async (pattern) => {
+      localSnapshot.file = { version: 1, agents: { "*": { allowlist: [{ pattern }] } } };
+      await runApprovalsCommand(["approvals", "get"]);
+      expect(loggedOutput()).toContain("shell applets");
+      expect(loggedOutput()).toContain("argPattern");
+      await runApprovalsCommand(["approvals", "get", "--json"]);
+      expect(writtenJson().file).toMatchObject(localSnapshot.file);
+      expect(runtimeErrors).toHaveLength(0);
+    },
+  );
+
+  it("does not warn for scoped, inactive or unrelated grants", async () => {
+    localSnapshot.file = {
+      version: 1,
+      agents: {
+        "*": {
+          allowlist: [
+            { pattern: "busybox", argPattern: "^date$" },
+            { pattern: "toybox", source: "allow-always" },
+            { pattern: "mybusybox" },
+          ],
+        },
+      },
+    };
+    await runApprovalsCommand(["approvals", "get"]);
+    expect(loggedOutput()).not.toContain("shell applets");
+  });
+
+  it.each([
+    ["local", [], process.platform === "win32" ? "argv+cwd" : "renew"],
+    ["macOS node", ["--node", "macbook"], "renew"],
+    ["Windows node", ["--node", "windows"], "argv+cwd"],
+    ["unknown Gateway OS", ["--gateway"], "renew on POSIX"],
+  ] as const)(
+    "shows which saved approvals need renewal on the %s target",
+    async (_name, args, scope) => {
+      const argPattern = "sha256:cwd-argv:v1:" + "a".repeat(64);
+      localSnapshot.file = {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: "/saved", source: "allow-always", argPattern },
+              { pattern: "/manual", argPattern },
+              {
+                pattern: "/current",
+                source: "allow-always",
+                argPattern: argPattern.replace(":v1:", ":v2:"),
+              },
+            ],
+          },
+        },
+      };
+      if (args.length) {
+        callGatewayFromCli.mockResolvedValueOnce(localSnapshot);
+      }
+      await runApprovalsCommand(["approvals", "get", ...args]);
+      const rows = loggedOutput().split("\n");
+      expect(rows.find((line) => line.includes("/saved"))).toContain(scope);
+      for (const pattern of ["/manual", "/current"]) {
+        expect(rows.find((line) => line.includes(pattern))).toContain("argv+cwd");
+      }
     },
   );
 
@@ -678,6 +822,18 @@ describe("exec approvals CLI", () => {
 
     expect(runtimeErrors.join("\n")).toContain("Use agents.main");
     expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+  });
+
+  it("names the missing file when approvals set cannot find it", async () => {
+    const filePath = path.join(path.dirname(policyFile({ version: 1 })), "missing.json");
+    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+
+    await expect(runApprovalsCommand(["approvals", "set", "--file", filePath])).rejects.toThrow(
+      "__exit__:1",
+    );
+
+    expect(runtimeErrors.join("\n")).toContain(`Exec approvals file not found: ${filePath}`);
     expect(updateExecApprovals).not.toHaveBeenCalled();
   });
 

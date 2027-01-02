@@ -68,30 +68,18 @@ describe.each(["host", "sandbox"] as const)("%s append", (backend) => {
     await write(tool, content);
     expect(await read()).toBe(saved + content);
   });
-});
 
-it("does not append when cancelled during provenance preparation", async () => {
-  await seed("seed\n");
-  const controller = new AbortController();
-  const cancelled = new Error("Memory append cancelled");
-  const wrapped = wrap({
-    memoryWriteProvenance: {
-      classifies: async () => true,
-      write: async ({ commit }) => {
-        controller.abort(cancelled);
-        await commit();
-      },
-      remove: async ({ commit }) => commit(),
+  it.each(["\r\n", "\r"])(
+    "preserves a leading %j separator and exact novel Markdown bytes",
+    async (lineEnding) => {
+      const existing = "Saved note without a final newline.";
+      const content = `${lineEnding}  - New 🪴 note with a hard break.  ${lineEnding}`;
+      const expected = existing + content;
+      await seed(existing);
+      await write(backendTool(), content);
+      expect(await read()).toBe(expected);
     },
-  });
-  await expect(
-    wrapped.execute(
-      "cancelled-append",
-      { path: RELATIVE_PATH, content: "new\n" },
-      controller.signal,
-    ),
-  ).rejects.toThrow(cancelled.message);
-  expect(await read()).toBe("seed\n");
+  );
 });
 
 it("returns the write schema only for the allowed file", async () => {

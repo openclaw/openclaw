@@ -86,4 +86,26 @@ describe("hook environment requirements", () => {
     expect(status?.loadable).toBe(satisfied);
     expect(status?.missing.env).toEqual(satisfied ? [] : [ENV_NAME]);
   });
+
+  it("keeps runtime and status aligned when hooks.internal.enabled is false", () => {
+    const config: OpenClawConfig = {
+      hooks: {
+        internal: {
+          enabled: false,
+          entries: {
+            [HOOK_NAME]: { enabled: true, env: { [ENV_NAME]: "token" } },
+          },
+        },
+      },
+    };
+    const { runtimeIncluded, status } = withEnv({ [ENV_NAME]: undefined }, () => evaluate(config));
+
+    expect(runtimeIncluded).toBe(false);
+    expect(status).toMatchObject({
+      enabledByConfig: false,
+      requirementsSatisfied: true,
+      loadable: false,
+      blockedReason: "disabled in config",
+    });
+  });
 });

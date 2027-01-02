@@ -45,6 +45,9 @@ export function deriveSessionOrigin(
     avatar: normalizeOptionalString(ctx.ConversationAvatar),
     accountId: normalizeOptionalString(ctx.AccountId),
     threadId: ctx.MessageThreadId,
+    threadParentId:
+      ctx.MessageThreadId == null ? undefined : normalizeOptionalString(ctx.ThreadParentId),
+    policyChannel: ctx.GroupPolicyChannel?.trim(),
   });
 }
 

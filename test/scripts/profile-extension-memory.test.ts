@@ -14,7 +14,7 @@ import path from "node:path";
 import { PassThrough, Transform } from "node:stream";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, type TestContext, vi } from "vitest";
 import { RESOURCE_MARKER } from "../../scripts/lib/extension-import-profile.mts";
 import {
   hasUnjoinedWork,
@@ -88,7 +88,7 @@ async function cleanupProfileFixture(
   closed: Promise<unknown>,
   descendantPidPath: string,
   signal: AbortSignal,
-  detached = true,
+  detached: boolean,
 ): Promise<void> {
   let childClosed = false;
   let stopFailed = false;
@@ -160,75 +160,106 @@ async function cleanupProfileFixture(
   );
 }
 
+function expectInvalidFlags(cases: [[string, string], [string, string]], diagnostic: string) {
+  for (const [flag, value] of cases) {
+    expect(() => parseArgs([flag, value])).toThrow(`${flag} ${diagnostic}`);
+  }
+  const result = runProfileExtensionMemory([...cases[0]]);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain(`[extension-memory] ${cases[0][0]} ${diagnostic}`);
+  expect(result.stderr).not.toContain("dist/extensions");
+  expect(result.stderr).not.toContain("at ");
+}
+
+function extensionEntry(root: string, id: string) {
+  const dir = path.join(root, "dist", "extensions", id);
+  mkdirSync(dir, { recursive: true });
+  return path.join(dir, "index.js");
+}
+
+type ProfileExit = { code: number | null; signal: NodeJS.Signals | null };
+
+function runDescendantFixture(
+  { signal, onTestFinished }: TestContext,
+  prefix: string,
+  body: (fixture: {
+    root: string;
+    hookPath: string;
+    descendantPidPath: string;
+    own: (child: ReturnType<typeof spawn>, owner: "group" | "runner") => Promise<ProfileExit>;
+  }) => Promise<void>,
+) {
+  const root = mkdtempSync(path.join(tmpdir(), prefix));
+  const hookPath = path.join(root, "rss-hook.mjs");
+  const descendantPidPath = path.join(root, "descendant.pid");
+  let cleanup = async () => rmSync(root, { recursive: true, force: true });
+  let cleanupPromise: Promise<void> | undefined;
+  const joinCleanup = () => (cleanupPromise ??= cleanup());
+  onTestFinished(joinCleanup);
+  function own(child: ReturnType<typeof spawn>, owner: "group" | "runner") {
+    const closed = new Promise<ProfileExit>((resolve) => {
+      child.once("close", (code, exitSignal) => resolve({ code, signal: exitSignal }));
+    });
+    cleanup = () =>
+      cleanupProfileFixture(root, child, closed, descendantPidPath, signal, owner === "group");
+    return closed;
+  }
+  return runQaGatewayFixture(async () => {
+    writeFileSync(hookPath, "", "utf8");
+    return body({ root, hookPath, descendantPidPath, own });
+  }, joinCleanup);
+}
+
+function unverifiedImportOptions() {
+  return {
+    completionKind: "imports" as const,
+    body: "",
+    env: process.env,
+    hookPath: "unused-hook.mjs",
+    repoRoot: process.cwd(),
+    shutdownGraceMs: 0,
+  };
+}
+
 describe("scripts/profile-extension-memory", () => {
   it("rejects loose numeric flags before scanning built plugin artifacts", () => {
-    const cases = [
-      ["--concurrency", "2abc"],
-      ["--timeout-ms", "1e3"],
-    ] as const;
-
-    for (const [flag, value] of cases) {
-      expect(() => parseArgs([flag, value])).toThrow(`${flag} must be a positive integer`);
-    }
-
-    const result = runProfileExtensionMemory([...cases[0]]);
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(`[extension-memory] ${cases[0][0]} must be a positive integer`);
-    expect(result.stderr).not.toContain("dist/extensions");
-    expect(result.stderr).not.toContain("at ");
+    expectInvalidFlags(
+      [
+        ["--concurrency", "2abc"],
+        ["--timeout-ms", "1e3"],
+      ],
+      "must be a positive integer",
+    );
   });
 
   it("rejects option-looking string flag values before scanning built plugin artifacts", () => {
-    const cases = [
-      ["--extension", "-h"],
-      ["--json", "-h"],
-    ] as const;
-    for (const [flag, value] of cases) {
-      expect(() => parseArgs([flag, value])).toThrow(`${flag} requires a value`);
-    }
-
-    const result = runProfileExtensionMemory([...cases[0]]);
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain(`[extension-memory] ${cases[0][0]} requires a value`);
-    expect(result.stderr).not.toContain("dist/extensions");
-    expect(result.stderr).not.toContain("at ");
+    expectInvalidFlags(
+      [
+        ["--extension", "-h"],
+        ["--json", "-h"],
+      ],
+      "requires a value",
+    );
   });
 
-  it.each([
-    {
-      name: "package-local output without a root dist tree",
-      files: ["extensions/external/dist/index.js"],
-      selected: ["external"],
-      expected: [{ dir: "external", file: "extensions/external/dist/index.js" }],
-    },
-  ])("profiles $name", ({ files, selected, expected }) => {
+  it.each([{ name: "package-local output without a root dist tree" }])("profiles $name", () => {
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory #test-")));
+    const file = "extensions/external/dist/index.js";
     try {
-      for (const relativeFile of [
-        ...files,
-        "extensions/external/index.ts",
-        "extensions/internal/index.ts",
-        "extensions/source-only/index.ts",
-      ]) {
-        const file = path.join(root, relativeFile);
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(
-          file,
-          file.endsWith(".ts") ? 'throw new Error("source imported");\n' : "export {};\n",
-          "utf8",
-        );
+      const built = path.join(root, "extensions/external/dist/index.js");
+      mkdirSync(path.dirname(built), { recursive: true });
+      writeFileSync(built, "export {};\n", "utf8");
+      const source = 'throw new Error("source imported");\n';
+      writeFileSync(path.join(root, "extensions/external/index.ts"), source, "utf8");
+      for (const id of ["internal", "source-only"]) {
+        const dir = path.join(root, "extensions", id);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, "index.ts"), source, "utf8");
       }
       const reportPath = path.join(root, "report.json");
       const result = runProfileExtensionMemory(
-        [
-          ...selected.flatMap((id) => ["--extension", id]),
-          "--concurrency",
-          "1",
-          "--json",
-          reportPath,
-        ],
+        ["--extension", "external", "--concurrency", "1", "--json", reportPath],
         root,
       );
 
@@ -236,18 +267,16 @@ describe("scripts/profile-extension-memory", () => {
       expect(result.stderr).not.toContain("cliStartup");
       const report = JSON.parse(readFileSync(reportPath, "utf8"));
       expect(report.repoRoot).toBe(root);
-      expect(report.selectedExtensions).toEqual(expected.map(({ dir }) => dir));
-      expect(report.results).toEqual(
-        expected.map(({ dir, file }) =>
-          expect.objectContaining({
-            dir,
-            file: path.join(root, file),
-            relativeFile: file,
-            status: "ok",
-            maxRssMb: expect.any(Number),
-          }),
-        ),
-      );
+      expect(report.selectedExtensions).toEqual(["external"]);
+      expect(report.results).toEqual([
+        expect.objectContaining({
+          dir: "external",
+          file: path.join(root, file),
+          relativeFile: file,
+          status: "ok",
+          maxRssMb: expect.any(Number),
+        }),
+      ]);
       expect(report.scope).toBe("cold-import");
       expect(report.qualification).toMatchObject({
         qualified: false,
@@ -264,8 +293,8 @@ describe("scripts/profile-extension-memory", () => {
       }
       expect(report.combined).toMatchObject({ status: "ok", maxRssMb: expect.any(Number) });
       expect(report.counts).toEqual({
-        totalEntries: expected.length,
-        ok: expected.length,
+        totalEntries: 1,
+        ok: 1,
         fail: 0,
         timeout: 0,
       });
@@ -277,11 +306,9 @@ describe("scripts/profile-extension-memory", () => {
   it("bounds noisy child output without losing RSS samples", () => {
     const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-test-"));
     try {
-      const extensionDir = path.join(root, "dist", "extensions", "noisy");
       const reportPath = path.join(root, "report.json");
-      mkdirSync(extensionDir, { recursive: true });
       writeFileSync(
-        path.join(extensionDir, "index.js"),
+        extensionEntry(root, "noisy"),
         [
           `const fs = require("node:fs");`,
           `fs.writeSync(2, "old stderr " + "x".repeat(160000) + "\\n");`,
@@ -389,9 +416,7 @@ describe("scripts/profile-extension-memory", () => {
     const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-test-"));
     const reportPaths: string[] = [];
     try {
-      const extensionDir = path.join(root, "dist", "extensions", "simple");
-      mkdirSync(extensionDir, { recursive: true });
-      writeFileSync(path.join(extensionDir, "index.js"), `export default {};\n`, "utf8");
+      writeFileSync(extensionEntry(root, "simple"), `export default {};\n`, "utf8");
 
       for (let index = 0; index < 2; index += 1) {
         const result = runProfileExtensionMemory(
@@ -428,16 +453,11 @@ describe("scripts/profile-extension-memory", () => {
     ({ body, code }) => {
       const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-test-"));
       try {
-        const extensionDir = path.join(root, "dist", "extensions", "broken");
         const reportPath = path.join(root, "report.json");
-        mkdirSync(extensionDir, { recursive: true });
-        writeFileSync(path.join(extensionDir, "index.js"), body, "utf8");
-
-        const laterDir = path.join(root, "dist/extensions/later");
+        writeFileSync(extensionEntry(root, "broken"), body, "utf8");
         const laterRuns = path.join(root, "later-runs.txt");
-        mkdirSync(laterDir, { recursive: true });
         writeFileSync(
-          path.join(laterDir, "index.js"),
+          extensionEntry(root, "later"),
           `require("node:fs").appendFileSync(${JSON.stringify(laterRuns)}, "later\\n");`,
         );
         const result = runProfileExtensionMemory(
@@ -567,9 +587,7 @@ describe("scripts/profile-extension-memory", () => {
     let home: string | undefined;
     try {
       for (const id of ["a-held", "b-error", "c-unused"]) {
-        const dir = path.join(root, "dist", "extensions", id);
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(path.join(dir, "index.js"), "export {};\n");
+        writeFileSync(extensionEntry(root, id), "export {};\n");
       }
       writeFileSync(
         preloadPath,
@@ -827,17 +845,12 @@ describe("scripts/profile-extension-memory", () => {
 
   it.runIf(process.platform !== "win32")(
     "cleans descendants after an ordinary leader exit before resolving the case",
-    async ({ signal, onTestFinished }) => {
-      const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-exit-"));
-      const hookPath = path.join(root, "rss-hook.mjs");
-      const descendantPidPath = path.join(root, "descendant.pid");
-      let cleanup = async () => rmSync(root, { recursive: true, force: true });
-      let cleanupPromise: Promise<void> | undefined;
-      const joinCleanup = () => (cleanupPromise ??= cleanup());
-      onTestFinished(joinCleanup);
-      await runQaGatewayFixture(
-        async () => {
-          writeFileSync(hookPath, "", "utf8");
+    async (context) => {
+      const { signal } = context;
+      await runDescendantFixture(
+        context,
+        "openclaw-extension-memory-exit-",
+        async ({ root, hookPath, descendantPidPath, own }) => {
           const descendantScript = [
             "import { renameSync, writeFileSync } from 'node:fs';",
             "setInterval(() => {}, 1000);",
@@ -865,11 +878,7 @@ describe("scripts/profile-extension-memory", () => {
               timeoutMs: 5_000,
               spawnImpl: (command, args, options) => {
                 const child = spawn(command, args, options);
-                const closed = new Promise<void>((resolve) => {
-                  child.once("close", () => resolve());
-                });
-                cleanup = () =>
-                  cleanupProfileFixture(root, child, closed, descendantPidPath, signal);
+                void own(child, "group");
                 return child;
               },
             }),
@@ -879,7 +888,6 @@ describe("scripts/profile-extension-memory", () => {
           expect(result).toMatchObject({ code: 0, error: null, signal: null, timedOut: false });
           expect(isProcessAlive(descendantPid)).toBe(false);
         },
-        () => joinCleanup(),
       );
     },
   );
@@ -918,13 +926,8 @@ describe("scripts/profile-extension-memory", () => {
         try {
           await expect(
             runCase({
-              completionKind: "imports",
-              body: "",
-              env: process.env,
-              hookPath: "unused-hook.mjs",
+              ...unverifiedImportOptions(),
               name: "unverified-cleanup",
-              repoRoot: process.cwd(),
-              shutdownGraceMs: 0,
               timeoutMs: 5,
               spawnImpl: (() => child) as unknown as typeof spawn,
             }),
@@ -961,13 +964,8 @@ describe("scripts/profile-extension-memory", () => {
       });
       try {
         const result = runCase({
-          completionKind: "imports",
-          body: "",
-          env: process.env,
-          hookPath: "unused-hook.mjs",
+          ...unverifiedImportOptions(),
           name: "failed-group-signal",
-          repoRoot: process.cwd(),
-          shutdownGraceMs: 0,
           timeoutMs: 30_000,
           spawnImpl: (() => {
             queueMicrotask(() => {
@@ -1012,13 +1010,8 @@ describe("scripts/profile-extension-memory", () => {
       });
       try {
         const failure: unknown = await runCase({
-          completionKind: "imports",
-          body: "",
-          env: process.env,
-          hookPath: "unused-hook.mjs",
+          ...unverifiedImportOptions(),
           name: "terminal-without-error-event",
-          repoRoot: process.cwd(),
-          shutdownGraceMs: 0,
           timeoutMs: 30_000,
           spawnImpl: (() => {
             queueMicrotask(() => {
@@ -1035,12 +1028,11 @@ describe("scripts/profile-extension-memory", () => {
           },
           (error: unknown) => error,
         );
-        expect(failure).toBeInstanceOf(Error);
         if (!(failure instanceof Error)) {
           throw new Error("missing cleanup failure");
         }
         expect(hasUnjoinedWork(failure)).toBe(true);
-        expect(failure.message).toMatch(outcome.signal ? /SIGTERM/u : /\b23\b/u);
+        expect(failure.message).toMatch(/SIGTERM/u);
         expect(failure.message).toContain("primary import diagnostic");
         expect(failure.message).toMatch(/cleanup/i);
         expect(failure.message.length).toBeLessThan(10_000);
@@ -1052,17 +1044,12 @@ describe("scripts/profile-extension-memory", () => {
 
   it.runIf(process.platform !== "win32")(
     "cleans timeout descendants before resolving the case",
-    async ({ signal, onTestFinished }) => {
-      const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-timeout-"));
-      const hookPath = path.join(root, "rss-hook.mjs");
-      const descendantPidPath = path.join(root, "descendant.pid");
-      let cleanup = async () => rmSync(root, { recursive: true, force: true });
-      let cleanupPromise: Promise<void> | undefined;
-      const joinCleanup = () => (cleanupPromise ??= cleanup());
-      onTestFinished(joinCleanup);
-      await runQaGatewayFixture(
-        async () => {
-          writeFileSync(hookPath, "", "utf8");
+    async (context) => {
+      const { signal } = context;
+      await runDescendantFixture(
+        context,
+        "openclaw-extension-memory-timeout-",
+        async ({ root, hookPath, descendantPidPath, own }) => {
           const descendantScript = [
             "import { renameSync, writeFileSync } from 'node:fs';",
             "process.on('SIGTERM', () => {});",
@@ -1093,11 +1080,7 @@ describe("scripts/profile-extension-memory", () => {
               stdio: ["ignore", "pipe", "pipe"],
             },
           );
-          const childClosed = new Promise<void>((resolve) => {
-            child.once("close", () => resolve());
-          });
-          cleanup = () =>
-            cleanupProfileFixture(root, child, childClosed, descendantPidPath, signal);
+          const childClosed = own(child, "group");
           const ready = createDeferred<number>();
           let readyOutput = "";
           const readReady = (chunk: string) => {
@@ -1143,25 +1126,19 @@ describe("scripts/profile-extension-memory", () => {
             signal,
           );
         },
-        () => joinCleanup(),
       );
     },
   );
 
   it.runIf(process.platform !== "win32")(
     "cleans active case descendants on parent signal",
-    async ({ signal, onTestFinished }) => {
-      const root = mkdtempSync(path.join(tmpdir(), "openclaw-extension-memory-parent-signal-"));
-      const hookPath = path.join(root, "rss-hook.mjs");
-      const runnerPath = path.join(root, "parent-signal-runner.mjs");
-      const descendantPidPath = path.join(root, "descendant.pid");
-      let cleanup = async () => rmSync(root, { recursive: true, force: true });
-      let cleanupPromise: Promise<void> | undefined;
-      const joinCleanup = () => (cleanupPromise ??= cleanup());
-      onTestFinished(joinCleanup);
-      await runQaGatewayFixture(
-        async () => {
-          writeFileSync(hookPath, "", "utf8");
+    async (context) => {
+      const { signal } = context;
+      await runDescendantFixture(
+        context,
+        "openclaw-extension-memory-parent-signal-",
+        async ({ root, hookPath, descendantPidPath, own }) => {
+          const runnerPath = path.join(root, "parent-signal-runner.mjs");
           const descendantScript = [
             "import { renameSync, writeFileSync } from 'node:fs';",
             fixtureReceiptClientSource(receipts.endpoint),
@@ -1185,7 +1162,7 @@ describe("scripts/profile-extension-memory", () => {
             runnerPath,
             [
               `const { runCase } = await import(${JSON.stringify(
-                pathToFileURL(path.resolve("scripts/profile-extension-memory.mts")).href,
+                pathToFileURL(SCRIPT_PATH).href,
               )});`,
               "void runCase({",
               "  completionKind: 'imports',",
@@ -1204,13 +1181,7 @@ describe("scripts/profile-extension-memory", () => {
             stdio: "ignore",
           });
 
-          const runnerClosed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-            (resolve) => {
-              runner.once("close", (code, exitSignal) => resolve({ code, signal: exitSignal }));
-            },
-          );
-          cleanup = () =>
-            cleanupProfileFixture(root, runner, runnerClosed, descendantPidPath, signal, false);
+          const runnerClosed = own(runner, "runner");
           await withinTest(once(runner, "spawn"), signal);
           await withinTest(
             Promise.race([
@@ -1238,7 +1209,6 @@ describe("scripts/profile-extension-memory", () => {
             signal,
           );
         },
-        () => joinCleanup(),
       );
     },
   );
