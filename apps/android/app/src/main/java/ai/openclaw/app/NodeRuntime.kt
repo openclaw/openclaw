@@ -799,11 +799,12 @@ class NodeRuntime internal constructor(
   initialReconnectSuppressed: Boolean = false,
   private val externalTranscriptCache: ChatTranscriptCache? = null,
   private val screenshotSessionList: () -> String? = { null },
+  clientDatabasesOverride: AndroidClientDatabases? = null,
 ) {
   private val clientDatabases =
     when (mode) {
       NodeRuntimeMode.Live -> {
-        AndroidClientDatabases.start(
+        clientDatabasesOverride ?: AndroidClientDatabases.start(
           context.applicationContext,
           registeredGatewayIds =
             prefs.gatewayRegistry.entries.value
@@ -819,6 +820,8 @@ class NodeRuntime internal constructor(
     }
   private val chatTranscriptCache = externalTranscriptCache ?: clientDatabases.transcriptCache()
   private val chatCommandOutbox = clientDatabases.commandOutbox()
+
+  internal suspend fun prepareChatComposerDrafts() = clientDatabases.prepareComposerDrafts()
 
   // Reentry retains this runtime, so requester data and both capability paths must share its original mode.
   private val screenshotBranchesEnabled = mode == NodeRuntimeMode.ScreenshotFixture && AndroidScreenshotFixture.branchesEnabled
@@ -953,7 +956,8 @@ class NodeRuntime internal constructor(
       context: Context,
       prefs: SecurePrefs,
       browserSessions: ReverseProxyBrowserSessions? = null,
-    ): NodeRuntime = NodeRuntime(context, prefs, browserSessions = browserSessions, initialReconnectSuppressed = true)
+      clientDatabasesOverride: AndroidClientDatabases? = null,
+    ): NodeRuntime = NodeRuntime(context, prefs, browserSessions = browserSessions, initialReconnectSuppressed = true, clientDatabasesOverride = clientDatabasesOverride)
   }
 
   /**

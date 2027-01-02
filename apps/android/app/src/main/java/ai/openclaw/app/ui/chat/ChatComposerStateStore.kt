@@ -97,7 +97,7 @@ internal class ChatComposerStateStore(
     admitted: Boolean,
   ) {
     synchronized(lock) {
-      val pending = textDrafts.resolveAdmission(commandId, admitted, recovered = true)
+      val pending = textDrafts.resolveAdmission(commandId, admitted)
       val resolvedOwner = pending?.owner ?: fallbackOwner
       // A voice note has no text, and it never carries the reply waiting in the draft.
       val sent = pending?.inputSnapshot.orEmpty().trim()

@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.PreparedChatComposerDrafts
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.OpenClawAppTheme
 import ai.openclaw.app.ui.RootScreen
@@ -22,8 +23,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -31,7 +35,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
-  private val viewModel: MainViewModel by viewModels()
+  private var draftCheckpoint: PreparedChatComposerDrafts? = null
+  private val viewModel: MainViewModel by viewModels {
+    viewModelFactory { initializer { MainViewModel(application, createSavedStateHandle(), draftCheckpoint) } }
+  }
   private val permissionRequester: PermissionRequester
     get() = (application as NodeApp).permissionRequester
   private var initializedViewModel: MainViewModel? = null
@@ -55,9 +62,12 @@ class MainActivity : AppCompatActivity() {
       var activeViewModel by remember { mutableStateOf<MainViewModel?>(null) }
 
       LaunchedEffect(Unit) {
-        withContext(Dispatchers.Default) {
-          (application as NodeApp).prefs
-        }
+        draftCheckpoint =
+          withContext(Dispatchers.IO) {
+            val app = application as NodeApp
+            app.prefs
+            if (screenshotScene == null) app.prepareChatComposerDrafts() else null
+          }
         val readyViewModel = viewModel
         screenshotScene?.let(readyViewModel::enterScreenshotFixtureMode)
         activateViewModel(readyViewModel)

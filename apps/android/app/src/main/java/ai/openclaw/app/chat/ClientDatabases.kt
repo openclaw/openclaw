@@ -139,6 +139,7 @@ internal abstract class ClientStateDatabase : RoomDatabase() {
         .build()
         // Fail closed and preserve the file if durable state cannot be opened or validated.
         .openValidated()
+        .also { it.initializeChatComposerDrafts() }
   }
 }
 
@@ -317,7 +318,12 @@ private class OpenedAndroidClientDatabases private constructor(
   companion object {
     suspend fun inMemory(context: Context): OpenedAndroidClientDatabases {
       val appContext = context.applicationContext
-      val state = Room.inMemoryDatabaseBuilder(appContext, ClientStateDatabase::class.java).build().openValidated()
+      val state =
+        Room
+          .inMemoryDatabaseBuilder(appContext, ClientStateDatabase::class.java)
+          .build()
+          .openValidated()
+          .also { it.initializeChatComposerDrafts() }
       return try {
         val cache = Room.inMemoryDatabaseBuilder(appContext, GatewayCacheDatabase::class.java).build().openValidated()
         OpenedAndroidClientDatabases(appContext, cache, state)
@@ -525,11 +531,45 @@ internal class AndroidClientDatabases private constructor(
   }
 
   private val transcriptCache = RoomChatTranscriptCache { ready().gatewayCache }
-  private val commandOutbox = RoomChatCommandOutbox { ready().clientState }
+  private val outbox = RoomChatCommandOutbox { ready().clientState }
+  private val composerDrafts = ChatComposerDraftPersistence(scope, { ready().clientState }, outbox::wasAdmitted)
+  private val commandOutbox =
+    object : ChatCommandOutbox by outbox {
+      override suspend fun enqueue(
+        gatewayId: String,
+        sessionKey: String,
+        text: String,
+        thinkingLevel: String,
+        nowMs: Long,
+        attachments: List<OutboxAttachmentPayload>,
+        gatedEpoch: Long?,
+        ownerAgentId: String,
+        idempotencyKey: String?,
+        mentions: List<ChatHumanMention>,
+        delivery: ChatSendDelivery,
+      ): ChatOutboxEnqueueResult =
+        composerDrafts.admit(gatewayId, idempotencyKey) {
+          outbox.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey, mentions, delivery)
+        }
+
+      override suspend fun deleteForSession(
+        gatewayId: String,
+        sessionKey: String,
+        ownerAgentId: String,
+      ) {
+        composerDrafts.enqueue { outbox.deleteForSession(gatewayId, sessionKey, ownerAgentId) }.await()
+      }
+
+      override suspend fun clearGateway(gatewayId: String) {
+        composerDrafts.enqueue { outbox.clearGateway(gatewayId) }.await()
+      }
+    }
 
   fun transcriptCache(): ChatTranscriptCache = transcriptCache
 
   fun commandOutbox(): ChatCommandOutbox = commandOutbox
+
+  suspend fun prepareComposerDrafts(): PreparedChatComposerDrafts = composerDrafts.prepare()
 
   suspend fun stageGatewayRemoval(gatewayId: String) = ready().stageGatewayRemoval(gatewayId)
 
@@ -538,7 +578,9 @@ internal class AndroidClientDatabases private constructor(
   suspend fun commitGatewayRemoval(
     gatewayId: String,
     requireCacheRemoval: Boolean = false,
-  ) = ready().commitGatewayRemoval(gatewayId, requireCacheRemoval)
+  ) {
+    composerDrafts.enqueue { ready().commitGatewayRemoval(gatewayId, requireCacheRemoval) }.await()
+  }
 
   internal suspend fun gatewayCacheDatabase(): GatewayCacheDatabase = ready().gatewayCache
 

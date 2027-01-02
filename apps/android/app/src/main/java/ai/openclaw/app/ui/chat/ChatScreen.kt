@@ -57,7 +57,6 @@ import ai.openclaw.app.ui.SessionActions
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.agentPickerState
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.LARGE_FONT_SCALE
@@ -113,6 +112,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -198,6 +198,7 @@ internal fun ChatScreen(
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val draftSaveFailed by viewModel.chatDraftSaveFailed.collectAsState()
   val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
   val modelFailure by viewModel.chatModelFailure.collectAsState()
   val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
@@ -1010,12 +1011,20 @@ internal fun ChatScreen(
     }
     // The connection line already says this; any other failure still shows while offline.
     errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
+      val uriHandler = LocalUriHandler.current
       ChatNotice(
         title = nativeString("Chat needs attention"),
         actionBelow = LocalDensity.current.fontScale >= LARGE_FONT_SCALE,
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
         trailingContent =
-          if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
+          if (draftSaveFailed) {
+            {
+              ClawSecondaryButton(
+                text = nativeString("Learn more"),
+                onClick = { runCatching { uriHandler.openUri("https://docs.openclaw.ai/platforms/android#chat") } },
+              )
+            }
+          } else if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
             {
               ClawSecondaryButton(
                 text = if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh"),
@@ -1198,13 +1207,6 @@ internal fun ChatScreen(
         onDiscard = viewModel::discardQueuedChatMessage,
       )
       if (disconnectedReply != null && replyInterrupted) ChatInterruptedReplyStatus(disconnectedReply, viewModel::refreshGatewayConnection)
-      if (inputDrafts.isRestored(composerOwner)) {
-        ClawStatusStrip(
-          text = nativeString("Draft restored"),
-          modifier = Modifier.padding(vertical = 4.dp),
-          icon = ImageVector.vectorResource(R.drawable.ic_symbol_history),
-        )
-      }
       if (!tabletop) conversationStatus()
       if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
       val currentFailure = modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }

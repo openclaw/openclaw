@@ -707,6 +707,8 @@ class RoomChatCommandOutbox internal constructor(
 
   private val chatOriginsRevision = MutableStateFlow(0L)
 
+  internal suspend fun initializeStorage() = openDatabase().withOutboxTransaction {}
+
   internal data class DeliveryState(
     val attemptVersion: Int,
     val branchEpoch: Int,

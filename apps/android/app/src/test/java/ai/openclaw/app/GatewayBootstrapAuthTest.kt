@@ -1,5 +1,6 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptCache
@@ -37,6 +38,8 @@ import ai.openclaw.app.ui.GatewayConnectPlan
 import ai.openclaw.app.ui.GatewaySavedAuthAction
 import ai.openclaw.app.ui.canFinishNodeCapabilityApproval
 import ai.openclaw.app.ui.canFinishOnboarding
+import ai.openclaw.app.ui.chat.ChatComposerTextDraftStore
+import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.nodeCapabilityApprovalNeedsUserAction
 import ai.openclaw.app.ui.resolveGatewayConnectConfig
 import ai.openclaw.app.ui.resolveScannedSetupCodeResult
@@ -2253,6 +2256,13 @@ class GatewayBootstrapAuthTest {
       for (endpoint in listOf(target, other)) prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
       val url = gatewayProxyDestination(target)
       owner.admitBrowserOperator(owner.begin(url), target)
+      val draftOwner = ChatComposerOwner(target.stableId, "main", "agent:main:main")
+      val otherDraftOwner = draftOwner.copy(gatewayStableId = other.stableId)
+      val draftBinding = runtime.prepareChatComposerDrafts().bind(null)
+      val drafts = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(draftBinding.initial), draftBinding::save)
+      drafts[draftOwner] = "Signed-in draft"
+      drafts[otherDraftOwner] = "Other account draft"
+      draftBinding.flush()
       val registrations = prefs.gatewayRegistry.entries.value
       val identity = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
       val store = DeviceAuthStore(prefs)
@@ -2263,6 +2273,9 @@ class GatewayBootstrapAuthTest {
       assertEquals(registrations, prefs.gatewayRegistry.entries.value)
       assertEquals(identity, DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId)
       assertEquals("other-principal-token", store.loadToken(other.stableId, identity, "node"))
+      val restoredDrafts = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(runtime.prepareChatComposerDrafts().bind(null).initial))
+      assertEquals("", restoredDrafts[draftOwner])
+      assertEquals("Other account draft", restoredDrafts[otherDraftOwner])
     }
 
   @Test
@@ -2291,6 +2304,11 @@ class GatewayBootstrapAuthTest {
       val device = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
       assertTrue(DeviceAuthStore(prefs).saveToken(endpoint.stableId, device, "operator", "paired-token"))
       assertEquals(GatewayProxySaveResult.SAVED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("alice", "secret")))
+      val draftOwner = ChatComposerOwner(endpoint.stableId, "main", "agent:main:main")
+      val draftBinding = runtime.prepareChatComposerDrafts().bind(null)
+      val drafts = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(draftBinding.initial), draftBinding::save)
+      drafts[draftOwner] = "Forgotten Gateway draft"
+      draftBinding.flush()
       assertFalse(runtime.forgetGateway(endpoint.stableId))
       assertNull(prefs.loadGatewayProxyCredentials(endpoint))
       assertEquals(GatewayProxySaveResult.ACCOUNT_LOCKED, prefs.saveGatewayProxyCredentials(endpoint, GatewayProxyCredentials("bob", "other")))
@@ -2298,6 +2316,8 @@ class GatewayBootstrapAuthTest {
       assertTrue(runtime.forgetGateway(endpoint.stableId))
       assertNull(prefs.gatewayProxyPrincipal(endpoint.stableId))
       assertEquals(listOf(endpoint.stableId), cache.clearedGatewayIds)
+      val restoredDrafts = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(runtime.prepareChatComposerDrafts().bind(null).initial))
+      assertEquals("", restoredDrafts[draftOwner])
     }
 
   @Test
