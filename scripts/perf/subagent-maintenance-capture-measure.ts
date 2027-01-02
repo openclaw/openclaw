@@ -337,9 +337,11 @@ try {
     const actualNow = Date.now;
     Date.now = () => logicalNow!;
     try {
-      return flow === "prompt"
-        ? await buildActiveSubagentRuntimeContext({ cfg, controllerSessionKey })
-        : await buildControlledSubagentRunsReadContext(controllerSessionKey, "main", cfg);
+      if (flow !== "prompt") {
+        return await buildControlledSubagentRunsReadContext(controllerSessionKey, "main", cfg);
+      }
+      const context = await buildActiveSubagentRuntimeContext({ cfg, controllerSessionKey });
+      return context && [context.lists, context.results].filter(Boolean).join("\n\n");
     } finally {
       Date.now = actualNow;
     }

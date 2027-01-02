@@ -22,7 +22,7 @@ import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-li
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
-  API_KEY_EXPIRED_USER_TEXT,
+  formatApiKeyExpiredText,
   ASSISTANT_REQUEST_FAILURE_COPY,
   ERROR_DETAILS_HINT,
   ERROR_DETAILS_SEPARATOR,
@@ -33,6 +33,7 @@ import {
 import {
   formatRunFailurePresentationText,
   HISTORY_SUMMARY_FAILED_MESSAGE,
+  MODEL_SETTINGS_CHANGED_FAILURE_TEXT,
   RUNNER_OFFLINE_PRESENTATION,
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
@@ -46,6 +47,7 @@ import {
   readValidationContent,
 } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import { failoverReasonFromClassification } from "./classification-rules.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
@@ -102,8 +104,7 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
 };
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
-  PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED:
-    "Model settings changed during this reply. Check what finished before retrying.",
+  PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED: MODEL_SETTINGS_CHANGED_FAILURE_TEXT,
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",
   node_runner_update_required:
     "The device worker requires an update before it can host sessions. On the device, stop the node, run `openclaw update`, then start the node again, even if the update fails. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers.",
@@ -118,10 +119,11 @@ export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`
 
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
+  provider?: string,
 ): string | undefined {
   if (failure === API_KEY_EXPIRED_ERROR_CODE) {
     // Keep the existing plain-channel and recorded-copy forms in sync.
-    return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
+    return formatApiKeyExpiredText(provider && resolveProviderDisplayName(provider));
   }
   return failure && renderClassifiedAssistantRequestFailureCopy({ code: failure });
 }
@@ -837,7 +839,6 @@ export function renderRecordedAssistantFailureCopy(
   }
   for (const copy of [
     MODEL_REQUEST_POLICY_DENIED_TEXT,
-    API_KEY_EXPIRED_USER_TEXT,
     MODEL_MEMORY_FAILURE_COPY,
     HISTORY_SUMMARY_FAILED_MESSAGE,
     ...ASSISTANT_REQUEST_FAILURE_COPY,

@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isCronSessionKey, isSubagentSessionKey } from "../../../sessions/session-key-utils.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
 import type { ProcessSession } from "../../bash-process-registry.js";
@@ -39,22 +40,29 @@ export function hasRequesterFollowupForMessageWait(
   entry: SubagentRunRecord,
   childSessionRuns: Iterable<SubagentRunRecord>,
 ): boolean {
-  if (!entry.waitForMessage || !isSubagentPausedByYield(entry)) {
-    return false;
+  return (
+    entry.waitForMessage === true &&
+    findLatestRequesterFollowup(entry, childSessionRuns) !== undefined
+  );
+}
+
+export function findLatestRequesterFollowup(
+  entry: SubagentRunRecord,
+  childSessionRuns: Iterable<SubagentRunRecord>,
+): SubagentRunRecord | undefined {
+  if (!isSubagentPausedByYield(entry)) {
+    return undefined;
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
-  for (const candidate of childSessionRuns) {
-    if (
+  return latestSubagentRun(
+    childSessionRuns,
+    (candidate) =>
       matchesSubagentChildSessionOwner(candidate, entry.childSessionKey, childAgentId) &&
       candidate.expectsCompletionMessage === true &&
       candidate.requesterSessionKey === entry.requesterSessionKey &&
       candidate.requesterAgentId === entry.requesterAgentId &&
-      compareSubagentRunGeneration(candidate, entry) > 0
-    ) {
-      return true;
-    }
-  }
-  return false;
+      compareSubagentRunGeneration(candidate, entry) > 0,
+  );
 }
 
 export function resolveYieldedRunContinuation(
@@ -97,6 +105,7 @@ export async function claimSubagentYieldInRuns(params: {
   sessionKey: string;
   agentId: string;
   waitForMessage: boolean;
+  commandsAwaited?: boolean;
   acknowledgment?: string;
   hasPendingWork: () => boolean;
   hasArmedEarlierChildren: () => boolean;
@@ -124,7 +133,9 @@ export async function claimSubagentYieldInRuns(params: {
       ),
     );
   params.assertCurrent();
-  if (!isEligible(expected)) {
+  const requester = expected?.requesterSessionKey;
+  const requesterCanAnswer = !isCronSessionKey(requester) && !isSubagentSessionKey(requester);
+  if (!isEligible(expected) || (params.commandsAwaited && !requesterCanAnswer)) {
     return "nothing-pending";
   }
   if (params.hasPendingWork()) {
@@ -158,8 +169,10 @@ export async function claimSubagentYieldInRuns(params: {
       }
       const next: SubagentRunRecord = {
         ...entry,
-        waitForMessage: true,
-        recovery: messageWaitRegistered ? "checkpoint" : undefined,
+        ...(!params.commandsAwaited && {
+          waitForMessage: true,
+          recovery: messageWaitRegistered ? "checkpoint" : undefined,
+        }),
       };
       if (messageWaitRegistered && !entry.requesterSettleWake?.pauseNotice) {
         next.requesterSettleWake = {

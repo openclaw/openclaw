@@ -13,13 +13,17 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
-import { mayHoldPartialMeasurement } from "../../harness/context-handoff.js";
+import { mayHoldPartialMeasurement, readSiblingModel } from "../../harness/context-handoff.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import { calculateContextTokens, type StreamFn } from "../../runtime/index.js";
 import { SessionForkContextLimitError } from "../../session-fork-result.js";
-import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import {
+  createFixedRequestTokenEstimator,
+  SAFETY_MARGIN,
+  type FixedRequestTokenPressure,
+} from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -29,11 +33,13 @@ import { isHistoryLimitSessionKey } from "../history.js";
 import { log } from "../logger.js";
 import {
   createPromptCacheRequestObserver,
+  formatPromptCacheDropReason,
   shouldWarnPromptCacheDrop,
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
 import { checkpointSummaryRequest, getProviderPromptState } from "../provider-prompt-state.js";
-import { readReservedMcpNames } from "../session-prompt-state.js";
+import { parseSystemPromptRouteKey, readReservedMcpNames } from "../session-prompt-state.js";
+import { readToolCheckpointSource } from "../session-tool-checkpoint.js";
 import { repairRejectedThinkingReplayInSessionManager } from "../thinking-replay-repair.js";
 import {
   dropReasoningFromHistory,
@@ -164,13 +170,11 @@ export function installEmbeddedAttemptStreamGuards(
     },
     (observation, snapshot) => {
       if (observation.broke) {
-        const changes =
-          observation.changes?.map((change) => `${change.code}(${change.detail})`).join(", ") ??
-          observation.dropCause;
+        const reason = formatPromptCacheDropReason(observation);
         log[shouldWarnPromptCacheDrop(observation) ? "warn" : "debug"](
           `[prompt-cache] cache read dropped ${observation.previousReusable} -> ${observation.cacheRead} ` +
             `(previous read ${observation.previousCacheRead ?? 0} + write ${observation.previousCacheWrite ?? 0}) ` +
-            `runId=${attempt.runId} request=${observation.requestIndex} for ${snapshot.provider}/${snapshot.modelId} via ${streamStrategy}; ${changes}; ` +
+            `runId=${attempt.runId} request=${observation.requestIndex} for ${snapshot.provider}/${snapshot.modelId} via ${streamStrategy}; ${reason}; ` +
             `requestGapMs=${observation.requestGapMs ?? "unknown"} promptTokens=${observation.promptTokens ?? "unknown"} ` +
             `responseId=${observation.responseId ?? "unknown"} sessionId=${attempt.sessionId} ` +
             `${turnFacts} ` +
@@ -453,6 +457,42 @@ export function installEmbeddedAttemptStreamGuards(
     );
     return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
   };
+  const readSiblingRequest = (
+    context: Parameters<StreamFn>[1],
+    model: Parameters<StreamFn>[0],
+    fixed = createFixedRequestTokenEstimator()(context),
+  ) => {
+    const sibling = readSiblingModel(context.messages, model);
+    if (!sibling) {
+      return undefined;
+    }
+    const entries = sessionManager[sessionManagerReadTranscriptBranch]();
+    const reply = entries.findLastIndex(
+      (entry) =>
+        entry.type === "message" &&
+        entry.message.role === "assistant" &&
+        entry.message.model === sibling.id &&
+        entry.message.usage?.contextUsage?.state === "available",
+    );
+    const { pin } = readToolCheckpointSource(entries.slice(0, Math.max(reply, 0)));
+    const sentTo = parseSystemPromptRouteKey(pin?.routeKey);
+    if (
+      typeof pin?.prefix !== "string" ||
+      pin.toolPolicy !== input.prepared.sessionRuntime.state.toolPolicy ||
+      sentTo?.provider !== model.provider ||
+      sentTo.model !== sibling.id ||
+      sentTo.api !== model.api ||
+      sentTo.baseUrl !== model.baseUrl
+    ) {
+      return undefined;
+    }
+    const sent = createFixedRequestTokenEstimator()({
+      systemPrompt: pin.prefix,
+      tools: pin.tools,
+    });
+    const growth = fixed.systemTokens + fixed.toolTokens - sent.systemTokens - sent.toolTokens;
+    return { model: sibling, growth: Math.ceil(Math.max(0, growth) * SAFETY_MARGIN) };
+  };
   const restoreRecordedUsage = (messages: Parameters<StreamFn>[1]["messages"], from: number) => {
     const unmeasured = new Set(
       messages
@@ -541,28 +581,32 @@ export function installEmbeddedAttemptStreamGuards(
       const findStartAnchor = () => {
         const recorded = () => sessionManager.buildSessionContext().messages;
         const kept = request.prefixUnchanged;
+        const sibling = kept ? undefined : readSiblingRequest(context, model, fixedTokenPressure);
         const rejected = kept
           ? undefined
-          : request.requestGapMs !== undefined
+          : !sibling && request.requestGapMs !== undefined
             ? `changed:${request.prefixRejections.join("+")}`
             : !replaysWholeHistory
               ? "partial-history"
-              : !restoredTools
+              : !sibling && !restoredTools
                 ? "tools-not-restored"
-                : !(context.tools ?? []).every(({ name }) => restoredTools.names.has(name))
+                : !sibling &&
+                    !(context.tools ?? []).every(({ name }) => restoredTools?.names.has(name))
                   ? "new-tool"
                   : context.messages.some(hasImage)
                     ? "image"
-                    : mayHoldPartialMeasurement(recorded(), route)
+                    : mayHoldPartialMeasurement(recorded(), model)
                       ? "partial-measurement"
                       : undefined;
-        if (rejected || request.systemPromptSeries !== "pinned") {
+        if (rejected || (!sibling && request.systemPromptSeries !== "pinned")) {
           return rejected ?? `system-prompt:${request.systemPromptSeries}`;
         }
         const from = kept ? request.minimumAnchorIndex : outdatedPrefixLength(context);
         const messages = kept ? restoreRecordedUsage(context.messages, from) : context.messages;
-        const usable = resolvePersistedRequestAnchor(messages, model, from);
-        return usable ?? `no-usable-reply-from:${from}`;
+        const usable = resolvePersistedRequestAnchor(messages, sibling?.model ?? model, from);
+        return usable
+          ? { ...usable, contextTokens: usable.contextTokens + (sibling?.growth ?? 0) }
+          : `no-usable-reply-from:${from}`;
       };
       const anchor =
         extendsRequest ??

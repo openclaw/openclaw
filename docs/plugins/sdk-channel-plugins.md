@@ -510,6 +510,10 @@ If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the s
 
 `access.toolPolicy` and `MsgContext.ConversationToolPolicy` are deprecated. Move to these hooks; see the [compatibility lifetime](/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy).
 
+### Configured chat prompts
+
+Return per-chat prompt config from `groups.resolveSystemPrompt(context)`, not `GroupSystemPrompt`, so background turns get it too. In direct chats, `groupId` is the peer. `recorded` means no message started the turn and names come from the session. Never return chat text.
+
 <a id="native-plugin-command-ownership"></a>
 
 ### Native plugin commands
@@ -582,7 +586,9 @@ Supply `audience: "public"` only after explicit operator opt-in and provider-nat
 
 Only fresh, isolated, visible, immediate children of that run can be public. The setting does not apply to later turns and does not grant creator or admin rights.
 
-`onVisibleWorkSessions(sessions, creation)` is awaited before those children start, so you can save origin context. `creation.createdSessionKey` is set even when no public URL exists; `sessions` is then empty. The callback may report the same child again, so make writes idempotent by session key. Use `publicRead: true` as proof of public access; a URL alone is not proof.
+OpenClaw awaits `onVisibleWorkSessions(sessions, creation)` before the child starts so you can save its origin. At creation, use `creation.createdSessionKey` even if the child has no URL and `sessions` is empty.
+
+When the turn finishes, OpenClaw can call `onVisibleWorkSessions(sessions)` again for children with URLs. This call omits `creation`. Use each entry's `sessionKey` to update the existing record instead of adding a duplicate. Only `publicRead: true` confirms public access. A URL alone does not.
 
 ## Reply delivery
 

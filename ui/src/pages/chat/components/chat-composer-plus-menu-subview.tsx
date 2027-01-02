@@ -473,19 +473,6 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
       </div>
     ),
   };
-  const withHeader = (rows: MenuEntry[], scroll = false): MenuEntry[] =>
-    scroll
-      ? [
-          header,
-          rows[1]!,
-          {
-            kind: "group",
-            id: "library-list",
-            class: "agent-chat__capability-menu-scroll",
-            items: rows.slice(2),
-          },
-        ]
-      : [header, ...rows.slice(1)];
   const lockedHeight = () => (props.view === "skills" ? props.searchHeight : undefined);
   const items = createMemo(
     (): MenuEntry[] => {
@@ -583,24 +570,32 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
         ];
       }
       if (view === "connectors") {
-        return withHeader(
-          connectorItems(
+        return [
+          header,
+          menuDivider("connectors-header"),
+          ...connectorItems(
             menu,
             props.expanded,
             props.controls,
             () => props.menu,
             () => props.expanded,
           ),
-        );
+        ];
       }
-      if (view === "libraries") {
-        return withHeader(composerLibraryAddItems(menu.library), true);
-      }
-      if (view.startsWith("library:")) {
-        return withHeader(
-          composerLibraryMenuItems(menu.library, view.slice("library:".length)),
-          true,
-        );
+      const adding = view === "libraries";
+      if (adding || view.startsWith("library:")) {
+        return [
+          header,
+          menuDivider(adding ? "library-add-header" : "library-header-divider"),
+          {
+            kind: "group",
+            id: "library-list",
+            class: "agent-chat__capability-menu-scroll",
+            items: adding
+              ? composerLibraryAddItems(menu.library)
+              : composerLibraryMenuItems(menu.library, view.slice("library:".length)),
+          },
+        ];
       }
       return [];
     },

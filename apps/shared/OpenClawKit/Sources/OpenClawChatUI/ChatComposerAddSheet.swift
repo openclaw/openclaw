@@ -285,9 +285,7 @@ struct ChatComposerAddSheet: View {
         .task(id: self.library.refreshID) { await self.library.refresh() }
         .task(id: live.ownerID) {
             // After a failed load, opening the sheet is the "Try again".
-            await self.viewModel.loadComposerCapabilities(
-                force: self.viewModel.composerCapabilityErrorMessage != nil ||
-                    self.viewModel.composerCapabilityState.missedChanges)
+            await self.viewModel.loadComposerCapabilitiesForAdd()
         }
         .onAppear {
             self.viewModel.loadSlashCommandsIfNeeded()

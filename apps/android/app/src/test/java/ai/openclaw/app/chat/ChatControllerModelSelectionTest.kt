@@ -555,6 +555,27 @@ class ChatControllerModelSelectionTest {
     }
 
   @Test
+  fun invitedPersonSendsWithoutTheChatSettings() =
+    runTest {
+      var sent: JsonObject? = null
+      val controller =
+        createScriptedChatController {
+          respond("sessions.list", """{"sessions":[{"key":"main","sharingRole":"member","invitedAccess":"send",${thinkingFields("high", "off", "high")}}]}""")
+          respond("chat.send") { paramsJson ->
+            sent = json.parseToJsonElement(paramsJson.orEmpty()) as JsonObject
+            """{"runId":"run-ok","status":"ok"}"""
+          }
+        }
+      controller.refreshSessions()
+      advanceUntilIdle()
+      controller.handleGatewayEvent("health", null)
+      assertTrue(controller.sendMessageAwaitAcceptance(message = "hello", thinkingLevel = "high", attachments = emptyList()))
+      runCurrent()
+      assertEquals(JsonPrimitive("hello"), sent?.get("message"))
+      assertFalse("thinking" in checkNotNull(sent))
+    }
+
+  @Test
   fun failedSelectionDoesNotRecordRecentOrUpdateSelectedModel() =
     runTest {
       val recents = mutableListOf<String>()

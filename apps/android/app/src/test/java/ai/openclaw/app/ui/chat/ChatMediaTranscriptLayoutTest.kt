@@ -135,10 +135,11 @@ class ChatMediaTranscriptLayoutTest {
           )
       }
       composeRule.waitForIdle()
-      composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(0)
-      imageDecodeDispatcher.scheduler.advanceUntilIdle()
-      composeRule.waitForIdle()
-      composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(2)
+      composeRule.onAllNodesWithContentDescription("Image", useUnmergedTree = true).assertCountEquals(0)
+      composeRule.waitUntil(timeoutMillis = 5_000) {
+        imageDecodeDispatcher.scheduler.advanceUntilIdle()
+        composeRule.onAllNodesWithContentDescription("Image", useUnmergedTree = true).fetchSemanticsNodes().size == 2
+      }
       composeRule.onNodeWithText("Which garden layout works best?", useUnmergedTree = true).assertIsDisplayed()
       composeRule.onNodeWithText("The sunny bed has room for herbs. Keep a clear path between the planters.", useUnmergedTree = true).assertIsDisplayed()
       System.getenv("OPENCLAW_MEDIA_PROOF_DIR")?.let { directory ->

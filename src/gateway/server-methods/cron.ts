@@ -9,7 +9,10 @@ import {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
-import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
+import {
+  bindCronReportRemovalCommitGuard,
+  bindCronSelfRemovalCommitGuard,
+} from "../../cron/active-jobs.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
@@ -20,17 +23,22 @@ import {
 } from "../../cron/config-revision.js";
 import { usesLastCronChannel } from "../../cron/delivery-plan.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
-import { clearCronOwnerAccountPins, cronRunsHostCommand } from "../../cron/human-owner.js";
+import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { cronTaskChanged } from "../../cron/service/jobs-tool-policy.js";
+import {
+  cronTaskChanged,
+  reconcileToolsAllowAuthority,
+} from "../../cron/service/jobs-tool-policy.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
+import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronDeliveryPreview, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
+import { readCronReport } from "../../infra/agent-run-registry.automation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -38,6 +46,7 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
+import { prepareCronReportRemoval } from "../cron-owner-admission.js";
 import { AutomationEditError, CronPermissionRefusal } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
@@ -439,12 +448,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         lastChannel: origin?.channel,
+        sourceConversation,
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
-      if (jobToUpdate.ownerProfileId !== nextJob.ownerProfileId) {
-        clearCronOwnerAccountPins(nextJob);
-      }
       await assertHumanCronTargetAccess(
         client,
         human,
@@ -477,10 +484,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         throw new TypeError(refusal);
       }
       if (!personalEdit && toolOptions) {
-        applyJobPatch(nextJob, definitionPatch, {
+        reconcileToolsAllowAuthority({
+          job: nextJob,
+          previouslyUsedToolRuntime: cronJobUsesToolRuntime(jobToUpdate),
+          explicitlyMutatesToolsAllow:
+            definitionPatch.payload !== undefined &&
+            Object.hasOwn(definitionPatch.payload, "toolsAllow"),
           ...toolOptions,
-          defaultAgentId: context.cron.getDefaultAgentId(),
-          cronConfig: cfg.cron,
         });
       }
       return nextJob;
@@ -672,16 +682,17 @@ export const cronHandlers: GatewayRequestHandlers = {
               return {
                 async readDelivery(onChannelResolved) {
                   const nextJob = await validateUpdate(lockedJob);
-                  if (updateOptions.sourceConversation) {
-                    nextJob.sourceConversation = updateOptions.sourceConversation;
-                  }
                   deliveryPreview = await resolveCronDeliveryFailurePreview({
                     cfg,
                     defaultAgentId: context.cron.getDefaultAgentId(),
                     job: nextJob,
                     onChannelResolved,
                   });
-                  return origin?.channel;
+                  return {
+                    lastChannel: origin?.channel,
+                    failureDestination: nextJob.delivery?.failureDestination,
+                    failureDeliveryIntent: nextJob.failureDeliveryIntent,
+                  };
                 },
               };
             },
@@ -768,7 +779,16 @@ export const cronHandlers: GatewayRequestHandlers = {
           expectedConfigRevision,
         });
         const identity = client?.internal?.agentRuntimeIdentity;
-        if (identity && callerScope?.currentJobId === jobId) {
+        const report = identity && readCronReport(identity.operationalRunInstance.runId);
+        if (report) {
+          commitGuard = await prepareCronReportRemoval(
+            job,
+            context,
+            commitGuard,
+            () => report.jobId === jobId && !report.withdrawn && !usesCurrentJobCapability,
+          );
+          bindCronReportRemovalCommitGuard(jobId, report.runId, commitGuard);
+        } else if (identity && callerScope?.currentJobId === jobId) {
           commitGuard = bindCronSelfRemovalCommitGuard(
             jobId,
             identity.operationalRunInstance,

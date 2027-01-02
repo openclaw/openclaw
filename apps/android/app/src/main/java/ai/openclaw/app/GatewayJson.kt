@@ -34,3 +34,5 @@ internal fun JsonObject?.long(key: String): Long? = (this?.get(key) as? JsonPrim
 internal fun JsonObject?.boolean(key: String): Boolean = (this?.get(key) as? JsonPrimitive)?.content?.trim() == "true"
 
 internal inline fun <T : Any> JsonArray?.mapObjects(transform: (JsonObject) -> T?): List<T> = this?.mapNotNull { item -> item.asObjectOrNull()?.let(transform) }.orEmpty()
+
+internal fun JsonObject?.double(key: String): Double? = (this?.get(key) as? JsonPrimitive)?.content?.trim()?.toDoubleOrNull()

@@ -361,12 +361,20 @@ export async function prepareAgentRunDispatch(
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,
+        ...(controlUiVisible && params.subagentCompletions?.length
+          ? { subagentCompletionRunIds: params.subagentCompletions.map(({ runId }) => runId) }
+          : {}),
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
         privateParentCompletion: params.privateCompletion && parentHandoff ? true : undefined,
         ...(privateConversationWork
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
         replyOwnedByPeerSession,
+        peerRunJoinable:
+          delivery?.oneWay === true &&
+          controlUiVisible &&
+          !params.delivery.deliver &&
+          params.sessionEntry?.spawnedBy !== delivery.source.sessionKey,
         lifecycleGeneration: params.lifecycleGeneration,
         ...(params.client?.internal?.agentRunTracking === "native_subagent" &&
         !params.request.deliver &&

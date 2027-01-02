@@ -38,7 +38,10 @@ import { resolveAgentConfig } from "./agent-scope-config.js";
 import { persistAgentSession } from "./command/attempt-execution.shared.js";
 import { finishAgentCommandCleanup } from "./command/cleanup.js";
 import { createCompactionSessionIdReporter } from "./command/compaction-accounting.js";
-import { emitIngressModelUsageDiagnostic } from "./command/ingress-diagnostics.js";
+import {
+  captureIngressRunTrace,
+  emitIngressModelUsageDiagnostic,
+} from "./command/ingress-diagnostics.js";
 import { prepareCommandForegroundRun } from "./command/maintenance.js";
 import { resolveEmbeddedModelSelection } from "./command/model-selection.js";
 import { finalizeEmbeddedAgentCommand } from "./command/post-run.js";
@@ -47,7 +50,7 @@ import {
   type PreparedAgentCommandRuntimeContext,
 } from "./command/prepare.js";
 import { runEmbeddedAgentAttempt } from "./command/run-embedded-attempt.js";
-import { resolveAgentCommandDeps } from "./command/runtime-loaders.js";
+import { loadDeliveryRuntime, resolveAgentCommandDeps } from "./command/runtime-loaders.js";
 import { prepareCurrentRunDelivery } from "./command/session-helpers.js";
 import {
   prepareCommandSessionDiffBaseline,
@@ -62,6 +65,7 @@ import {
   hasRunEntryGoalUsage,
   type RunEntryGoalUsage,
 } from "./embedded-agent-runner/run-entry-goal-usage.js";
+import { SILENT_MODEL_WAIT_TEXT } from "./embedded-agent-runner/run/retry-limit.js";
 import { createInternalSessionEffectsCleanup } from "./internal-session-effects.js";
 import {
   isAgentRunDirectAbortReason,
@@ -78,6 +82,10 @@ import { clearRotatedSessionMetadata } from "./session-reset-metadata.js";
 import { measureAgentStartup } from "./startup-timing.js";
 
 const log = createSubsystemLogger("agents/agent-command");
+
+function isIncognitoCommand(prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>) {
+  return prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(prepared.sessionKey);
+}
 
 async function agentCommandInternal(
   prepared: Awaited<ReturnType<typeof prepareAgentCommandExecution>>,
@@ -176,8 +184,7 @@ async function agentCommandInternalOwned(
     acpResolution,
     manifestMetadataSnapshot,
   } = preparedContext;
-  const isIncognito =
-    prepared.sessionEntry?.incognito === true || isIncognitoSessionKey(sessionKey);
+  const isIncognito = isIncognitoCommand(prepared);
   const diagnosticError = (error: unknown) =>
     formatErrorMessage(isIncognito ? "Incognito agent error." : error);
   let lifecycleGeneration = opts.lifecycleGeneration ?? captureAgentRunLifecycleGeneration(runId);
@@ -521,6 +528,38 @@ async function agentCommandInternalOwned(
       let goalWriter:
         | Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "activeWriterRunId">
         | undefined = sessionEntry;
+      const attemptEnded = new AbortController();
+      const noticeSignal = opts.abortSignal
+        ? AbortSignal.any([opts.abortSignal, attemptEnded.signal])
+        : attemptEnded.signal;
+      const sendSilentModelNotice = async () => {
+        try {
+          const { deliverAgentCommandResult } = await loadDeliveryRuntime();
+          await deliverAgentCommandResult({
+            cfg,
+            deps: resolvedDeps,
+            runtime,
+            opts: { ...opts, bestEffortDeliver: true, abortSignal: noticeSignal },
+            outboundSession: attemptPrepared.outboundSession,
+            sessionEntry,
+            result: { meta: { durationMs: 0 } },
+            payloads: [{ text: SILENT_MODEL_WAIT_TEXT, isStatusNotice: true }],
+            liveOnly: true,
+            assertDeliveryCurrent: composeSessionSourceAssertion(
+              [admission.assertSourceCurrent],
+              (assertSources) => {
+                noticeSignal.throwIfAborted();
+                assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                assertSources();
+              },
+            ),
+          });
+        } catch (error) {
+          if (!noticeSignal.aborted) {
+            log.warn(`Could not send the silent model notice: ${formatErrorMessage(error)}`);
+          }
+        }
+      };
       const embeddedAttempt = await runEmbeddedAgentAttempt({
         goalUsage,
         prepared: attemptPrepared,
@@ -539,47 +578,54 @@ async function agentCommandInternalOwned(
             }
           }
         },
+        ...(opts.deliver === true
+          ? { onTellPersonWaiting: () => void sendSilentModelNotice() }
+          : {}),
         suppressVisibleSessionEffects,
         preserveUserFacingSessionModelState,
         modelSelection,
         embeddedSessionState,
         trackInternalModelRunTarget,
         preparedRunAdmission,
-      }).catch(async (error: unknown) => {
-        if (
-          admittedGoalBudget &&
-          goalWriter &&
-          sessionKey &&
-          hasRunEntryGoalUsage(goalUsage) &&
-          !opts.abortSignal?.aborted &&
-          !isAgentRunDirectAbortReason(error) &&
-          !isAgentRunRestartAbortReason(error) &&
-          !isAgentRunSupersededAbortReason(error)
-        ) {
-          try {
-            const { settleRejectedCommandGoal } = await import("./command/session-store.js");
-            await settleRejectedCommandGoal({
-              agentId: sessionAgentId,
-              sessionKey,
-              storePath,
-              expected: goalWriter,
-              admitted: admittedGoalBudget,
-              tokens: goalUsage.goalUsageUnavailable ? undefined : goalUsage.goalTokens,
-              assertCurrent: composeSessionSourceAssertion(
-                [admission.assertSourceCurrent],
-                (assertSources) => {
-                  opts.abortSignal?.throwIfAborted();
-                  assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-                  assertSources();
-                },
-              ),
-            });
-          } catch (settlementError) {
-            log.warn(`Failed to settle rejected command Goal: ${diagnosticError(settlementError)}`);
+      })
+        .finally(() => attemptEnded.abort())
+        .catch(async (error: unknown) => {
+          if (
+            admittedGoalBudget &&
+            goalWriter &&
+            sessionKey &&
+            hasRunEntryGoalUsage(goalUsage) &&
+            !opts.abortSignal?.aborted &&
+            !isAgentRunDirectAbortReason(error) &&
+            !isAgentRunRestartAbortReason(error) &&
+            !isAgentRunSupersededAbortReason(error)
+          ) {
+            try {
+              const { settleRejectedCommandGoal } = await import("./command/session-store.js");
+              await settleRejectedCommandGoal({
+                agentId: sessionAgentId,
+                sessionKey,
+                storePath,
+                expected: goalWriter,
+                admitted: admittedGoalBudget,
+                tokens: goalUsage.goalUsageUnavailable ? undefined : goalUsage.goalTokens,
+                assertCurrent: composeSessionSourceAssertion(
+                  [admission.assertSourceCurrent],
+                  (assertSources) => {
+                    opts.abortSignal?.throwIfAborted();
+                    assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                    assertSources();
+                  },
+                ),
+              });
+            } catch (settlementError) {
+              log.warn(
+                `Failed to settle rejected command Goal: ${diagnosticError(settlementError)}`,
+              );
+            }
           }
-        }
-        throw error;
-      });
+          throw error;
+        });
       if (embeddedAttempt.fallbackExhausted) {
         opts.onModelFallbackExhausted?.();
       }
@@ -691,15 +737,17 @@ async function agentCommandFromIngressInternal(
       );
       try {
         const preparedAgentDir = prepared.agentDir;
-        const run = async () =>
-          await agentCommandInternal(
-            prepared,
-            { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
-            ingressRuntime,
-            deps,
-            true,
+        const run = () =>
+          captureIngressRunTrace(prepared.runId, () =>
+            agentCommandInternal(
+              prepared,
+              { kind: "api", boundary: "agent-command.from-ingress", state: "unknown" },
+              ingressRuntime,
+              deps,
+              true,
+            ),
           );
-        const result = generation
+        const { result, trace } = generation
           ? await run()
           : await withAgentPluginRegistry({
               config: prepared.cfg,
@@ -708,7 +756,13 @@ async function agentCommandFromIngressInternal(
             });
 
         if (result && preparedAgentDir) {
-          await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir);
+          try {
+            await emitIngressModelUsageDiagnostic(result, opts, preparedAgentDir, trace);
+          } catch {
+            if (!isIncognitoCommand(prepared)) {
+              log.warn("Could not report usage for the completed turn.");
+            }
+          }
         }
         return result;
       } finally {

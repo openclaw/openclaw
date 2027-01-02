@@ -15,6 +15,7 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { resolveCronSourceDeliveryPlan } from "./isolated-agent/source-delivery-plan.js";
+import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { createCronAgentWatchdog } from "./service/agent-watchdog.js";
 import { runCronSessionTurn } from "./session-run.js";
@@ -152,6 +153,9 @@ describe("scheduled session prompts", () => {
     ["parent vs child", {}, { threadId: "234567890123456789" }, false],
     ["changed recipient", sameThread, { to: "channel:222" }, false],
     ["changed account", sameThread, { accountId: "other" }, false],
+    ["default account left out", { accountId: "default" }, { accountId: undefined }, true],
+    ["default account spelled out", { accountId: undefined }, { accountId: "default" }, true],
+    ["named account left out", {}, { accountId: undefined }, false],
     ["changed channel", sameThread, { channel: "other" }, false],
     [
       "DM with matching id",
@@ -176,7 +180,11 @@ describe("scheduled session prompts", () => {
       function context({
         requested = true,
         ...route
-      }: Partial<typeof baseRoute> & { threadId?: string; requested?: boolean }) {
+      }: Partial<Omit<typeof baseRoute, "accountId">> & {
+        accountId?: string | undefined;
+        threadId?: string;
+        requested?: boolean;
+      }) {
         const deliveryPlan = { source: "delivery", mode: "announce", requested } as const;
         const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute, ...route } as const;
         return {
@@ -212,6 +220,57 @@ describe("scheduled session prompts", () => {
           await run;
         }
       });
+    },
+  );
+
+  const person = { kind: "profile", profileId: "gateway-owner" } as const;
+  const sender = {
+    version: 1,
+    channel: "telegram",
+    accountId: "default",
+    senderId: "789",
+  } as const;
+  it.each([
+    ["an earlier release without a saved person", {}, undefined],
+    [
+      "an earlier release that saved a sign-in only for its stream",
+      {
+        accessSource: { kind: "gateway", watcher: "owner" },
+        sessionTarget: "session:agent:main:scheduled",
+        payload: { kind: "agentTurn", message: "Check the report." },
+      },
+      undefined,
+    ],
+    ["an earlier release with a saved sign-in", { accessSource: { kind: "gateway" } }, person],
+    ["this release", { accessSource: { kind: "gateway", unsigned: true } }, person],
+    [
+      "a saved sender",
+      {
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: sender,
+        },
+      },
+      { kind: "channel", requester: sender, profileId: "gateway-owner" },
+    ],
+  ] as const)(
+    "starts an automation from %s as the person it was saved for",
+    async (_label, saved, expected) => {
+      const params = input();
+      Object.assign(params.job, {
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Check the report." },
+        ownerProfileId: "gateway-owner",
+        ...saved,
+      });
+      params.admissionSource = resolveCronRunAdmissionSource(params.job);
+      if (params.job.sessionTarget === "main") {
+        params.sessionKey = "agent:main:main";
+      }
+      await runCronSessionTurn(params);
+      expect(fixture.capture).toHaveBeenCalledOnce();
+      expect(fixture.capture.mock.calls[0]?.[2]?.scheduledRequester).toEqual(expected);
     },
   );
 

@@ -31,8 +31,16 @@ public final class OpenClawChatSessionSidebarData {
     var queryState: ChatSidebarQueryState?
     @ObservationIgnored let refreshCoordinator = OpenClawChatSessionRefreshCoordinator()
 
+    private struct AddressedNameQuery: Hashable {
+        let key: String
+        let agentID: String
+    }
+
     enum Projection: Hashable { case conversation(String), members([String]), swarm, sidebar, sidebarTree }
     private(set) var projectionRevision = 0
+    private(set) var displayNamesRevision = 0
+    @ObservationIgnored private var observedAddressedNames = ObservedChatNames<AddressedNameQuery>()
+    @ObservationIgnored private var rosterKeyIndex: [String: [String: [String]]] = [:]
     @ObservationIgnored private var projections: [Projection: [OpenClawChatSessionEntry]] = [:]
     @ObservationIgnored var onProjectionComputed: ((Projection) -> Void)?
 
@@ -94,9 +102,48 @@ public final class OpenClawChatSessionSidebarData {
         return rows
     }
 
+    func addressedChatName(for key: String, agentID: String?) -> String? {
+        _ = self.displayNamesRevision
+        let scope = agentID ?? ""
+        let query = AddressedNameQuery(key: key, agentID: scope)
+        let name = self.resolveAddressedChatName(for: key, agentID: scope)
+        self.observedAddressedNames.record(name, for: query)
+        return name
+    }
+
+    private func resolveAddressedChatName(for key: String, agentID: String) -> String? {
+        let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let index: [String: [String]]
+        if let cached = self.rosterKeyIndex[agentID] {
+            index = cached
+        } else {
+            var built: [String: [String]] = [:]
+            for id in self.rosters[agentID] ?? [] {
+                guard let entry = self.entries[id] else { continue }
+                let entryKey = entry.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                built[entryKey, default: []].append(id)
+            }
+            self.rosterKeyIndex[agentID] = built
+            index = built
+        }
+        guard let matchingIDs = index[normalized] else { return nil }
+        for id in matchingIDs.reversed() {
+            guard let entry = self.entries[id] else { continue }
+            let projected = self.project(entry)
+            guard !projected.isArchived else { continue }
+            let name = ChatSessionSidebarModel.displayName(for: projected)
+            if name != ChatSessionSidebarModel.displayName(forKey: projected.key) { return name }
+        }
+        return nil
+    }
+
     private func didChange() {
         self.projections.removeAll(keepingCapacity: true)
         self.projectionRevision += 1
+        let namesChanged = self.observedAddressedNames.invalidateIfChanged { query in
+            self.resolveAddressedChatName(for: query.key, agentID: query.agentID)
+        }
+        if namesChanged { self.displayNamesRevision &+= 1 }
         self.onChange?()
     }
 
@@ -151,6 +198,7 @@ public final class OpenClawChatSessionSidebarData {
         let ids = rows.map(Self.identity)
         if let agentID {
             self.rosters[agentID] = ids
+            self.rosterKeyIndex.removeValue(forKey: agentID)
             self.rosterRevisions[agentID] = read.revision
         }
         self.didChange()
@@ -197,6 +245,7 @@ public final class OpenClawChatSessionSidebarData {
             self.rosterRevisions[agentID ?? ""] = read.revision
         }
         self.rosters[agentID ?? ""] = nextIDs
+        self.rosterKeyIndex.removeValue(forKey: agentID ?? "")
         self.didChange()
     }
 
@@ -307,6 +356,7 @@ public final class OpenClawChatSessionSidebarData {
         if clear {
             self.entries = [:]
             self.rosters = [:]
+            self.rosterKeyIndex = [:]
         }
         self.didChange()
     }

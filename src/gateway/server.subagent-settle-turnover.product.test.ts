@@ -95,10 +95,10 @@ function deliveredLeafAnswers(input: string[], leaves: SpawnReceipt[]): string[]
   const pendingRows = input.flatMap((message) => {
     const snapshot = message
       .split("\n")
-      .find((line) => line.startsWith('"') && line.includes("## Child results awaiting delivery"));
+      .find((line) => line.startsWith('"') && line.includes("## Child Results Awaiting Delivery"));
     const data: unknown = snapshot ? JSON.parse(snapshot) : message;
     const section =
-      typeof data === "string" ? data.split("## Child results awaiting delivery\n")[1] : undefined;
+      typeof data === "string" ? data.split("## Child Results Awaiting Delivery\n")[1] : undefined;
     return section?.split("\n\n", 1)[0]?.split("\n") ?? [];
   });
   return LEAF_ANSWERS.flatMap((answer, index) => {

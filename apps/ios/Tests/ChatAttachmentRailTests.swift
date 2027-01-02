@@ -197,8 +197,8 @@ struct ChatAttachmentRailTests {
         model.reportAttachmentFailure("Couldn’t attach draft.png.", preparation: tile)
         #expect(composer.phonePrimaryRole == .send)
         #expect(!composer.canSendMessage)
-        #expect(composer.disabledSendButtonFill == OpenClawChatTheme.accent.opacity(0.4))
-        #expect(composer.sendButtonForeground == Color.white.opacity(0.7))
+        #expect(composer.disabledSendButtonFill == OpenClawChatTheme.composerAction.opacity(0.4))
+        #expect(composer.sendButtonForeground == OpenClawChatTheme.composerActionInk.opacity(0.7))
     }
 
     @Test func `removing a tile while it prepares cancels the file`() async throws {

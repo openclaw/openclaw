@@ -324,3 +324,12 @@ export function pendingCommandStarted(id: string): ProjectorNotification {
     },
   });
 }
+
+export function saveAnswersForSteer(projector: CodexAppServerEventProjector) {
+  const enqueue = vi.spyOn(projector.transcriptCheckpoint, "enqueue");
+  projector.saveAnswers(true);
+  projector.acceptSteer();
+  const messages = enqueue.mock.calls.flatMap(([entry]) => entry.read() ?? []);
+  enqueue.mockRestore();
+  return messages;
+}
