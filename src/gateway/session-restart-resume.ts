@@ -693,7 +693,8 @@ async function resumeRestartStore(
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
       const assignedRunId =
         readHandoverSupervisor(snapshotEntry) ||
-        restartResumeSkipReason(sessionKey, snapshotEntry) !== "subagent"
+        restartResumeSkipReason(sessionKey, snapshotEntry) !== "subagent" ||
+        findRestartRetainedSubagentRun(sessionKey, snapshotEntry.lifecycleRunId)
           ? snapshotEntry.lifecycleRunId
           : undefined;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
@@ -1013,7 +1014,9 @@ async function resumeRestartStore(
               asOptionalRecord(asOptionalRecord(savedImport?.event)?.message)?.content,
               { joinWith: "\n", normalizeText: (text) => text.trim() },
             );
-            const helper = childResume ? findRestartRetainedSubagentRun(sessionKey) : undefined;
+            const helper = childResume
+              ? findRestartRetainedSubagentRun(sessionKey, assignedRunId)
+              : undefined;
             const unreadTask =
               helper &&
               (await readUnreadSubagentTask(

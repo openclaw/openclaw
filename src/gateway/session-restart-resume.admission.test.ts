@@ -374,6 +374,7 @@ it.each([
   ["earlier", "independent"],
   ["interrupted", "handed-over"],
   ["interrupted", "taken-back"],
+  ["interrupted", "own-child"],
 ] as const)(
   "resumes a crashed session beside the registry row of its %s run (%s)",
   (rowRun, kind) =>
@@ -400,7 +401,9 @@ it.each([
                 $sidebarParentKey: "agent:main:dashboard:creator",
                 $reportsToParent: "agent:main:dashboard:creator",
               }
-            : {}),
+            : kind === "own-child"
+              ? { createdVia: "spawn" as const, spawnedBy: "agent:main:dashboard:creator" }
+              : {}),
       });
       if (rowRun === "earlier") {
         replaceSessionEntrySync(worker, {
@@ -416,7 +419,9 @@ it.each([
           childAgentId: "main",
           childSessionIdentity: { sessionId: "independent" },
           requesterSessionKey: "agent:main:dashboard:creator",
-          ...(kind === "independent" ? {} : { controllerSessionKey: worker.sessionKey }),
+          ...(kind === "independent" || kind === "own-child"
+            ? {}
+            : { controllerSessionKey: worker.sessionKey }),
           requesterAgentId: "main",
           requesterOperatorSource: recordedRestartSource,
         }),
