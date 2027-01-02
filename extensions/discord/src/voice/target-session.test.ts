@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { PermissionFlagsBits as P } from "discord-api-types/v10";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
@@ -28,7 +29,8 @@ defineDiscordVoiceTests((h) => {
     guilds?: Record<string, object>;
     discord?: object;
     targetGuild?: string;
-    mode?: "bidi";
+    mode?: "bidi" | "agent-proxy";
+    timeouts?: Record<string, number>;
     overwrites?: ReturnType<typeof overwrite>[];
     threadType?: number;
     threadMembers?: string[];
@@ -87,7 +89,11 @@ defineDiscordVoiceTests((h) => {
       },
       { groupPolicy: "open", allowFrom: ["*"], guilds, ...params.discord },
     );
-    const cfg = { channels: { discord }, plugins: { enabled: false } };
+    const cfg = {
+      channels: { discord },
+      plugins: { enabled: false },
+      timeouts: params.timeouts,
+    };
     const manager = new h.managerModule.DiscordVoiceManager({
       scheduler: createTestPluginServiceScheduler(),
       client: client as never,
@@ -361,8 +367,12 @@ defineDiscordVoiceTests((h) => {
     expect(await voice.chat(ALICE)).toBe(shared);
   });
 
-  it("answers in the voice channel's chat while access can't be checked", async () => {
-    const voice = await join({});
+  it.each([
+    { name: "the default wait", timeouts: undefined, wait: 2_000 },
+    { name: "a shorter wait", timeouts: { "discord.voice-target-access": 500 }, wait: 500 },
+    { name: "a longer wait", timeouts: { "discord.voice-target-access": 4_000 }, wait: 4_000 },
+  ])("answers in the voice channel's chat after $name", async ({ timeouts, wait }) => {
+    const voice = await join({ timeouts });
     voice.entry.guildName = "Guild";
     const asked = createDeferred<void>();
     voice.client.fetchGuild.mockImplementation(() => {
@@ -371,9 +381,12 @@ defineDiscordVoiceTests((h) => {
     });
     h.vi.useFakeTimers();
     try {
-      const chat = voice.chat(ALICE);
+      const answered = h.vi.fn();
+      const chat = voice.chat(ALICE).finally(answered);
       await asked.promise;
-      await h.vi.advanceTimersByTimeAsync(2_000);
+      await h.vi.advanceTimersByTimeAsync(wait - 1);
+      expect(answered).not.toHaveBeenCalled();
+      await h.vi.advanceTimersByTimeAsync(1);
       expect(await chat).toBe(own);
     } finally {
       h.vi.useRealTimers();
@@ -416,6 +429,102 @@ defineDiscordVoiceTests((h) => {
     voice.roles.set(ALICE, [ROLE]);
     expect(await speak()).toEqual([shared, 3]);
     expect(second.session.close).toHaveBeenCalledOnce();
+  });
+
+  async function joinRealtime(mode: "bidi" | "agent-proxy" = "bidi") {
+    const voice = await join({ mode, channels: { projects: { roles: [ROLE] } } });
+    voice.roles.set(ALICE, [ROLE]);
+    const lifecycle = voice.entry.realtimeLifecycle;
+    if (lifecycle.status !== "active") {
+      throw new Error(`expected active realtime, got ${lifecycle.status}`);
+    }
+    return { ...voice, realtime: lifecycle.instance, bridge: h.lastRealtimeBridge() };
+  }
+
+  it("hears a realtime speaker while their chat is being checked", async () => {
+    const voice = await joinRealtime();
+    voice.entry.guildName = "Guild";
+    const guild = await voice.client.fetchGuild("g1");
+    const checked = createDeferred<typeof guild>();
+    voice.client.fetchGuild.mockReturnValue(checked.promise);
+    const { subscribe } = h.getSessionConnection(voice.entry).receiver;
+    const stream = new PassThrough({ objectMode: true });
+    subscribe.mockReturnValueOnce(stream);
+    h.decodeOpusStreamChunksMock.mockImplementation(async (input, callbacks) => {
+      for await (const pcm of input) {
+        await callbacks.onChunk(pcm, pcm);
+      }
+    });
+    const receiving = h.handleSpeakingStart(voice.manager, voice.entry, ALICE);
+    try {
+      await h.vi.waitFor(() => expect(subscribe).toHaveBeenCalledOnce());
+      stream.end(Buffer.alloc(96_000, 1));
+      await h.vi.waitFor(() => expect(stream.readableEnded).toBe(true));
+      expect(voice.bridge.session.sendAudio).not.toHaveBeenCalled();
+    } finally {
+      stream.end();
+      checked.resolve(guild);
+      await receiving;
+    }
+    await h.vi.waitFor(() => expect(voice.bridge.session.sendAudio).toHaveBeenCalled());
+  });
+
+  it("uses the voice selection of the chat a realtime turn runs in", async () => {
+    const voice = await joinRealtime();
+    const bindings = h.registerRealtimeVoiceSelectionMock.mock.results.map(({ value }) =>
+      h.vi.spyOn(value, "bindRun"),
+    );
+    voice.realtime.beginSpeakerTurn((await voice.resolve(ALICE))!, ALICE);
+    voice.roles.delete(ALICE);
+    await voice.bridge.bridgeParams.onToolCall?.(
+      {
+        itemId: "consult",
+        callId: "consult",
+        name: "openclaw_agent_consult",
+        args: { question: "what changed?" },
+      },
+      voice.bridge.session,
+    );
+    expect(h.agentCommandMock.mock.calls.map(([turn]) => turn)).toEqual([
+      expect.objectContaining({ sessionKey: own }),
+    ]);
+    expect(bindings.map((binding) => binding.mock.calls.length)).toEqual([0, 1]);
+  });
+
+  it("does not control another chat's run after a realtime speaker's chat changes", async () => {
+    const voice = await joinRealtime();
+    voice.realtime.beginSpeakerTurn((await voice.resolve(ALICE))!, ALICE);
+    voice.roles.delete(ALICE);
+    await voice.bridge.bridgeParams.onToolCall?.(
+      {
+        itemId: "control",
+        callId: "control",
+        name: "openclaw_agent_control",
+        args: { text: "cancel that", mode: "cancel" },
+      },
+      voice.bridge.session,
+    );
+    expect(h.controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
+    expect(voice.bridge.session.submitToolResult).toHaveBeenCalledWith("control", {
+      error: expect.stringContaining("another chat"),
+    });
+  });
+
+  it("answers a spoken control request after the speaker's chat changes", async () => {
+    const voice = await joinRealtime("agent-proxy");
+    voice.realtime
+      .beginSpeakerTurn((await voice.resolve(ALICE))!, ALICE)
+      .sendInputAudio(Buffer.alloc(3_840));
+    voice.roles.delete(ALICE);
+    await h.flushRealtimeForcedConsultTimers(() =>
+      h.emitFinalRealtimeUserTranscript(voice.bridge.bridgeParams, "cancel that"),
+    );
+    expect(h.controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
+    await h.vi.waitFor(() =>
+      expect(h.agentCommandMock.mock.calls.map(([turn]) => turn)).toEqual([
+        expect.objectContaining({ sessionKey: own }),
+      ]),
+    );
   });
 
   it("does not need a channel name for a direct message target", async () => {

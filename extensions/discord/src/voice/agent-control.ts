@@ -42,7 +42,10 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
     }
   };
   assertCurrent();
-  const { route, agentSessionContext } = (context ?? params.context).session;
+  if (context?.session !== params.context.session) {
+    throw new Error("Discord voice speaker moved to another chat before run control");
+  }
+  const { route, agentSessionContext } = params.context.session;
   return controlRealtimeVoiceAgentRun({
     sessionKey: route.sessionKey,
     text: params.text,

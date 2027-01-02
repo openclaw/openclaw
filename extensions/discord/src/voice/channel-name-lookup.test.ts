@@ -27,7 +27,7 @@ defineDiscordVoiceTests((h) => {
     mode: "stt-tts" | "bidi" = "stt-tts",
   ) {
     const names = new Map([
-      [PARENT, "lobby"],
+      [PARENT, "projects"],
       ["1001", "lobby"],
     ]);
     const unavailable = new Set<string>();
@@ -147,16 +147,31 @@ defineDiscordVoiceTests((h) => {
     await voice.renamed([{ id, name: "lounge" }]);
     connected.resolve();
     expect((await joining).ok).toBe(true);
-    expect((await voice.speak()).groupChannel).toBe("lounge");
+    expect(await voice.speak()).toMatchObject({
+      inTarget: true,
+      groupId: target ? target.slice("channel:".length) : "1001",
+      groupChannel: "lounge",
+    });
   });
 
-  it("joins and answers while the name check after joining hangs", async () => {
+  it.each([
+    { outcome: "hangs", lookup: () => new Promise<never>(() => {}) },
+    { outcome: "fails", lookup: () => Promise.reject(new Error("Discord is unavailable")) },
+  ])("keeps the target's name when its lookup after joining $outcome", async ({ lookup }) => {
     const voice = await join(`channel:${PARENT}`, { lobby: deny });
-    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
-    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
-    voice.fetchChannel.mockReturnValue(new Promise(() => {}));
+    const read = voice.fetchChannel.getMockImplementation()!;
+    let targetReads = 0;
+    voice.fetchChannel.mockImplementation((id) =>
+      id === PARENT && ++targetReads === 2 ? lookup() : read(id),
+    );
     expect((await voice.connect()).ok).toBe(true);
-    expect(await voice.speak()).toMatchObject({ admitted: true, groupChannel: "lobby" });
+    expect(targetReads).toBe(2);
+    expect(await voice.speak()).toMatchObject({
+      admitted: true,
+      inTarget: true,
+      groupId: PARENT,
+      groupChannel: "projects",
+    });
   });
 
   it.each([
@@ -181,15 +196,6 @@ defineDiscordVoiceTests((h) => {
     expect((await voice.speak()).groupChannel).toBe("lobby");
   });
 
-  it("keeps the target's name when its lookup fails after joining", async () => {
-    const voice = await join(`channel:${PARENT}`, { lobby: deny });
-    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
-    voice.fetchChannel.mockImplementationOnce(voice.fetchChannel.getMockImplementation()!);
-    voice.fetchChannel.mockRejectedValue(new Error("Discord is unavailable"));
-    expect((await voice.connect()).ok).toBe(true);
-    expect(await voice.speak()).toMatchObject({ admitted: true, groupChannel: "lobby" });
-  });
-
   it.each([
     { place: "the voice channel", target: undefined, id: "1001" },
     { place: "the target channel", target: `channel:${PARENT}`, id: PARENT },
@@ -198,7 +204,7 @@ defineDiscordVoiceTests((h) => {
     const voice = await join(target, { lobby: deny });
     expect((await voice.connect()).ok).toBe(true);
     voice.fetchChannel.mockClear();
-    expect((await voice.speak()).groupChannel).toBe("lobby");
+    expect((await voice.speak()).groupChannel).toBe(target ? "projects" : "lobby");
     await voice.renamed([{ id, name: "first" }]);
     await voice.renamed([{ id, name: "second" }]);
     await voice.renamed([
@@ -243,7 +249,7 @@ defineDiscordVoiceTests((h) => {
       expect(await voice.speak()).toMatchObject({ admitted: true, inTarget: false });
       voice.unavailable.clear();
       vi.advanceTimersByTime(10_000);
-      expect(await voice.speak()).toMatchObject({ inTarget: true, groupChannel: "lobby" });
+      expect(await voice.speak()).toMatchObject({ inTarget: true, groupChannel: "projects" });
     } finally {
       vi.useRealTimers();
     }

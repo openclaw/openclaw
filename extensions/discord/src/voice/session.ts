@@ -67,7 +67,9 @@ export type VoiceRealtimeAgentTurnParams = {
   userId: string;
   isCurrent: () => boolean;
   signal?: AbortSignal;
-  voiceSelection?: import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceSelectionHandle;
+  selectVoice?: (
+    chat: VoiceRealtimeSpeakerContext["session"],
+  ) => import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceSelectionHandle | undefined;
 };
 
 export type VoiceRealtimeSpeakerTurn = {

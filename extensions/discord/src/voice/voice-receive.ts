@@ -1,5 +1,6 @@
 import { PassThrough } from "node:stream";
 import type { OpenClawConfig, DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -130,10 +131,14 @@ export class DiscordVoiceReceive {
     try {
       let realtimeIngress: Promise<DiscordVoiceIngressContext | null> | undefined;
       if ((realtime || entry.pendingRealtime) && !capture) {
-        realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId);
+        const allowed = createDeferred<void>();
+        realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId, allowed.resolve);
         const admitted = await waitForVoiceCaptureAdmission({
           capture: reservation,
-          conversationAuthorized: realtimeIngress.then((context) => context !== null),
+          conversationAuthorized: Promise.race([
+            allowed.promise.then(() => true),
+            realtimeIngress.then((context) => context !== null),
+          ]),
           isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
         });
         if (!admitted) {
@@ -468,12 +473,14 @@ export class DiscordVoiceReceive {
   async resolveDiscordVoiceIngressContext(
     entry: VoiceSessionEntry,
     userId: string,
+    onVoiceAllowed?: () => void,
   ): Promise<DiscordVoiceIngressContext | null> {
     return await resolveDiscordVoiceIngressContextWithParticipants({
       ...this.params,
       cfg: this.params.readConfig(),
       entry,
       userId,
+      onVoiceAllowed,
     });
   }
 
@@ -504,6 +511,7 @@ export class DiscordVoiceReceive {
       ...this.params,
       ...params,
       context: currentContext,
+      voiceSelection: params.selectVoice?.(currentContext.session),
     });
     if (text === null) {
       logVoiceVerbose(

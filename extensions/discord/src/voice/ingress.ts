@@ -25,7 +25,6 @@ import type { VoiceRealtimeSpeakerContext, VoiceSessionEntry } from "./session.j
 import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
 
 const DISCORD_VOICE_MESSAGE_PROVIDER = "discord-voice";
-const TARGET_ACCESS_WAIT_MS = 2_000;
 const TARGET_ACCESS_RETRY_MS = 10_000;
 
 const logger = createSubsystemLogger("discord/voice");
@@ -125,6 +124,7 @@ export async function resolveDiscordVoiceIngressContext(params: {
   admissionAllowFrom?: string[];
   client: Client;
   speakerContext: DiscordVoiceSpeakerContextResolver;
+  onVoiceAllowed?: () => void;
 }): Promise<DiscordVoiceIngressContext | null> {
   const { entry, userId } = params;
   if (!entry.guildName) {
@@ -153,10 +153,11 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
+  params.onVoiceAllowed?.();
   const paused = (entry.voiceSession?.retryAt.get(userId) ?? 0) > performance.now();
   const inTarget = withTimeout(
     entry.voiceSession && !paused ? canUseTarget(params, speaker) : Promise.resolve(!paused),
-    TARGET_ACCESS_WAIT_MS,
+    params.cfg.timeouts?.["discord.voice-target-access"] ?? 2_000,
     "access check",
   ).catch((error: unknown) => {
     entry.voiceSession?.retryAt.set(userId, performance.now() + TARGET_ACCESS_RETRY_MS);

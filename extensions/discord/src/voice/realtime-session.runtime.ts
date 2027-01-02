@@ -231,7 +231,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
         const text = await this.params.runAgentTurn({
           ...turn,
           signal,
-          voiceSelection: this.selections.get(turn.context.session),
+          selectVoice: (chat) => this.selections.get(chat),
         });
         signal.throwIfAborted();
         if (this.textFallback) {
