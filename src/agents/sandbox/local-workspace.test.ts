@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withLocalWorkspaceStore } from "../../gateway/worker-environments/local-workspace-store.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as backoff from "../../infra/backoff.js";
 import { runCommandBuffered } from "../../process/exec.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -217,6 +218,37 @@ it.each(["probe", "failed probe", "Stop", "failed Stop"])(
     expect(terminate).toHaveBeenCalledTimes(stop ? (mode === "Stop" ? 1 : 2) : 0);
   },
 );
+
+it("applies one scan deadline to the workspace wait and the container check", async () => {
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  onTestFinished(() => timeout.mockRestore());
+  const probe = vi.fn(async (_signal?: AbortSignal) => false);
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe, terminate: async () => true },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  let workspaceWait = Promise.resolve();
+  bind({
+    probeCleanup: async (run, signal) => {
+      await racePromiseWithAbortSignal(workspaceWait, signal, (aborted) => aborted.reason);
+      return await run();
+    },
+  });
+  const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+  await expect(survivors.probe()).resolves.toBe(false);
+  expect(probe).toHaveBeenLastCalledWith(deadline.signal);
+  expect(timeout).toHaveBeenCalledOnce();
+  workspaceWait = new Promise(() => {});
+  const waiting = survivors.probe();
+  deadline.abort(new Error("scan deadline"));
+  await expect(waiting).rejects.toThrow("scan deadline");
+  expect(probe).toHaveBeenCalledOnce();
+});
 
 it("keeps scanning after a best-effort Stop that confirmed nothing", async () => {
   const probe = vi.fn(async () => true);

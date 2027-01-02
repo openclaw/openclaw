@@ -69,12 +69,15 @@ vi.mock("../../gateway/worker-environments/local-workspace-projection.js", () =>
   withLocalWorkspaceProjection: async <T>(
     _owner: LocalWorkspaceOwner,
     run: (state: Projection) => Promise<T>,
-  ) =>
-    run({
+    options?: { signal?: AbortSignal },
+  ) => {
+    options?.signal?.throwIfAborted();
+    return await run({
       reuse: fixture.reuse,
       prepare: fixture.prepare,
       initialTemplateInputs: async () => undefined,
-    }),
+    });
+  },
 }));
 const warn = vi.hoisted(() => vi.fn());
 // mock-isolation: Observe the warning without writing a log file.
@@ -117,7 +120,12 @@ it("protects managed preparation and retained cleanup from pruning", async () =>
   releaseExec();
   try {
     expect(() => workspace!.assertCurrent()).toThrow("released");
-    await expect(workspace!.probeCleanup(async () => false)).resolves.toBe(false);
+    const scan = vi.fn(async () => false);
+    await expect(workspace!.probeCleanup(scan, new AbortController().signal)).resolves.toBe(false);
+    await expect(
+      workspace!.probeCleanup(scan, AbortSignal.abort(new Error("scan deadline"))),
+    ).rejects.toThrow("scan deadline");
+    expect(scan).toHaveBeenCalledOnce();
     await prune();
     await withSandboxRuntimePrune({ sessionKey: "synthetic-scope" }, remove);
     expect(remove).not.toHaveBeenCalled();

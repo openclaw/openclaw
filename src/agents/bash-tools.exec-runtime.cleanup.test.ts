@@ -392,7 +392,7 @@ function expectRoutingReleased(session: ProcessSession | undefined) {
   }
 }
 
-it.each(["stopped", "failed"])(
+it.each(["stopped", "unconfirmed", "failed"])(
   "supervisor shutdown joins an in-flight sandbox stop (%s)",
   async (mode) => {
     const warn = vi.spyOn(await loadSupervisorLogRuntime(), "warnProcessSupervisorFailure");
@@ -412,7 +412,7 @@ it.each(["stopped", "failed"])(
       if (mode === "failed") {
         throw new Error("sandbox stop failed");
       }
-      return true;
+      return mode === "stopped";
     });
     const run = await runTestExecProcess({
       scopeKey: "shutdown-pending",
@@ -451,7 +451,7 @@ it.each(["stopped", "failed"])(
       const failed = mode === "failed";
       expect(terminate).toHaveBeenCalledOnce();
       expect(probe).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledTimes(failed ? 1 : 0);
+      expect(warn).toHaveBeenCalledTimes(mode === "stopped" ? 0 : 1);
       expect(run.session.finalizationFailed === true).toBe(failed);
       expect(outcome.aggregated.includes("sandbox stop failed")).toBe(failed);
       expect(

@@ -453,14 +453,20 @@ export async function runExecProcess({
   let sandboxGroup: ProcessSession | undefined;
   let sandboxProbe: Promise<boolean | undefined> | undefined;
   let terminateSandboxProcess: (() => Promise<unknown>) | undefined;
-  let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
+  let sandboxTermination: Promise<{ error: unknown } | "unconfirmed" | undefined> | undefined;
   let unregisterSandboxStop: (() => void) | undefined;
   const stopSandboxParent = async (): Promise<StopOutcome> => {
     session.requestCancelled = true;
     beginSandboxTermination();
-    return (await sandboxTermination)
-      ? { status: "uncertain", reason: "sandbox cleanup failed" }
-      : { status: "stopped" };
+    const result = await sandboxTermination;
+    if (result === undefined) {
+      return { status: "stopped" };
+    }
+    return {
+      status: "uncertain",
+      reason:
+        result === "unconfirmed" ? "the sandbox image lacks tr or grep" : "sandbox cleanup failed",
+    };
   };
   let secretEgressGrant: SecretEgressProcessGrant | undefined;
   const beginSandboxTermination = () => {
@@ -471,13 +477,13 @@ export async function runExecProcess({
     unregisterSandboxStop ??= registerSandboxStop(stopSandboxParent);
     sandboxTermination = runInProcessContext(async () => {
       try {
-        await terminate().catch(async (error: unknown) => {
+        const confirmed = await terminate().catch(async (error: unknown) => {
           if ((await sandboxProbe?.catch(() => undefined)) !== false) {
             throw error;
           }
-          await terminate();
+          return await terminate();
         });
-        return undefined;
+        return confirmed === false ? "unconfirmed" : undefined;
       } catch (error) {
         return { error };
       }
@@ -567,7 +573,7 @@ export async function runExecProcess({
       const failedStop = sandboxTermination ? await sandboxTermination : undefined;
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
-        ...(failedStop ? [failedStop.error] : []),
+        ...(typeof failedStop === "object" ? [failedStop.error] : []),
       ];
       if (artifacts.status === "rejected") {
         errors.push(artifacts.reason);

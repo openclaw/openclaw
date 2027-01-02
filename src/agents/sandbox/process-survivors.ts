@@ -9,11 +9,17 @@ export const sandboxSurvivors = Symbol("sandboxSurvivors");
 
 export type SandboxSurvivors = {
   /** Resolves undefined when the image lacks scan tools, which confirms nothing. */
-  probe: () => Promise<boolean | undefined>;
+  probe: (signal?: AbortSignal) => Promise<boolean | undefined>;
   /** Resolves true only after a complete scan finds no match, false after best-effort cleanup without scan tools. */
   terminate: () => Promise<boolean>;
   retain?: () => () => void;
 };
+
+export function createSandboxScanSignal(minimumMs = 1): AbortSignal {
+  return AbortSignal.timeout(
+    Math.max(minimumMs, resolveTimeoutMs("sandbox.process-scan", SCAN_TIMEOUT_MS)),
+  );
+}
 
 export function getSandboxSurvivors(cleanup: object | undefined) {
   // SAFETY: Only container cleanup and its projection attach this private symbol, both with SandboxSurvivors values.
@@ -26,10 +32,7 @@ export function createContainerProcessCleanup(
   runTermination: SandboxBackendHandle["runShellCommand"] = runShellCommand,
 ): ReturnType<typeof createSandboxProcessCleanup> & { [sandboxSurvivors]: SandboxSurvivors } {
   const cleanup = createSandboxProcessCleanup(runShellCommand, env, runTermination);
-  const run = async (script: string, minimumMs = 1) => {
-    const signal = AbortSignal.timeout(
-      Math.max(minimumMs, resolveTimeoutMs("sandbox.process-scan", SCAN_TIMEOUT_MS)),
-    );
+  const run = async (script: string, signal: AbortSignal) => {
     try {
       return await runTermination({
         script,
@@ -45,8 +48,8 @@ export function createContainerProcessCleanup(
   return {
     ...cleanup,
     [sandboxSurvivors]: {
-      probe: async () => {
-        const result = await run(`${STRICT_SCAN}\n[ -z "$owned" ] || printf running`);
+      probe: async (signal = createSandboxScanSignal()) => {
+        const result = await run(`${STRICT_SCAN}\n[ -z "$owned" ] || printf running`, signal);
         if (result.code === SCAN_UNSUPPORTED_EXIT_CODE) {
           return undefined;
         }
@@ -57,7 +60,7 @@ export function createContainerProcessCleanup(
         return verdict === "running";
       },
       terminate: async () => {
-        const result = await run(STRICT_TERMINATE, SCAN_TIMEOUT_MS);
+        const result = await run(STRICT_TERMINATE, createSandboxScanSignal(SCAN_TIMEOUT_MS));
         if (result.code === SCAN_UNSUPPORTED_EXIT_CODE) {
           await cleanup.terminate();
           return false;

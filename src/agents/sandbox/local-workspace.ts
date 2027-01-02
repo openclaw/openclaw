@@ -35,7 +35,11 @@ import {
   bindSandboxPersistentExecCapability,
   getSandboxPersistentExecCapability,
 } from "./persistent-exec.types.js";
-import { getSandboxSurvivors, sandboxSurvivors } from "./process-survivors.js";
+import {
+  createSandboxScanSignal,
+  getSandboxSurvivors,
+  sandboxSurvivors,
+} from "./process-survivors.js";
 import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 import type { SandboxConfig, SandboxContext } from "./types.js";
@@ -302,10 +306,10 @@ export async function prepareLocalSandboxWorkspace(params: {
       },
       assertOwnerCurrent: () => owner.assertCurrent(),
       retainCleanup: retainOwner,
-      probeCleanup: async (run: () => Promise<boolean | undefined>) => {
+      probeCleanup: async (run: () => Promise<boolean | undefined>, signal: AbortSignal) => {
         const release = retainOwner();
         try {
-          return await withLocalWorkspaceProjection(owner, run, { provision: true });
+          return await withLocalWorkspaceProjection(owner, run, { provision: true, signal });
         } finally {
           release();
         }
@@ -569,11 +573,13 @@ export function bindLocalSandboxWorkspace(
                     groupFinished ||= (await probe()) === false;
                     return !groupFinished;
                   }
+                  const signal = createSandboxScanSignal();
+                  const scan = () => probe(signal);
                   const running =
                     !groupFinished &&
                     (await (projection.probeCleanup
-                      ? projection.probeCleanup(probe)
-                      : projection.provision(probe)));
+                      ? projection.probeCleanup(scan, signal)
+                      : projection.provision(scan, signal)));
                   if (adopted && running === false) {
                     groupFinished = true;
                   }
