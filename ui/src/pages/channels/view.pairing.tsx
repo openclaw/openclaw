@@ -460,11 +460,11 @@ function PairingPromptContent(params: {
           <button
             type="button"
             class={["btn", approving() ? "primary" : "danger"]}
-            disabled={!params.props.channels.connected || busy()}
+            disabled={!params.props.channels.connected || busy() || params.props.checkingPairing}
             onClick={() => params.props.onPairingPromptConfirm()}
           >
             {t(
-              busy()
+              busy() || params.props.checkingPairing
                 ? "common.loading"
                 : reef() && !approving()
                   ? "channels.reef.decline"

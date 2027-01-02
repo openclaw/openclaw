@@ -22,6 +22,7 @@ import { stageSessionPendingInput } from "../../config/sessions/session-accessor
 import * as sqliteEntry from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import * as sessionWorker from "../../config/sessions/session-transcript-worker-resources.js";
+import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
 import {
   beginSessionEffect,
@@ -36,7 +37,11 @@ import {
   reserveSessionControllerSource,
   trackSessionControllerSourceWork,
 } from "../../sessions/session-controller.mailbox.js";
-import { getRpcSource, registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSource,
+  getRpcSourceIdentity,
+  registerRpcSource,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { onSessionRunStopped } from "../../sessions/session-run-stopped.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { isInputPaused } from "../queued-chat-input-admission.js";
@@ -301,6 +306,20 @@ const readPausedAt = () => {
   const entry = readEntry();
   return entry?.queuePausedAt ?? Object.values(entry?.queuePausedFor ?? {})[0];
 };
+
+it("can start a held message in its original dispatch context after Stop", async () => {
+  const fixture = await setup({ pauseQueued: true });
+  const identity = {
+    ...getRpcSourceIdentity(fixture.queued),
+    runId: "queued",
+    ownerConnId: fixture.client.connId,
+  };
+  await withExecRequestTurn({ identity }, async () => {
+    await fixture.stop();
+    expect(fixture.queued.input.paused).toBe(true);
+    await expect(withExecRequestTurn({ identity }, async () => "started")).resolves.toBe("started");
+  });
+});
 
 it("Stop with pauseQueued holds the waiting messages", async () => {
   const fixture = await setup({ pauseQueued: true });

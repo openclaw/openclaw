@@ -109,6 +109,12 @@ enum ChatSideChat {
         return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: timeoutMs)
     }
 
+    static func moveToTopLevelRequest(_ session: OpenClawChatSessionEntry) -> OpenClawChatGatewayRequest {
+        var params = ["key": AnyCodable(session.key), "sidebarRoot": AnyCodable(true)]
+        if let sessionID = session.sessionId { params["expectedSessionId"] = AnyCodable(sessionID) }
+        return OpenClawChatGatewayRequest(method: "sessions.patch", params: params, timeoutMs: 15000)
+    }
+
     /// Whether `key` names a session the person can read (`sessions.describe` answers null for a missing one).
     static func sessionExists(
         _ key: String,
@@ -377,6 +383,7 @@ struct ChatSideChatSwitcher {
     let holdsVoiceNote: Bool
     let select: (String) -> Void
     let startNew: () -> Void
+    let moveToTopLevel: (OpenClawChatSessionEntry) -> Void
     let archive: (OpenClawChatSessionEntry) -> Void
 }
 
@@ -495,6 +502,9 @@ struct ChatSideChatSheet: View {
                             isReplying: ChatSideChat.parentIsReplying(self.visit.model),
                             holdsVoiceNote: switcher.holdsVoiceNote))
                         .accessibilityIdentifier("chat-side-chat-archive")
+                    Button("Move to top level", systemImage: "arrow.up.right") { switcher.moveToTopLevel(chat) }
+                        .disabled(switcher.holdsVoiceNote)
+                        .accessibilityIdentifier("chat-side-chat-move")
                 }
             }
         } label: {
