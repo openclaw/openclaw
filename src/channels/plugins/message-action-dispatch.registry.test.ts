@@ -452,7 +452,9 @@ function registerScopedEditor() {
       messageEdits: { targets, assertOwnerCurrent: () => owner.signal.throwIfAborted() },
     },
   });
-  onTestFinished(() => revokeMessageActionTurnCapability(token));
+  onTestFinished(() => {
+    revokeMessageActionTurnCapability(token);
+  });
   const authorization = resolveMessageActionTurnAuthorization({ ...identity, token });
   const context: Context = {
     cfg: {},
