@@ -88,6 +88,7 @@ it.each([
       ),
       warnings.join("\n"),
     ).toBe(true);
+    expect(warnings.join("\n")).not.toContain("stale config entry");
   },
 );
 

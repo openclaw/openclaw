@@ -214,7 +214,10 @@ export function createBlockedPluginDiagnosticLookup(params: {
     }
   };
   for (const diag of params.diagnostics) {
-    if (!diag.message.startsWith(BLOCKED_PLUGIN_CANDIDATE_PREFIX)) {
+    if (
+      diag.code !== "plugin-manifest-invalid" &&
+      !diag.message.startsWith(BLOCKED_PLUGIN_CANDIDATE_PREFIX)
+    ) {
       continue;
     }
     if (!diag.pluginId && diag.source) {
