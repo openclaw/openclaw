@@ -304,6 +304,57 @@ it.each([
   }),
 );
 
+it.each([
+  { chat: "group", visibleReplies: "message_tool", shown: false },
+  { chat: "group", visibleReplies: "automatic", shown: true },
+  { chat: "direct", visibleReplies: "message_tool", shown: true },
+] as const)(
+  "shows resume progress in a $chat chat when group replies are $visibleReplies: $shown",
+  ({ chat, visibleReplies, shown }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = { ...restartConfig(), messages: { groupChat: { visibleReplies } } };
+      setRuntimeConfigSnapshot(cfg);
+      const group = chat === "group";
+      const target = {
+        agentId: "main",
+        sessionKey: group ? "agent:main:discord:channel:123" : "agent:main:main",
+      };
+      const route = { channel: "discord", to: group ? "channel:123" : "user:111" };
+      const entry = {
+        sessionId: "resume-progress",
+        updatedAt: 110,
+        startedAt: 110,
+        lifecycleRunId: "crashed-run",
+        chatType: group ? ("channel" as const) : ("direct" as const),
+      };
+      replaceSessionEntrySync(target, entry);
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          sourceRunId: "crashed-run",
+          admittedSource: recordedRestartSource,
+          route: { ...route, accountId: "default" },
+        },
+      });
+      const { resume } = spyOnResumeSources("resume-progress");
+      const warn = vi.fn();
+      try {
+        const context = createContext([], () => cfg);
+        Object.assign(context, { lifecycleRuntime: { sendNotice: vi.fn() } });
+        context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+        await resumeMarkedSessions({
+          context,
+          signal: new AbortController().signal,
+          log: { warn },
+        });
+        expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+        expect(Boolean(resume.mock.calls[0]![1].restartProgress)).toBe(shown);
+      } finally {
+        resume.mockRestore();
+      }
+    }),
+);
+
 it.each(["interrupted", "earlier"] as const)(
   "resumes a crashed independent session beside an older registry row of its %s run",
   (rowRun) =>

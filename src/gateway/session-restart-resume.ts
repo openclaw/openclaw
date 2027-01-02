@@ -13,6 +13,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
+import { completionRequiresMessageToolDelivery } from "../auto-reply/reply/completion-delivery-policy.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -986,7 +987,12 @@ async function resumeRestartStore(
                 sessionKey,
                 channel: originalRoute?.channel ?? captured.deliveryContext?.channel,
                 chatType: entry.chatType,
-              }) === "allow";
+              }) === "allow" &&
+              !completionRequiresMessageToolDelivery({
+                cfg: context.getRuntimeConfig(),
+                requesterEntry: entry,
+                requesterSessionKey: sessionKey,
+              });
             admissionStage = "session-event";
             const savedImport =
               memoryImport &&
