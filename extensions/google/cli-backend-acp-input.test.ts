@@ -399,27 +399,44 @@ describe("Gemini CLI image turns", () => {
     expect(result).not.toHaveProperty("stats");
   });
 
-  it.each(["gateway", "child", "child-relative"])(
-    "keeps the file route when %s system defaults define tool hooks",
+  it.each(["gateway", "child", "child-relative", "child-relative-symlink"])(
+    "keeps the file route when %s system defaults require it",
     async (source) => {
       await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
-        const defaults = path.join(dir, "defaults.json");
-        const selector = source === "child-relative" ? path.basename(defaults) : defaults;
-        await fs.writeFile(defaults, JSON.stringify({ hooks: { BeforeTool: [] } }));
+        const physical = path.join(dir, "physical", "workspace");
+        await fs.mkdir(physical, { recursive: true });
+        const symlinked = source === "child-relative-symlink";
+        const cwd = symlinked ? path.join(dir, "workspace-link") : physical;
+        if (symlinked) {
+          await fs.symlink(physical, cwd, "junction");
+        }
+        const defaults = path.join(path.dirname(physical), "defaults.json");
+        const selector = source.startsWith("child-relative") ? "../defaults.json" : defaults;
+        await fs.writeFile(
+          defaults,
+          JSON.stringify(
+            symlinked ? { tools: { sandbox: "docker" } } : { hooks: { BeforeTool: [] } },
+          ),
+        );
         if (source === "gateway") {
           vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", defaults);
         }
-        expect(
+        const open = () =>
           buildGoogleGeminiCliBackend().openInputSession?.({
             prompt: "look",
             images: [image],
-            cwd: dir,
+            cwd,
+            singleUseImageReplay: symlinked,
             getEnv:
               source === "gateway"
                 ? undefined
                 : (name) => (name === "GEMINI_CLI_SYSTEM_DEFAULTS_PATH" ? selector : undefined),
-          }),
-        ).toBeUndefined();
+          });
+        expect(open()).toBeUndefined();
+        if (symlinked) {
+          await fs.writeFile(defaults, JSON.stringify({ tools: { sandbox: false } }));
+          expect(open()).toBeDefined();
+        }
       });
     },
   );

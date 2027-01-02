@@ -12,7 +12,7 @@ export function readGeminiCliSettingsText(file: string): string {
     .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "$1");
 }
 
-function canonicalPath(file: string, cwd: string): string {
+export function canonicalPath(file: string, cwd: string): string {
   const absolute = path.resolve(cwd, file);
   let resolved: string;
   try {

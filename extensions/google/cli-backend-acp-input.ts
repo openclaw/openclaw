@@ -7,7 +7,11 @@ import type {
   CliBackendInputSessionStdin,
 } from "openclaw/plugin-sdk/cli-backend";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { mayLoadGeminiCliSandboxEnv, readGeminiCliSettingsText } from "./cli-backend-dotenv.js";
+import {
+  canonicalPath,
+  mayLoadGeminiCliSandboxEnv,
+  readGeminiCliSettingsText,
+} from "./cli-backend-dotenv.js";
 
 const ACP_PROTOCOL_VERSION = 1;
 const DROPPED_FLAGS = new Set(["--prompt", "-p", "--output-format", "-o"]);
@@ -55,7 +59,7 @@ function settingsFiles(
     path.join(home, ".gemini", "settings.json"),
     system,
     defaultsPath
-      ? path.resolve(cwd, defaultsPath)
+      ? path.resolve(canonicalPath(cwd, cwd), defaultsPath)
       : path.join(path.dirname(system), "system-defaults.json"),
     path.join(cwd, ".gemini", "settings.json"),
     ...extensionHooks,
