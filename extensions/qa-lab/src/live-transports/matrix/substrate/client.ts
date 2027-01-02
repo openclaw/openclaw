@@ -130,11 +130,17 @@ export function createMatrixQaClient(params: {
       ...options,
       baseUrl: params.baseUrl,
     });
-  const sendEvent = async (opts: { body: unknown; endpoint: string; errorLabel: string }) => {
+  const sendEvent = async (opts: {
+    body: unknown;
+    endpoint: string;
+    errorLabel: string;
+    signal?: AbortSignal;
+  }) => {
     const result = await request<{ event_id?: string }>({
       body: opts.body,
       endpoint: opts.endpoint,
       method: "PUT",
+      cancelSignal: opts.signal,
     });
     const eventId = result.body.event_id?.trim();
     if (!eventId) {
@@ -246,13 +252,17 @@ export function createMatrixQaClient(params: {
       });
     },
     async sendTextMessage(
-      opts: Parameters<typeof buildMatrixQaMessageContent>[0] & { roomId: string },
+      opts: Parameters<typeof buildMatrixQaMessageContent>[0] & {
+        roomId: string;
+        signal?: AbortSignal;
+      },
     ) {
       const txnId = randomUUID();
       return await sendEvent({
         body: buildMatrixQaMessageContent(opts),
         endpoint: `/_matrix/client/v3/rooms/${encodeURIComponent(opts.roomId)}/send/m.room.message/${encodeURIComponent(txnId)}`,
         errorLabel: "sendMessage",
+        signal: opts.signal,
       });
     },
     async sendReplacementMessage(

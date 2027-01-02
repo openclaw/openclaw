@@ -29,6 +29,7 @@ export async function requestMatrixJson<T>(params: {
   okStatuses?: number[];
   query?: Record<string, string | number | undefined>;
   signal?: AbortSignal;
+  cancelSignal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<MatrixQaRequestResult<T>> {
   const url = new URL(params.endpoint, params.baseUrl);
@@ -37,6 +38,8 @@ export async function requestMatrixJson<T>(params: {
       url.searchParams.set(key, String(value));
     }
   }
+  const deadline =
+    params.signal ?? AbortSignal.timeout(resolveTimerTimeoutMs(params.timeoutMs, 20_000));
   const { response, release } = await fetchWithSsrFGuard({
     url: url.href,
     policy: { allowPrivateNetwork: true },
@@ -49,7 +52,7 @@ export async function requestMatrixJson<T>(params: {
         ...(params.accessToken ? { authorization: `Bearer ${params.accessToken}` } : {}),
       },
       ...(params.body !== undefined ? { body: JSON.stringify(params.body) } : {}),
-      signal: params.signal ?? AbortSignal.timeout(resolveTimerTimeoutMs(params.timeoutMs, 20_000)),
+      signal: params.cancelSignal ? AbortSignal.any([deadline, params.cancelSignal]) : deadline,
     },
   });
   try {
