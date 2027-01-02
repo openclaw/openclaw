@@ -46,6 +46,7 @@ export type SkillsPresentation = {
 
 export type SkillsProps = {
   state: SkillsState & SkillsPresentation;
+  offlineStable: boolean;
   mutationSkills: SkillStatusEntry[];
   saving: boolean;
   toggleSavingSkillKey?: string;

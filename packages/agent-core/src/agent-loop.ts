@@ -184,7 +184,7 @@ async function runLoop(
     await emit({ type: "turn_end", message: abortedMessage, toolResults: [] });
     turnOpen = false;
     if (!isTurnHandoffAbort(signal)) {
-      await appendInterruptedTurnMessage(newMessages, emit);
+      await appendInterruptedTurnMessage(newMessages, emit, signal);
     }
     await emit({ type: "agent_end", messages: newMessages });
     return true;
@@ -357,7 +357,7 @@ async function runLoop(
           throw signal.reason;
         }
         if (signal?.aborted && !isTurnHandoffAbort(signal)) {
-          await appendInterruptedTurnMessage(newMessages, emit);
+          await appendInterruptedTurnMessage(newMessages, emit, signal);
         }
         await emit({ type: "agent_end", messages: newMessages });
         return newMessages;

@@ -34,6 +34,7 @@ import {
 import type { AssistantMessage, Context, Message } from "./llm.js";
 import { getAgentToolExecutionContext } from "./tool-execution-context.js";
 import { holdUserInterruption, ToolInterruptedByUser } from "./tool-interruption.js";
+import { appendInterruptedTurnMessage, createFailureMessage } from "./turn-interruption.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -857,6 +858,25 @@ describe("agentLoop tool termination", () => {
     expect(streamCalls).toBe(1);
     expect(messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "aborted" });
     expect(messages.some((message) => message.role === "custom")).toBe(false);
+  });
+
+  it.each([
+    { name: "a silent model", reason: { modelSilent: true }, text: "", noted: false },
+    {
+      name: "a silent model after half an answer",
+      reason: { modelSilent: true },
+      text: "Half",
+      noted: true,
+    },
+    { name: "a stop by the user", reason: new Error("stopped"), text: "", noted: true },
+  ])("adds interrupted-turn guidance after $name: $noted", async ({ reason, text, noted }) => {
+    const message = {
+      ...createFailureMessage(config.model, reason, true),
+      content: [{ type: "text" as const, text }],
+    };
+    const messages: AgentMessage[] = [message];
+    await appendInterruptedTurnMessage(messages, () => {}, AbortSignal.abort(reason));
+    expect(messages.slice(1)).toMatchObject(noted ? [{ customType: "openclaw:turn-aborted" }] : []);
   });
 
   it("does not start prepared parallel tools after the run aborts mid-batch", async () => {
