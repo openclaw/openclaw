@@ -655,6 +655,47 @@ it("saves a dropped draft whole and once when its steer cannot be saved", async 
   expect(texts.filter((text) => /Half a draft|now whole/.test(text))).toEqual([whole.text]);
 });
 
+it.each([
+  { plugin: "half texts", saved: true, expected: ["Half a draft, now whole."] },
+  { plugin: "half texts", saved: false, expected: ["Half a draft, now whole."] },
+  { plugin: "all steps", saved: true, expected: [", now whole."] },
+  { plugin: "all steps", saved: false, expected: [`${prefixText}\n\nHalf a draft, now whole.`] },
+])(
+  "saves a draft that ends while its steer is pending (drops $plugin, steer saved: $saved)",
+  async ({ plugin, saved, expected }) => {
+    dropSteps((text) => plugin === "all steps" || text === "Half a draft");
+    await streamDraft();
+    const gate = createDeferred<void>();
+    let persisted = false;
+    const pending = createSteeringRecorder(
+      { role: "user", content: steerText, timestamp: 1, idempotencyKey: "pending-steer:user" },
+      async () => {
+        await gate.promise;
+        if (!saved) {
+          throw new Error("disk full");
+        }
+        persisted = true;
+        return undefined;
+      },
+      () => persisted,
+    );
+    expect(f.queue({ userTurnTranscriptRecorder: pending })).toBe(true);
+    await vi.waitFor(() => expect(pending.persistApproved).toHaveBeenCalled(), fastWait);
+    const whole = { ...draft, text: "Half a draft, now whole." };
+    const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };
+    await f.item(whole);
+    await f.item(note);
+    gate.resolve();
+    await vi.waitFor(() => expect(f.accepted).toHaveBeenCalledExactlyOnceWith(saved), fastWait);
+    await f.complete([prefix, whole, note]);
+    await f.run;
+    const texts = (await f.readMessages())
+      .filter((entry) => entry.role === "assistant" && entry.display !== false)
+      .map(messageText);
+    expect(texts.filter((text) => /Half a draft|now whole/.test(text))).toEqual(expected);
+  },
+);
+
 it("keeps an answer when a plugin drops the steps of a turn", async () => {
   const dropped = dropSteps();
   const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };

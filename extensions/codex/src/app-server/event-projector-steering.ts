@@ -128,7 +128,10 @@ export class CodexSteeringAssistantSegments {
       if (split) {
         this.steeredText.set(itemId, text);
       }
-      delete this.saved.get(itemId)?.kept;
+      const saved = this.saved.get(itemId);
+      if (saved?.kept !== undefined) {
+        saved.kept = text;
+      }
       return { itemId, completed };
     });
     this.proposed.clear();
