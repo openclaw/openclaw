@@ -211,6 +211,14 @@ describe("CI changed Node test plan", () => {
       "test/scripts/checkout-diff-index-measure.test.ts",
     ],
     [
+      "scripts/perf/publication-ref-completeness-fixture.mjs",
+      "test/scripts/publication-ref-completeness-fixture.test.ts",
+    ],
+    [
+      "scripts/perf/sandbox-projection-fetch-fixture.mjs",
+      "test/scripts/sandbox-projection-fetch-fixture.test.ts",
+    ],
+    [
       "scripts/perf/projection-write-cost/campaign.mjs",
       "test/scripts/projection-write-cost.test.ts",
     ],

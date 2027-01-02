@@ -13,6 +13,14 @@ const singleOwnerCases: [string, string][] = [
     "test/scripts/checkout-diff-index-measure.test.ts",
     "scripts/perf/checkout-diff-index-measure.mjs",
   ],
+  [
+    "test/scripts/publication-ref-completeness-fixture.test.ts",
+    "scripts/perf/publication-ref-completeness-fixture.mjs",
+  ],
+  [
+    "test/scripts/sandbox-projection-fetch-fixture.test.ts",
+    "scripts/perf/sandbox-projection-fetch-fixture.mjs",
+  ],
   ["test/scripts/projection-write-cost.test.ts", "scripts/perf/projection-write-cost/campaign.mjs"],
   [
     "test/scripts/projection-write-cost.test.ts",
@@ -54,6 +62,23 @@ it.each([
       "test/scripts/ci-workflow-guards.test.ts",
     ],
     input: ".pre-commit-config.yaml",
+  },
+  {
+    owners: [
+      "test/scripts/publication-ref-completeness-fixture.test.ts",
+      "test/scripts/sandbox-projection-fetch-fixture.test.ts",
+    ],
+    input: "scripts/perf/fixture-git.mts",
+  },
+  {
+    owners: [
+      "test/scripts/checkout-diff-index-measure.test.ts",
+      "test/scripts/publication-ref-completeness-fixture.test.ts",
+      "test/scripts/sandbox-pnpm-home-measure.test.ts",
+      "test/scripts/sandbox-tmpfs-retention-measure.test.ts",
+      "test/scripts/schema-crossing-series.test.ts",
+    ],
+    input: "scripts/perf/fixture-path.mts",
   },
   {
     owners: [
