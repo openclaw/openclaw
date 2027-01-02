@@ -15,6 +15,8 @@ import {
   callGatewayStatusProbe,
   capturePrintedDaemonStatus,
   findExtraGatewayServices,
+  freePort,
+  inspectPortUsages,
 } from "./status.gather.probes.test-support.js";
 
 const unreadableSystemdInspectionError = [
@@ -66,8 +68,12 @@ export function registerServiceInspectionStatusTests(params: {
   serviceIsLoaded: RejectOnce & {
     mockImplementationOnce(implementation: () => Promise<boolean>): unknown;
   };
-  serviceReadCommand: { mockResolvedValueOnce(command: null): unknown };
-  serviceReadRuntime: RejectOnce;
+  serviceReadCommand: {
+    mockResolvedValueOnce(command: null | { programArguments: string[] }): unknown;
+  };
+  serviceReadRuntime: RejectOnce & {
+    mockResolvedValueOnce(runtime: { status: "running"; pid?: number }): unknown;
+  };
   inspectGatewayRestart: () => unknown;
   gatherStatus: (
     overrides?: Partial<Parameters<typeof gatherDaemonStatus>[0]>,
@@ -216,4 +222,115 @@ export function registerServiceInspectionStatusTests(params: {
         }
       }),
   );
+
+  /** Builds an install tree carrying `onDisk` in its own dist/build-info.json, registers it
+   * as the service's command, and removes it once `run` returns. The node builtins are
+   * imported here rather than at module scope because only these scenarios need them. */
+  async function withServiceBuild(onDisk: string, run: () => Promise<void>): Promise<void> {
+    const [fs, os, path] = await Promise.all([
+      import("node:fs/promises"),
+      import("node:os"),
+      import("node:path"),
+    ]);
+    const installRoot = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-status-build-id-")),
+    );
+    try {
+      await fs.mkdir(path.join(installRoot, "dist"), { recursive: true });
+      await fs.writeFile(
+        path.join(installRoot, "package.json"),
+        '{"name":"openclaw","version":"2026.5.6"}',
+      );
+      await fs.writeFile(path.join(installRoot, "dist", "index.js"), "gateway");
+      await fs.writeFile(
+        path.join(installRoot, "dist", "build-info.json"),
+        JSON.stringify({ version: "2026.5.6", buildId: onDisk }),
+      );
+      params.serviceReadCommand.mockResolvedValueOnce({
+        programArguments: [
+          "/bin/node",
+          path.join(installRoot, "dist", "index.js"),
+          "gateway",
+          "--port",
+          "19001",
+        ],
+      });
+      await run();
+    } finally {
+      await fs.rm(installRoot, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    { label: "direct listener", onDisk: "build-on-disk", listener: { pid: 8000 } },
+    { label: "child listener", onDisk: "build-on-disk", listener: { pid: 8001, ppid: 8000 } },
+    { label: "matching build", onDisk: "build-2026.5.6", listener: { pid: 8000 } },
+  ])(
+    "compares builds for a verified service ($label)",
+    async ({ onDisk, listener }) =>
+      await withServiceBuild(onDisk, async () => {
+        params.serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid: 8000 });
+        inspectPortUsages.mockResolvedValueOnce(
+          new Map([[19001, { ...freePort(19001), status: "busy", listeners: [listener] }]]),
+        );
+        const status = await params.gatherStatus();
+
+        expect(status.gateway?.buildId).toBe("build-2026.5.6");
+        expect(status.gateway?.installedBuildId).toBe(onDisk);
+        expect(status.gateway?.restartRequired).toBe(onDisk === "build-on-disk" ? true : undefined);
+      }),
+  );
+
+  it("omits a build comparison for a Gateway whose install this host cannot read", async () => {
+    const status = await params.gatherStatus({ rpc: { url: "wss://remote.example:19443" } });
+
+    expect(status.gateway?.buildId).toBe("build-2026.5.6");
+    expect(status.gateway?.installedBuildId).toBeUndefined();
+    expect(status.gateway?.restartRequired).toBeUndefined();
+  });
+
+  it("keeps an unloaded service's build out of a comparison with whatever answers the port", async () =>
+    await withServiceBuild("build-on-disk", async () => {
+      params.serviceIsLoaded.mockImplementationOnce(async () => false);
+      const status = await params.gatherStatus();
+
+      expect(status.service.layout?.packageBuildId).toBe("build-on-disk");
+      expect(status.gateway?.installedBuildId).toBeUndefined();
+      expect(status.gateway?.restartRequired).toBeUndefined();
+    }));
+
+  it.each([
+    { label: "foreign listener", pid: 8000, listeners: [{ pid: 9000 }] },
+    { label: "mixed ownership", pid: 8000, listeners: [{ pid: 8000 }, { pid: 9000 }] },
+    { label: "missing service PID", pid: undefined, listeners: [{ pid: 8000 }] },
+    { label: "unattributed port", pid: 8000, listeners: [] },
+    { label: "missing listener PID", pid: 8000, listeners: [{}] },
+  ])(
+    "withholds the comparison for $label",
+    async ({ pid, listeners }) =>
+      await withServiceBuild("build-on-disk", async () => {
+        params.serviceReadRuntime.mockResolvedValueOnce({ status: "running", pid });
+        inspectPortUsages.mockResolvedValueOnce(
+          new Map([[19001, { ...freePort(19001), status: "busy", listeners }]]),
+        );
+        const status = await params.gatherStatus();
+
+        expect(status.service.layout?.packageBuildId).toBe("build-on-disk");
+        expect(status.gateway?.installedBuildId).toBeUndefined();
+        expect(status.gateway?.restartRequired).toBeUndefined();
+      }),
+  );
+
+  it("keeps the registered service's build out of a comparison it does not target", async () =>
+    await withServiceBuild("build-on-disk", async () => {
+      // --port selects a Gateway by port on this host; the registered service keeps running
+      // its own install, so its build says nothing about what the selected process loaded.
+      const status = await params.gatherStatus({ rpc: { port: "19002" } });
+
+      expect(status.service.targetRole).toBe("diagnostic-only");
+      expect(status.service.layout?.packageBuildId).toBe("build-on-disk");
+      expect(status.gateway?.buildId).toBe("build-2026.5.6");
+      expect(status.gateway?.installedBuildId).toBeUndefined();
+      expect(status.gateway?.restartRequired).toBeUndefined();
+    }));
 }

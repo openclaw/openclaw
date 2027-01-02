@@ -24,7 +24,6 @@ import {
 import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailable.js";
 import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
-import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-lookup.js";
 import { formatPortCommandLine } from "../../infra/ports-format.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
@@ -43,7 +42,6 @@ import {
   formatRuntimeStatus,
   projectDaemonServiceForJson,
   resolveDaemonInstallBlockMessage,
-  resolveDaemonServiceInstallGuidance,
   resolveLaunchdInspectionWarnings,
   resolveRuntimeStatusColor,
   safeDaemonEnv,
@@ -55,6 +53,7 @@ import {
   resolvePortListeningAddresses,
 } from "./status.port-format.js";
 import { printExtraGatewayServices } from "./status.print-extra-services.js";
+import { printDaemonStatusVersions } from "./status.print.versions.js";
 
 export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; deep?: boolean }) {
   if (opts.json) {
@@ -265,53 +264,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     spacer();
   }
 
-  const gatewayVersion = status.rpc?.server?.version?.trim() || status.gateway?.version?.trim();
-  const cliVersionLine = status.cli
-    ? status.cli.entrypoint
-      ? terminalText`${status.cli.version} (${displayPath(status.cli.entrypoint)})`
-      : terminalText`${status.cli.version}`
-    : null;
-  const serviceInstallVersion = status.service.layout?.packageVersion?.trim();
-  const serviceInstallLine = serviceInstallVersion
-    ? status.service.layout?.packageRoot
-      ? terminalText`${serviceInstallVersion} (${displayPath(status.service.layout.packageRoot)})`
-      : terminalText`${serviceInstallVersion}`
-    : null;
-  if (gatewayVersion || serviceInstallLine) {
-    if (cliVersionLine) {
-      printInfo("CLI version:", cliVersionLine);
-    }
-    if (gatewayVersion) {
-      printInfo("Gateway version:", terminalText`${gatewayVersion}`);
-      if (status.cli?.version && status.cli.version !== gatewayVersion) {
-        printWarning(
-          terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the running Gateway is version ${gatewayVersion}.`,
-        );
-        printWarning(
-          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`; use the CLI matching the running Gateway before repairing shared config or plugins.`,
-        );
-      }
-    } else if (serviceInstallLine) {
-      printInfo("Gateway service version:", serviceInstallLine);
-      defaultRuntime.log(infoText("The Gateway did not report its own version."));
-      if (
-        !status.service.installationDrift &&
-        status.service.targetRole !== "diagnostic-only" &&
-        status.cli?.version &&
-        serviceInstallVersion &&
-        status.cli.version !== serviceInstallVersion
-      ) {
-        printWarning(
-          terminalText`Warning: this OpenClaw command is version ${status.cli.version}, but the installed Gateway service is version ${serviceInstallVersion}.`,
-        );
-        const guidance = resolveDaemonServiceInstallGuidance(undefined, process.env, service);
-        if (guidance) {
-          printWarning(guidance);
-        }
-      }
-    }
-    spacer();
-  }
+  printDaemonStatusVersions(status, { printInfo, printWarning, infoText, spacer });
 
   const runtimeLine = formatRuntimeStatus(
     service.inspectionReason ? { ...service.runtime, detail: undefined } : service.runtime,

@@ -50,8 +50,10 @@ import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.
 import { VERSION } from "../../version.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
+import { allListenersOwnedByRuntimePid } from "./restart-port-ownership.js";
 import { formatGatewayServiceInstallationDrift, type GatewayCrashHistory } from "./shared.js";
 import { readDaemonStatusConfig } from "./status.config.js";
+import { resolveGatewayIdentityReport } from "./status.gateway-identity.js";
 import { inspectDaemonPortStatuses, resolveGatewayStatusSummary } from "./status.gateway.js";
 import { projectDaemonRuntimeStatus } from "./status.projection.js";
 import { readDaemonServiceStatus } from "./status.service.js";
@@ -542,11 +544,21 @@ async function gatherDaemonStatusImpl(
           (recentCrashes) => ({ recentCrashes }),
           (error: unknown) => ({ crashHistoryError: String(error) }),
         );
-  const gatewayVersion = opts.probe
-    ? ((rpc && "server" in rpc ? rpc.server?.version : undefined) ??
-      (rpc && "version" in rpc ? rpc.version : undefined) ??
-      null)
+  const runtimePid = runtime?.pid;
+  const serviceOwnsListener =
+    serviceTargetsProbe &&
+    loaded &&
+    runtime?.status === "running" &&
+    runtimePid !== undefined &&
+    runtimePid > 0 &&
+    portStatus?.status === "busy" &&
+    allListenersOwnedByRuntimePid(portStatus.listeners, runtimePid);
+  const gatewayIdentity = opts.probe
+    ? resolveGatewayIdentityReport(rpc, {
+        installedBuildId: serviceOwnsListener ? serviceLayout?.packageBuildId : undefined,
+      })
     : undefined;
+  const gatewayVersion = gatewayIdentity?.version;
 
   let lastError: string | undefined;
   if (
@@ -692,11 +704,7 @@ async function gatherDaemonStatusImpl(
       ...(lastShutdown ? { lastShutdown } : {}),
       ...(duelingScopesWarning ? { duelingScopesWarning } : {}),
       ...(windowsFirewall?.applies ? { windowsFirewall } : {}),
-      ...(opts.probe
-        ? {
-            version: gatewayVersion,
-          }
-        : {}),
+      ...gatewayIdentity,
     },
     hostDesktop: hostDesktop.status,
     port: portStatus,
