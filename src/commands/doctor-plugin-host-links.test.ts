@@ -24,12 +24,19 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({
   note: vi.fn(),
 }));
 
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
+
 const tempDirs = useStateDatabaseTempDirs();
 function writeJson(dir: string, value: unknown, name = "package.json") {
   fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
 }
 
 afterEach(() => {
+  cliProfile.selected = undefined;
   vi.restoreAllMocks();
   vi.mocked(note).mockReset();
 });
@@ -291,4 +298,57 @@ it("repairs an archive plugin's dangling host link without its original archive"
   expect(fs.readFileSync(path.join(packageDir, "package.json"))).toEqual(packageBytes);
   expect(fs.existsSync(archivePath)).toBe(false);
   expect(fs.existsSync(removedHost)).toBe(false);
+});
+
+it.each([
+  [undefined, undefined, "openclaw doctor --fix"],
+  [undefined, "default", "openclaw doctor --fix"],
+  [undefined, "work", "openclaw doctor --fix"],
+  ["work", "work", "openclaw --profile work doctor --fix"],
+  ["default", "default", "openclaw --profile default doctor --fix"],
+  ["default", "work", "openclaw --profile default doctor --fix"],
+] as const)(
+  "keeps the selected CLI profile (selected=%s, inherited=%s) in the plugin host links repair note",
+  async (selected, inherited, expectedCommand) => {
+    cliProfile.selected = selected;
+    const { stateDir, packageDir } = makePlugin();
+    await writeInstallRecords(stateDir, {
+      email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+    });
+    const baseParams = doctorParams(stateDir, false);
+    const params = {
+      ...baseParams,
+      env: {
+        ...baseParams.env,
+        OPENCLAW_PROFILE: inherited,
+        OPENCLAW_CONTAINER_HINT: undefined,
+      },
+    };
+    await maybeRepairPluginOpenClawHostLinks(params);
+    expect(note).toHaveBeenCalledWith(
+      expect.stringContaining(`Repair with ${expectedCommand} to relink`),
+      "Plugin registry",
+    );
+  },
+);
+
+it("names the container in the plugin host links repair note", async () => {
+  cliProfile.selected = undefined;
+  const { stateDir, packageDir } = makePlugin();
+  await writeInstallRecords(stateDir, {
+    email: { source: "clawhub", installPath: packageDir } as PluginInstallRecord,
+  });
+  const baseParams = doctorParams(stateDir, false);
+  await maybeRepairPluginOpenClawHostLinks({
+    ...baseParams,
+    env: {
+      ...baseParams.env,
+      OPENCLAW_PROFILE: undefined,
+      OPENCLAW_CONTAINER_HINT: "demo",
+    },
+  });
+  expect(note).toHaveBeenCalledWith(
+    expect.stringContaining("Repair with openclaw --container demo doctor --fix to relink"),
+    "Plugin registry",
+  );
 });

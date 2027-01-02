@@ -1,7 +1,8 @@
 import path from "node:path";
 import { coerceErrorMessage as formatPackageReadFailure } from "@openclaw/normalization-core/error-coercion";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import {
@@ -130,7 +131,7 @@ export async function maybeRepairPluginOpenClawHostLinks(
           [
             `${label} need repair:`,
             ...issues.map((issue) => `- ${issue.packageName}: ${issue.reason}`),
-            `Repair with ${formatCliCommand("openclaw doctor --fix")} to relink ${packages} plugin packages.`,
+            `Repair with ${formatRecoveryCommand("openclaw doctor --fix", { ...(params.env ?? process.env), OPENCLAW_PROFILE: getSelectedCliProfile() })} to relink ${packages} plugin packages.`,
           ].join("\n"),
           "Plugin registry",
         );
