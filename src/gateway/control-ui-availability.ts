@@ -190,7 +190,7 @@ export async function serveControlUiStartupRequest(
   options: Pick<
     GatewayHttpServerOptions,
     "controlUiBasePath" | "controlUiEnabled" | "controlUiRoot" | "isRequestRuntimeReady"
-  >,
+  > & { declineUnmatchedFallback?: boolean },
 ): Promise<boolean> {
   if (startup.status !== "draining" && options.isRequestRuntimeReady?.() === true) {
     return false;
@@ -202,6 +202,7 @@ export async function serveControlUiStartupRequest(
   }
   const basePath = normalizeControlUiBasePath(options.controlUiBasePath);
   const root = options.controlUiRoot;
+  const declineUnmatchedFallback = options.declineUnmatchedFallback === true;
   const route = classifyControlUiRequest({
     basePath,
     pathname: url.pathname,
@@ -221,12 +222,16 @@ export async function serveControlUiStartupRequest(
         basePath,
         config: getRuntimeConfigSnapshot() ?? undefined,
         root,
+        ...(declineUnmatchedFallback ? { declineUnmatchedFallback: true } : {}),
         onUnavailableDocument: () =>
           serveControlUiUnavailableDocument(req, res, startup, url, basePath),
       })
     ) {
       return true;
     }
+  }
+  if (declineUnmatchedFallback) {
+    return false;
   }
   return serveControlUiUnavailableDocument(req, res, startup, url, basePath);
 }

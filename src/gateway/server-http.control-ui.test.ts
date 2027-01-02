@@ -403,10 +403,13 @@ it.each([false, true])(
 async function withStartedA2aGateway(params: {
   controlUiBasePath?: string;
   resolvedAuth?: ServerOptions["resolvedAuth"];
+  getStartup?: ServerOptions["getStartup"];
+  isStartupPluginRuntimeReady?: ServerOptions["isStartupPluginRuntimeReady"];
   beforeStart?: (registry: ReturnType<typeof createEmptyPluginRegistry>) => () => void;
   run: (ctx: {
     check: Check;
     registry: ReturnType<typeof createEmptyPluginRegistry>;
+    root: string;
     getDispatcherLoads: () => number;
     stopAccount: () => Promise<void>;
   }) => Promise<void>;
@@ -503,6 +506,7 @@ async function withStartedA2aGateway(params: {
         await params.run({
           check,
           registry,
+          root,
           getDispatcherLoads: () => dispatcherLoads,
           stopAccount,
         });
@@ -514,7 +518,8 @@ async function withStartedA2aGateway(params: {
         handlePluginRequest,
         shouldEnforcePluginGatewayAuth: (pathContext) =>
           shouldEnforceGatewayAuthForPluginPath(registry, pathContext),
-        isStartupPluginRuntimeReady: () => true,
+        getStartup: params.getStartup,
+        isStartupPluginRuntimeReady: params.isStartupPluginRuntimeReady ?? (() => true),
       },
       params.resolvedAuth ?? AUTH_NONE,
     );
@@ -523,16 +528,24 @@ async function withStartedA2aGateway(params: {
 
 it("returns A2A JSON 404 for unknown /a2a/v1 subpaths before and after lazy plugin dispatch while preserving root UI assets", async () => {
   await withStartedA2aGateway({
-    run: async ({ check, registry, getDispatcherLoads, stopAccount }) => {
+    run: async ({ check, registry, root, getDispatcherLoads, stopAccount }) => {
       for (const headers of [undefined, { accept: "*/*" }] as const) {
         const missing = await check("/a2a/v1/agent-card", 404, { headers });
         expect(missing.setHeader).toHaveBeenCalledWith(
           "Content-Type",
           "application/json; charset=utf-8",
         );
+        expect(missing.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
         expect(JSON.parse(missing.getBody())).toEqual({ error: "Not found" });
       }
       expect(getDispatcherLoads()).toBe(0);
+
+      const missingAsset = await check("/a2a/v1/assets/chunk-next.js", 404);
+      expect(missingAsset.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
+      expect(JSON.parse(missingAsset.getBody())).toEqual({ error: "Not found" });
+      await fs.writeFile(nodePath.join(root, "assets", "chunk-next.js"), "// next chunk\n");
+      const recoveredAsset = await check("/a2a/v1/assets/chunk-next.js", 200);
+      expect(recoveredAsset.end).toHaveBeenCalledWith(Buffer.from("// next chunk\n"));
 
       const assetBeforeLoad = await check("/a2a/v1/assets/app.js", 200);
       expect(assetBeforeLoad.end).toHaveBeenCalledWith(Buffer.from("// synthetic asset\n"));
@@ -634,6 +647,59 @@ it("keeps A2A startable alongside gateway-authenticated descendant plugin routes
       expect(JSON.parse(card.getBody())).toMatchObject({
         supportedInterfaces: [expect.objectContaining({ protocolBinding: "JSONRPC" })],
       });
+    },
+  });
+});
+
+it("keeps unknown /a2a/v1 probes as no-store JSON 404 during Gateway drain while preserving UI files and startup retry", async () => {
+  let startupState: {
+    ok: false;
+    status: "draining" | "starting";
+    uptimeMs: number;
+    pendingReason?: string;
+  } = {
+    ok: false,
+    status: "draining",
+    uptimeMs: 10,
+  };
+  let pluginRuntimeReady = true;
+  await withStartedA2aGateway({
+    getStartup: () =>
+      startupState.status === "draining"
+        ? { ok: false, status: "draining", uptimeMs: startupState.uptimeMs }
+        : {
+            ok: false,
+            status: "starting",
+            uptimeMs: startupState.uptimeMs,
+            pendingReason: startupState.pendingReason ?? "startup-sidecars",
+          },
+    isStartupPluginRuntimeReady: () => pluginRuntimeReady,
+    run: async ({ check }) => {
+      for (const headers of [undefined, { accept: "*/*" }, { accept: "text/html" }] as const) {
+        const missing = await check("/a2a/v1/agent-card", 404, { headers });
+        expect(missing.setHeader).toHaveBeenCalledWith(
+          "Content-Type",
+          "application/json; charset=utf-8",
+        );
+        expect(missing.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
+        expect(JSON.parse(missing.getBody())).toEqual({ error: "Not found" });
+      }
+
+      const asset = await check("/a2a/v1/assets/app.js", 200);
+      expect(asset.end).toHaveBeenCalledWith(Buffer.from("// synthetic asset\n"));
+
+      const dashboard = await check("/", 200, { headers: { accept: "text/html" } });
+      expect(dashboard.getBody()).toContain("spa fallback");
+
+      startupState = {
+        ok: false,
+        status: "starting",
+        uptimeMs: 11,
+        pendingReason: "startup-sidecars",
+      };
+      pluginRuntimeReady = false;
+      const retry = await check("/a2a/v1/agent-card", 503, { headers: { accept: "*/*" } });
+      expect(retry.setHeader).toHaveBeenCalledWith("Retry-After", "1");
     },
   });
 });

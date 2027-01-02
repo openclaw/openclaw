@@ -5,7 +5,7 @@ import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { isCanvasDocumentHttpPath } from "../canvas/constants.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { sendJson } from "../infra/http-json.js";
+import { sendJsonNoStore } from "../infra/http-json.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { readTailscaleWhoisIdentity } from "../infra/tailscale.js";
 import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
@@ -264,6 +264,10 @@ export function createGatewayHttpRequestHandler(
         return undefined;
       }
 
+      const isUnclaimedA2aDescendantPath = (canonicalPath: string) =>
+        !remoteIngress && isActiveA2aDescendantPath(canonicalPath);
+      const shouldDeclineA2aControlUiFallback = (canonicalPath: string) =>
+        !controlUiRouteBasePath && isUnclaimedA2aDescendantPath(canonicalPath);
       const startup = probeKind === "outside" ? getStartup?.() : undefined;
       if (
         startup &&
@@ -271,7 +275,15 @@ export function createGatewayHttpRequestHandler(
         (!remoteIngress || remoteRoute === "document")
       ) {
         const { serveControlUiStartupRequest } = await import("./control-ui-availability.js");
-        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, options)) {
+        const startupCanonicalPath = resolvePluginRoutePathContext(requestPath).canonicalPath;
+        if (
+          await serveControlUiStartupRequest(req, res, startup, requestUrl, {
+            ...options,
+            ...(shouldDeclineA2aControlUiFallback(startupCanonicalPath)
+              ? { declineUnmatchedFallback: true }
+              : {}),
+          })
+        ) {
           return undefined;
         }
       }
@@ -364,8 +376,6 @@ export function createGatewayHttpRequestHandler(
         config: configSnapshot,
         ...routeAuth,
       };
-      const isUnclaimedA2aDescendant = () =>
-        !remoteIngress && isActiveA2aDescendantPath(pluginPathContext.canonicalPath);
       const loadControlUi = () =>
         isControlUiHttpRequest(req, controlUiRouteBasePath) ? getControlUiModule() : undefined;
       const handleControlUiRequest = async () =>
@@ -374,7 +384,7 @@ export function createGatewayHttpRequestHandler(
           terminalEnabled: opts.isTerminalEnabled?.() ?? isTerminalConfigEnabled(configSnapshot),
           agentId: resolveAssistantAgentId(configSnapshot),
           root: controlUiRoot,
-          ...(!controlUiRouteBasePath && isUnclaimedA2aDescendant()
+          ...(shouldDeclineA2aControlUiFallback(pluginPathContext.canonicalPath)
             ? { declineUnmatchedFallback: true }
             : {}),
         }) ?? false;
@@ -782,8 +792,8 @@ export function createGatewayHttpRequestHandler(
         return undefined;
       }
 
-      if (isUnclaimedA2aDescendant()) {
-        sendJson(res, 404, { error: "Not found" });
+      if (isUnclaimedA2aDescendantPath(pluginPathContext.canonicalPath)) {
+        sendJsonNoStore(res, 404, { error: "Not found" });
         return undefined;
       }
 
