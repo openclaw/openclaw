@@ -344,6 +344,7 @@ defineDiscordVoiceTests((h) => {
     try {
       voice.client.fetchGuild.mockReturnValue(new Promise(() => {}));
       const chat = voice.chat(ALICE);
+      await h.vi.waitFor(() => expect(h.vi.getTimerCount()).toBeGreaterThan(0));
       await h.vi.advanceTimersByTimeAsync(2_000);
       expect(await chat).toBe(own);
     } finally {
@@ -356,10 +357,11 @@ defineDiscordVoiceTests((h) => {
     expect(
       h.registerRealtimeVoiceSelectionMock.mock.calls.map(([owner]) => owner.sessionKey),
     ).toEqual([shared, own]);
+    const unregister = h.registerRealtimeVoiceSelectionMock.mock.results.map(({ value }) =>
+      h.vi.spyOn(value, "unregister"),
+    );
     await voice.manager.leave({ guildId: "g1" });
-    for (const { value } of h.registerRealtimeVoiceSelectionMock.mock.results) {
-      expect(value.unregister).toHaveBeenCalledOnce();
-    }
+    unregister.forEach((spy) => expect(spy).toHaveBeenCalledOnce());
   });
 
   it("reconnects a realtime speaker whose chat changes", async () => {

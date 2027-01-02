@@ -82,7 +82,7 @@ function highestMemberRolePosition(
 function resolveMemberChannelPermissionBits(params: {
   guildId: string;
   userId: string;
-  guild: Pick<APIGuild, "id" | "owner_id" | "roles">;
+  guild: Pick<APIGuild, "id" | "roles">;
   member: Pick<APIGuildMember, "roles">;
   channel: APIChannel;
 }) {
@@ -92,7 +92,7 @@ function resolveMemberChannelPermissionBits(params: {
     member: params.member,
   });
 
-  if (params.guild.owner_id === params.userId || hasAdministrator(permissions)) {
+  if (hasAdministrator(permissions)) {
     return ALL_PERMISSIONS;
   }
 
@@ -174,6 +174,9 @@ async function checkMemberChannelPermissions(
       getGuild(rest, guildId),
       getGuildMember(rest, guildId, userId),
     ]);
+    if (guild.owner_id === userId) {
+      return true;
+    }
     return await check(
       resolveMemberChannelPermissionBits({
         guildId,
@@ -207,9 +210,15 @@ async function canViewChannel(
 }
 
 export async function canReadDiscordChannelHistory(
-  params: Parameters<typeof resolveMemberChannelPermissionBits>[0] & { source: APIChannel },
+  params: Parameters<typeof resolveMemberChannelPermissionBits>[0] & {
+    guild: Pick<APIGuild, "owner_id">;
+    source: APIChannel;
+  },
   readThreadMember: () => Promise<unknown>,
 ): Promise<boolean> {
+  if (params.guild.owner_id === params.userId) {
+    return true;
+  }
   const permissions = resolveMemberChannelPermissionBits(params);
   return (
     hasPermissionBit(permissions, PermissionFlagsBits.ReadMessageHistory) &&

@@ -208,7 +208,9 @@ defineDiscordVoiceTests((h) => {
     expect((await voice.speak()).groupChannel).toBe("second");
     await voice.reconnected([{ id, name: "third" }]);
     expect((await voice.speak()).groupChannel).toBe("third");
-    expect(voice.fetchChannel).not.toHaveBeenCalled();
+    if (!target) {
+      expect(voice.fetchChannel).not.toHaveBeenCalled();
+    }
   });
 
   it.each([
@@ -242,27 +244,19 @@ defineDiscordVoiceTests((h) => {
     expect(sendMessageDiscord).not.toHaveBeenCalled();
   });
 
-  it.each<{
-    name: string;
-    channels: Record<string, object>;
-    joined: string[];
-    lookups: number;
-  }>([
-    { name: "a known name", channels: { lobby: deny }, joined: [], lookups: 0 },
-    { name: "a missing name without tool rules", channels: {}, joined: [PARENT], lookups: 0 },
-    {
-      name: "a missing name with a tool rule",
-      channels: { lobby: deny },
-      joined: [PARENT],
-      lookups: 1,
-    },
-  ])("asks Discord $lookups time(s) for $name", async ({ channels, joined, lookups }) => {
+  it.each([
+    { name: "a known name", channels: { lobby: deny }, missing: false },
+    { name: "a missing name without tool rules", channels: {}, missing: true },
+    { name: "a missing name with a tool rule", channels: { lobby: deny }, missing: true },
+  ])("looks up the thread and its parent once for $name", async ({ channels, missing }) => {
     const voice = await join(`channel:${THREAD}`, channels);
-    joined.forEach((id) => voice.unavailable.add(id));
+    if (missing) {
+      voice.unavailable.add(PARENT);
+    }
     expect((await voice.connect()).ok).toBe(true);
     voice.fetchChannel.mockClear();
     await voice.speak();
-    expect(voice.fetchChannel).toHaveBeenCalledTimes(lookups);
+    expect(voice.fetchChannel.mock.calls.map(([id]) => id).toSorted()).toEqual([PARENT, THREAD]);
   });
 
   it("never uses a thread's title as its channel name", async () => {
@@ -273,20 +267,11 @@ defineDiscordVoiceTests((h) => {
 
   it.each<{ rules: string; channels: Record<string, object> }>([
     { rules: "no rules", channels: {} },
-    { rules: "only a wildcard", channels: { "*": deny } },
-    { rules: "a rule by the parent's id", channels: { [PARENT]: deny, lobby: deny } },
-    { rules: "a rule by the thread's id", channels: { [THREAD]: deny, lobby: deny } },
-  ])("keeps going without the parent's name with $rules", async ({ channels }) => {
+    { rules: "a rule by the parent's id", channels: { [PARENT]: deny } },
+    { rules: "a rule by name", channels: { lobby: { requireMention: true } } },
+  ])("stays out of the target while its parent can't be read with $rules", async ({ channels }) => {
     const voice = await join(`channel:${THREAD}`, channels);
-    voice.unavailable.add(PARENT);
-    expect((await voice.connect()).ok).toBe(true);
-    expect(await voice.speak()).toMatchObject({ inTarget: true, groupParentId: PARENT });
-    expect(sendMessageDiscord).not.toHaveBeenCalled();
-  });
-
-  it("stays out of the target without its parent's name when any rule is by name", async () => {
-    const voice = await join(`channel:${THREAD}`, { lobby: { requireMention: true } });
-    voice.unavailable.add(PARENT);
+    voice.names.delete(PARENT);
     expect((await voice.connect()).ok).toBe(true);
     expect(await voice.speak()).toMatchObject({ admitted: true, inTarget: false });
     expect(sendMessageDiscord).not.toHaveBeenCalled();

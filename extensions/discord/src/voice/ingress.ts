@@ -56,22 +56,26 @@ export async function loadVoiceChannelName(client: Client, id?: string) {
 
 async function canReadTarget(
   client: Client,
-  { groupId = "", groupParentId, groupSpace = "" }: VoiceSessionEntry["agentSessionContext"],
+  session: VoiceSessionEntry["agentSessionContext"],
   userId: string,
 ): Promise<boolean> {
-  const [source, parent, guild, member] = await Promise.all([
-    client.fetchChannel(groupId),
-    groupParentId ? client.fetchChannel(groupParentId) : undefined,
-    client.fetchGuild(groupSpace),
-    client.fetchMember(groupSpace, userId),
-  ]);
-  const channel = groupParentId === undefined ? source : parent;
-  if (!channel || !guild.rawData) {
+  const { groupId = "", groupParentId = groupId, groupSpace: guildId = "" } = session;
+  if (!groupParentId) {
     return false;
   }
-  return await canReadDiscordChannelHistory(
-    { guildId: groupSpace, userId, guild: guild.rawData, member, channel, source },
-    () => client.fetchThreadMember(groupId, userId),
+  const [channel, thread, { rawData: guild }, member] = await Promise.all([
+    client.fetchChannel(groupParentId),
+    groupParentId === groupId ? undefined : client.fetchChannel(groupId),
+    client.fetchGuild(guildId),
+    client.fetchMember(guildId, userId),
+  ]);
+  session.groupChannel ??= channel.name ?? undefined;
+  return (
+    guild !== undefined &&
+    (await canReadDiscordChannelHistory(
+      { guildId, userId, guild, member, channel, source: thread ?? channel },
+      () => client.fetchThreadMember(groupId, userId),
+    ))
   );
 }
 
@@ -105,17 +109,10 @@ async function canUseTarget(
       return false;
     },
   );
-  if (!readable) {
+  const { groupChannel } = session;
+  if (!readable || !groupChannel) {
     return false;
   }
-  if (!session.groupChannel && resolveDiscordPolicyScope({ ...params, ...session }).hasNameRules) {
-    const name = await loadVoiceChannelName(params.client, groupParentId ?? groupId);
-    session.groupChannel ??= name;
-    if (!session.groupChannel) {
-      return false;
-    }
-  }
-  const { groupChannel } = session;
   const sender =
     groupSpace === entry.guildId
       ? speaker
@@ -129,7 +126,7 @@ async function canUseTarget(
     guildInfo,
     channelId: groupId,
     channelName: groupChannel,
-    channelSlug: normalizeDiscordSlug(groupChannel ?? ""),
+    channelSlug: normalizeDiscordSlug(groupChannel),
     parentId: groupParentId,
     parentName: isThread ? groupChannel : undefined,
     scope: isThread ? "thread" : "channel",
