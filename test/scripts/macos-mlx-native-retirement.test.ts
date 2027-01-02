@@ -90,8 +90,8 @@ it("bounds group inspection and signaling when retirement is indeterminate", asy
   for (const [, options] of control.inspect.mock.calls) {
     expect(options.deadlineAt).toBeLessThanOrEqual(end);
   }
-  for (const [, , options] of control.terminate.mock.calls) {
-    expect(options.deadlineAt).toBeLessThanOrEqual(end);
+  for (const call of control.terminate.mock.calls) {
+    expect(call[2].deadlineAt).toBeLessThanOrEqual(end);
   }
   control.inspect.mockReturnValue("dead");
   await expect(run.close()).rejects.toThrow("cleanup is incomplete");
@@ -107,7 +107,6 @@ it("releases local handles without certifying a pipe still open after exit", asy
   await expect(pending).rejects.toThrow(CaptureCustodyError);
   expect(child.unref).not.toHaveBeenCalled();
   await expect(run.close()).rejects.toThrow("cleanup is incomplete");
-  // The doubles have no OS resources and cannot be retired by the real afterEach handler.
   const owned = run.children.pop();
   expect(child.unref).toHaveBeenCalledOnce();
   expect(child.stdout?.destroyed).toBe(true);

@@ -82,7 +82,6 @@ export async function main(args: string[]) {
 }
 
 if (import.meta.main) {
-  // Spawn errors carry the full sandbox arguments, including private platform destinations.
   await runWithFailedTrailer(
     "mlx-native",
     () => main(process.argv.slice(2)),

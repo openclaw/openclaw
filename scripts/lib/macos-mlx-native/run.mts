@@ -167,7 +167,6 @@ export class NativeRun {
       await child.retire(this.budget.cleanupEnd);
       assert(child.joined());
     } catch (cause) {
-      // A later successful close cannot prove custody at the original phase boundary.
       (this.result.cleanupErrors ??= []).push(detail(cause));
       if (kind === "command") {
         throw cause;
@@ -190,7 +189,7 @@ export class NativeRun {
       } catch (error) {
         result.processesAndPipesRetired = false;
         (result.cleanupErrors ??= []).push(detail(error));
-        child.abandon();
+        child.releaseUnverifiedHandles();
       }
     }
     result.platformDestinationsRetired = this.destinations.size === 0;

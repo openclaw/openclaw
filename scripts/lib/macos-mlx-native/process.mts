@@ -60,8 +60,7 @@ type Options = {
   signal?: AbortSignal;
   tick?: () => void;
 };
-// The group monitor uses wall time for its bounded Darwin census. Our phase clock is monotonic.
-function deadlineAt(end: number) {
+function wallDeadline(end: number) {
   return Date.now() + Math.max(0, end - performance.now());
 }
 
@@ -75,7 +74,7 @@ export class NativeChild {
   private closed = false;
   private discarded = false;
   private retired = false;
-  private abandoned = false;
+  private handlesReleased = false;
   stdout: Buffer = Buffer.alloc(0);
   stderr: Buffer = Buffer.alloc(0);
   stderrBytes = 0;
@@ -111,7 +110,6 @@ export class NativeChild {
       this.closed = true;
       this.wake?.();
     });
-    // Descriptor exhaustion can leave all pipes unset before the asynchronous spawn error.
     child.stdin?.on("error", fail);
     for (const pipe of ["stdout", "stderr"] as const) {
       child[pipe]?.on("error", fail);
@@ -233,20 +231,19 @@ export class NativeChild {
   }
 
   private inspect(end: number) {
-    if (!this.retired && this.closed && !this.abandoned) {
+    if (!this.retired && this.closed && !this.handlesReleased) {
       this.retired =
         !this.process.pid ||
         inspectManagedProcessGroup(this.process, {
           errorPolicy: "indeterminate",
-          deadlineAt: deadlineAt(end),
+          deadlineAt: wallDeadline(end),
         }) === "dead";
     }
     return this.retired;
   }
 
-  // Local pipe destruction can emit close without proving that the writers exited.
-  abandon() {
-    this.abandoned = true;
+  releaseUnverifiedHandles() {
+    this.handlesReleased = true;
     this.process.stdin?.destroy();
     this.process.stdout?.destroy();
     this.process.stderr?.destroy();
@@ -285,7 +282,7 @@ export class NativeChild {
       if (signal && this.process.pid) {
         terminateManagedChild(this.process, signal, {
           processGroupFallback: "never",
-          deadlineAt: deadlineAt(end),
+          deadlineAt: wallDeadline(end),
         });
       }
       while (performance.now() < end && !this.inspect(end)) {
