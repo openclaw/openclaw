@@ -20,7 +20,11 @@ export async function resolveSimpleCompletionAuthStore(params: {
   if (params.pluginOwnedAuth) {
     return undefined;
   }
-  const readsStore = params.onAuthProfiles || params.bindAuthOwner || params.provider === "openai";
+  const readsStore =
+    params.onAuthProfiles ||
+    params.bindAuthOwner ||
+    params.provider === "openai" ||
+    Boolean(params.profileId);
   if (params.authStore || !readsStore) {
     return params.authStore;
   }
