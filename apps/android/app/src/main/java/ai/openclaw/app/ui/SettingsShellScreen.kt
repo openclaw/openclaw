@@ -15,6 +15,7 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -36,6 +37,7 @@ internal fun SettingsShellScreen(
   onBack: () -> Unit,
   onOpenCommand: () -> Unit,
 ) {
+  val homeScrollState = rememberScrollState()
   // Detail destinations own their own refreshes; opening an operational page must
   // not start all of the Settings Home subscriptions and requests.
   if (route != SettingsRoute.Home) {
@@ -77,6 +79,7 @@ internal fun SettingsShellScreen(
     navigationModifier = Modifier.testTag("sidebar-open-settings"),
     actions = { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_search), nativeString("Search settings"), onOpenCommand) },
     maxWidth = 940.dp,
+    scrollState = homeScrollState,
   ) {
     SettingsGroup {
       SettingsRow(
