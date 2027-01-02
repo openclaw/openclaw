@@ -509,19 +509,38 @@ describe("openclaw channel mcp server", () => {
     expect((await respond()).isError).toBe(true);
     details.expiresAtMs = event.payload.expiresAtMs = expires;
     await receive();
+    await mcp.call("permissions_list_open");
     details.warningText = "partial";
     const partial = await mcp.call("permissions_list_open");
     expect(partial.structuredContent).toMatchObject({
       approvals: [{ request: { allowedDecisions: ["deny"] } }],
     });
-    expect((await respond()).isError).toBe(true);
     details.warningText = LOGIN_APPROVAL_WARNING;
+    expect((await respond()).isError).toBe(true);
+    const deny = { id, kind: "exec", decision: "deny" };
+    expect((await mcp.call("permissions_respond", deny)).structuredContent).toEqual({
+      result: { ok: true },
+    });
+
+    await receive();
     await mcp.call("permissions_list_open");
-    expect((await respond()).structuredContent).toEqual({ result: { ok: true } });
+    const refreshing = createDeferredCore();
+    const lookup = createDeferredCore<typeof details>();
+    gatewayRequest.mockImplementationOnce(() => {
+      refreshing.resolve();
+      return lookup.promise;
+    });
+    const refresh = mcp.call("permissions_list_open");
+    await refreshing.promise;
+    const approved = await respond();
+    lookup.resolve({ ...details });
+    expect((await refresh).isError).not.toBe(true);
+    expect(approved.structuredContent).toEqual({ result: { ok: true } });
+    expect((await respond()).isError).toBe(true);
     expect(gatewayRequest.mock.calls.filter(([method]) => method.endsWith(".resolve"))).toEqual([
+      ["exec.approval.resolve", { id, decision: "deny" }],
       ["exec.approval.resolve", { id, decision: "allow-once", reviewedOperation: "dynamic-login" }],
     ]);
-    expect((await respond()).isError).toBe(true);
   });
 
   test("leaves unrelated approval refusals on the existing MCP error path", async () => {
