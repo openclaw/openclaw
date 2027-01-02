@@ -3,6 +3,32 @@ import OpenClawKit
 import SwiftUI
 import UIKit
 
+/// Defers building the drawer sidebar on iPhone until the drawer opens or a pan begins revealing it.
+private struct RootSidebarDeferredLayer: View {
+    let presentation: RootSidebarPresentation
+    let isDrawerLayout: Bool
+    let makeSidebar: () -> AnyView
+    @State private var hasMounted = false
+
+    private var shouldMount: Bool {
+        self.hasMounted || !self.isDrawerLayout || self.presentation.isPresented ||
+            self.presentation.isTracking || self.presentation.isSettledPresented
+    }
+
+    var body: some View {
+        Group {
+            if self.shouldMount {
+                self.makeSidebar()
+            } else {
+                Color.clear
+            }
+        }
+        .onChange(of: self.shouldMount, initial: true) { _, mounted in
+            if mounted, !self.hasMounted { self.hasMounted = true }
+        }
+    }
+}
+
 /// Re-evaluates only `content` when the settled visibility changes.
 private struct RootSidebarSettledReader<Content: View>: View {
     let presentation: RootSidebarPresentation
@@ -289,7 +315,12 @@ struct RootTabs: View {
                     self.isPageRootUncovered && !self.artifactStage.isPresented && !self.reduceMotion,
                 onShow: self.showSidebar,
                 onHide: self.hideSidebar,
-                sidebar: self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil),
+                sidebar: RootSidebarDeferredLayer(
+                    presentation: self.sidebarPresentation,
+                    isDrawerLayout: isDrawerLayout)
+                {
+                    AnyView(self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil))
+                },
                 detail: self.sidebarDetailNavigationShell
                     .environment(\.openClawChatArtifactStage, self.artifactStage)
                     .environment(\.openClawChatPanelStage, self.panelStage)
@@ -371,10 +402,10 @@ struct RootTabs: View {
                 .fullScreenCover(isPresented: self.$isSearchPresented, onDismiss: self.openPendingSearchTarget) {
                     // Search replaces the sidebar while it is open, bottom bar included. A cover owns its
                     // keyboard inset, which the drawer layers do not pass down.
-                    RootSearchScreen(
+                    AnyView(RootSearchScreen(
                         sidebarModel: self.sidebarModel,
                         open: self.openSearchResult,
-                        close: { self.setSearchPresented(false) })
+                        close: { self.setSearchPresented(false) }))
                 }
         }
     }
@@ -486,7 +517,7 @@ struct RootTabs: View {
                         self.subagentChat = SubagentChatRoute(parent: parent, key: key, name: name)
                     }
                     .navigationDestination(item: self.$subagentChat) { child in
-                        ChatProTab(
+                        AnyView(ChatProTab(
                             selectLinkedSession: self.selectSidebarSession,
                             openSessionDashboard: self.openSessionDashboard,
                             childKey: child.key,
@@ -495,7 +526,7 @@ struct RootTabs: View {
                             startFirstGatewaySetup: nil)
                             .tint(.primary)
                             // A subagent's chat goes back to its parent, not to the session list.
-                            .environment(\.openClawChatEndPull, nil)
+                            .environment(\.openClawChatEndPull, nil))
                     }
                     .onChange(of: self.appModel.chatPresentation.viewModel?.sessionKey) { _, key in
                         if let child = self.subagentChat, key != child.key { self.subagentChat = nil }
@@ -509,6 +540,16 @@ struct RootTabs: View {
                     .environment(\.gatewayProblemRecovery, GatewayProblemRecovery(
                         perform: { self.handleGatewayProblemPrimaryAction($0, reportsRetryFailure: false) },
                         showDetails: { self.showGatewayProblemDetails = true }))
+        default:
+            AnyView(self.secondarySidebarDetail)
+        }
+    }
+
+    @ViewBuilder
+    private var secondarySidebarDetail: some View {
+        switch self.selectedSidebarDestination.rootScreen {
+        case .chat:
+            EmptyView()
         case .automations:
             AutomationsScreen(header: self.sidebarHeaderAction, gatewayID: self.appModel.chatTranscriptCacheGatewayID)
                 .id("automations:\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatViewModelIdentityID)")
@@ -852,56 +893,13 @@ struct RootTabs: View {
         let offersNewUserGuide = self.hasNeverHadGateway
         return content
             .sheet(isPresented: self.$showGatewayProblemDetails) {
-                if let gatewayProblem = self.appModel.lastGatewayProblem {
-                    GatewayProblemDetailsSheet(
-                        problem: gatewayProblem,
-                        primaryActionTitle: self.gatewayProblemPrimaryActionTitle(gatewayProblem),
-                        onPrimaryAction: {
-                            self.handleGatewayProblemPrimaryAction(gatewayProblem)
-                        })
-                }
+                AnyView(self.gatewayProblemDetailsSheetContent)
             }
             .sheet(item: self.$presentedSheet) { sheet in
-                switch sheet {
-                case .quickSetup:
-                    GatewayQuickSetupSheet(onUseManualSetup: {
-                        self.presentedSheet = nil
-                        self.selectSettingsRoute(.gateway)
-                    })
-                    .environment(self.appModel)
-                    .environment(self.gatewayController)
-                    .openClawSheetChrome()
-                case .settings:
-                    // Keep an open sheet in the root's resolved mode when returning to System.
-                    SettingsHubScreen(
-                        navigationPath: self.$settingsSheetPath,
-                        onClose: { self.presentedSheet = nil },
-                        onSelectPage: { destination in
-                            self.presentedSheet = nil
-                            self.selectSidebarDestination(destination)
-                        },
-                        onTrySkill: self.trySkillAction,
-                        toolQuery: self.settingsToolQuery,
-                        gatewaySetupRequest: self.gatewaySetupRequest,
-                        onGatewaySetupRequestHandled: self.handleGatewaySetupRequest)
-                        .preferredColorScheme(self.colorScheme)
-                        .presentationDragIndicator(.visible)
-                        .gatewayTrustPromptAlert()
-                        .openClawSheetChrome()
-                case .sidebarPages:
-                    RootSidebarPagesEditor(onSelect: { destination in
-                        self.presentedSheet = nil
-                        self.selectSidebarDestination(destination)
-                    })
-                case let .sessionDashboard(sessionKey, agentId):
-                    NavigationStack {
-                        SessionDashboardScreen(sessionKey: sessionKey, agentId: agentId)
-                    }
-                    .openClawSheetHeaderEdge()
-                }
+                AnyView(self.presentedSheetContent(sheet))
             }
             .fullScreenCover(isPresented: self.$showOnboarding) {
-                OnboardingWizardView(
+                AnyView(OnboardingWizardView(
                     allowSkip: true,
                     offersNewUserGuide: offersNewUserGuide,
                     onRequestLocalNetworkAccess: { reason in
@@ -916,11 +914,64 @@ struct RootTabs: View {
                     })
                     .environment(self.appModel)
                     .environment(self.voiceWake)
-                    .environment(self.gatewayController)
+                    .environment(self.gatewayController))
             }
             .gatewayTrustPromptAlert(isEnabled: !self.showOnboarding && !self.showsSettingsSheet)
             .deepLinkAgentPromptAlert()
             .notificationPermissionGuidanceDialog(openNotifications: self.openNotificationSettings)
+    }
+
+    @ViewBuilder
+    private var gatewayProblemDetailsSheetContent: some View {
+        if let gatewayProblem = self.appModel.lastGatewayProblem {
+            GatewayProblemDetailsSheet(
+                problem: gatewayProblem,
+                primaryActionTitle: self.gatewayProblemPrimaryActionTitle(gatewayProblem),
+                onPrimaryAction: {
+                    self.handleGatewayProblemPrimaryAction(gatewayProblem)
+                })
+        }
+    }
+
+    @ViewBuilder
+    private func presentedSheetContent(_ sheet: PresentedSheet) -> some View {
+        switch sheet {
+        case .quickSetup:
+            GatewayQuickSetupSheet(onUseManualSetup: {
+                self.presentedSheet = nil
+                self.selectSettingsRoute(.gateway)
+            })
+            .environment(self.appModel)
+            .environment(self.gatewayController)
+            .openClawSheetChrome()
+        case .settings:
+            // Keep an open sheet in the root's resolved mode when returning to System.
+            SettingsHubScreen(
+                navigationPath: self.$settingsSheetPath,
+                onClose: { self.presentedSheet = nil },
+                onSelectPage: { destination in
+                    self.presentedSheet = nil
+                    self.selectSidebarDestination(destination)
+                },
+                onTrySkill: self.trySkillAction,
+                toolQuery: self.settingsToolQuery,
+                gatewaySetupRequest: self.gatewaySetupRequest,
+                onGatewaySetupRequestHandled: self.handleGatewaySetupRequest)
+                .preferredColorScheme(self.colorScheme)
+                .presentationDragIndicator(.visible)
+                .gatewayTrustPromptAlert()
+                .openClawSheetChrome()
+        case .sidebarPages:
+            RootSidebarPagesEditor(onSelect: { destination in
+                self.presentedSheet = nil
+                self.selectSidebarDestination(destination)
+            })
+        case let .sessionDashboard(sessionKey, agentId):
+            NavigationStack {
+                SessionDashboardScreen(sessionKey: sessionKey, agentId: agentId)
+            }
+            .openClawSheetHeaderEdge()
+        }
     }
 
     private func updateIdleTimer() {

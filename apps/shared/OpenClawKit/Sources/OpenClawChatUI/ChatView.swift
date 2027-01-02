@@ -231,18 +231,18 @@ public struct OpenClawChatView: View {
         }
         #endif
         .sheet(item: self.$reactionPicker) {
-            ChatMessageReactionPicker(viewModel: self.viewModel, message: $0.message)
+            AnyView(ChatMessageReactionPicker(viewModel: self.viewModel, message: $0.message))
         }
         .sheet(item: self.$fullMessageRequest) { request in
-            ChatFullMessageReader(
+            AnyView(ChatFullMessageReader(
                 request: request,
                 viewModel: self.viewModel,
                 markdownVariant: self.markdownVariant)
-                .environment(\.openClawChatUserAccent, self.userAccent)
+                .environment(\.openClawChatUserAccent, self.userAccent))
         }
         #if os(iOS)
         .sheet(item: self.$selectedWork) { selection in
-            ChatToolGroupPresentation(
+            AnyView(ChatToolGroupPresentation(
                 selection: selection,
                 transcript: self.transcriptPresentation,
                 viewModel: self.viewModel,
@@ -250,10 +250,10 @@ public struct OpenClawChatView: View {
             { key in
                 self.selectedWork = nil
                 self.viewModel.switchSession(to: key)
-            }
+            })
         }
         .sheet(item: self.$selectedText, onDismiss: self.focusSelectedExcerpt) { content in
-            ChatSelectableTextSheet(text: content.text, onSelect: self.excerptAction(for: content.message))
+            AnyView(ChatSelectableTextSheet(text: content.text, onSelect: self.excerptAction(for: content.message)))
         }
         #endif
         .environment(self.viewModel)
