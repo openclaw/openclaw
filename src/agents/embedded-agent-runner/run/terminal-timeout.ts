@@ -27,7 +27,7 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function resolveEmbeddedRunTerminalTimeout(input: {
   terminalPrepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
-  runParams: { timeoutMs: number; oneShotCliRun?: boolean };
+  runParams: { timeoutMs: number; oneShotCliRun?: boolean; cleanupMemoryOnRunEnd?: boolean };
   attempt: EmbeddedRunAttemptResult;
   terminalState: EmbeddedRunTerminalState;
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
@@ -77,6 +77,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         ? silentModelNotice(
             Boolean(input.terminalPrepared.runToolSummary?.calls) ||
               input.attempt.replayMetadata.hadPotentialSideEffects,
+            input.runParams.cleanupMemoryOnRunEnd,
           )
         : "Request timed out before a response was generated: the run reached its " +
           `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +

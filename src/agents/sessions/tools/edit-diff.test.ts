@@ -128,14 +128,22 @@ describe("applyEditsToNormalizedContent", () => {
     );
   });
 
-  it("does not infer a difference beyond the scan boundary", () => {
-    const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bar\n`, "foo \nx");
+  it.each(["foo \nx", "foo ba"])(
+    "does not infer a difference past the scan boundary for %j",
+    (expected) => {
+      const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bb\n`, expected);
 
-    expectText(
-      message,
-      ["matching prefix", "near line 2", 'found:    "foo"'],
-      ["first difference", "100% match"],
-    );
+      expectText(
+        message,
+        ["matching prefix", "near line 2", 'found:    "foo"'],
+        ["first difference", "100% match"],
+      );
+    },
+  );
+
+  it("reports a difference observed before the scan boundary", () => {
+    const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bb\n`, "fox");
+    expect(message).toContain("first difference at column 3");
   });
 
   it("includes candidate hints for multi-edit failures", () => {
