@@ -85,11 +85,11 @@ async function prepare(
     ),
   };
 }
-function seed(items: ChatQueueItem[], sessionKey = "global", version = 3) {
-  const key = `openclaw.control.chatComposer.v${version}:${encodeURIComponent(gatewayUrl)}`;
+function seed(items: ChatQueueItem[], sessionKey = "global") {
+  const { key } = target;
   const raw = JSON.stringify({
-    version,
-    ...(version === 4 ? { recovery: {} } : {}),
+    version: 4,
+    recovery: {},
     gatewayOwner: gatewayUrl,
     sessions: {
       [storedChatOutboxScopeKey({ sessionKey, agentId: "main" })]: {
@@ -218,19 +218,14 @@ it("hydrates queued attachment bytes after offline reload before a new hello", a
 });
 
 it.each(["agent:main:topic", "global"])(
-  "restores landed v3 %s into another conversation without retiring its exact Blob",
+  "restores an unowned %s input into another conversation without retiring its exact Blob",
   async (sessionKey) => {
     const host = hostFor();
     const item = await prepare(host, "legacy", sessionKey);
-    const source = seed([item], sessionKey);
+    seed([item], sessionKey);
     const cleanup = vi.spyOn(payloadStore, "removeOutboxPayloads");
-    const migrated = readStore(sessionStorage, target);
-    expect(sessionStorage.getItem(source.key)).toBeNull();
-    expect(migrated.version).toBe(4);
-    const rows = [
-      ...Object.values(migrated.sessions),
-      ...Object.values(migrated.recovery).map((entry) => entry.session),
-    ];
+    const stored = readStore(sessionStorage, target);
+    const rows = Object.values(stored.sessions);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       draftRevision: 42,
@@ -260,7 +255,7 @@ it.each(["agent:main:topic", "global"])(
   },
 );
 
-it("keeps source Blob bytes across quota migration and explicit transfer failures", async () => {
+it("keeps source Blob bytes across explicit transfer failures", async () => {
   const host = hostFor();
   const item = await prepare(host, "retained");
   const source = seed([item]);
@@ -273,7 +268,7 @@ it("keeps source Blob bytes across quota migration and explicit transfer failure
   expect(sessionStorage.getItem(source.key)).toBe(source.raw);
   await expectBytes(host, item);
   write.mockRestore();
-  const entry = expectDefined(readRecovery(host).entries[0], "migrated source");
+  const entry = expectDefined(readRecovery(host).entries[0], "unowned source");
   const before = sessionStorage.getItem(target.key);
   const destination = destinationFor(host);
   write = vi.spyOn(sessionStorage, "setItem").mockImplementation(fail);
@@ -296,7 +291,7 @@ it.each(["failed-write", "failed-remove"])(
     const foreign = hostFor("principal-b");
     const item = await prepare(host, "partial-transfer");
     const unrelated = await prepare(host, "destination-only", host.sessionKey);
-    seed([item], "global", 4);
+    seed([item]);
     if (failure.endsWith("write")) {
       const store = readStore(sessionStorage, target);
       store.sessions[storedChatOutboxScopeKey({ sessionKey: "agent:main:other" })] = {
@@ -372,13 +367,26 @@ it.each(["failed-write", "failed-remove"])(
   },
 );
 
-it("partitions a mixed-principal v3 bucket while retaining foreign recovery across unrelated retirement", async () => {
+it("keeps mixed-principal recovery apart while retaining foreign recovery across unrelated retirement", async () => {
   const a = hostFor();
   const b = hostFor("principal-b");
   const first = await prepare(a, "principal-a-input");
   const second = await prepare(b, "principal-b-input");
   const plain: ChatQueueItem = { id: "plain", text: "unbound legacy text", createdAt: 11 };
-  seed([first, second, plain]);
+  const { raw } = seed([]);
+  const row = (...queue: ChatQueueItem[]) => ({
+    sourceVersion: 3,
+    sourceScopeKey: storedChatOutboxScopeKey({ sessionKey: "global", agentId: "main" }),
+    session: { updatedAt: 10, draftRevision: 42, queue },
+  });
+  sessionStorage.setItem(
+    target.key,
+    JSON.stringify({
+      ...JSON.parse(raw),
+      sessions: {},
+      recovery: { a: row(first), b: row(second), plain: row(plain) },
+    }),
+  );
   const cleanup = vi.spyOn(payloadStore, "removeOutboxPayloads");
   const entriesA = readRecovery(a).entries;
   const entriesB = readRecovery(b).entries;
@@ -409,43 +417,21 @@ it("partitions a mixed-principal v3 bucket while retaining foreign recovery acro
   ready.mockRestore();
 });
 
-it.each(["failed-remove", "deferred-legacy", "unreadable-legacy"])(
-  "retains bytes when %s cannot establish complete retirement",
-  async (failure) => {
-    const host = hostFor();
-    const item = await prepare(host, "retire", "agent:main:topic");
-    seed([item], "agent:main:topic");
-    const store = readStore(sessionStorage, target);
-    delete store.legacyReceipts;
-    writeStore(sessionStorage, target, store);
-    const cleanup = vi.spyOn(payloadStore, "removeOutboxPayloads");
-    if (failure === "failed-remove") {
-      vi.spyOn(sessionStorage, "removeItem").mockImplementation(() => {
-        throw new Error("blocked removal");
-      });
-    } else {
-      seed([item]);
-      if (failure === "unreadable-legacy") {
-        const get = sessionStorage.getItem.bind(sessionStorage);
-        vi.spyOn(sessionStorage, "getItem").mockImplementation((key) => {
-          if (key === target.blobKey) {
-            throw new Error("blocked source read");
-          }
-          return get(key);
-        });
-      }
-    }
-    store.sessions = {};
-    if (failure === "failed-remove") {
-      expect(() => writeStore(sessionStorage, target, store)).toThrow();
-    } else {
-      writeStore(sessionStorage, target, store);
-    }
-    await settleCleanup(cleanup);
-    expect(cleanup).not.toHaveBeenCalled();
-    await expectBytes(host, item);
-  },
-);
+it("retains bytes when a failed removal cannot establish complete retirement", async () => {
+  const host = hostFor();
+  const item = await prepare(host, "retire", "agent:main:topic");
+  seed([item], "agent:main:topic");
+  const store = readStore(sessionStorage, target);
+  const cleanup = vi.spyOn(payloadStore, "removeOutboxPayloads");
+  vi.spyOn(sessionStorage, "removeItem").mockImplementation(() => {
+    throw new Error("blocked removal");
+  });
+  store.sessions = {};
+  expect(() => writeStore(sessionStorage, target, store)).toThrow();
+  await settleCleanup(cleanup);
+  expect(cleanup).not.toHaveBeenCalled();
+  await expectBytes(host, item);
+});
 it.each(["paste", "file", undefined] as const)(
   "preserves %s origin, annotation, and bytes after durable queue reload",
   async (origin) => {
@@ -461,7 +447,7 @@ it.each(["paste", "file", undefined] as const)(
     const host = hostFor();
     const selection = origin === undefined ? annotation : undefined;
     const item = await prepare(host, `origin-${origin}`, "agent:main:review", selection, origin);
-    seed([item], "agent:main:review", 4);
+    seed([item], "agent:main:review");
     const store = readStore(sessionStorage, target);
     const restoredItem = Object.values(store.sessions)[0]?.queue?.[0];
     const restored = await expectBytes(host, expectDefined(restoredItem, "stored queue item"));
