@@ -475,6 +475,7 @@ export function createSessionActivitySummaries(deps: {
               ...prepared,
               operatorAuthority: admission.operatorAuthority,
               purpose: "session-activity-summary",
+              tryOtherAccounts: true,
               sessionId: state.sessionId,
               sessionKey: state.key,
               config: cfg,

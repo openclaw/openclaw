@@ -614,4 +614,13 @@ describe("generateConversationLabelWithFallback", () => {
     });
     expectCompletion({ model: "gpt-main", streamParamsMode: "preferred" });
   });
+
+  it("tries other accounts for chat titles but not for plugin topic labels", async () => {
+    await fallback({});
+    await generate({ modelRef: "openai/gpt-main" });
+    expect(attemptedRoutes("model", "tryOtherAccounts")).toEqual([
+      ["gpt-mini", true],
+      ["gpt-main", undefined],
+    ]);
+  });
 });

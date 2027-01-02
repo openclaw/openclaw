@@ -135,6 +135,7 @@ type LabelAttemptParams = ConversationLabelParams & {
   attempts: readonly ConversationLabelAttempt[];
   skipAttempts?: readonly ConversationLabelAttempt[];
   streamParamsMode?: "preferred";
+  tryOtherAccounts?: true;
   normalizeLabel?: (label: string) => string | null;
 };
 
@@ -247,6 +248,7 @@ async function runLabelAttemptsBeforeDeadline(
         answerTokenBudget: 4_096,
         streamParams: { temperature: 0.2 },
         streamParamsMode: params.streamParamsMode,
+        ...(params.tryOtherAccounts ? { tryOtherAccounts: true } : {}),
       });
       assertCurrent();
       const partitioner = createReasoningTagTextPartitioner();
@@ -311,6 +313,7 @@ export async function generateConversationLabel(
       attempts,
       timeoutMs,
       streamParamsMode: undefined,
+      tryOtherAccounts: undefined,
     });
   return isDiagnosticsEnabled(params.cfg)
     ? runWithBackgroundCompletionTrace("conversation-label", run, (title) => title === null)
@@ -352,6 +355,7 @@ export async function generateConversationLabelWithFallback(
     {
       ...params,
       agentId,
+      tryOtherAccounts: true,
       attempts: params.utilityOnly ? utilityAttempts : [...utilityAttempts, regularAttempt],
       ...(params.utilityOnly ? { skipAttempts: [regularAttempt] } : {}),
     },

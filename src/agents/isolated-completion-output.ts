@@ -67,3 +67,11 @@ function resolveRetryableQuotaReason(
 export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
   return resolveRetryableQuotaReason(assistant) !== undefined;
 }
+
+export function isRetryableIsolatedFailure(assistant: AssistantMessage): boolean {
+  return (
+    (assistant.stopReason === "error" || assistant.stopReason === "aborted") &&
+    !isTerminalAssistantError(assistant) &&
+    assistant.content.every((block) => block.type === "text" || block.type === "thinking")
+  );
+}

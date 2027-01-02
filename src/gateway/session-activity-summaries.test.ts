@@ -766,6 +766,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       model: "utility",
       provider: "test",
       purpose: "session-activity-summary",
+      tryOtherAccounts: true,
       answerTokenBudget: 240,
       streamParams: { temperature: 0.2 },
       streamParamsMode: "preferred",
