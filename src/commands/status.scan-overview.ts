@@ -276,26 +276,23 @@ export async function collectStatusScanOverview(params: {
     params.validateOfflineConfig !== false &&
     !configDiagnostics &&
     snapshot.exists &&
-    gatewaySnapshot.gatewayMode === "local" &&
     gatewaySnapshot.gatewayConnection.urlSource === "local loopback" &&
-    !gatewaySnapshot.gatewayReachable &&
-    resolveStatusGatewayProbeTimeoutMs(params.opts) > 0
+    !gatewaySnapshot.gatewayReachable
   ) {
-    configDiagnostics = await measureCliCommandStartup(
-      "status.config-validation",
-      async () => {
-        const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
-        const validated = await awaitWithinDeadline(
+    const { readConfigFileSnapshotWithPluginMetadata } = await import("../config/config.js");
+    const validated = await awaitWithinDeadline(
+      () =>
+        measureCliCommandStartup(
+          "status.config-validation",
           () => readConfigFileSnapshotWithPluginMetadata({ observe: false }).catch(() => null),
-          params.opts.gatewayProbeDeadlineMs,
-          () => performance.now(),
-        );
-        return validated && validated !== ABSOLUTE_DEADLINE_EXPIRED && !validated.snapshot.valid
-          ? { path: validated.snapshot.path, issues: validated.snapshot.issues }
-          : null;
-      },
-      { config: cfg, env },
+          { config: cfg, env },
+        ),
+      params.opts.gatewayProbeDeadlineMs,
+      () => performance.now(),
     );
+    if (validated && validated !== ABSOLUTE_DEADLINE_EXPIRED && !validated.snapshot.valid) {
+      configDiagnostics = { path: validated.snapshot.path, issues: validated.snapshot.issues };
+    }
   }
   const signal = getAsyncWorkSignal();
   let runtimeDegradation: StatusScanOverviewResult["runtimeDegradation"] = null;
