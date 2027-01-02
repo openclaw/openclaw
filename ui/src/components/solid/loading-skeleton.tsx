@@ -86,6 +86,15 @@ export function LoadingSkeleton(
   );
 }
 
+export function LoadingSidebar() {
+  const sidebar = document.getElementById("openclaw-status-sidebar");
+  return (
+    <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
+      {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
+    </aside>
+  );
+}
+
 export function ConnectingSplash(props: {
   status?: string;
   renderContent?: () => SolidJSX.Element;
@@ -94,7 +103,7 @@ export function ConnectingSplash(props: {
   const pathname = location.pathname.slice(basePath.length) || "/";
   const route = /^\/new\/?$/.test(pathname)
     ? "new"
-    : /^\/(?:settings\/)?sessions\/?$/.test(pathname)
+    : /^\/(?:(?:settings\/)?sessions|systems)\/?$/.test(pathname)
       ? "sessions"
       : /^\/(?:automations|cron)\/?$/.test(pathname)
         ? "cron"
@@ -103,7 +112,6 @@ export function ConnectingSplash(props: {
           : /^\/chat(?:\/|$)/.test(pathname) && !new URLSearchParams(location.search).has("catalog")
             ? "chat"
             : "other";
-  const sidebar = document.getElementById("openclaw-status-sidebar");
   return (
     <main
       class="connect-splash connect-splash--skeleton"
@@ -114,9 +122,7 @@ export function ConnectingSplash(props: {
       aria-label={props.status ?? t("common.loading")}
     >
       <div class="connect-splash__layout" onMouseDown={beginNativeWindowDrag}>
-        <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
-          {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
-        </aside>
+        <LoadingSidebar />
         <div class="connect-splash__main">
           <LoadingSkeleton composer={route === "chat"} renderContent={props.renderContent} />
           {props.status && !props.renderContent ? (

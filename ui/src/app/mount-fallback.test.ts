@@ -135,6 +135,7 @@ describe("Control UI document shell", () => {
     ["/new", "", "new"],
     ["/new/?agent=main", "", "new"],
     ["/sessions", "", "sessions"],
+    ["/systems", "", "sessions"],
     ["/settings/sessions", "", "sessions"],
     ["/settings", "", "settings"],
     ["/settings/appearance", "", "settings"],
