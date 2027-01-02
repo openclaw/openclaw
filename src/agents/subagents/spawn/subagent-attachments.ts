@@ -13,7 +13,12 @@ import {
   resolveSubagentSessionAttachmentRootDir,
   SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT,
 } from "../subagent-attachment-paths.js";
-import type { SpawnSubagentParams, SpawnSubagentResult } from "./subagent-spawn-contract.js";
+import type {
+  ResolveSubagentAttachmentReference,
+  SpawnSubagentParams,
+  SpawnSubagentResult,
+  SubagentAttachmentReference,
+} from "./subagent-spawn-contract.js";
 
 export { cleanupMaterializedSubagentAttachments } from "../subagent-attachment-cleanup.js";
 
@@ -38,6 +43,67 @@ function decodeStrictBase64(value: string, maxDecodedBytes: number): Buffer | nu
 }
 
 type SubagentInlineAttachment = NonNullable<SpawnSubagentParams["attachments"]>[number];
+
+function assertReferenceShape(reference: SubagentAttachmentReference): void {
+  if (!/^[a-f0-9]{64}$/i.test(reference.sha256)) {
+    throw new Error(`attachments_invalid_sha256 (name=${reference.name})`);
+  }
+  if (!Number.isSafeInteger(reference.sizeBytes) || reference.sizeBytes < 0) {
+    throw new Error(`attachments_invalid_size (name=${reference.name})`);
+  }
+  if (!/^image\/[a-z0-9.+-]+$/i.test(reference.mimeType)) {
+    throw new Error(`attachments_unsupported_mime (name=${reference.name})`);
+  }
+}
+
+async function resolveAttachmentReferences(params: {
+  refs?: SubagentAttachmentReference[];
+  resolver?: ResolveSubagentAttachmentReference;
+  requesterSessionKey?: string;
+  targetAgentId?: string;
+  maxFileBytes: number;
+}): Promise<SubagentInlineAttachment[]> {
+  if (!params.refs?.length) {
+    return [];
+  }
+  if (!params.resolver) {
+    throw new Error("attachments_reference_unavailable");
+  }
+  const resolved: SubagentInlineAttachment[] = [];
+  for (const reference of params.refs) {
+    assertReferenceShape(reference);
+    if (reference.sizeBytes > params.maxFileBytes) {
+      throw new Error(
+        `attachments_file_bytes_exceeded (name=${reference.name} bytes=${reference.sizeBytes} maxFileBytes=${params.maxFileBytes})`,
+      );
+    }
+    const value = await params.resolver({
+      reference,
+      requesterSessionKey: params.requesterSessionKey,
+      targetAgentId: params.targetAgentId,
+    });
+    if (!value) {
+      throw new Error(`attachments_reference_unavailable (id=${reference.id})`);
+    }
+    if (value.name !== reference.name || value.mimeType !== reference.mimeType) {
+      throw new Error(`attachments_reference_metadata_mismatch (id=${reference.id})`);
+    }
+    if (value.data.byteLength !== reference.sizeBytes) {
+      throw new Error(`attachments_reference_size_mismatch (id=${reference.id})`);
+    }
+    const digest = crypto.createHash("sha256").update(value.data).digest("hex");
+    if (digest !== reference.sha256.toLowerCase()) {
+      throw new Error(`attachments_reference_checksum_mismatch (id=${reference.id})`);
+    }
+    resolved.push({
+      name: value.name,
+      mimeType: value.mimeType,
+      content: value.data.toString("base64"),
+      encoding: "base64",
+    });
+  }
+  return resolved;
+}
 
 type AttachmentLimits = {
   enabled: boolean;
@@ -66,12 +132,17 @@ type PreparedSubagentAttachment = {
   buf: Buffer;
 };
 
-function resolveSubagentAttachmentRequest(params: {
+async function resolveSubagentAttachmentRequest(params: {
+  attachmentRefs?: SubagentAttachmentReference[];
+  resolveAttachmentReference?: ResolveSubagentAttachmentReference;
+  requesterSessionKey?: string;
+  targetAgentId?: string;
   config: OpenClawConfig;
   attachments?: SubagentInlineAttachment[];
 }) {
   const requestedAttachments = params.attachments ?? [];
-  if (requestedAttachments.length === 0) {
+  const count = requestedAttachments.length + (params.attachmentRefs?.length ?? 0);
+  if (count === 0) {
     return null;
   }
 
@@ -90,14 +161,28 @@ function resolveSubagentAttachmentRequest(params: {
         "attachments are disabled for sessions_spawn (enable tools.sessions_spawn.attachments.enabled)",
     };
   }
-  if (requestedAttachments.length > limits.maxFiles) {
+  if (count > limits.maxFiles) {
     return {
       status: "error" as const,
       error: `attachments_file_count_exceeded (maxFiles=${limits.maxFiles})`,
     };
   }
 
-  return { status: "ok" as const, attachments: requestedAttachments, limits };
+  try {
+    const resolved = await resolveAttachmentReferences({
+      refs: params.attachmentRefs,
+      resolver: params.resolveAttachmentReference,
+      requesterSessionKey: params.requesterSessionKey,
+      targetAgentId: params.targetAgentId,
+      maxFileBytes: limits.maxFileBytes,
+    });
+    return { status: "ok" as const, attachments: [...requestedAttachments, ...resolved], limits };
+  } catch (err) {
+    return {
+      status: "error" as const,
+      error: err instanceof Error ? err.message : "attachments_reference_failed",
+    };
+  }
 }
 
 function sanitizeMountPathHint(value?: string): string | undefined {
@@ -202,15 +287,20 @@ function prepareSubagentAttachments(params: {
   return { attachments, totalBytes };
 }
 
-export function resolveAcpSessionsSpawnImageAttachments(params: {
+export async function resolveAcpSessionsSpawnImageAttachments(params: {
   config: OpenClawConfig;
   attachments?: SubagentInlineAttachment[];
-}):
+  attachmentRefs?: SubagentAttachmentReference[];
+  resolveAttachmentReference?: ResolveSubagentAttachmentReference;
+  requesterSessionKey?: string;
+  targetAgentId?: string;
+}): Promise<
   | { status: "ok"; attachments: AcpInlineImageAttachment[] }
   | { status: "forbidden"; error: string }
   | { status: "error"; error: string }
-  | null {
-  const request = resolveSubagentAttachmentRequest(params);
+  | null
+> {
+  const request = await resolveSubagentAttachmentRequest(params);
   if (!request || request.status !== "ok") {
     return request;
   }
@@ -239,9 +329,12 @@ export async function materializeSubagentAttachments(params: {
   targetAgentId: string;
   sandboxed: boolean;
   attachments?: SubagentInlineAttachment[];
+  attachmentRefs?: SubagentAttachmentReference[];
+  resolveAttachmentReference?: ResolveSubagentAttachmentReference;
+  requesterSessionKey?: string;
   mountPathHint?: string;
 }): Promise<MaterializeSubagentAttachmentsResult | null> {
-  const request = resolveSubagentAttachmentRequest(params);
+  const request = await resolveSubagentAttachmentRequest(params);
   if (!request || request.status !== "ok") {
     return request;
   }
