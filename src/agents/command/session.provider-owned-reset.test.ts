@@ -112,5 +112,9 @@ it("carries preferences across a daily reset", async () => {
   });
   expect(result.sessionEntry?.pendingTranscriptRepair).toBeUndefined();
   expect(result.sessionEntry?.lastRunId).toBeUndefined();
-  expect(result.sessionEntry?.idleSummary).toBeUndefined();
+  expect(result.sessionEntry?.idleSummary).toMatchObject({
+    applied: true,
+    expiresAt: Number.MAX_SAFE_INTEGER,
+    source: { sessionId: "daily-expired-session-id", entryId: "reply" },
+  });
 });
