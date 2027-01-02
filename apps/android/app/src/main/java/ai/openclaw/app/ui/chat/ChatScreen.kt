@@ -2001,7 +2001,7 @@ private fun ChatMessageList(
     }
   val streamingAssistantText = reply?.text
   val subagentRunning = session?.hasActiveSubagentRun == true
-  val waitingForResult = subagentRunning || session?.isWaitingForBackgroundCommand() == true
+  val resultWaitAvailable = !gatewayOffline && healthOk && (subagentRunning || session?.isWaitingForBackgroundCommand() == true)
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
   val workingRun =
@@ -2018,7 +2018,7 @@ private fun ChatMessageList(
       indicatorVisible = indicatorVisible,
       row = session,
       transcript = transcriptAnchor,
-    )
+    ).takeUnless { subagentRunning || resultWaitAvailable }
   val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
   var expandedWorkKeys by rememberSaveable(
@@ -2026,7 +2026,7 @@ private fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, waitingForResult, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, resultWaitAvailable, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -2037,8 +2037,8 @@ private fun ChatMessageList(
           questions = questions,
           expandedWorkKeys = expandedWorkKeys,
           activeRunId = activeRunId,
-          waitingForResult = waitingForResult && !gatewayOffline && healthOk,
-        ).withTurnRecap(turnRecap.takeUnless { waitingForResult })
+          waitingForResult = resultWaitAvailable,
+        ).withTurnRecap(turnRecap)
     }
   val readerScroll =
     rememberChatReaderScrollController(

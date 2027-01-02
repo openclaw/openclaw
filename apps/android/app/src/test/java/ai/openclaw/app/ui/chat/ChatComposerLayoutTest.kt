@@ -35,6 +35,7 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatThinkingLevelOption
+import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.chatDeltaPayload
@@ -1898,9 +1899,10 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun commandWaitShowsAfterTheTurnEndsAndClearsWhenTheCommandFinishes() {
-    showChat(viewportHeight = { 640.dp })
+  fun commandWaitGivesWayToTheTurnRecapWhileOfflineAndReturnsWhenReady() {
+    val viewModel = showChat(viewportHeight = { 640.dp })
     val waiting = composeRule.onNodeWithText(nativeString("Waiting for a background command"))
+    val recap = composeRule.onNodeWithText("Done in", substring = true)
 
     fun sessionChanged(fields: String) =
       composeRule.runOnIdle {
@@ -1917,14 +1919,42 @@ class ChatComposerLayoutTest {
         """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
       )
     }
-    sessionChanged(""""status":"done","hasActiveRun":false,"activeRunIds":[]""")
+    val endedAt = 1_783_555_321_000L
+    sessionChanged(""""status":"done","hasActiveRun":false,"activeRunIds":[],"endedAt":$endedAt,"runtimeMs":2000""")
+    composeRule.runOnIdle {
+      val anchor = checkNotNull(controller.transcriptAnchor.value)
+      controllerFlow<ChatTranscriptAnchorState?>("_transcriptAnchor").value =
+        anchor.copy(completedEndedAt = endedAt, completedNewestItemId = checkNotNull(anchor.newestItemId))
+    }
     waiting.assertIsDisplayed()
-    composeRule.runOnIdle { controllerFlow<Boolean>("_healthOk").value = false }
+    recap.assertDoesNotExist()
+
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
+    composeRule.runOnIdle {
+      assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertEquals(
+        listOf("background-command"),
+        viewModel.chatSessions.value.single { it.key == AndroidScreenshotFixture.mainSessionKey }.yieldWaitReasons,
+      )
+    }
     waiting.assertDoesNotExist()
+    recap.assertIsDisplayed()
+
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(runtime, "completeOperatorConnection")
+      assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(viewModel.chatHealthOk.value)
+    }
+    waiting.assertDoesNotExist()
+    recap.assertIsDisplayed()
     composeRule.runOnIdle { controllerFlow<Boolean>("_healthOk").value = true }
     waiting.assertIsDisplayed()
+    recap.assertDoesNotExist()
     sessionChanged(""""yieldWaitReasons":null""")
     waiting.assertDoesNotExist()
+    recap.assertIsDisplayed()
   }
 
   @Test
