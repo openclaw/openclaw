@@ -191,6 +191,14 @@ suite.define(() => {
 
   it("clears loaded scratch when this browser's access is withdrawn", async () => {
     const { cliJson, id, url } = await createNotes("access");
+    const browserIds = async () => {
+      const { paired } = await cliJson(["devices", "list", "--json"]);
+      return (Array.isArray(paired) ? paired : [])
+        .map((device) => record(device))
+        .filter((device) => device.clientId === "openclaw-control-ui")
+        .map((device) => String(device.deviceId));
+    };
+    const known = await browserIds();
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const closes: number[] = [];
       await page.addInitScript(() => {
@@ -212,12 +220,9 @@ suite.define(() => {
       await scratch.getByRole("button", { name: "Load scratch" }).click();
       const text = scratch.getByRole("textbox", { name: "Scratch content" });
       await expect.poll(() => text.inputValue()).toBe("Old notes");
-      const { paired } = await cliJson(["devices", "list", "--json"]);
-      const browsers = (paired as unknown[])
-        .map((device) => record(device))
-        .filter((device) => device.clientId === "openclaw-control-ui");
-      expect(browsers).toHaveLength(1);
-      await cliJson(["devices", "remove", String(browsers[0]?.deviceId), "--json"]);
+      const added = (await browserIds()).filter((device) => !known.includes(device));
+      expect(added).toHaveLength(1);
+      await cliJson(["devices", "remove", added[0]!, "--json"]);
       await expect
         .poll(
           async () => {
