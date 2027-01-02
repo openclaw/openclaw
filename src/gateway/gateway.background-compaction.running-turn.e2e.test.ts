@@ -558,8 +558,8 @@ describe("shared memory gateway", () => {
       await fill(key, ABOVE_EARLY_MARK);
       await until(() => expect(stored(key)?.memoryFlush).toBeDefined());
       await waitForSessionMaintenance(key);
-      for (let attempt = 1; attempt < 3 && before === "given up"; attempt += 1) {
-        await send(key, "Next question", ABOVE_EARLY_MARK);
+      for (const question of before === "saved" ? [] : ["Next question", "Another question"]) {
+        await send(key, question, ABOVE_EARLY_MARK);
         await waitForSessionMaintenance(key);
       }
       expect(stored(key)?.memoryFlush).toMatchObject({ kind: "succeeded" });
