@@ -137,7 +137,14 @@ export function createAgentRunEventHandler(params: {
           args,
           detailMode: params.turn.toolProgressDetail,
         });
-        await Promise.all([params.turn.typingSignals.signalToolStart(), toolStartProgressPromise]);
+        let typingPromise: Promise<void>;
+        try {
+          typingPromise = params.turn.typingSignals.signalToolStart();
+        } catch (err) {
+          void Promise.resolve(toolStartProgressPromise).catch(() => undefined);
+          throw err;
+        }
+        await Promise.all([typingPromise, toolStartProgressPromise]);
       }
       const commandOutput = buildCommandOutputFromToolResultEvent(evt);
       if (commandOutput) {
