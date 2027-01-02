@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as repositorySetup from "../../agents/worktrees/repository-setup.js";
 import { ManagedWorktreeService, managedWorktrees } from "../../agents/worktrees/service.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import {
   loadSessionEntry,
   loadTranscriptEventsSync,
@@ -20,6 +21,10 @@ import { registerClonedProjectRegistry } from "../../projects/project-registry.t
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
+  loadWorkerPlacementSessionRuntimeModule,
+  resolveWorkerPlacementSessionTarget,
+} from "../server-worker-placement-session-target.js";
+import {
   controlUiClient,
   initializeRepository,
   removeOwnedSessionWorktree,
@@ -28,6 +33,7 @@ import {
 } from "../server.sessions.create.projects.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { sessionTitleRequests } from "../session-title-state.js";
+import * as sessionStore from "../session-utils-store-worker.js";
 import { dispatchInboundMessageMock, testState } from "../test-helpers.js";
 import {
   directSessionReq,
@@ -170,6 +176,39 @@ test.each([
     }
   },
 );
+
+function dashboardClient(scopes = ["operator.admin"]): GatewayClient {
+  return { connId: "dashboard", connect: gatewayConnect(scopes) };
+}
+
+test("a new project chat can move to a device as soon as it is created", async () => {
+  const { workspace } = await workspaceFixture("project-dispatch");
+  const project = await registerProjectRegistry({
+    path: await initializeRepository(workspace, "app"),
+  });
+  const key = "agent:main:dashboard:project-dispatch";
+  using reads = vi.spyOn(sessionStore, "loadGatewaySessionEntryReadOnlyInWorker");
+  try {
+    const created = await createRun(
+      { key, projectId: project.id, message: "" },
+      { client: dashboardClient() },
+    );
+    expect(reads.mock.calls.filter(([request]) => request.key === key)).toHaveLength(1);
+    using target = await resolveWorkerPlacementSessionTarget({
+      sessionRuntime: await loadWorkerPlacementSessionRuntimeModule(),
+      config: getRuntimeConfig(),
+      sessionId: created.sessionId,
+      sessionKey: key,
+      agentId: "main",
+      errorMessage: "sessions.dispatch requires a session-owned worktree",
+    });
+    expect(target.entry.worktree?.id).toBe(
+      (await managedWorktrees.findLiveByOwner("session", key))?.id,
+    );
+  } finally {
+    await removeOwnedSessionWorktree(key);
+  }
+});
 
 test.each([
   { id: "openclaw-control-ui", mode: "webchat" },
@@ -435,6 +474,37 @@ test("remote retry refresh does not mutate a registered project checkout", async
   await expect(
     git(projectRoot, "rev-parse", "--verify", "refs/remotes/origin/operator"),
   ).rejects.toBeDefined();
+});
+
+test("blank project chat rejects unavailable projects and invalid selections before commit", async () => {
+  const { workspace, storePath } = await workspaceFixture("blank-invalid");
+  const projectRoot = await initializeRepository(workspace, "app");
+  const project = await registerProjectRegistry({ path: projectRoot });
+  const key = "agent:main:dashboard:blank-invalid";
+  using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+  for (const [client, selection, code, error] of [
+    [dashboardClient(), { projectId: "missing" }, "INVALID_REQUEST", "unknown project id"],
+    [dashboardClient(["operator.read"]), {}, "INVALID_REQUEST", "unknown project id"],
+    [dashboardClient(), { worktreeBaseRef: "126887" }, "INVALID_REQUEST", "does not resolve"],
+    [
+      dashboardClient(["operator.write"]),
+      { permissionMode: "full" },
+      "FORBIDDEN",
+      "operator.admin",
+    ],
+  ] as const) {
+    const result = await directSessionReq(
+      "sessions.create",
+      { agentId: "main", key, projectId: project.id, worktree: true, ...selection },
+      { client },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code, message: expect.stringContaining(error) },
+    });
+    expect(readSession(storePath, key)).toBeUndefined();
+  }
+  expect(checkout).not.toHaveBeenCalled();
 });
 
 test("sessions.create rejects an invalid worktree base before persisting the session", async () => {

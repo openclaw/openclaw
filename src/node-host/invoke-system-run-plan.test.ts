@@ -21,6 +21,15 @@ import {
   resolveNativeBinaryFixturePath,
 } from "./system-run-native-binary.test-helpers.js";
 
+it("rejects an rsync shell request override during node planning", async () => {
+  expect(
+    await buildSystemRunApprovalPlan({
+      command: [process.execPath, "ok"],
+      env: { RSYNC_RSH: "/request/shell" },
+    }),
+  ).toEqual({ ok: false, message: expect.stringContaining("RSYNC_RSH") });
+});
+
 it("rejects a Docker config request override during node planning", async () => {
   expect(
     await buildSystemRunApprovalPlan({

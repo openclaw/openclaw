@@ -217,7 +217,7 @@ sha256_file() {
 JSON_STRING=""
 quote_json_string() {
   local value="${1:-}"
-  local char code escaped index
+  local char code escaped index lead needed offset next valid
 
 
   local LC_ALL=C
@@ -232,6 +232,35 @@ quote_json_string() {
         printf -v code '%d' "'$char"
 
         if ((code >= 0 && code < 32)); then
+          printf -v escaped '\\u%04x' "$code"
+          JSON_STRING+="$escaped"
+        elif ((code >= 0xC2 && code <= 0xF4)); then
+          needed=1
+          case "$code" in
+            22[4-9] | 23[0-9]) needed=2 ;;
+            24[0-4]) needed=3 ;;
+          esac
+          valid=1
+          for ((offset = 1; offset <= needed; offset++)); do
+            next="${value:index+offset:1}"
+            printf -v lead '%d' "'$next"
+            if ((lead < 0x80 || lead > 0xBF)) ||
+              ((offset == 1 && code == 0xE0 && lead < 0xA0)) ||
+              ((offset == 1 && code == 0xED && lead > 0x9F)) ||
+              ((offset == 1 && code == 0xF0 && lead < 0x90)) ||
+              ((offset == 1 && code == 0xF4 && lead > 0x8F)); then
+              valid=0
+              break
+            fi
+          done
+          if ((valid)); then
+            JSON_STRING+="${value:index:needed+1}"
+            index=$((index + needed))
+          else
+            printf -v escaped '\\u%04x' "$code"
+            JSON_STRING+="$escaped"
+          fi
+        elif ((code >= 0x80)); then
           printf -v escaped '\\u%04x' "$code"
           JSON_STRING+="$escaped"
         else

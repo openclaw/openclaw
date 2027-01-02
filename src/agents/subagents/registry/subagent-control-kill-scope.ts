@@ -8,8 +8,10 @@ import {
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
 } from "../../../infra/agent-events.js";
+import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-wait.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
+import { holdQueuedSubagentCommand } from "../../../process/command-queue.js";
 import {
   getCurrentSessionControllerOwner,
   isCurrentSessionControllerTurnInput,
@@ -71,6 +73,7 @@ export type KillTree = KillBinding & {
   cleanupPending?: true;
   discoveryFailed: boolean;
   dispatchHold?: ReturnType<typeof holdQueuedSwarmRun>;
+  commandHeld?: true;
 };
 
 export type KillSelection = {
@@ -145,11 +148,19 @@ export async function withSubagentKillScope<T>(
   const deferredRoots = new Map<KillTree, PendingKillTree["prepare"]>();
   const retirements: Array<ReturnType<typeof subagentRuns.captureRetirement>> = [];
   const holds: Array<NonNullable<ReturnType<typeof holdQueuedSwarmRun>>> = [];
+  const commandHolds: Array<() => void> = [];
   const hold = (tree: KillTree) => {
     if (!tree.dispatchHold) {
       tree.dispatchHold = holdQueuedSwarmRun(tree.entry.schedulerSlotId ?? tree.entry.runId);
       if (tree.dispatchHold) {
         holds.push(tree.dispatchHold);
+      } else if (!tree.commandHeld && isAgentRunWaitingForCapacity(tree.entry.runId)) {
+        const { runId, childSessionKey, requesterSessionKey } = tree.entry;
+        const release = holdQueuedSubagentCommand(runId, childSessionKey, requesterSessionKey);
+        if (release) {
+          tree.commandHeld = true;
+          commandHolds.push(release);
+        }
       }
     }
   };
@@ -575,6 +586,9 @@ export async function withSubagentKillScope<T>(
     outcome = { ok: true, rawResult: result, value: snapshot };
   } catch (error) {
     outcome = { ok: false, error };
+  }
+  for (const release of commandHolds) {
+    release();
   }
   disposeRootObservation?.();
   if (rootObservationFailure && !outcome.ok && outcome.error !== rootObservationFailure.error) {

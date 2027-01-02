@@ -11,6 +11,8 @@ import * as boundaryFileRead from "../../infra/boundary-file-read.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { loggingState } from "../../logging/state.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { clearCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { writePersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store-write.js";
@@ -89,6 +91,9 @@ const temporary = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     await closeSkillsWatchers(true);
     vi.restoreAllMocks();
+    setLoggerOverride(null);
+    loggingState.rawConsole = null;
+    resetLogger();
     vi.useRealTimers();
     clearCurrentPluginMetadataSnapshot();
     clearPluginMetadataLifecycleCaches();
@@ -157,6 +162,41 @@ it("refreshes every agent from admitted metadata without inventory fallback in a
       ),
     ).toEqual(
       workspaceDirs.map((_, index) => [...(enabled ? ["guide"] : []), `local-${index}`].toSorted()),
+    );
+  }
+});
+
+it("reports each missing plugin skill folder once per refresh across agent workspaces", async () => {
+  const root = temporary.make("skills-refresh-missing-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(root, "bundled"));
+  pinConfigDir();
+  const pluginRoot = path.join(root, "plugin");
+  await fs.mkdir(pluginRoot);
+  const [first, second] = await workspaces(root);
+  const config: OpenClawConfig = {
+    agents: { entries: { main: { workspace: first }, second: { workspace: second } } },
+    plugins: { entries: { fixture: { enabled: true } } },
+    skills: { load: { watch: false } },
+  };
+  const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      { id: "fixture", origin: "config", rootDir: pluginRoot, skills: ["missing-a", "missing-b"] },
+    ],
+  });
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async (input) =>
+    worker(structuredClone(input)),
+  );
+  setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+  const warn = vi.fn<(line: string) => void>();
+  loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+  for (const reason of ["manual", "config-change"] as const) {
+    warn.mockClear();
+    await refreshSkillsDiscovery({ config, reason, pluginMetadataSnapshot });
+    expect(warn.mock.calls.map(([line]) => JSON.parse(line).message)).toEqual(
+      ["missing-a", "missing-b"].map(
+        (name) => `plugin skill path not found (fixture): ${path.join(pluginRoot, name)}`,
+      ),
     );
   }
 });

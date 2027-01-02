@@ -822,7 +822,7 @@ struct CommandSessionsScreen: View {
             do {
                 let key = try await self.appModel.makeChatTransport().forkSession(
                     parentKey: session.key,
-                    fromLastCompleted: session.hasActiveRun == true)
+                    fromLastCompleted: session.hasOwnActiveRun)
                 await self.refreshSessions()
                 self.openSessionKey(key)
             } catch {

@@ -91,6 +91,8 @@ export type SessionOrigin = {
   avatar?: string;
   accountId?: string;
   threadId?: string | number;
+  threadParentId?: string;
+  policyChannel?: string;
 };
 
 export type SessionDeliveryState =
@@ -271,6 +273,7 @@ type SessionEntryCore = SessionEntryProvenance &
     archivedAt?: number;
     archivedBy?: SessionActor;
     archiveReason?: SessionEntryArchiveReason;
+    $archivedWithParentAt?: number;
     pinnedAt?: number;
     sidebarRoot?: boolean;
     $sidebarParentKey?: string;
@@ -350,6 +353,9 @@ type SessionEntryCore = SessionEntryProvenance &
     suppressErrorNotice?: boolean;
     abortCutoffMessageSid?: string;
     abortCutoffTimestamp?: number;
+    queuePausedAt?: number;
+    queuePausedFor?: Record<string, number>;
+    queueOrder?: string[];
     chatType?: SessionChatType;
     contextWindow?: string;
     thinkingLevel?: string;
@@ -564,6 +570,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   sessionDiffBaselineCapture?: import("./session-diff-baseline-capture.js").SessionDiffBaselineCapture;
   resumeAfterRestart?: {
     sourceRunId?: string;
+    traceparent?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
     memoryImport?: {
@@ -572,6 +579,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     };
     operatorSource?: QueuedOperatorRecoverySource;
     sourcePolicy?: unknown;
+    route?: DeliveryContext & { replyToId?: string };
     scope?: string;
   };
   operatorSources?: Record<

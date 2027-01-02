@@ -8,6 +8,7 @@ scenario:
     primary:
       - cli.local-prefix-install
       - cli.source-checkout-install
+      - linux-host.linux-cli-install
     secondary:
       - cli.installer-scripts
   objective: Verify the hosted installer installs an exact package candidate and the CLI installer builds an exact source checkout into a dedicated Node and OpenClaw prefix.

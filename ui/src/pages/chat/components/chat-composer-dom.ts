@@ -364,6 +364,9 @@ function observeComposerPane(el: HTMLTextAreaElement, state: ComposerTextareaRes
       const kept = state.getContext() ?? shell;
       const scroll = shell.closest(".new-session-page__scroll");
       const style = getComputedStyle(shell);
+      const overflow = style.getPropertyValue("--chat-float-space")
+        ? 0
+        : kept.scrollHeight - kept.clientHeight;
       const space = shell.closest(".chat-footer")
         ? Number.parseFloat(style.maxHeight)
         : scroll
@@ -375,11 +378,7 @@ function observeComposerPane(el: HTMLTextAreaElement, state: ComposerTextareaRes
           : 0;
       const limit = `${Math.max(
         36,
-        space -
-          shell.scrollHeight +
-          composerInputElement(el).offsetHeight -
-          kept.scrollHeight +
-          kept.clientHeight,
+        space - shell.scrollHeight + composerInputElement(el).offsetHeight - overflow,
       )}px`;
       return space > 0 &&
         el.isConnected &&

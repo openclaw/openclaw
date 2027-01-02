@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: xiaomi-voicedesign
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/f94512cd7f76f4b360a88ff3758dffaf1a12bab4/extensions/xiaomi/speech-provider.ts
-      revision: f94512cd7f76f4b360a88ff3758dffaf1a12bab4
 extends: openclaw/base
 appliesTo:
   providers: [xiaomi]

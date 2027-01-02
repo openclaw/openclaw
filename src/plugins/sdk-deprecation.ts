@@ -71,6 +71,11 @@ const sqliteRemovalFamilies = new Set([
   "web-search-providers",
 ]);
 
+export function isPluginSdkRemovalPending(apiId: string): boolean {
+  const separator = apiId.indexOf(":");
+  return separator > 0 && sqliteRemovalFamilies.has(apiId.slice(0, separator));
+}
+
 export function warnPluginSdkDeprecation(params: {
   family: string;
   method: string;
@@ -111,7 +116,7 @@ export function warnPluginSdkDeprecation(params: {
   }
   warned.add(key);
   const removal = removeAfter
-    ? "Final compatibility day: 2026-12-31. Removal ships in the first January 2027 stable release; no SDK major is required."
+    ? "Please migrate; removal is pending until published plugins have migrated."
     : "Removal requires an announced ordinary stable release window.";
   process.emitWarning(
     `${pluginId ? `Plugin ${pluginId}` : "Plugin SDK"}: ${params.method} is deprecated; use ${params.replacement} instead. ${params.compatibility ?? "The legacy contract remains supported during its deprecation period."} ${removal}`,

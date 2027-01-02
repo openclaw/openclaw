@@ -138,6 +138,20 @@ it("does not subscribe for rejected entries and unsubscribes after oversized rep
   expect(state.stopped).toHaveBeenCalledOnce();
 });
 
+it("follows rewrites again after a Gateway restart clears the change listeners", async () => {
+  const cache = await import("./session-accessor.sqlite-branches.js");
+  cache.cacheSessionBranchSummaries(databasePath, "before", "write", snapshot("before"));
+  state.listeners.clear();
+  cache.cacheSessionBranchSummaries(databasePath, "after", "write", snapshot("after"));
+  for (const listener of state.listeners) {
+    listener({ storePath: databasePath, sessionKey: "after", scope: "transcript" });
+  }
+  expect(cache.readCachedSessionBranchSummaries(databasePath, "after")).toMatchObject({
+    generation: "next",
+  });
+  expect(state.listeners.size).toBe(1);
+});
+
 it("releases the listener when a background revision outgrows the budget", async () => {
   const cache = await import("./session-accessor.sqlite-branches.js");
   cache.cacheSessionBranchSummaries(databasePath, "key", "write", snapshot("key"));

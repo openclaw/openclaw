@@ -23,7 +23,6 @@ import {
 } from "../../src/gateway/server-methods/chat.abort.test-helpers.js";
 import { claimAgentRunDelegatedAuthority } from "../../src/infra/agent-run-registry.js";
 import { withSessionTurn } from "../../src/sessions/session-controller.admission.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../src/sessions/session-controller.barriers.js";
 import { createReplyOperation } from "../../src/sessions/session-controller.js";
 import { captureSessionTarget } from "../../src/sessions/session-controller.lifecycle.js";
 import {
@@ -31,6 +30,7 @@ import {
   releaseSessionControllerClaim,
 } from "../../src/sessions/session-controller.mailbox.js";
 import { markReplyOperationExecutionStarted } from "../../src/sessions/session-controller.state.js";
+import { producerCompletionByOperation } from "../../src/sessions/session-controller.storage.js";
 import { AsyncWorkScope } from "../../src/shared/async-work-scope.js";
 import { createDeferredCore } from "../../src/shared/deferred.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
@@ -244,10 +244,13 @@ describe("chat.abort native transcript settlement", () => {
             context: { ...context, trackExecution: dispatchContext.trackExecution } as never,
             runId,
             entry: expectDefined(registration.entry, "registered source"),
-            producer: expectDefined(
-              resolveActiveReplyRunOwnerForSignal(input.abortSignal)?.producer,
-              "reply producer",
-            ),
+            producer: {
+              abortSignal: operation.abortSignal,
+              completed: expectDefined(
+                producerCompletionByOperation.get(operation),
+                "reply producer",
+              ),
+            },
           });
         }
         try {

@@ -1,5 +1,6 @@
 import {
   activeClaimKey,
+  IngressAdoptionLostError,
   isPreAdoptionState,
   type ActiveHandlerState,
 } from "./ingress-drain-state.js";
@@ -52,7 +53,7 @@ export async function supersedeActiveStatesIfNeeded<TPayload, TMetadata>(
     }
     pending.superseded = true;
     params.clearStallTimer(pending);
-    pending.abortController.abort(new Error("ingress-superseded"));
+    pending.abortController.abort(new IngressAdoptionLostError("superseded"));
     try {
       await pending.settleOnce(() => params.completeClaim(pending.claim));
     } catch (error) {

@@ -1,6 +1,6 @@
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
-import { FailoverError } from "../../agents/failover-error.js";
+import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
@@ -10,6 +10,7 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import * as providerFailover from "../../plugins/provider-failover.js";
+import { readProviderRunFailurePresentation } from "../../shared/provider-run-failure-presentation.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveDeferredLifecycleTerminal,
@@ -157,6 +158,17 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(event.data.error).toMatch(/check|reopen|retry/i);
     expect(event.data.error).toMatch(code === "57014" ? /cancel|timeout/i : /confirm|saved/i);
     expect(event.data.error).not.toContain("PRIVATE_");
+  });
+
+  it("reports a plain abort as an interruption without changing its retry policy", () => {
+    const error = coerceToFailoverError(AbortSignal.abort().reason, { provider: "fixture" });
+    createTerminal().emit("error", error);
+    const observation = emitted().data.errorObservation;
+    expect(observation.failoverReason).toBe("timeout");
+    expect(observation.httpStatus).toBeUndefined();
+    expect(readProviderRunFailurePresentation(observation)?.title).toBe(
+      "The request was interrupted.",
+    );
   });
 
   it("keeps opaque provider codes out of the classified terminal observation", () => {
