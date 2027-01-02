@@ -393,7 +393,16 @@ export async function prepareScratchMaintenanceTargets(
       prepare,
       isLive: () => isLive(root, ids),
     }));
-    targets.push({ root: os.tmpdir(), kind: "coverage", isLive: () => false });
+    const tempRoot = os.tmpdir();
+    const macTempRoot = `/private${tempRoot}`;
+    // Normalize only the macOS system alias. Additional symlinks still go through the scanner's guard.
+    const coverageRoot =
+      process.platform === "darwin" &&
+      tempRoot.startsWith("/var/folders/") &&
+      (await fs.realpath(tempRoot).catch(() => undefined)) === macTempRoot
+        ? macTempRoot
+        : tempRoot;
+    targets.push({ root: coverageRoot, kind: "coverage", isLive: () => false });
     return { targets, release };
   } catch (error) {
     release();
