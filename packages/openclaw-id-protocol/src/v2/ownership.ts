@@ -4,7 +4,7 @@ import { canonicalize, type JsonValue } from "../jcs.js";
 import type { MlDsa87Verifier } from "./browser-device.js";
 import type { RecoveryMlDsa87Provider } from "./recovery-enrollment.js";
 import {
-  encodeKitArtifact,
+  encodeKitCode,
   kitIdentity,
   recoveryContext,
   withKitSecret,
@@ -116,7 +116,7 @@ export async function issueOwnerKit(
     const { publicKey, ownerKeyId } = await deriveOwner(secret, subject, 0, provider);
     const rootPin = await initialTrustPin(subject, ownerKeyId, initialGatewayKeyId);
     const context: OwnerContext = { ...subject, role: "owner", rootPin };
-    const kit = await encodeKitArtifact(recoveryContext(context), secret);
+    const kit = await encodeKitCode(recoveryContext(context).role, secret);
     return { kit, context, publicKey, ownerKeyId };
   } finally {
     secret.fill(0);

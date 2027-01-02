@@ -244,9 +244,7 @@ export async function withGitTargetInspectionRoot<T>(
               "-C",
               argv[3] === "worktree" && argv[4] === "remove" ? inspectionRoot : params.root,
               `--git-dir=${inspectionRoot}`,
-              ...(argv[3] === "fetch"
-                ? ["fetch", "--no-auto-maintenance", ...argv.slice(4)]
-                : argv.slice(3)),
+              ...argv.slice(3),
             ]
           : argv,
         argv[0] === "git"
@@ -462,6 +460,8 @@ export async function fetchGitUpdateTarget(params: {
     const options = () =>
       step(
         "git-resolve-target",
+        "-c",
+        "maintenance.auto=false",
         ...noLazyFetchArgs,
         "cat-file",
         "--batch-check=%(objectname) %(objecttype)",

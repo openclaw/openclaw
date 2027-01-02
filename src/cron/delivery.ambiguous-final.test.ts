@@ -60,6 +60,7 @@ describe("automation results after an ambiguous transport failure", () => {
     job.deleteAfterRun = false;
     job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
     onDeliveryReceipt.mockClear();
+    onDeliveryState.mockClear();
     vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
   });
   afterEach(() => {
@@ -106,6 +107,7 @@ describe("automation results after an ambiguous transport failure", () => {
 
   const readHistory = () => readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
   const onDeliveryReceipt = vi.fn();
+  const onDeliveryState = vi.fn();
   const send = (
     completion: boolean,
     deliveryAttemptFence: CronCompletionDeliveryFence | null = null,
@@ -119,6 +121,7 @@ describe("automation results after an ambiguous transport failure", () => {
       payload: { text: "Backups finished: 3 of 3 hosts, 41 GB." },
       abortSignal: new AbortController().signal,
       onDeliveryReceipt,
+      onDeliveryState,
       ...(completion
         ? {
             completion: {
@@ -204,6 +207,21 @@ describe("automation results after an ambiguous transport failure", () => {
     ]);
   });
 
+  it("delivers a failure alert only once across direct retries and queue recovery", async () => {
+    const channel = register(1, connectionRefused);
+    const [initial] = await Promise.allSettled([withoutWaiting(send(false))]);
+    vi.setSystemTime(Date.now() + 600_001);
+    expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
+    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+    expect(initial).toMatchObject({
+      status: "rejected",
+      reason: { message: "connect ECONNREFUSED" },
+    });
+    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
+    expect(channel.attempts()).toBe(2);
+    expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
+  });
+
   it("keeps every retry of a send that provably never left", async () => {
     const channel = register(3, connectionRefused);
     const result = await withoutWaiting(send(true));
@@ -247,6 +265,9 @@ describe("automation results after an ambiguous transport failure", () => {
     }
     const otherBefore = combined ? await loadCronStore(otherStore) : undefined;
     const handle = await saveAndClaimRun(startedAt);
+    openOpenClawStateDatabase()
+      .db.prepare("UPDATE cron_run_receipts SET delivery_attempt_state = ? WHERE receipt_id = ?")
+      .run(legacy ? "unknown" : "started", handle.receiptId);
     const fence = receiptFenceForTest(handle);
     const foreignStateDir = path.join(fixtures.tmpDir(), "foreign-state");
     let foreignBefore: Awaited<ReturnType<typeof loadCronStore>> | undefined;

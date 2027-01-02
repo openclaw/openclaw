@@ -69,10 +69,7 @@
             "zh-CN/install/hetzner",
             "zh-CN/install/gcp",
             "zh-CN/install/macos-vm",
-            "zh-CN/install/exe-dev",
-            "zh-CN/install/railway",
-            "zh-CN/install/render",
-            "zh-CN/install/northflank"
+            "zh-CN/install/render"
           ]
         },
         {
@@ -84,8 +81,7 @@
         {
           "group": "运行时",
           "pages": [
-            "zh-CN/install/node-compatibility",
-            "zh-CN/install/bun-compatibility"
+            "zh-CN/install/node-compatibility"
           ]
         }
       ]

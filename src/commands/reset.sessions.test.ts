@@ -20,6 +20,7 @@ import {
   listSessionTranscriptInstances,
 } from "../config/sessions/session-history-read.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { createNonExitingRuntime } from "../runtime.js";
@@ -257,12 +258,7 @@ describe("reset canonical sessions", () => {
         const scopes = [main, sessionScope(state, "retired")];
         const options = { agentId: "main", path: mainStore };
         for (const scope of scopes) {
-          const question = {
-            type: "message",
-            id: "q",
-            parentId: null,
-            message: { role: "user", content: "keep" },
-          };
+          const question = messageEvent("q", null, { role: "user", content: "keep" });
           await seedTranscript(scope, `${scope.agentId}-session`, [question]);
           await waitForSessionTranscriptIndexReconcile({
             agentId: scope.agentId,

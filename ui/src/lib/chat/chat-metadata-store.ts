@@ -60,6 +60,9 @@ function metadataEntryFor(
         delayMs = 0,
       }: ChatMetadataInvalidation = {},
     ) => {
+      if (cache && !sessionOnly && commandsChanged) {
+        delete cache.startupCommands;
+      }
       const invalidated = Array.from(entries.values()).filter(
         (entry) =>
           (!matchesCatalog || matchesCatalog(entry.scope)) &&
@@ -128,6 +131,13 @@ function metadataEntryFor(
       (update) => {
         if (update.type === "invalidated") {
           created.catalogRevision += 1;
+          if (update.listingExpired) {
+            notifyChatMetadataListeners(created, {
+              type: "invalidated",
+              scope: "full",
+              refreshSessionFacts: false,
+            });
+          }
         }
       },
       () => catalogScope,

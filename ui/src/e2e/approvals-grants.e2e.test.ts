@@ -65,7 +65,9 @@ suite.define(() => {
         });
         const log = history.getByRole("list", { name: "Approval history" });
         await log.getByText("echo synthetic-history", { exact: true }).waitFor();
-        await grants.getByText("Unknown", { exact: true }).waitFor();
+        const pending = grants.getByText("Loading…", { exact: true });
+        await pending.waitFor();
+        expect(await pending.getAttribute("aria-busy")).toBe("true");
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         const top = () => history.evaluate((section) => section.getBoundingClientRect().top);
         const initialTop = await top();

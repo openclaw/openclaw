@@ -1,6 +1,7 @@
 import path from "node:path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
@@ -34,9 +35,15 @@ export async function prepareSandboxMountPlan(
   );
 }
 
+function mountInspectionSignal(parent?: AbortSignal) {
+  const deadline = AbortSignal.timeout(resolveTimeoutMs("sandbox.mount-inspect", 5_000));
+  return parent ? AbortSignal.any([parent, deadline]) : deadline;
+}
+
 async function inspectSandboxMounts(params: {
   engine: SandboxContainerEngine;
   containerName: string;
+  signal?: AbortSignal;
 }) {
   const inspected = await execContainer(
     params.engine,
@@ -46,7 +53,7 @@ async function inspectSandboxMounts(params: {
       '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
       params.containerName,
     ],
-    { signal: AbortSignal.timeout(5_000) },
+    { signal: mountInspectionSignal(params.signal) },
   );
   const data: unknown = JSON.parse(inspected.stdout);
   if (!isRecord(data)) {
@@ -72,7 +79,7 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   params.assertCurrent?.();
   const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
-  const deadline = AbortSignal.timeout(5_000);
+  const deadline = mountInspectionSignal();
   const { stdout } = await execContainer(
     params.engine,
     ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
@@ -169,8 +176,8 @@ export async function compareSandboxMountPlan(params: {
   engine: SandboxContainerEngine;
   containerName: string;
   plan: SandboxMountPlan;
+  signal?: AbortSignal;
   mounts?: readonly InspectedSandboxMount[];
-  deferredResourceTarget?: string;
 }): Promise<"match" | "protected-mounts-added" | "changed"> {
   const actual = params.mounts ?? (await inspectSandboxMounts(params));
   const expected = new Map(
@@ -217,49 +224,11 @@ export async function compareSandboxMountPlan(params: {
   const added = [...params.plan.protectedTargets, ...(params.plan.pinnedAncestors ?? [])].filter(
     (target) => !actualTargets.has(target),
   );
-  const deferred = params.deferredResourceTarget;
-  const mountRoots = [...expected.keys()].filter(
-    (target) => !params.plan.pinnedAncestors?.includes(target),
-  );
-  const requiredProtection = params.plan.protectedTargets.filter(
-    (target) => !deferred || !isPathInsideContainerRoot(deferred, target),
-  );
-  const upgradesProtection = added.some(
-    (target) =>
-      !deferred ||
-      (!isPathInsideContainerRoot(deferred, target) &&
-        (!isPathInsideContainerRoot(target, deferred) ||
-          requiredProtection.some(
-            (protectedTarget) =>
-              isPathInsideContainerRoot(target, protectedTarget) &&
-              !mountRoots.some(
-                (root) =>
-                  root !== target &&
-                  root !== protectedTarget &&
-                  isPathInsideContainerRoot(target, root) &&
-                  isPathInsideContainerRoot(root, protectedTarget),
-              ),
-          ))),
-  );
-  if (
-    !actual.every(
-      (mount) =>
-        mount.type === "bind" ||
-        mount.type === "tmpfs" ||
-        (!upgradesProtection &&
-          mount.type === "volume" &&
-          !added.some(
-            (target) =>
-              isPathInsideContainerRoot(target, mount.destination) ||
-              isPathInsideContainerRoot(mount.destination, target),
-          )),
-    ) ||
-    managed.length + added.length !== expected.size + expectedTmpfs.size ||
-    !managed.every(mountMatches)
-  ) {
-    return "changed";
-  }
-  return upgradesProtection ? "protected-mounts-added" : "match";
+  return actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") &&
+    managed.length + added.length === expected.size + expectedTmpfs.size &&
+    managed.every(mountMatches)
+    ? "protected-mounts-added"
+    : "changed";
 }
 
 export async function sandboxContainerShowsWorkspacePaths(params: {
@@ -274,7 +243,7 @@ export async function sandboxContainerShowsWorkspacePaths(params: {
   const identity = await execContainer(
     params.engine,
     ["inspect", "-f", "{{.Id}} {{.State.Running}} {{.State.Paused}}", params.containerName],
-    { signal: AbortSignal.timeout(5_000) },
+    { signal: mountInspectionSignal() },
   );
   params.assertCurrent();
   const [id, running, paused] = identity.stdout.trim().split(/\s+/u);

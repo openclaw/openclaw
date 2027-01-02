@@ -8,6 +8,7 @@ import {
 import { isTranscriptMessageAppendCurrentTail } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
 import { prepareTranscriptMessageAppendForWorker } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
+import { transcriptWriteKeys } from "../../config/sessions/session-actor-command.js";
 import type { SessionManagerIncognitoDatabase } from "../../config/sessions/session-manager-write-contract.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import { captureSessionStoreReadCandidate } from "../../config/sessions/session-store-read-candidates.js";
@@ -125,19 +126,28 @@ export function runSessionManagerWrite<T>(
 export function withSessionManagerWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
+  afterWriteAdmission?: (written: T) => T | Promise<T>,
+  scope: "store" | "transcript" = "store",
 ): Promise<T> {
-  return trackAsyncWork(() => withSessionManagerDatabaseWrite(manager, write));
+  return trackAsyncWork(() =>
+    withSessionManagerDatabaseWrite(manager, write, scope, afterWriteAdmission),
+  );
 }
 
 async function withSessionManagerDatabaseWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
+  scope: "store" | "transcript",
+  afterWriteAdmission?: (written: T) => T | Promise<T>,
 ): Promise<T> {
   const assertOwner = captureSessionManagerWriteAssertion(manager);
   assertOwner?.();
   const target = manager.getSessionTarget();
   if (!target) {
-    return runSessionManagerWrite(manager, async () => write());
+    return runSessionManagerWrite(manager, async () => {
+      const written = await write();
+      return afterWriteAdmission ? afterWriteAdmission(written) : written;
+    });
   }
   const identity = { ...target };
   const assertTranscript = captureOwnedTranscriptWriteAssertion(identity);
@@ -164,8 +174,8 @@ async function withSessionManagerDatabaseWrite<T>(
           async ({ actor }) => {
             const active = { ...selected, actor, storage: actor.storage! };
             const database = createSessionManagerMemoryDatabase(active);
-            return runSessionManagerWrite(manager, () =>
-              withSessionManagerMemoryBinding(manager, active, async () => {
+            return runSessionManagerWrite(manager, async () => {
+              const written = await withSessionManagerMemoryBinding(manager, active, async () => {
                 assertManager();
                 try {
                   return await write({ database, options: active.database, assertCurrent });
@@ -178,43 +188,58 @@ async function withSessionManagerDatabaseWrite<T>(
                     });
                   }
                 }
-              }),
-            );
+              });
+              return afterWriteAdmission ? afterWriteAdmission(written) : written;
+            });
           },
         );
       }),
     );
   }
-  const options = toDatabaseOptions(resolveSqliteReadScope(identity));
+  const options = {
+    ...toDatabaseOptions(resolveSqliteReadScope(identity)),
+    admissionScope:
+      scope === "transcript" && identity.sessionKey
+        ? { chatKeys: transcriptWriteKeys(identity.sessionKey, identity.sessionId) }
+        : undefined,
+  };
   options.env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
   options.path = resolveOpenClawAgentSqlitePath(options);
   const captured = captureOpenClawAgentDatabaseExecutionAsync(options).then(
     (database) => ok(database),
     (error: unknown) => err<never, unknown>(error),
   );
+  let releasePromise: Promise<void> | undefined;
+  const releaseCaptured = () =>
+    (releasePromise ??= captured.then((acquired) =>
+      acquired.ok ? acquired.value.release() : undefined,
+    ));
   try {
-    return await runSessionManagerWrite(manager, () =>
-      runOpenClawAgentWriteAdmission(
-        options,
-        async () => {
-          const acquired = await captured;
-          if (!acquired.ok) {
-            throw acquired.error;
-          }
-          assertManager();
-          return write({ database: acquired.value, options, assertCurrent });
-        },
-        true,
-        undefined,
-        undefined,
-        "session-manager.write",
-      ),
-    );
+    return await runSessionManagerWrite(manager, async () => {
+      let written: T;
+      try {
+        written = await runOpenClawAgentWriteAdmission(
+          options,
+          async () => {
+            const acquired = await captured;
+            if (!acquired.ok) {
+              throw acquired.error;
+            }
+            assertManager();
+            return write({ database: acquired.value, options, assertCurrent });
+          },
+          true,
+          undefined,
+          undefined,
+          "session-manager.write",
+        );
+      } finally {
+        await releaseCaptured();
+      }
+      return afterWriteAdmission ? afterWriteAdmission(written) : written;
+    });
   } finally {
-    const acquired = await captured;
-    if (acquired.ok) {
-      await acquired.value.release();
-    }
+    await releaseCaptured();
   }
 }
 
@@ -356,6 +381,9 @@ export async function appendSessionTranscriptNote(
   const input = {
     target: captured,
     candidate,
+    admissionScope: captured.sessionKey
+      ? { chatKeys: transcriptWriteKeys(captured.sessionKey, captured.sessionId) }
+      : undefined,
     ...append,
     assertCurrent,
   };
@@ -387,7 +415,12 @@ export async function appendSessionTranscriptNote(
     assertCurrent();
     return await trackAsyncWork(() =>
       runOpenClawAgentWriteAdmission(
-        { agentId: captured.agentId, path: unresolved.path, env: captured.env },
+        {
+          agentId: captured.agentId,
+          path: unresolved.path,
+          env: captured.env,
+          admissionScope: input.admissionScope,
+        },
         async () => {
           assertCurrent();
           const { appendSessionTranscriptMessage } = await runInDetachedAsyncContext(

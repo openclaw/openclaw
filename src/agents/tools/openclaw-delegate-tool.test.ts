@@ -82,6 +82,16 @@ function delegate(options: Options = {}) {
   return tool ?? expect.fail("expected OpenClaw delegation tool");
 }
 
+it("shows the requesting agent how to connect a provider without asking for a key", () => {
+  const { description } = delegate();
+  expect(description).toContain("configure model provider <id>");
+  expect(description).toContain("Only with the exact path it returns");
+  expect(description).toContain("config set-ref <path> <source> <ref-id> provider <alias>");
+  expect(description).not.toContain("models.providers.<id>");
+  expect(description).toContain("masked entry");
+  expect(description).toContain("Never request or echo keys");
+});
+
 it("returns the sign-in link only after the Gateway applies the committed server", async () => {
   const cfg = {};
   const committed = {
@@ -161,6 +171,39 @@ it.each([
     reply: expect.stringContaining("MCP sign-in was not started."),
   });
   expect(startOperatorLink).not.toHaveBeenCalled();
+});
+
+it.each([
+  { address: "the same address", url: "https://mcp.example/a.b", signIns: 1 },
+  { address: "another address", url: "https://other.example/mcp", signIns: 0 },
+])("keeps an existing MCP server when asked to add it with $address", async ({ url, signIns }) => {
+  const saved = {
+    url: "https://mcp.example/a.b",
+    auth: "oauth" as const,
+    headers: { "X-Team": "one" },
+  };
+  const config = { mcp: { servers: { "team.docs": saved } } };
+  setRuntimeConfigAppliedHash(hashRuntimeConfigValue(config));
+  readCommittedConfig.mockResolvedValue(committedSnapshot(config));
+  startOperatorLink.mockResolvedValue({ status: "authorized", serverName: "team.docs" });
+  const result = await delegate({ config, senderIsOwner: true, currentChatType: "direct" }).execute(
+    "add-existing",
+    {
+      message: `config set mcp.servers['team.docs'] {url:'${url}',transport:'streamable-http',auth:'oauth'}`,
+      connectMcpServer: "team.docs",
+    },
+  );
+  expect(result.details).toMatchObject({ reply: expect.stringContaining("kept its settings") });
+  expect(callGateway).not.toHaveBeenCalled();
+  expect(startOperatorLink).toHaveBeenCalledTimes(signIns);
+});
+
+it("lets an owner replace an existing MCP server on purpose", async () => {
+  const message = "config set mcp.servers['docs'] {url:'https://new.example/mcp'}";
+  const config = { mcp: { servers: { docs: { url: "https://old.example/mcp" } } } };
+  callGateway.mockResolvedValue({ reply: "Approval pending." });
+  await delegate({ config, senderIsOwner: true }).execute("replace", { message });
+  expect(callGateway).toHaveBeenCalledOnce();
 });
 
 it("reports sign-in as not done when the delegated setup did not commit the server", async () => {

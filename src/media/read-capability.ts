@@ -6,6 +6,7 @@ import type { RequesterOrigin } from "../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../agents/requester-tool-policy.js";
 import { resolveManagedMediaRoot } from "../agents/sandbox-paths.js";
 import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
+import { withPreparedSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
 import { resolveEffectiveToolFsRootExpansionAllowed } from "../agents/tool-fs-policy.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { captureAgentWorkspaceOutboundMedia } from "../agents/workspace-access.js";
@@ -34,6 +35,7 @@ type OutboundHostMediaPolicyContext = {
   sessionKey?: string;
   messageProvider?: string;
   requesterOrigin?: RequesterOrigin;
+  requesterIsOwner?: boolean;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -96,6 +98,12 @@ export function resolveAgentScopedOutboundMediaAccess(
   return resolveAgentScopedMediaAccess(params, false);
 }
 
+export function resolveAgentScopedOutboundMediaAccessAsync(
+  params: AgentScopedOutboundMediaAccessParams,
+): Promise<OutboundMediaAccess> {
+  return withPreparedSessionCapabilityRead(() => resolveAgentScopedMediaAccess(params, false));
+}
+
 export function resolveAgentScopedHostOutboundMediaAccess(
   params: AgentScopedOutboundMediaAccessParams,
 ): HostOutboundMediaAccess {
@@ -132,6 +140,8 @@ function resolveAgentScopedMediaAccess(
     config: params.cfg,
     agentId: params.agentId,
     requesterOrigin: params.requesterOrigin,
+    requesterIsOwner: params.requesterIsOwner,
+    skipOwnRoom: true,
     sessionKey: params.sessionKey,
     messageProvider: params.messageProvider,
     accountId: params.accountId,
@@ -142,7 +152,8 @@ function resolveAgentScopedMediaAccess(
     senderUsername: params.requesterSenderUsername,
     senderE164: params.requesterSenderE164,
   };
-  const requester = params.requesterOrigin ?? requesterPolicyParams;
+  const origin = params.requesterOrigin?.asker ?? params.requesterOrigin;
+  const requester = origin ?? requesterPolicyParams;
   const groupPolicy = resolveRequesterConversationToolPolicy(requesterPolicyParams);
   const senderPolicy = resolveSenderToolPolicy({
     config: params.cfg,
@@ -150,7 +161,7 @@ function resolveAgentScopedMediaAccess(
     sessionKey: requester.sessionKey,
     messageProvider: requester.messageProvider ?? undefined,
     senderId: requester.senderId,
-    senderAliases: params.requesterOrigin?.senderAliases,
+    senderAliases: origin?.senderAliases,
     senderName: requester.senderName,
     senderUsername: requester.senderUsername,
     senderE164: requester.senderE164,

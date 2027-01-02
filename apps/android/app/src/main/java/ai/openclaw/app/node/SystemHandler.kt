@@ -1,5 +1,6 @@
 package ai.openclaw.app.node
 
+import ai.openclaw.app.R
 import ai.openclaw.app.gateway.InvokeResult
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.mainActivityPendingIntent
@@ -97,7 +98,7 @@ internal fun buildSystemNotification(
 ): Notification =
   NotificationCompat
     .Builder(appContext, channelId)
-    .setSmallIcon(android.R.drawable.ic_dialog_info)
+    .setSmallIcon(R.drawable.ic_notification)
     .setContentTitle(request.title)
     .setContentText(request.body)
     .setStyle(NotificationCompat.BigTextStyle().bigText(request.body))

@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -8,6 +7,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
 import { buildStatusReplyParts } from "../../status/status-text.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import {
   createNativeModelCatalog,
@@ -41,7 +41,7 @@ vi.mock("./commands-status.js", () => ({
 const { maybeResolveNativeSlashCommandFastReply } =
   await import("./get-reply-native-slash-fast-path.js");
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-native-status-");
 
 let fixture: ReturnType<typeof createNativeSlashFixture>;
 function runStatus(
@@ -62,7 +62,7 @@ function runStatus(
 beforeEach(() => {
   vi.restoreAllMocks();
   fixture = createNativeSlashFixture(
-    path.join(tempDirs.make("openclaw-native-status-"), "sessions.json"),
+    path.join(tempDirs.make(), "sessions.json"),
     maybeResolveNativeSlashCommandFastReply,
   );
   vi.stubEnv("OPENCLAW_TEST_FAST", "1");

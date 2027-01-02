@@ -155,7 +155,7 @@ function readOpenRouterModalities(
 
 function buildOpenRouterLiveModel(
   row: unknown,
-  options?: { catalogOwnsReasoningEfforts?: boolean },
+  officialCatalog: boolean,
 ): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
   const id = normalizeOptionalString(record?.id);
@@ -186,9 +186,13 @@ function buildOpenRouterLiveModel(
     reasoning: reasoning?.reasoning ?? supportsReasoning,
     ...(profile?.thinkingLevelMap ? { thinkingLevelMap: profile.thinkingLevelMap } : {}),
     input: inputModalities.length
-      ? inputModalities.includes("image")
-        ? ["text", "image"]
-        : ["text"]
+      ? [
+          "text",
+          ...inputModalities.filter(
+            (kind): kind is "image" | "audio" =>
+              kind === "image" || (kind === "audio" && officialCatalog),
+          ),
+        ]
       : (defaults?.input ?? ["text"]),
     ...(hasParameters || profile?.compat
       ? {
@@ -198,7 +202,7 @@ function buildOpenRouterLiveModel(
           },
         }
       : {}),
-    ...(options?.catalogOwnsReasoningEfforts && reasoning ? { catalogReasoningEfforts: true } : {}),
+    ...(officialCatalog && reasoning ? { catalogReasoningEfforts: true } : {}),
     cost: normalizeOpenRouterModelPricing(record?.pricing) ?? { ...OPENROUTER_DEFAULT_COST },
     contextWindow,
     maxTokens:
@@ -268,9 +272,10 @@ export async function buildOpenrouterLiveProvider(params: {
     projectRows: (rows) =>
       rows
         .flatMap((row) => {
-          const model = buildOpenRouterLiveModel(row, {
-            catalogOwnsReasoningEfforts: requestConfig.baseUrl === OPENROUTER_BASE_URL,
-          });
+          const model = buildOpenRouterLiveModel(
+            row,
+            requestConfig.baseUrl === OPENROUTER_BASE_URL,
+          );
           return model ? [model] : [];
         })
         .toSorted((a, b) => a.id.localeCompare(b.id)),

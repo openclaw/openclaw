@@ -162,7 +162,9 @@ function buildVoiceTestHarness() {
     const manager = new managerModule.DiscordVoiceManager({
       scheduler,
       client: (clientOverride ?? createClient()) as never,
-      readConfig: createRuntimeConfigReader(cfgOverride),
+      readConfig: createRuntimeConfigReader(
+        cfgOverride.plugins ? cfgOverride : { ...cfgOverride, plugins: { enabled: false } },
+      ),
       discordConfig,
       accountId,
       runtime: createRuntime(),
@@ -224,6 +226,7 @@ function buildVoiceTestHarness() {
     const context = {
       extraSystemPrompt: params.extraSystemPrompt,
       senderIsOwner,
+      session: entry,
       speakerLabel: params.speakerLabel ?? (senderIsOwner ? "Owner" : "Guest"),
     };
     if (params.realAdmission) {

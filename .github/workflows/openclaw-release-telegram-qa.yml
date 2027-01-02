@@ -798,6 +798,10 @@ jobs:
           install-bun: "true"
           install-deps: "true"
 
+      - name: Prepare pinned TDLib before leasing
+        working-directory: .agents/skills/telegram-e2e-userbot/runtime
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+
       - name: Build trusted QA harness
         id: build_harness
         env:
@@ -1585,6 +1589,14 @@ jobs:
           chown -R "$RUNNER_UID:$SUT_GID" "$workspace"
           chmod -R u=rwX,g=rwX,o= "$workspace"
           find "$workspace" -type d -exec chmod g+s {} +
+          # Auth bootstrap already writes logs. Later launcher calls must keep
+          # those files owned by the SUT so its logger can restore private modes.
+          sut_log_dir="$workspace/logs"
+          if [[ -e "$sut_log_dir" || -L "$sut_log_dir" ]]; then
+            [[ -d "$sut_log_dir" && ! -L "$sut_log_dir" ]]
+            [[ "$(realpath -e "$sut_log_dir")" == "$sut_log_dir" ]]
+            chown -R "$SUT_UID:$SUT_GID" "$sut_log_dir"
+          fi
           for path in \
             "${OPENCLAW_HOME:?}" \
             "${OPENCLAW_STATE_DIR:?}" \

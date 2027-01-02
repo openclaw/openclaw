@@ -97,6 +97,7 @@ export async function dispatchSessionsSendFollowup(
     ownChild: boolean;
     persistentChildAccess?: boolean;
     nativeChild: boolean;
+    reportsHere?: boolean;
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
@@ -108,18 +109,19 @@ export async function dispatchSessionsSendFollowup(
   const instance = caller?.operationalRunInstance;
   const sameRequester = replyContext.requesterSessionKey === options.requesterSessionKey;
   const isCronRequester = isCronRunSessionKey(options.requesterSessionKey);
+  const returnsResult = options.ownChild || options.reportsHere === true;
   const requesterTurn =
     (!params.expectedSessionId || options.persistentChildAccess) &&
-    options.nativeChild &&
+    (options.nativeChild || options.reportsHere) &&
     sameRequester &&
-    options.ownChild
+    returnsResult
       ? options.requesterTurnRunId
       : undefined;
   if (requesterTurn && !replyContext.requesterSession) {
     throw new Error("Child followup completion requires its original requester session.");
   }
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
-  const registryTurn = options.ownChild && !("ok" in active) ? requesterTurn : undefined;
+  const registryTurn = returnsResult && !("ok" in active) ? requesterTurn : undefined;
   const completionTurn = isCronRequester ? undefined : registryTurn;
   const ownSessionCompletion =
     replyContext.replyMode === "self" &&
@@ -130,7 +132,7 @@ export async function dispatchSessionsSendFollowup(
     !("ok" in active) &&
     (registryTurn ||
       ownSessionCompletion ||
-      (replyContext.replyMode === "one-way" && options.ownChild)) &&
+      (replyContext.replyMode === "one-way" && returnsResult)) &&
     sameRequester
       ? await prepareSessionsSendFollowup({
           runId: params.runId,
@@ -161,6 +163,15 @@ export async function dispatchSessionsSendFollowup(
           replyContext,
         );
   try {
+    if (start.ok && start.steeredRunId && returnsResult && sameRequester) {
+      const { announceSteeredSubagentRun } =
+        await import("../subagents/registry/subagent-registry-requester-yield.js");
+      await announceSteeredSubagentRun({
+        runId: start.steeredRunId,
+        requesterSessionKey: options.requesterSessionKey,
+        requesterAgentId: options.requesterAgentId,
+      });
+    }
     if (start.ok && registryTurn) {
       const { registerSubagentRun, adoptSubagentRunForRequesterTurn } =
         await import("../subagents/registry/subagent-registry.js");
@@ -199,6 +210,8 @@ export async function dispatchSessionsSendFollowup(
               childSessionKey,
               sessionEntry: options.targetSession,
               childAgentId: params.sessionStoreTarget.agentId,
+              ...(options.reportsHere ? { controllerSessionKey: childSessionKey } : {}),
+              permissionCeiling: params.senderPermissionMode,
               requesterSessionKey: options.requesterSessionKey,
               requesterDisplayKey: options.requesterSessionKey,
               requesterAgentId: options.requesterAgentId,
@@ -209,7 +222,7 @@ export async function dispatchSessionsSendFollowup(
               cleanup: "keep",
               spawnMode: "session",
               expectsCompletionMessage: Boolean(completionTurn),
-              completionTarget: completionTurn ? "parent" : undefined,
+              completionTarget: completionTurn && !options.reportsHere ? "parent" : undefined,
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,
               completionRequesterLifecycleRevision:
                 replyContext.requesterSession?.lifecycleRevision,

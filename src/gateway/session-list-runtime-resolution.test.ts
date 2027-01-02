@@ -116,6 +116,34 @@ it("shares runtime decisions while projecting a cold page in one materialization
   );
 });
 
+it("rejects stale model facts when a session is replaced under the same key", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    const cfg = { agents: { defaults: { model: "fixture/first" } } };
+    setRuntimeConfigSnapshot(cfg);
+    const key = "agent:main:replaced";
+    writeRow(key, { sessionId: "original", archivedAt: 1 });
+    const projection = await create({ cfg, modelCatalog: [] });
+    const select = async () => {
+      await projection.prepareSelection();
+      return projection.selectEntries({ key })[0]!;
+    };
+    const previous = await select();
+    writeRow(key, {
+      sessionId: "replacement",
+      archivedAt: 1,
+      updatedAt: 2,
+      providerOverride: "fixture",
+      modelOverride: "second",
+    });
+    const current = await select();
+
+    expect(() => projection.modelFacts(previous, true)).toThrow(
+      "Session changed while preparing search facts",
+    );
+    expect(projection.modelFacts(current, true).selectedModel?.model).toBe("second");
+  });
+});
+
 it("resolves cold search runtimes per agent and selection, observing later runtime and config changes", async () => {
   await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
     withSessionRowProjectionState(async (create) => {
@@ -209,6 +237,33 @@ it("resolves cold search runtimes per agent and selection, observing later runti
       const changed = await read();
       expect(changed).toHaveLength(12);
       expect(changed.every((key) => key.startsWith("agent:beta:model-"))).toBe(true);
+    }, true),
+  );
+});
+
+it("keeps cold search model facts apart for ACP-keyed rows", async () => {
+  await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+    withSessionRowProjectionState(async (create) => {
+      const cfg: OpenClawConfig = { agents: { defaults: { model: "fixture/first" } } };
+      setRuntimeConfigSnapshot(cfg);
+      const ran = { archivedAt: 1, modelProvider: "fixture", model: "ran" };
+      writeRow("agent:main:acp:before", ran);
+      writeRow("agent:main:plain", ran);
+      writeRow("agent:main:acp:zafter", ran);
+
+      const projection = await create({ cfg, modelCatalog: [] });
+      await projection.prepareSelection();
+      using readModelFacts = vi.spyOn(sessionRowModelFacts, "readSessionRowModelFacts");
+      const matched = filterSessionEntries(
+        prepareSessionRowSelection(
+          projection,
+          { search: "first", archived: true },
+          { metadataPrepared: true },
+        ),
+      ).entries.map(([key]) => key);
+
+      expect(matched).toEqual(["agent:main:plain"]);
+      expect(readModelFacts).toHaveBeenCalledTimes(3);
     }, true),
   );
 });

@@ -472,7 +472,8 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
   };
 });
 
-vi.mock("./resolve-channels.js", () => ({
+vi.mock("./resolve-channels.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./resolve-channels.js")>()),
   resolveSlackChannelAllowlist: async ({ entries }: { entries: string[] }) =>
     entries.map((input) => ({ input, resolved: false })),
 }));

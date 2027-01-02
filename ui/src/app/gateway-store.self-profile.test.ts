@@ -210,6 +210,8 @@ describe("Gateway self-profile ownership", () => {
       expect((await queued())?.sender?.id).toBe(profile.id);
       expect(pending?.sender?.id).toBe(profile.id);
       gateway.connect();
+      expect((await queued())?.sender?.id).toBe(profile.id);
+      gateway.connect({ token: "another-person" });
       expect((await queued())?.sender).toBeUndefined();
     },
   );
@@ -230,8 +232,10 @@ describe("Gateway self-profile ownership", () => {
       1,
     );
     expect(gateway.snapshot.selfUser).toBeUndefined();
+    expect(gateway.snapshot.selfProfileRetrying).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(gateway.snapshot.selfUser?.id).toBe(profile.id);
+    expect(gateway.snapshot.selfProfileRetrying).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(current().request.mock.calls.filter(([method]) => method === "users.self")).toHaveLength(
       2,

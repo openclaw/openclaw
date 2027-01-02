@@ -5,6 +5,10 @@ import { resolveThinkingSelection } from "../../src/agents/model-thinking-defaul
 import { registerSingleProviderPlugin } from "../../src/plugin-sdk/plugin-test-runtime.js";
 import type { ProviderPlugin } from "../../src/plugins/types.js";
 import accountRows from "../fixtures/model-catalog/muse-meta-expected.json" with { type: "json" };
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const profileId = "openclaw/meta-muse-spark-standard";
@@ -65,21 +69,14 @@ it.each(models)(
     for (const level of ["off", "minimal", "low", "medium", "high", "xhigh"] as const) {
       const alternate = prepareThinkingProfileFixture({ ...route, level });
       expect(resolveThinkingSelection({ ...input, preparedModelProfile: alternate })).toStrictEqual(
-        {
-          requestedLevel: level,
-          level,
-          supported: true,
-          requestedProfileDefault: true,
-        },
+        expectedProfileThinking(level, level, true),
       );
     }
     const max = prepareThinkingProfileFixture({ ...route, level: "max" });
     expect(resolveThinkingSelection({ ...input, preparedModelProfile: max })).toStrictEqual(high);
-    expect(resolveThinkingSelection({ ...prepared, level: "max" })).toStrictEqual({
-      requestedLevel: "max",
-      level: "xhigh",
-      supported: false,
-    });
+    expect(resolveThinkingSelection({ ...prepared, level: "max" })).toStrictEqual(
+      expectedThinking("max", "xhigh", false),
+    );
     expect(resolveThinkingSelection({ ...prepared, level: "off" })).toStrictEqual(off);
     const perModel = { [`meta/${modelId}`]: { params: { thinking: false } } };
     const cfg = { agents: { defaults: { models: perModel } } };
@@ -146,11 +143,9 @@ it.each([
   }
   expect(resolveThinkingSelection({ ...prepared, level: "off" })).toStrictEqual(off);
   const cfg = { agents: { defaults: { thinkingDefault: "low" as const } } };
-  expect(resolveThinkingSelection({ ...prepared, cfg })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(resolveThinkingSelection({ ...prepared, cfg })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
   const alternate = prepareThinkingProfileFixture({ ...route, runtime: "embedded", level: "low" });
   const max = prepareThinkingProfileFixture({ ...route, runtime: "embedded", level: "max" });
   expect(resolveThinkingSelection({ ...input, preparedModelProfile: max })).toStrictEqual(
@@ -167,12 +162,9 @@ it.each([
   ).toStrictEqual(high);
   const adapted = { ...input, preparedModelProfile: alternate };
   const compat = { reasoningEffortMap: { low: "medium" }, supportedReasoningEfforts: ["medium"] };
-  expect(resolveThinkingSelection({ ...adapted, catalog: [{ ...row, compat }] })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(resolveThinkingSelection({ ...adapted, catalog: [{ ...row, compat }] })).toStrictEqual(
+    expectedProfileThinking("low", "low", true),
+  );
   for (const overrides of [
     { compat: { supportsReasoningEffort: false } },
     { compat: { reasoningEffortMap: { low: "medium" }, supportedReasoningEfforts: ["low"] } },

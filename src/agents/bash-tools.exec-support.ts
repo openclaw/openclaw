@@ -1,13 +1,13 @@
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import { isExecExitWakeQueueFull } from "./bash-process-control.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import { renderExecOutputTrim } from "./bash-tools.exec-output-trim.js";
 import {
   buildBackgroundExecFollowUp,
   type ExecDroppedOutputFacts,
   type ExecProcessOutcome,
+  EXEC_EARLIER_OUTPUT_OMITTED,
   renderExecDroppedOutputNote,
   renderExecOutputText,
 } from "./bash-tools.exec-output.js";
@@ -39,12 +39,7 @@ export function buildExecRunningResult(
     scopeKey: session.scopeKey,
     exclude: session,
   }).map((other) => `${other.sessionId} (${other.name})`);
-  const followUp = buildBackgroundExecFollowUp(
-    session,
-    yieldMs,
-    otherRunning,
-    isExecExitWakeQueueFull(session),
-  );
+  const followUp = buildBackgroundExecFollowUp(session, yieldMs, otherRunning);
   const deadlineAtMs = session.processActivity?.deadlineAtMs;
   const deadline =
     deadlineAtMs === undefined
@@ -86,6 +81,9 @@ export function buildExecForegroundResult(params: {
   const warning = params.warningText?.trim();
   const warningText = warning ? `${params.warningText}\n\n` : "";
   const retentionCapNote = params.session ? renderExecDroppedOutputNote(params.session) : "";
+  const detailWarning = [warning, retentionCapNote && EXEC_EARLIER_OUTPUT_OMITTED]
+    .filter(Boolean)
+    .join("\n\n");
   const file = params.session?.outputFile;
   const spillPath = file?.path ?? params.session?.logPath;
   const spillTruncated = file?.limitReached === true;
@@ -104,7 +102,7 @@ export function buildExecForegroundResult(params: {
     ...(outcome.status === "failed" ? { timedOut: outcome.timedOut } : {}),
     noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
-    ...(warning ? { warningText: warning } : {}),
+    ...(detailWarning ? { warningText: detailWarning } : {}),
     ...(spillPath
       ? { spill: { path: spillPath, ...(spillTruncated ? { truncated: true } : {}) } }
       : {}),

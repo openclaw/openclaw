@@ -8,15 +8,14 @@ import { expect, it } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import { visitQaSqliteTranscriptEvents } from "../../../../src/plugin-sdk/qa-runtime.js";
 import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../../../src/shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../../src/shared/provider-refusal-notice.test-support.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../../src/state/openclaw-agent-db.paths.js";
 import { closeHttpServer } from "../../../helpers/gateway-integration-fixtures.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { listenLoopback, sendChat } from "./gateway-recovery.test-support.js";
 
 const REFUSAL_EXPLANATION = "Service unavailable. Try again.";
-const REFUSAL_TEXT =
-  "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
-const REFUSAL_NOTICE = `Your request couldn't be completed: ${REFUSAL_TEXT}`;
+const REFUSAL_NOTICE = `Your request couldn't be completed: ${PROVIDER_REFUSAL_NOTICE}`;
 
 type GatewayHistory = {
   messages?: Array<{ role?: unknown; content?: unknown; customType?: unknown }>;
@@ -115,8 +114,8 @@ it.each([false, true])(
   async (withTool) => {
     const provider = await startRefusingAnthropicProvider(withTool);
     const refusalText = withTool
-      ? `${REFUSAL_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
-      : REFUSAL_TEXT;
+      ? `${PROVIDER_REFUSAL_NOTICE} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
+      : PROVIDER_REFUSAL_NOTICE;
     const refusalNotice = withTool
       ? `Your request couldn't be completed: ${refusalText}`
       : REFUSAL_NOTICE;

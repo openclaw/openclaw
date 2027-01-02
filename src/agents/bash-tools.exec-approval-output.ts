@@ -29,6 +29,14 @@ export function buildExecApprovalFollowupTarget(params: ExecHostCommandParams, a
   };
 }
 
+export function buildNonInteractiveApprovalDeniedText(command: string): string {
+  return [
+    "Exec denied (approval_required): this session can't ask for approval, so the command didn't run.",
+    "Use a command that doesn't need approval, or report that this command needs approval.",
+    `Command: ${command}`,
+  ].join("\n");
+}
+
 export function buildExecApprovalDeniedToolResult(
   text: string,
   cwd: string | undefined,
@@ -126,6 +134,13 @@ const UNTRUSTED_OUTPUT_END = "<<<END_UNTRUSTED_EXEC_OUTPUT>>>";
 function buildExecApprovalContinuationGuidance(
   parsed: ReturnType<typeof parseExecApprovalResultText>,
 ): string[] {
+  if (parsed.kind === "approval-read-failed") {
+    return [
+      "The approved command did not start because the node could not read its approval policy.",
+      "Explain the read failure using the diagnostic below. There is no command output.",
+      "Do not retry automatically or continue steps that depend on this command.",
+    ];
+  }
   if (parsed.kind === "outcome-unknown") {
     return [
       "An approved async command has an unknown execution outcome.",

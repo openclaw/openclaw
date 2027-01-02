@@ -1,4 +1,4 @@
-import type { ChatQueueItem } from "./chat-types.ts";
+import type { ChatQueueDisplayItem, ChatQueueItem } from "./chat-types.ts";
 
 type ChatQueuePosition = Pick<ChatQueueItem, "createdAt" | "orderKey">;
 
@@ -19,6 +19,17 @@ export function isMovableChatQueueItem(item: ChatQueueItem): boolean {
       item.sendState === "waiting-idle" ||
       item.sendState === "waiting-reconnect" ||
       item.sendState === "failed")
+  );
+}
+
+export function isMovableGatewayQueueItem(item: ChatQueueDisplayItem): boolean {
+  return (
+    item.serverQueued === true &&
+    item.orderKey !== undefined &&
+    !item.steering &&
+    !item.unconfirmed &&
+    !item.cancelled &&
+    !item.removing
   );
 }
 
@@ -64,4 +75,8 @@ export function reorderChatQueueItems(
   return ordered.flatMap((item, index) =>
     chatQueueOrderKey(item) === keys[index] ? [] : [{ ...item, orderKey: keys[index]! }],
   );
+}
+
+export function isFollowUpQueueMode(mode: ChatQueueItem["queueMode"]): boolean {
+  return mode === "followup" || mode === "collect";
 }

@@ -2,8 +2,9 @@ import type { Transferable } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { Result } from "@openclaw/normalization-core/result";
 import { isSessionActorCommand } from "../config/sessions/session-actor-command.js";
+import { withNewTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { sqlPublicationAnchor } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
   assertTransactionUsable,
@@ -195,6 +196,7 @@ function openAgentDatabaseBackend(
   };
   const withPreparation = <T>(preparation: RequestPreparation | undefined, run: () => T): T => {
     startup = preparation;
+    const execute = () => withNewTranscriptStorage(preparation?.transcriptStorage ?? "v1", run);
     try {
       return preparation?.deletion
         ? withAgentDeletionWorkerCleanup(
@@ -207,9 +209,9 @@ function openAgentDatabaseBackend(
               shared: openShared,
               assertFileCurrent: assertFileIdentity,
             },
-            run,
+            execute,
           )
-        : run();
+        : execute();
     } finally {
       startup = undefined;
     }
@@ -402,6 +404,7 @@ function openAgentDatabaseBackend(
     write: (current: OpenClawAgentDatabase) => T,
     diagnosticContext?: SqliteTransactionOptions["diagnosticContext"],
     singleStatement = false,
+    postgresSessionKey?: string | readonly string[],
   ): T => {
     const opened = openWriter(false, !singleStatement);
     if (!singleStatement) {
@@ -415,7 +418,7 @@ function openAgentDatabaseBackend(
         return write(current);
       },
       options,
-      { operationLabel, diagnosticContext, singleStatement },
+      { operationLabel, diagnosticContext, singleStatement, postgresSessionKey },
     );
   };
   const maintenance = createAgentDatabaseMaintenanceOwner({
@@ -429,6 +432,7 @@ function openAgentDatabaseBackend(
     keyof RegisteredAgentWorkerOperations
   >(createAgentWorkerOperationLoaders(maintenance.operations));
   const context: AgentWorkerOperationContext = {
+    postgresWriter: input.postgresWriter,
     open: openWriter,
     options,
     admit,
@@ -551,6 +555,7 @@ function openAgentDatabaseBackend(
           command.type === "session.turn.commit" && command.input.options.voiceTranscript;
         return Promise.all([
           preparing,
+          registry.prepare("session.entries.replace"),
           voice
             ? import("../config/sessions/session-turn.worker.js").then((turn) =>
                 turn.prepareVoiceTranscriptCommit(),
@@ -598,8 +603,10 @@ function openAgentDatabaseBackend(
             currentSqliteWorkerOperationAdmission.getStore(),
             "Startup preparation admission",
           );
-          return withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
-            prepareStartupWriter(preparation),
+          return withNewTranscriptStorage(preparation.transcriptStorage, () =>
+            withSqliteWorkerOperationAdmissionAsync(scope.owner, () =>
+              prepareStartupWriter(preparation),
+            ),
           );
         }
       }
@@ -662,11 +669,17 @@ function openAgentDatabaseBackend(
         if (!shared.db.isOpen || shared.db.isTransaction) {
           throw new Error("Agent database command left its shared-state participant unsettled");
         }
+        if (input.postgresWriter !== undefined && isPostgresSqlConnection(shared.db)) {
+          shared.db.releaseIdleTransport();
+        }
       }
       if (database) {
         assertTransactionUsable(database.db);
         if (!identity || !database.db.isOpen || database.db.isTransaction) {
           throw new Error("Agent database command left an unsettled native connection");
+        }
+        if (isPostgresSqlConnection(database.db)) {
+          database.db.releaseIdleTransport();
         }
       }
     },

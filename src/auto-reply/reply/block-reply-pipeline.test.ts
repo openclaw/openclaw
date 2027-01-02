@@ -7,6 +7,7 @@ import {
   type ReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 
 afterEach(() => {
@@ -253,6 +254,59 @@ describe("createBlockReplyPipeline content coverage dedup", () => {
     expect(pipeline.hasSentPayload({ text: "```ts\nconst x = 1;\n```withdrawn source" })).toBe(
       false,
     );
+  });
+
+  it.each(["queued", "routed"])(
+    "waits for a late %s receipt before sending a repeated tail",
+    async (route) => {
+      vi.useFakeTimers();
+      const receipt = Promise.withResolvers<void>();
+      const started: string[] = [];
+      const { pipeline, send } = capturePipeline({
+        timeoutMs: 100,
+        onBlockReply: async ({ text }) => {
+          started.push(text ?? "");
+          if (text === "Slow") {
+            if (route === "routed") {
+              await receipt.promise;
+            }
+            setBlockReplyDelivery(receipt.promise.then(() => ({ outcome: "delivered" })));
+          }
+        },
+      });
+      const flushing = send(
+        indexedReply("🚀", 0, [0, 2]),
+        indexedReply("Slow", 0, [2, 6]),
+        indexedReply("🚀", 0, [6, 8]),
+      );
+      await vi.advanceTimersByTimeAsync(120);
+      expect(started).toEqual(["🚀", "Slow"]);
+      receipt.resolve();
+      await flushing;
+      expect(started).toEqual(["🚀", "Slow", "🚀"]);
+      expect(pipeline.hasSentPayload({ text: "🚀Slow🚀" })).toBe(true);
+    },
+  );
+
+  it("keeps custody when the slow send never settles", async () => {
+    vi.useFakeTimers();
+    const receipt = Promise.withResolvers<{ outcome: "delivered" }>();
+    const started: string[] = [];
+    const { pipeline, send } = capturePipeline({
+      timeoutMs: 100,
+      onBlockReply: ({ text }) => {
+        started.push(text ?? "");
+        setBlockReplyDelivery(receipt.promise);
+      },
+    });
+    const flushing = send({ text: "Slow" }, { text: "Tail" });
+    await vi.advanceTimersByTimeAsync(200);
+    await flushing;
+    expect(pipeline.isAborted()).toBe(true);
+    expect(pipeline.isFinalPayloadRetryBlocked?.({ text: "Slow Tail" })).toBe(true);
+    receipt.resolve({ outcome: "delivered" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toEqual(["Slow"]);
   });
 
   it("matches final assembled text to successfully streamed text chunks after abort", async () => {

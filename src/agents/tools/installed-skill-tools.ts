@@ -4,6 +4,7 @@ import {
   getAgentToolAvailabilityBinding,
   type AgentToolAvailabilityBinding,
 } from "../agent-tool-availability.js";
+import { getDeferredSkillCatalog } from "../deferred-skill-catalog.js";
 import {
   readInstalledSkill,
   searchInstalledSkills,
@@ -12,6 +13,7 @@ import {
 import {
   formatSkillInstructions,
   rememberSkillInstructionDelivery,
+  rememberSkillReadIdentity,
   type SkillInstructionResult,
 } from "../skill-instruction-result.js";
 import {
@@ -70,7 +72,8 @@ export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
   options?: { modelContextWindowTokens?: number },
 ): AnyAgentTool[] {
-  if (skills.length === 0) {
+  const deferred = getDeferredSkillCatalog(skills);
+  if (skills.length === 0 && !deferred) {
     return [];
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
@@ -93,11 +96,13 @@ export function createInstalledSkillTools(
           signal?.throwIfAborted();
           const params = asToolParamsRecord(args);
           const authority = readAuthority;
+          const query = readToolStringParam(params, "query", { required: true });
+          const limit = readNumberParam(params, "limit");
           return jsonResult(
             await searchInstalledSkills(
-              skills,
-              readToolStringParam(params, "query", { required: true }),
-              readNumberParam(params, "limit"),
+              deferred ? await deferred(signal) : skills,
+              query,
+              limit,
               signal,
               () => authority !== undefined && readAuthority === authority,
             ),
@@ -129,7 +134,8 @@ export function createInstalledSkillTools(
             required: params.relativePath !== undefined || params.relative_path !== undefined,
             trim: false,
           });
-          const instructions = await readInstalledSkill(skills, name, signal, relativePath);
+          const catalog = deferred ? await deferred(signal, name) : skills;
+          const instructions = await readInstalledSkill(catalog, name, signal, relativePath);
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
             budget,
@@ -139,10 +145,18 @@ export function createInstalledSkillTools(
             content: [{ type: "text" as const, text }],
             details: instructions,
           };
+          const selected = catalog.find((skill) => skill.name === instructions.name);
+          if (selected) {
+            rememberSkillReadIdentity(result, {
+              name: selected.name,
+              filePath: selected.source.filePath,
+              usage: selected.usage,
+            });
+          }
           if (
             relativePath === undefined &&
             whole &&
-            skills.find((skill) => skill.name === name)?.instructionDelivery !== "forwarded"
+            selected?.instructionDelivery !== "forwarded"
           ) {
             rememberSkillInstructionDelivery(result, instructions.content);
           }

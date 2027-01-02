@@ -5,7 +5,9 @@ import {
   createOpenShellSandboxBackendFactory,
   createOpenShellSandboxBackendManager,
 } from "./src/backend.js";
+import type { OpenShellSkillsWorkspacePublication } from "./src/backend.types.js";
 import { createOpenShellPluginConfigSchema, resolveOpenShellPluginConfig } from "./src/config.js";
+import type { OpenShellGuestSkill } from "./src/skill-retirement.js";
 
 export default definePluginEntry({
   id: "openshell",
@@ -32,6 +34,17 @@ export default definePluginEntry({
       return;
     }
     const pluginConfig = resolveOpenShellPluginConfig(api.pluginConfig);
+    const getPublicationStore = () =>
+      api.runtime.state.openKeyedStoreV2<OpenShellSkillsWorkspacePublication>({
+        namespace: "skills-publication",
+        maxEntries: 4096,
+        overflowPolicy: "reject-new",
+      });
+    const getGuestStore = (runtime: string) =>
+      api.runtime.state.openKeyedStoreV2<OpenShellGuestSkill>({
+        namespace: "skills-guest-" + runtime,
+        retention: "retained",
+      });
     const workspace = pluginConfig.worker?.agentWorkspace;
     if (workspace) {
       api.on("before_prompt_build", (_event, context) => {
@@ -60,9 +73,21 @@ export default definePluginEntry({
       factory: createOpenShellSandboxBackendFactory({
         config: api.config,
         pluginConfig,
+        getPublicationStore,
+        getGuestStore,
       }),
       manager: createOpenShellSandboxBackendManager({
         pluginConfig,
+        getPublicationStore,
+        clearGuestStore: async (runtime) => {
+          try {
+            await getGuestStore(runtime).clear();
+          } catch {
+            api.logger.warn(
+              "Removed the OpenShell sandbox but could not clear its skill publication records.",
+            );
+          }
+        },
       }),
       resolveWorkdir: () => pluginConfig.remoteWorkspaceDir,
     });

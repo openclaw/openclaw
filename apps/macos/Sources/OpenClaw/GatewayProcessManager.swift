@@ -734,9 +734,15 @@ final class GatewayProcessManager {
             }
         }
         self.lastEnvironmentRefresh = now
+        self.environmentRefreshTask?.cancel()
+        if PostUpdateController.shared.isRecoveringRuntime {
+            self.environmentRefreshTask = nil
+            self.environmentStatus = .checking
+            return
+        }
         self.environmentRefreshTask = Task { [weak self] in
             let status = await GatewayEnvironment.check()
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.environmentStatus = status
             self.environmentRefreshTask = nil
         }

@@ -104,7 +104,17 @@ function derivedWorkspaceSegmentPattern(includeLegacyAgp: boolean, includeLegacy
   ].join("|")})(?![^/])`;
 }
 
-export const IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS = ["dist", ".cache/openclaw-bun"] as const;
+export const BUN_CACHE_ROOT = ".cache/openclaw-bun";
+export const IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS = ["dist", BUN_CACHE_ROOT] as const;
+const BUN_CACHE_FILE =
+  /^openclaw-v\d+\.\d+\.\d+-\d{8}-[0-9a-f]{10}-webkit-[0-9a-f]{10}(?:-r\d+)?\/(?:SHA256SUMS|manifest\.json|bun-(?:darwin|linux)-(?:aarch64|x64)\.zip)$/u;
+
+export function isBunCacheFile(relative: string): boolean {
+  return (
+    relative.startsWith(BUN_CACHE_ROOT + "/") &&
+    BUN_CACHE_FILE.test(relative.slice(BUN_CACHE_ROOT.length + 1))
+  );
+}
 
 export function isWorkspaceBuildOutput(relative: string): boolean {
   return IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some(

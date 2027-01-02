@@ -1,18 +1,29 @@
-import { createApiRegistry, createNodeLlmRuntime, type Context } from "@openclaw/ai";
+import {
+  createApiRegistry,
+  createNodeLlmRuntime,
+  type CacheRetention,
+  type Context,
+} from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { expect, it, vi } from "vitest";
 import { makeModel } from "./model-contract-cases.test-support.js";
+import { applyConfigDefaults } from "./provider-policy-api.js";
 
 async function captureMessagesBody(
   modelId: string,
   route: "raw" | "simple",
   reasoning?: "off" | "xhigh",
+  fixture?: { apiKey: string; systemPrompt: string; cacheRetention: CacheRetention | undefined },
 ) {
   const model = makeModel(modelId);
   const context: Context = {
+    ...(fixture ? { systemPrompt: fixture.systemPrompt } : {}),
     messages: [{ role: "user", content: "hello", timestamp: 0 }],
   };
-  const options = { apiKey: "synthetic-api-key", cacheRetention: "none" as const };
+  const options = {
+    apiKey: fixture?.apiKey ?? "synthetic-api-key",
+    cacheRetention: fixture ? fixture.cacheRetention : ("none" as const),
+  };
   const before = structuredClone({ model, context, options });
   let payload: Record<string, unknown> | undefined;
   const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
@@ -66,6 +77,56 @@ async function captureMessagesBody(
 }
 
 it.each([
+  ["API key seed", undefined, false, "short", { type: "ephemeral" }],
+  ["OAuth environment", undefined, true, undefined, { type: "ephemeral", ttl: "1h" }],
+  ["explicit API key none", "none", false, "none", undefined],
+  ["explicit OAuth none", "none", true, "none", undefined],
+] as const)(
+  "preserves %s cache precedence through Anthropic Messages",
+  async (_name, explicit, oauth, seeded, cacheControl) => {
+    const modelId = "claude-opus-5";
+    const modelRef = `anthropic/${modelId}`;
+    const apiKey = oauth ? "sk-ant-oat01-synthetic" : "synthetic-api-key";
+    const env = {
+      OPENCLAW_CACHE_RETENTION: "long",
+      ANTHROPIC_API_KEY: "synthetic-api-key",
+      ...(oauth ? { ANTHROPIC_OAUTH_TOKEN: apiKey } : {}),
+    };
+    const config = applyConfigDefaults({
+      env,
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: modelRef },
+            ...(explicit === undefined
+              ? {}
+              : { models: { [modelRef]: { params: { cacheRetention: explicit } } } }),
+          },
+        },
+      },
+    });
+    const cacheRetention = config.agents?.defaults?.models?.[modelRef]?.params?.cacheRetention;
+    expect(cacheRetention).toBe(seeded);
+
+    vi.stubEnv("OPENCLAW_CACHE_RETENTION", env.OPENCLAW_CACHE_RETENTION);
+    try {
+      const systemPrompt = "Stable bootstrap fixture.";
+      const payload = await captureMessagesBody(modelId, "simple", undefined, {
+        apiKey,
+        systemPrompt,
+        cacheRetention: cacheRetention as CacheRetention | undefined,
+      });
+      const system = payload?.system as { text?: string; cache_control?: unknown }[];
+      const stable = system.find(({ text }) => text === systemPrompt);
+      expect(stable).toBeDefined();
+      expect(stable?.cache_control).toEqual(cacheControl);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it.each([
   ["claude-opus-4-7", undefined],
   ["claude-opus-4-8", undefined],
   ["claude-opus-5", undefined],
@@ -74,6 +135,8 @@ it.each([
   ["sonnet-5", undefined],
   ["claude-sonnet-5-20261101", undefined],
   ["us.anthropic.claude-opus-5-v1:0", undefined],
+  ["claude-opus-5-6", "medium"],
+  ["claude-sonnet-5-6", "medium"],
   ["claude-opus-5-5", "medium"],
   ["claude-sonnet-5-5", undefined],
   ["claude-haiku-5-5", undefined],

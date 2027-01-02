@@ -181,6 +181,15 @@ export async function runHeaderSessionOperation(
     case "move-to-top-level":
       await promoteSession(host, session, scope);
       break;
+    case "hand-over":
+      await patchSession(
+        host,
+        session,
+        { sidebarParentKey: action.parentKey, reportsToParent: true },
+        scope,
+        { sessionScope: true },
+      );
+      break;
     case "move-to-group":
       return await assignCategory(action.category);
     case "snooze":

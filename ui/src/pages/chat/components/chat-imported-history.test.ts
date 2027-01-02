@@ -97,7 +97,10 @@ it("localizes retained message copy labels, catalog truncation, and the open out
   }
   root = mountSolid(
     () => [
-      createComponent(MessageActions, { details: { markdown: "Answer" }, options: {} }),
+      createComponent(MessageActions, {
+        details: { markdown: "Answer", copyMarkdown: "Answer" },
+        options: {},
+      }),
       ...messages.map((message, index) =>
         createComponent(GroupedMessage, {
           preparation: prepareChatMessageRender(message),

@@ -131,7 +131,11 @@ function isAcpCommand(
   if (!command) {
     return false;
   }
-  const parts = unwrapEnvCommand(splitCommandParts(command));
+  const argv = splitCommandParts(command);
+  const parts = unwrapEnvCommand(argv);
+  if (parts[0] === process.execPath && argv[1] === "BUN_BE_BUN=1" && parts !== argv) {
+    return basename(parts[1] ?? "") === `${params.executableName}-wrapper.mjs`;
+  }
   if (!parts.length) {
     return false;
   }

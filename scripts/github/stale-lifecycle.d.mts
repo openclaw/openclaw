@@ -1,4 +1,8 @@
 export const closeMessage: string;
+export function verifiedReadyHandoff(
+  snapshot: Record<string, unknown>,
+  now?: number,
+): { state: "ready" | "not-ready" | "unknown"; since?: number; reason?: string };
 export interface StaleDecision {
   number: number;
   head: string | null;
@@ -6,10 +10,13 @@ export interface StaleDecision {
   lane: string;
   action: "preserve" | "warn" | "unmark" | "close";
   reason: string;
+  task?: "review" | "proof decision" | "maintainer decision" | "product decision" | "authorize CI";
+  since?: number;
   warning?: number;
   witness?: string;
   eligibleAt?: string;
   closeComment?: number;
+  legacyClose?: boolean;
   commentId?: number;
 }
 export function evaluateItem(
@@ -40,6 +47,14 @@ export function runStaleLifecycle(options: {
   now?: () => number;
 }): Promise<{
   decisions: StaleDecision[];
+  maintainerQueue: Array<{
+    number: number;
+    kind: StaleDecision["kind"];
+    task: NonNullable<StaleDecision["task"]>;
+    since: string;
+    due: string;
+    priority: "remind" | "escalate";
+  }>;
   closed: number;
   remainingClosures: number;
   next: number | null;
@@ -50,8 +65,11 @@ export function runStaleLifecycle(options: {
   unfinished: boolean;
 }>;
 
-export function policyFor(item: unknown): { lane: string; inactiveDays: number; graceDays: number };
-export function noticeBody(item: unknown): string;
+export function policyFor(
+  item: unknown,
+  ownership?: string | null,
+): { lane: string; inactiveDays: number; graceDays: number };
+export function noticeBody(item: unknown, ownership?: string | null): string;
 export function closeBody(item: unknown, warning?: number, activity?: number): string;
 export function auditRecentBugClosures(
   options: unknown,
