@@ -140,7 +140,8 @@ export function createReferenceComposerBinding(
           }
         : undefined;
       startsGroup = false;
-      if (beforePick || !hasCompletedSkill()) {
+      const standalone = isStandaloneInsertion(inputType);
+      if (standalone || !hasCompletedSkill()) {
         entryHistory = snapshot();
         if (previousInput) {
           const history = inputType?.startsWith("history");
@@ -156,7 +157,7 @@ export function createReferenceComposerBinding(
               after: previousInput,
             });
           }
-          if (history || isStandaloneInsertion(inputType)) {
+          if (history || standalone) {
             retainStep(journal, {
               inputType,
               before: previousInput,

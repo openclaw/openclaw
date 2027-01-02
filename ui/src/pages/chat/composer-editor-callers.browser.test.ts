@@ -454,6 +454,19 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [] });
     });
 
+    it("sends a literal skill name inside a Markdown destination", async () => {
+      const before = "[Review](/chat?session=agent:main:review) [docs](https://example.org/?q=";
+      const { f, input } = withSkill(`${before})`);
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      focusComposerInput(input);
+      selectComposerInput(input, before.length, before.length);
+      await userEvent.keyboard("$cla");
+      await vi.dynamicImportSettled();
+      expect(f.options()).toHaveLength(0);
+      await userEvent.keyboard("{Enter}");
+      expect(f.send).toHaveBeenCalledWith({ draft: `${before}$cla)`, mentions: [] });
+    });
+
     it("cancels pending skill Enter when the draft changes before classification", async () => {
       const { f, input } = withSkill("");
       focusComposerInput(input);
@@ -712,6 +725,27 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
       f.expectValue("Use $clawhub ");
       expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("keeps both pastes undoable when a skill follows a URL", async () => {
+      const { f, input } = withSkill("");
+      const initial = "Budget $20: ";
+      focusComposerInput(input);
+      await userEvent.keyboard(initial);
+      await vi.dynamicImportSettled();
+      const url = "https://example.org/notes ";
+      const pasted = initial + url;
+      f.edit(pasted, { inputType: "insertFromPaste", data: url });
+      f.edit(`${pasted}$clawhub`, { inputType: "insertFromPaste", data: "$clawhub" });
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      for (const value of [pasted, initial]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(value);
+      }
+      for (const value of [pasted, `${pasted}$clawhub`]) {
+        await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
+        f.expectValue(value);
+      }
     });
 
     it("keeps paste and typing steps before a skill choice while activation is pending", async () => {

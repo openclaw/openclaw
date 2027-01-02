@@ -86,7 +86,7 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
     editing,
     hasSkillSyntax: true,
     plain: !/[`~\t]| {4}/u.test(value),
-    recheckContext: value.includes("![") || (value.includes("$") && value.includes("://")),
+    recheckContext: value.includes("![") || (value.includes("$") && value.includes("//")),
     firstContent,
     leadingEnd,
     maxCommandNameLength:
