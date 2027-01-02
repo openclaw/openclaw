@@ -274,7 +274,10 @@ function readCallRecordEvent(
   }
 }
 
-async function readCallRecordEvents(stores: CallRecordStateStores): Promise<CallRecord[]> {
+async function readCallRecordEvents(
+  stores: CallRecordStateStores,
+  requireRecovery = false,
+): Promise<CallRecord[]> {
   const entries = (await stores.events.entries()).toSorted(
     (a, b) => a.createdAt - b.createdAt || a.key.localeCompare(b.key),
   );
@@ -312,6 +315,8 @@ async function readCallRecordEvents(stores: CallRecordStateStores): Promise<Call
     }
     if (call) {
       sqliteCalls.push({ call, entry });
+    } else if (requireRecovery && entry.value.requesterCallId) {
+      throw new Error("Unreadable requester recovery snapshot");
     }
   }
   return sqliteCalls
@@ -418,12 +423,18 @@ export async function persistCallRecord(
 export async function loadActiveCallsFromStore(
   storePath: string,
   stateRuntime?: VoiceCallStateRuntime["state"],
+  options?: { requireRecovery: boolean },
 ) {
-  const stores = tryCreateCallRecordStateStores(storePath, stateRuntime);
   let calls: CallRecord[] = [];
   try {
-    calls = stores ? await readCallRecordEvents(stores) : [];
+    calls = await readCallRecordEvents(
+      createCallRecordStateStores(storePath, stateRuntime),
+      options?.requireRecovery,
+    );
   } catch (err) {
+    if (options?.requireRecovery) {
+      throw err;
+    }
     console.error("[voice-call] Failed to read SQLite call records:", err);
   }
   const callMap = new Map<CallId, CallRecord>();

@@ -205,7 +205,23 @@ export async function initiateCall(
       }
     }
     await ctx.mutationQueue.enqueue("state", async () => {
-      await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+      try {
+        await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+      } catch (error) {
+        if (opts.requesterConsult) {
+          await persistCallRecord(
+            ctx.storePath,
+            {
+              ...callRecord,
+              state: "failed",
+              endReason: "failed",
+              endedAt: Date.now(),
+            },
+            ctx.stateRuntime,
+          );
+        }
+        throw error;
+      }
       ctx.activeCalls.set(callId, callRecord);
       ctx.pendingCallAdmissions.delete(callId);
     });

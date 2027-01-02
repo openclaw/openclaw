@@ -262,7 +262,14 @@ export class CallManager {
         return;
       }
     }
-    const persisted = await loadActiveCallsFromStore(this.storePath, this.stateRuntime);
+    const restore = () =>
+      loadActiveCallsFromStore(this.storePath, this.stateRuntime, { requireRecovery: true });
+    const persisted = await restore().catch((error: unknown) => {
+      if (this.closing) {
+        throw error;
+      }
+      return restore();
+    });
     if (this.closing) {
       return;
     }

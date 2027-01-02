@@ -107,6 +107,8 @@ async function createDelayedStore(
   let failPrune = false;
   let loseReceipt = false;
   let failReceiptLookup = false;
+  let readFault: "events" | "chunks" | undefined;
+  let faultsRemaining = 0;
   setVoiceCallStateRuntime({
     state: {
       resolveStateDir: () => storePath,
@@ -116,6 +118,28 @@ async function createDelayedStore(
         });
         return {
           ...store,
+          async entries() {
+            if (
+              readFault === "events" &&
+              options.namespace === "call-record-events" &&
+              faultsRemaining > 0
+            ) {
+              faultsRemaining--;
+              throw new Error("Synthetic recovery read failure");
+            }
+            return store.entries();
+          },
+          async lookupMany(keys: readonly string[]) {
+            if (
+              readFault === "chunks" &&
+              options.namespace === "call-record-event-chunks" &&
+              faultsRemaining > 0
+            ) {
+              faultsRemaining--;
+              throw new Error("Synthetic recovery read failure");
+            }
+            return store.lookupMany(keys);
+          },
           async lookup(key: string) {
             if (options.namespace === "call-record-events" && failReceiptLookup && !loseReceipt) {
               failReceiptLookup = false;
@@ -193,6 +217,10 @@ async function createDelayedStore(
           }),
         ),
       ),
+    failRecoveryReads(kind: "events" | "chunks", count: number) {
+      readFault = kind;
+      faultsRemaining = count;
+    },
     loseNextReceipt(failRead = false) {
       failReceiptLookup = failRead;
       loseReceipt = true;
@@ -412,6 +440,71 @@ it("releases only the matching leg and never grants callback admission retroacti
   expect(store.manager.getCallByProviderCallId("prov-return")).toBeUndefined();
   expect((await store.read("held"))?.providerCallId).toBe("prov-held");
 });
+
+it("does not restore a carrier hold for an unsent dial after a lost initial receipt and readback", async () => {
+  const store = await createDelayedStore({ provider: new FakeProvider("twilio") });
+  const dial = vi.spyOn(store.provider, "initiateCall");
+  store.loseNextReceipt(true);
+  await expect(
+    store.manager.initiateCall("+15550000001", undefined, {
+      mode: "conversation",
+      requesterConsult: {
+        sessionKey: "agent:main:project",
+        sessionId: "original",
+        lifecycleRevision: null,
+        bindCall: vi.fn(),
+        run: vi.fn(),
+      },
+    }),
+  ).rejects.toThrow("Synthetic lost event acknowledgement");
+  expect(dial).not.toHaveBeenCalled();
+  const events = await store.manager.getCallHistory();
+  expect(events.at(-1)).toMatchObject({
+    state: "failed",
+    endReason: "failed",
+    callId: events[0]?.callId,
+  });
+  await store.manager.stop();
+  const restored = new CallManager(store.config, store.storePath);
+  onTestFinished(() => restored.stop());
+  await restored.initialize(store.provider, "https://fixture.invalid/voice/webhook");
+  expect(await restored.getPendingRecoveries()).toEqual([]);
+  expect((await restored.initiateCall("+15550000002")).success).toBe(true);
+  expect(dial).toHaveBeenCalledOnce();
+});
+
+it.each(["events", "chunks"] as const)(
+  "keeps dial admission closed until recovery can read %s",
+  async (kind) => {
+    const store = await createDelayedStore({
+      initialize: false,
+      provider: new FakeProvider("twilio"),
+    });
+    const dial = vi.spyOn(store.provider, "initiateCall");
+    await store.persist("held", "leg", {
+      provider: "twilio",
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    store.provider.getCallStatusResult = { status: "unknown", isUnknown: true, isTerminal: false };
+    store.failRecoveryReads(kind, 2);
+    const startup = store.initialize();
+    const blocked = store.manager.initiateCall("+15550000002");
+    await Promise.all([
+      expect(startup).rejects.toThrow("Synthetic recovery read failure"),
+      expect(blocked).rejects.toThrow("Synthetic recovery read failure"),
+    ]);
+    await expect(store.manager.initiateCall("+15550000002")).rejects.toThrow(
+      "Synthetic recovery read failure",
+    );
+    store.failRecoveryReads(kind, 1);
+    await store.initialize();
+    expect(await store.manager.getPendingRecoveries()).toMatchObject([
+      { callId: "held", providerCallId: "leg" },
+    ]);
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+    expect(dial).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["lost", "late-id", "write-fault", "restored"])(
   "only settles an uncertain Telnyx dial in the placing manager: %s",
