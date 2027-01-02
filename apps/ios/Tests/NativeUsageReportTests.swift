@@ -175,7 +175,7 @@ struct NativeUsageReportTests {
         #expect(names.model("opus", provider: nil) == "Claude Opus")
         #expect(names.model("vendor/opus", provider: "router") == "Routed Opus")
         #expect(names.model("vendor/beta", provider: "alternate") == "Vendor Beta")
-        #expect(names.model("other/beta", provider: "router") == "beta")
+        #expect(names.model("other/beta", provider: "router") == "other/beta")
         #expect(names.model("foo", provider: "a") == "foo")
         #expect(names.model("plain", provider: "x") == "plain")
         #expect(names.model("blank", provider: nil) == "blank")

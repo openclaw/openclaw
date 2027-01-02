@@ -42,10 +42,10 @@ public enum ChatModelDisplayName {
         let id = self.bareID(reference)
         var parts = id.components(separatedBy: "-")
         guard parts.count >= 2, !parts.contains(where: { $0.isEmpty || ($0.count >= 4 && $0.allSatisfy(\.isNumber)) })
-        else { return id }
+        else { return reference }
         switch parts[0] {
         case "claude" where parts.count >= 3 && ["opus", "sonnet", "haiku", "fable"].contains(parts[1]):
-            guard parts[2].first?.isNumber == true else { return id }
+            guard parts[2].first?.isNumber == true else { return reference }
             if parts.count == 4, parts[2].allSatisfy(\.isNumber), parts[3].allSatisfy(\.isNumber) {
                 let minor = parts.removeLast()
                 parts[2] += "." + minor
@@ -56,7 +56,7 @@ public enum ChatModelDisplayName {
         case "gemini" where parts[1].first?.isNumber == true:
             break
         default:
-            return id
+            return reference
         }
         return parts.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }

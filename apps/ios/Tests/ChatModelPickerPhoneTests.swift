@@ -471,7 +471,7 @@ struct ChatModelPickerPhoneTests {
         let routed = OpenClawChatModelChoice(
             modelID: "anthropic/claude-opus-4-1", name: "My Review Model", provider: "router", contextWindow: nil)
         model.modelChoices = [routed]
-        unlisted.modelProvider = "anthropic"
+        unlisted.modelProvider = "claude-cli"
         for (id, name) in [
             ("claude-opus-4-1", "My Review Model"),
             ("claude-opus-4-5", "Claude Opus 4.5"), ("gpt-4.1-mini", "GPT-4.1 Mini"),

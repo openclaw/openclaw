@@ -32,6 +32,13 @@ final class ChatModelFallbackTests: XCTestCase {
         var replay = route
         replay.idempotencyKey = nil
         let switchModel = try self.notice(to: "anthropic/claude-sonnet-4", reason: "timeout", id: "switch")
+        let choices = ["openai/gpt-4o", "anthropic/claude-sonnet-4"].map { ref in
+            OpenClawChatModelChoice(
+                modelID: ref, name: "Review", provider: String(ref.prefix { $0 != "/" }), contextWindow: nil)
+        }
+        XCTAssertEqual(
+            switchModel.modelFallback?.label(choices: choices),
+            "Model: openai/gpt-4o → anthropic/claude-sonnet-4")
         let restore = try self.notice(
             from: "anthropic/claude-sonnet-4", to: "openai/gpt-4o", reason: nil, phase: "restored", id: "back")
         let next = try self.notice(id: "next", run: "other")

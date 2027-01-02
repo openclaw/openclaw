@@ -119,14 +119,16 @@ struct AutomationDetail: View {
                 }
                 ForEach(Array(runs.prefix(3).enumerated()), id: \.offset) { _, entry in
                     NavigationLink {
-                        AutomationRunDetail(entry: entry, model: entry.model.map { self.modelName($0) })
+                        AutomationRunDetail(
+                            entry: entry,
+                            model: entry.model.map { self.modelName($0, provider: entry.provider) })
                     } label: { AutomationRunRow(entry: entry) }
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity)
             }
             NavigationLink {
-                AutomationRuns(gateway: self.gateway, jobID: job.id, modelName: { self.modelName($0) })
+                AutomationRuns(gateway: self.gateway, jobID: job.id, modelName: self.modelName)
             } label: { Text("Run history").font(OpenClawType.body) }
         } header: { Text("Recent runs").font(OpenClawType.footnote) }
     }
@@ -191,10 +193,10 @@ struct AutomationDetail: View {
         }
     }
 
-    private func modelName(_ reference: String?) -> String {
+    private func modelName(_ reference: String?, provider: String? = nil) -> String {
         guard let reference else { return String(localized: "Agent default") }
         let choices = self.catalog?.agent == self.job?.agentId ? self.catalog?.models : nil
-        return ChatModelDisplayName.name(reference, choices: choices ?? [])
+        return ChatModelDisplayName.name(reference, provider: provider, choices: choices ?? [])
     }
 
     // MARK: - Actions
@@ -504,7 +506,7 @@ private struct AutomationRunDetail: View {
 struct AutomationRuns: View {
     let gateway: AutomationGateway
     let jobID: String
-    var modelName: (String) -> String = { $0 }
+    let modelName: (String?, String?) -> String
     @State private var entries: [AutomationGateway.Runs.Entry] = []
     @State private var nextOffset: Int?
     @State private var loaded = false
@@ -525,7 +527,7 @@ struct AutomationRuns: View {
             }
             ForEach(Array(self.entries.enumerated()), id: \.offset) { _, entry in
                 NavigationLink {
-                    AutomationRunDetail(entry: entry, model: entry.model.map(self.modelName))
+                    AutomationRunDetail(entry: entry, model: entry.model.map { self.modelName($0, entry.provider) })
                 } label: { AutomationRunRow(entry: entry) }
             }
             if let offset = self.nextOffset {

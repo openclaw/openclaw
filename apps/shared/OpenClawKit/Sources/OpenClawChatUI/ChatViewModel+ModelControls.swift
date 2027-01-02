@@ -540,10 +540,14 @@ extension OpenClawChatViewModel {
         #else
         guard let resolvedID else { return "Default" }
         #endif
-        guard let choice = self.modelChoice(modelID: resolvedID, provider: nil),
-              ChatModelDisplayName.catalogName(choice.name, id: choice.modelID) != nil
-        else {
-            return ChatModelDisplayName.name(resolvedID, choices: self.modelChoices)
+        guard let choice = self.modelChoice(modelID: resolvedID, provider: nil) else {
+            #if os(iOS)
+            let ref = self.composerInlineModelRef
+            return ChatModelDisplayName.name(
+                ref?.modelID ?? resolvedID, provider: ref?.provider, choices: self.modelChoices)
+            #else
+            return ChatModelDisplayName.bareID(resolvedID)
+            #endif
         }
         return Self.shortModelLabel(name: choice.name, provider: choice.provider, modelID: choice.modelID)
     }
@@ -566,7 +570,11 @@ extension OpenClawChatViewModel {
 
     nonisolated static func shortModelLabel(name: String, provider: String, modelID: String) -> String {
         guard let trimmed = ChatModelDisplayName.catalogName(name, id: modelID) else {
+            #if os(iOS)
             return ChatModelDisplayName.formattedID(modelID)
+            #else
+            return ChatModelDisplayName.bareID(modelID)
+            #endif
         }
         let providerLabel = provider
             .split(whereSeparator: { $0 == "-" || $0 == "_" })

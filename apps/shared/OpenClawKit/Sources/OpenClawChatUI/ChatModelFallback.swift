@@ -40,7 +40,11 @@ struct ChatModelFallback: Codable, Hashable, Sendable {
         let source = Self.modelName(self.fromModel, choices: choices, includeMaker: needsMaker)
         let destination = Self.modelName(self.toModel, choices: choices, includeMaker: needsMaker)
         if restored { return String(format: String(localized: "Back to %@"), destination) }
-        return String(format: String(localized: "Model: %@ → %@"), source, destination)
+        let sameLabel = source == destination
+        return String(
+            format: String(localized: "Model: %@ → %@"),
+            sameLabel ? self.fromModel : source,
+            sameLabel ? self.toModel : destination)
     }
 
     private static func modelName(_ ref: String, choices: [OpenClawChatModelChoice], includeMaker: Bool) -> String {
