@@ -14,6 +14,7 @@ export type CliSessionBinding = {
   authProfileId?: string;
   authEpoch?: string;
   authEpochVersion?: number;
+  nativeLoginFingerprint?: string;
   extraSystemPromptHash?: string;
   messageToolPolicyHash?: string;
   promptToolNamesHash?: string;

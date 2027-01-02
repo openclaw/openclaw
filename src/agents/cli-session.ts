@@ -98,6 +98,7 @@ export function setCliSessionBinding(
     nextBinding.transcriptCursor = transcriptCursor;
   }
   for (const field of [
+    "nativeLoginFingerprint",
     "extraSystemPromptHash",
     "messageToolPolicyHash",
     "promptToolNamesHash",

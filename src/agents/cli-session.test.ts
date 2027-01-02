@@ -65,6 +65,7 @@ describe("cli-session helpers", () => {
       sessionId: "cli-session-1",
       forceReuse: true,
       ...fingerprint,
+      nativeLoginFingerprint: "a".repeat(64),
       messageToolPolicyHash: "message-policy-hash",
       promptToolNamesHash: "prompt-tools-hash",
       cwdHash: "cwd-hash",

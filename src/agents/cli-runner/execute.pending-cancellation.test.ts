@@ -4,6 +4,7 @@ import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveCliTranscriptResumeStart } from "../../config/sessions/cli-session-binding.js";
 import * as claudeHistory from "../../gateway/cli-session-history.claude.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
@@ -17,6 +18,10 @@ import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { createAgentRunDirectAbortError, isErrorFromAgentRunStop } from "../run-termination.js";
+import {
+  makeAgentAssistantMessage,
+  makeAgentUserMessage,
+} from "../test-helpers/agent-message-fixtures.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -218,6 +223,7 @@ describe("CLI execution cancellation", () => {
   async function expectStoppedToolSession(
     bind: boolean,
     toolFrames: (sessionId: string, transcript: string) => AsyncIterable<Record<string, unknown>>,
+    accountChanged = false,
   ) {
     const workspaceDir = tempDirs.make("openclaw-stopped-tool-");
     const configDir = path.join(workspaceDir, "claude");
@@ -225,14 +231,31 @@ describe("CLI execution cancellation", () => {
     await fs.mkdir(nativeProject, { recursive: true });
     let sessionId: string | undefined;
     const stop = createAgentRunDirectAbortError("user-stop");
-    const persist = vi.fn();
+    const persist =
+      vi.fn<NonNullable<PreparedCliRunContext["params"]["persistStoppedFirstCliSession"]>>();
     context = buildContext("stopped-after-tool");
     context.workspaceDir = workspaceDir;
     context.params.abortSignal = controller.signal;
     context.params.assertCurrent = () => controller.signal.throwIfAborted();
     context.params.persistStoppedFirstCliSession = persist;
     context.params.cliSessionBinding = { sessionId: "invalidated-session" };
-    context.reusableCliSession = { mode: "invalidate", invalidatedReason: "prompt-tools" };
+    context.reusableCliSession = {
+      mode: "invalidate",
+      invalidatedReason: accountChanged ? "auth-epoch" : "prompt-tools",
+    };
+    context.transcriptCursor = {
+      localSessionId: context.params.sessionId,
+      entryId: "a-pending",
+      runId: context.params.runId,
+    };
+    if (accountChanged) {
+      context.cliHistoryAdmission = {
+        replaysHistory: false,
+        bindsNativeLogin: true,
+        accountFingerprint: "b".repeat(64),
+        invalidatesNativeSession: true,
+      };
+    }
     context.preparedBackend.env = { CLAUDE_CONFIG_DIR: configDir };
     configurePlugin(
       context,
@@ -255,6 +278,34 @@ describe("CLI execution cancellation", () => {
       expect(persist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }), {
         replacesInvalidatedSessionId: "invalidated-session",
       });
+      const binding = persist.mock.calls[0]?.[0];
+      if (accountChanged) {
+        const messages = [
+          makeAgentAssistantMessage({ content: [{ type: "text", text: "A reply" }] }),
+          makeAgentUserMessage({ content: "A preserved message" }),
+          makeAgentUserMessage({ content: "B current request" }),
+        ];
+        const entries = ["a-reply", "a-pending", "b-request"].map((id, index) => ({
+          type: "message" as const,
+          id,
+          parentId: null,
+          timestamp: new Date(index).toISOString(),
+          message: messages[index]!,
+        }));
+        const start = resolveCliTranscriptResumeStart({
+          entries,
+          binding,
+          localSessionId: context.params.sessionId,
+          lastOrdinaryReply: 0,
+          windowStart: 0,
+        });
+        expect(entries.slice(start).map((row) => row.message.content)).toEqual([
+          "B current request",
+        ]);
+        expect(binding?.nativeLoginFingerprint).toBe("b".repeat(64));
+      } else {
+        expect(binding?.transcriptCursor).toBeUndefined();
+      }
     } else {
       expect(persist).not.toHaveBeenCalled();
     }
@@ -262,6 +313,7 @@ describe("CLI execution cancellation", () => {
 
   it.each([
     { saved: "matched result", bind: true },
+    { saved: "changed account result", bind: true, accountChanged: true },
     { saved: "call outside the transcript tail", bind: true },
     { saved: "only a tool call", bind: false },
     { saved: "another call's result", bind: false },
@@ -270,7 +322,7 @@ describe("CLI execution cancellation", () => {
     { saved: "another session's result", bind: false },
   ])(
     "stops a Claude replacement turn after a tool result with $saved on disk",
-    async ({ saved, bind }) => {
+    async ({ saved, bind, accountChanged = false }) => {
       const tool = {
         type: "assistant",
         uuid: "assistant-record",
@@ -287,7 +339,7 @@ describe("CLI execution cancellation", () => {
           content: [{ type: "tool_result", tool_use_id: "read-1", content: "done" }],
         },
       };
-      await expectStoppedToolSession(bind, async function* (sessionId, transcript) {
+      const frames = async function* (sessionId: string, transcript: string) {
         yield { ...tool, session_id: sessionId };
         const savedResult = {
           ...result,
@@ -329,7 +381,8 @@ describe("CLI execution cancellation", () => {
           await fs.appendFile(transcript, JSON.stringify({ ...running, sessionId }) + "\n");
           yield { ...running, session_id: sessionId };
         }
-      });
+      };
+      await expectStoppedToolSession(bind, frames, accountChanged);
     },
   );
 

@@ -31,6 +31,7 @@ export type CliHistoryAdmission = {
   liveForkRequester?: LiveCliForkRequester;
   accountFingerprint?: string;
   bindsNativeLogin: boolean;
+  invalidatesNativeSession?: boolean;
 };
 
 function cliHistoryAccountDecision(
@@ -79,13 +80,14 @@ export async function admitCliHistoryAccount(
   }
   const provider = normalizeProviderId(params.provider);
   const { credential, preparedBackend } = identity;
-  const nativeLoginOwner =
-    credential ||
-    !preparedBackend ||
-    !isNativeCliLoginAttestationEnabled(provider, params.config) ||
-    resolveCliExecutionTarget({ params, backendId: provider }).kind === "node"
-      ? undefined
-      : (await resolveNativeCliLoginOwner(provider, resolveCliChildEnv(preparedBackend).env)).owner;
+  const attestsNativeLogin =
+    !credential &&
+    preparedBackend &&
+    isNativeCliLoginAttestationEnabled(provider, params.config) &&
+    resolveCliExecutionTarget({ params, backendId: provider }).kind !== "node";
+  const nativeLoginOwner = attestsNativeLogin
+    ? (await resolveNativeCliLoginOwner(provider, resolveCliChildEnv(preparedBackend).env)).owner
+    : undefined;
   const owner =
     credential?.type === "oauth"
       ? credential.accountId?.trim() || credential.email?.trim()
@@ -126,6 +128,7 @@ export async function admitCliHistoryAccount(
     };
   }
   let replaysHistory = false;
+  let invalidatesNativeSession = false;
   let forkRequesterUserEntryId: string | undefined;
   await patchSessionEntryCore(
     target,
@@ -135,6 +138,11 @@ export async function admitCliHistoryAccount(
       }
       const decision = cliHistoryAccountDecision(current, accountFingerprint);
       replaysHistory = decision.replaysHistory;
+      const nativeOwner = params.cliSessionBinding?.nativeLoginFingerprint;
+      invalidatesNativeSession = Boolean(
+        attestsNativeLogin &&
+        (nativeOwner ? nativeOwner !== accountFingerprint : !decision.replaysHistory),
+      );
       forkRequesterUserEntryId = current.forkRequesterUserEntryId;
       return decision.next ? { cliHistoryBoundary: decision.next } : {};
     },
@@ -143,6 +151,7 @@ export async function admitCliHistoryAccount(
   return {
     ...account,
     replaysHistory,
+    invalidatesNativeSession,
     ...(replaysHistory
       ? {
           target: source,

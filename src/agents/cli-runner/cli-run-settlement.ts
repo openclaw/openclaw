@@ -102,6 +102,9 @@ export function buildCliSessionBinding(
     ...(output.resumeCheckpointId ? { resumeCheckpointId: output.resumeCheckpointId } : {}),
     ...(context.authEpoch ? { authEpoch: context.authEpoch } : {}),
     authEpochVersion: context.authEpochVersion,
+    ...(context.cliHistoryAdmission?.bindsNativeLogin
+      ? { nativeLoginFingerprint: context.cliHistoryAdmission.accountFingerprint }
+      : {}),
     ...(context.extraSystemPromptHash
       ? { extraSystemPromptHash: context.extraSystemPromptHash }
       : {}),
@@ -117,7 +120,10 @@ export function buildCliSessionBinding(
       ? { mcpResumeHash: context.preparedBackend.mcpResumeHash }
       : {}),
     ...(reseedReceipt ? { reseedReceipt } : {}),
-    ...(context.transcriptCursor && !output.terminalInterruption
+    ...(context.transcriptCursor &&
+    (!output.terminalInterruption ||
+      (context.reusableCliSession.mode === "invalidate" &&
+        context.cliHistoryAdmission?.invalidatesNativeSession))
       ? {
           transcriptCursor: {
             ...context.transcriptCursor,
