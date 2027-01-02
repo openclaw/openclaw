@@ -19,11 +19,12 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
 });
 
-it.each([true, false])("holds a timed-out reset (refused: %s)", async (refused) => {
+it.each(["known", "learned", "refused"])("holds a timed-out reset (%s)", async (mode) => {
   const client = createClient({ clientName: "openclaw-control-ui" });
-  const host = makeChatHost({ client, chatMessage: "/reset", currentSessionId: "original" });
+  const currentSessionId = mode === "learned" ? undefined : "base";
+  const host = makeChatHost({ client, chatMessage: "/reset", currentSessionId });
   host.confirmConversationReset = vi.fn(async () => {
-    host.currentSessionId = refused ? "replacement" : "original";
+    host.currentSessionId = mode === "refused" ? "replacement" : "base";
     return true;
   });
   const { ws, connectFrame } = await startConnect(client);
@@ -35,12 +36,12 @@ it.each([true, false])("holds a timed-out reset (refused: %s)", async (refused) 
   await vi.dynamicImportSettled();
   const sends = () => ws.sent.map((s) => JSON.parse(s)).filter((f) => f.method === "chat.send");
   const [first] = sends();
-  expect(first.params).toMatchObject({ message: "/reset", expectedSessionId: "original" });
+  expect(first.params).toMatchObject({ message: "/reset", expectedSessionId: "base" });
   await vi.advanceTimersByTimeAsync(GATEWAY_STARTUP_ADMISSION_WAIT_MS - 1);
-  void (refused && ws.emitMessage(startupAdmissionResponse(first, false)));
+  void (mode === "refused" && ws.emitMessage(startupAdmissionResponse(first, false)));
   await Promise.all([sending, vi.advanceTimersByTimeAsync(2_001)]);
   await resumeStoredChatOutboxes(host);
-  expect(host.chatQueue).toMatchObject([{ sendAttempts: 1, sendState: "held" }]);
+  expect(host.chatQueue).toMatchObject([{ sendAttempts: 1, sendState: "held", sessionId: "base" }]);
   expect(host.chatQueue[0]?.sendError).toMatch(/reset may have completed.*Check the conversation/);
   expect(host.confirmConversationReset).toHaveBeenCalledOnce();
   expect(sends()).toHaveLength(1);

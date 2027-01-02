@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   leaseHeartbeat: vi.fn(),
   leaseRelease: vi.fn(),
   loadTelegramUserbotSkillRuntime: vi.fn(),
+  prepareRuntime: vi.fn(),
   messageWriteStatuses: vi.fn<() => string[]>(),
   pollingCounts: vi.fn(),
   proxyClose: vi.fn(),
@@ -211,7 +212,8 @@ beforeEach(() => {
     source: "convex",
   });
   mocks.loadTelegramUserbotSkillRuntime.mockResolvedValue({
-    userDriverPath: "/skill/user-driver.py",
+    userDriverPath: "/skill/user-driver.mjs",
+    prepareRuntime: mocks.prepareRuntime,
     createStateRoot: mocks.createStateRoot,
     parseCredential: vi.fn(),
     restoreCredential: mocks.restoreCredential,
@@ -682,6 +684,14 @@ it.each([
   }
 });
 
+it("checks the selected userbot runtime before reserving a Test DC account", async () => {
+  mocks.prepareRuntime.mockRejectedValueOnce(new Error("missing TDLib"));
+  await expect(createAdapter()).rejects.toThrow("missing TDLib");
+  expect(mocks.acquireQaCredentialLease).not.toHaveBeenCalled();
+  expect(mocks.userbotStart).not.toHaveBeenCalled();
+  fs.rmSync(mocks.createStateRoot(), { recursive: true, force: true });
+});
+
 it.each(["primary", "participant"] as const)(
   "reports the %s startup phase and cleans owned resources after early driver exit",
   async (role) => {
@@ -691,7 +701,7 @@ it.each(["primary", "participant"] as const)(
     const roots = [root, participantRoot];
     mocks.createStateRoot.mockImplementation(() => roots.shift() ?? root);
     mocks.acquireQaCredentialLease.mockResolvedValueOnce(lease(identityCredential));
-    const script = path.join(root, "failed-driver.py");
+    const script = path.join(root, "failed-driver.mjs");
     const diagnostic = JSON.stringify({
       type: "startup",
       phase: "selected-chat",
@@ -701,11 +711,10 @@ it.each(["primary", "participant"] as const)(
     fs.writeFileSync(
       script,
       [
-        "import sys",
-        "print('x' * 5000, file=sys.stderr)",
-        `print(${JSON.stringify(diagnostic)}, file=sys.stderr)`,
-        "print('Timed out waiting for loadChats', file=sys.stderr)",
-        "sys.exit(1)",
+        "console.error('x'.repeat(5000));",
+        `console.error(${JSON.stringify(diagnostic)});`,
+        "console.error('Timed out waiting for loadChats');",
+        "process.exitCode = 1;",
       ].join("\n"),
     );
     const actual = await vi.importActual<typeof import("./userbot-driver.runtime.js")>(

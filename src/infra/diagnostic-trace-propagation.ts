@@ -12,6 +12,7 @@ import {
   runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import { withSpanOrigin } from "./diagnostic-trace-origin.js";
 
 type McpRequest = {
   serverName: string;
@@ -449,7 +450,7 @@ export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceCont
     return undefined;
   }
   const exported = resolveExportedTraceContext(bridge, active);
-  return exported && freezeDiagnosticTraceContext(exported);
+  return exported && withSpanOrigin(freezeDiagnosticTraceContext(exported), "remote");
 }
 
 type McpTraceScope = { owner?: DiagnosticTraceContext; subscription?: DiagnosticTraceContext };

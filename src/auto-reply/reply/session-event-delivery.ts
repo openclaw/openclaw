@@ -72,12 +72,14 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   errorReason?: () => SessionEventOutcome["errorReason"];
+  joinedReplyOwed?: () => boolean;
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
   const runStartedAt = job?.state.runningAtMs ?? Date.now();
   let labeled = false;
+  let report: "alone" | "joined" | undefined;
   const conversation = () => {
     const target = params.target();
     if (
@@ -193,15 +195,25 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      const afterReport = report === "joined" && !metadata?.beforeFirstInput;
+      const firstReport = metadata?.beforeFirstInput
+        ? report !== "joined"
+        : !report && !params.joinedReplyOwed?.();
+      if (job && answer && firstReport) {
+        report = metadata?.beforeFirstInput ? "joined" : "alone";
+        state.delivered = state.deliveryAmbiguous = false;
+        state.deliveryError = undefined;
+      }
+      let stale: string | undefined;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
           await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
-        const stale = resolveStaleCronDeliveryError({
+        stale = resolveStaleCronDeliveryError({
           job,
           runStartedAt,
         });
-        if (stale) {
-          state.deliveryError = stale;
+        state.deliveryError = stale ?? state.deliveryError;
+        if (stale && (!params.joinedReplyOwed?.() || metadata?.beforeFirstInput)) {
           return;
         }
       }
@@ -241,7 +253,10 @@ export function createSessionEventReplyDelivery(params: {
         },
         assertCurrent: assertDeliveryCurrent,
       });
-      state.delivered ||= result.delivered;
+      if (!afterReport) {
+        state.delivered ||= result.delivered && !stale;
+        state.deliveryAmbiguous ||= result.ambiguous === true;
+      }
       if (answer) {
         state.answerMayArrive ||=
           result.delivered || result.ambiguous === true || result.queueCustody === "held";
@@ -253,11 +268,15 @@ export function createSessionEventReplyDelivery(params: {
           params.onDelivered?.();
         }
       }
-      state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
-        state.deliveryError = result.error ?? "Session event delivery failed";
+        const error = result.error ?? "Session event delivery failed";
+        if (!afterReport) {
+          state.deliveryError = error;
+        } else if (!state.deliveryAmbiguous) {
+          state.deliveryError ??= error;
+        }
         if (!params.options.scheduledAutomation) {
-          throw new Error(state.deliveryError);
+          throw new Error(error);
         }
       }
     },

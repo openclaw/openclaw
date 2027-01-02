@@ -38,7 +38,7 @@ import {
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
-import { loadSidebarPagination } from "./session-data-events.ts";
+import { hasSidebarListFilter, loadSidebarPagination } from "./session-data-events.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 import { SidebarScrollContext, type createSidebarScroll } from "./sidebar-context-controller.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
@@ -52,7 +52,7 @@ import {
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { createSidebarSnapshot } from "./sidebar-snapshot.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
-import { GatewaySidebarSkeleton } from "./solid/gateway-connection-view.tsx";
+import { GatewaySidebarRows, GatewaySidebarSkeleton } from "./solid/gateway-connection-view.tsx";
 import { GatewayStatus } from "./solid/gateway-status.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { PanelRefreshStatus } from "./solid/panel-refresh-status.tsx";
@@ -493,12 +493,29 @@ export class AppSidebarOwner
         <LazyCatalog {...props} />
       </Boundary>
     );
+    const listPending = () =>
+      !host().sessionData.sessionsResult ||
+      (!hasSidebarListFilter(host()) && !host().context.sessions.canonicalListReady);
     const NativeList = () => (
       <>
         <SidebarReady />
+        <Show
+          when={
+            !host().sidebarSnapshot &&
+            !host().sessionData.sessionListError &&
+            !host().sessionData.sessionsStartingUp &&
+            !host().context.sessions.state.error &&
+            !groups().sections.some((section) => section.totalRowCount > 0) &&
+            listPending()
+          }
+        >
+          <GatewaySidebarRows />
+        </Show>
         <SessionList
           host={host()}
           empty={
+            !listPending() &&
+            !host().sessionData.sessionsLoading &&
             visibleSessions().length === 0 &&
             (host().sessionsStatusFilter !== "active" ||
               !host().sessionData.sessionsResult?.hasMore)
@@ -601,7 +618,12 @@ export class AppSidebarOwner
                           >
                             <Show
                               when={!this.sessionOwnerFilterPending}
-                              fallback={<SidebarReady />}
+                              fallback={
+                                <>
+                                  <SidebarReady />
+                                  <GatewaySidebarRows />
+                                </>
+                              }
                             >
                               <Sessions />
                             </Show>

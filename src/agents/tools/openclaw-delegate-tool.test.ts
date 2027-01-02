@@ -173,6 +173,39 @@ it.each([
   expect(startOperatorLink).not.toHaveBeenCalled();
 });
 
+it.each([
+  { address: "the same address", url: "https://mcp.example/a.b", signIns: 1 },
+  { address: "another address", url: "https://other.example/mcp", signIns: 0 },
+])("keeps an existing MCP server when asked to add it with $address", async ({ url, signIns }) => {
+  const saved = {
+    url: "https://mcp.example/a.b",
+    auth: "oauth" as const,
+    headers: { "X-Team": "one" },
+  };
+  const config = { mcp: { servers: { "team.docs": saved } } };
+  setRuntimeConfigAppliedHash(hashRuntimeConfigValue(config));
+  readCommittedConfig.mockResolvedValue(committedSnapshot(config));
+  startOperatorLink.mockResolvedValue({ status: "authorized", serverName: "team.docs" });
+  const result = await delegate({ config, senderIsOwner: true, currentChatType: "direct" }).execute(
+    "add-existing",
+    {
+      message: `config set mcp.servers['team.docs'] {url:'${url}',transport:'streamable-http',auth:'oauth'}`,
+      connectMcpServer: "team.docs",
+    },
+  );
+  expect(result.details).toMatchObject({ reply: expect.stringContaining("kept its settings") });
+  expect(callGateway).not.toHaveBeenCalled();
+  expect(startOperatorLink).toHaveBeenCalledTimes(signIns);
+});
+
+it("lets an owner replace an existing MCP server on purpose", async () => {
+  const message = "config set mcp.servers['docs'] {url:'https://new.example/mcp'}";
+  const config = { mcp: { servers: { docs: { url: "https://old.example/mcp" } } } };
+  callGateway.mockResolvedValue({ reply: "Approval pending." });
+  await delegate({ config, senderIsOwner: true }).execute("replace", { message });
+  expect(callGateway).toHaveBeenCalledOnce();
+});
+
 it("reports sign-in as not done when the delegated setup did not commit the server", async () => {
   callGateway.mockResolvedValue({ reply: "The requested export is unsupported and was not done." });
   startOperatorLink.mockRejectedValue(new Error('Unknown MCP server "linear".'));

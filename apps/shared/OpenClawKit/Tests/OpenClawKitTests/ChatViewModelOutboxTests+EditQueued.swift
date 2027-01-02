@@ -305,6 +305,9 @@ extension ChatViewModelOutboxTests {
         await settleOutboxFlushes(model)
         #expect(await transport.state.sentIdempotencyKeys.isEmpty)
         #expect(await store.loadCommands().map(\.status) == [.failed])
+        try model.retryOutboxMessage(#require(model.outboxStatesByMessageID.keys.first))
+        await transport.state.waitForState { !$0.sentMentions.isEmpty }
+        #expect(await transport.state.sentMentions == [[.init(profileId: "sam", start: 0, end: 4)]])
     }
 
     @Test @MainActor func `an older Gateway leaves a send cut off by closing the app to the user`() async throws {
@@ -864,12 +867,13 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: draftKey)?.attachments.map(\.attachment.fileName) == ["big.mov"])
     }
 
-    @Test(arguments: GatewayRejection.allCases, [false, true])
+    @Test(arguments: GatewayRejection.allCases, [("doomed", false), ("doomed", true), ("/reset doomed", false)])
     @MainActor
     func `a rejected message returns to an idle visible composer`(
         rejection: GatewayRejection,
-        custody: Bool) async throws
+        message: (text: String, custody: Bool)) async throws
     {
+        let (text, custody) = message
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: false)
@@ -881,8 +885,8 @@ extension ChatViewModelOutboxTests {
         defer { vm.detachTransport() }
         vm.setComposerPresentationActive(true)
 
-        let messageID = try await rejectOnEveryAttempt("doomed", in: vm, transport: transport, rejection: rejection)
-        try await waitForOutboxState { vm.input == "doomed" && !vm.messages.contains { $0.id == messageID } }
+        let messageID = try await rejectOnEveryAttempt(text, in: vm, transport: transport, rejection: rejection)
+        try await waitForOutboxState { vm.input == text && !vm.messages.contains { $0.id == messageID } }
         await settleComposerDraft(vm)
         let expectedAttempts = custody ? 1 : OpenClawChatViewModel.maxOutboxSendAttempts
         #expect(await transport.state.startedMessages.count == expectedAttempts)
@@ -892,7 +896,7 @@ extension ChatViewModelOutboxTests {
             #expect(notice == "Not sent: Run failed to start (error). Your message is back in the composer.")
         }
         #expect(await store.loadCommands().isEmpty)
-        #expect(await store.loadComposerDraft(key: draftKey)?.text == "doomed")
+        #expect(await store.loadComposerDraft(key: draftKey)?.text == text)
 
         // The next edit retires the notice.
         vm.input += " again"

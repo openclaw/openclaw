@@ -3,7 +3,6 @@ import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { classifyControlUiErrorOutcome } from "../../app/interaction-timing.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -79,6 +78,7 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      deferredReply?: { runId: string; version: number };
       deltaCursor?: string;
       sessionId?: string | null;
     }
@@ -291,6 +291,14 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     delete requests.recallInvalidated;
+    const accepted = requests.acceptedHistory;
+    if (
+      accepted?.deferredReply?.version === requests.historyVersion &&
+      accepted.sessionId === load.sessionId &&
+      matchesChatSendTarget(state, accepted)
+    ) {
+      load.deferredReply = accepted.deferredReply;
+    }
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
@@ -345,7 +353,7 @@ export function matchesChatHistoryTarget(
   );
 }
 
-function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
+export function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
   const accepted = chatHistoryRequests(state).acceptedHistory;
   return accepted &&
     matchesHistoryConnection(state, accepted, requireCurrentEpoch) &&
@@ -468,31 +476,25 @@ export function getAcceptedChatHistorySession(state: ChatState) {
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
 }
 
-export function getAcceptedChatRetryTarget(host: ChatState) {
-  const session = getAcceptedChatHistorySession(host);
-  if (
-    !session &&
-    (host.currentSessionId || host.chatMessages.length || !isChatSessionProvenAbsent(host))
-  ) {
-    return undefined;
+export function getNewerChatHistorySession(
+  state: ChatState,
+  row: ReturnType<typeof getAcceptedChatHistorySession>,
+) {
+  const accepted = getAcceptedChatHistorySession(state);
+  if (!accepted || !row) {
+    return accepted;
   }
-  return {
-    sessionId: session?.sessionId,
-    retryLifecycleRevision: session?.lifecycleRevision ?? null,
-  };
+  const readAt = ({ snapshotAt, updatedAt }: typeof accepted) =>
+    Math.max(snapshotAt ?? 0, updatedAt ?? 0);
+  return readAt(accepted) > readAt(row) ? accepted : undefined;
 }
 
-export function reviewedChatRetryMatches(
-  host: ChatState,
-  item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
-): boolean {
-  const current = getAcceptedChatRetryTarget(host);
-  return (
-    current !== undefined &&
-    current.sessionId === item.sessionId &&
-    current.retryLifecycleRevision === item.retryLifecycleRevision &&
-    getChatHistoryLoadState(host).phase !== "failed"
-  );
+export function getAcceptedChatRevision(state: ChatState): string | null | undefined {
+  const session =
+    getChatHistoryLoadState(state).phase === "failed"
+      ? undefined
+      : getAcceptedChatHistorySession(state);
+  return session && (session.lifecycleRevision ?? null);
 }
 
 export function isChatSessionProvenAbsent(

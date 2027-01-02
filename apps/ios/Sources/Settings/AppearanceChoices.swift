@@ -14,6 +14,7 @@ final class AppearanceChoices {
         /// The theme without any accent of the person's own; nil until an imported or plugin theme's colors arrive.
         var appearance: OpenClawAppearance?
         var definition: Data?
+        var isLoading = false
     }
 
     enum Access {
@@ -24,7 +25,7 @@ final class AppearanceChoices {
         case unreadable
     }
 
-    enum Change: Equatable {
+    enum Change: Hashable {
         case theme(String)
         /// `#rrggbb`, or nil for the theme's own accent.
         case accent(String?)
@@ -55,7 +56,7 @@ final class AppearanceChoices {
         ("Slate", "#8795a8"),
     ]
 
-    private(set) var themes: [Theme] = []
+    private var catalog: [Theme] = []
     /// Nil until the first load ends.
     private(set) var access: Access?
     /// Stays available for this visit, so trying a preset does not lose the person's own color.
@@ -81,14 +82,27 @@ final class AppearanceChoices {
         let themes: [Entry]
     }
 
-    init() {
-        // The chosen theme is known before the list arrives, and without a connection.
-        let selection = self.selection
-        self.themes = [Theme(
-            id: selection.themeID,
-            name: selection.displayName,
-            appearance: Self.appearance(selection.themeID, definition: selection.definition),
-            definition: selection.definition)]
+    var themes: [Theme] {
+        let active = self.selection
+        guard !self.catalog.isEmpty else {
+            return [Self.activeTheme(active, name: active.displayName)]
+        }
+        guard let index = self.catalog.firstIndex(where: { $0.id == active.themeID }),
+              active.definition != nil, self.catalog[index].definition != active.definition else { return self.catalog }
+        var result = self.catalog
+        result[index] = Self.activeTheme(active, name: self.catalog[index].name)
+        return result
+    }
+
+    private static func activeTheme(_ selection: ControlUIAppearanceSelection, name: String) -> Theme {
+        let id = selection.themeID
+        if OpenClawThemePalette.builtins[id] != nil {
+            return Theme(id: id, name: name, appearance: self.appearance(id))
+        }
+        guard let data = selection.definition,
+              let tokens = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              OpenClawThemePalette.custom(definition: tokens) != nil else { return Theme(id: id, name: name) }
+        return Theme(id: id, name: name, appearance: self.appearance(id, definition: data), definition: data)
     }
 
     var selection: ControlUIAppearanceSelection {
@@ -98,6 +112,18 @@ final class AppearanceChoices {
     /// What the app is drawing: the choice being saved, or else the chosen one.
     var shown: ControlUIAppearanceSelection {
         ControlUIAppearance.shared.preview ?? self.selection
+    }
+
+    func sample(for theme: Theme) -> OpenClawAppearance? {
+        guard var sample = theme.appearance else { return nil }
+        let useThemeFonts = ControlUIAppearance.shared.useThemeFonts
+        if theme.id == self.shown.themeID {
+            var selection = self.shown
+            selection.definition = theme.definition
+            return selection.appearance(useThemeFonts: useThemeFonts)
+        }
+        if !useThemeFonts { sample.typography = .native }
+        return sample
     }
 
     /// The shown theme's own colors, which the app is not drawing while another accent is chosen.
@@ -148,30 +174,35 @@ final class AppearanceChoices {
             return
         }
         guard !Task.isCancelled else { return }
-        self.themes = list.themes.map { entry in
-            let known = self.themes.first { $0.id == entry.id }
+        self.catalog = list.themes.map { entry in
+            let builtin = entry.source == "builtin"
             return Theme(
                 id: entry.id,
                 name: entry.name,
-                appearance: entry.source == "builtin" ? Self.appearance(entry.id) : known?.appearance,
-                definition: known?.definition)
+                appearance: builtin ? Self.appearance(entry.id) : nil,
+                isLoading: !builtin)
         }
         // Without a profile there is nobody to save the choice for.
         let canWrite = !scopes.isDisjoint(with: ["operator.write", "operator.admin"])
         self.access = canWrite && list.current.scope == "profile" ? .full : .readOnly
         for entry in list.themes where entry.source != "builtin" {
-            // A theme whose colors cannot be read can still be chosen by name.
             let data = try? await gateway.request(
                 method: "themes.get", params: ["id": AnyCodable(entry.id)], ifCurrentRoute: route)
             guard !Task.isCancelled else { return }
-            guard let data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let definition = (json["definition"] as? [String: Any])
-                      .flatMap({ try? JSONSerialization.data(withJSONObject: $0) }),
-                      let index = self.themes.firstIndex(where: { $0.id == entry.id })
-            else { continue }
-            self.themes[index].appearance = Self.appearance(entry.id, definition: definition)
-            self.themes[index].definition = definition
+            guard let index = self.catalog.firstIndex(where: { $0.id == entry.id }) else { continue }
+            self.catalog[index].isLoading = false
+            guard let data else { continue }
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            guard let tokens = json?["definition"] as? [String: Any],
+                  OpenClawThemePalette.custom(definition: tokens) != nil,
+                  let definition = try? JSONSerialization.data(withJSONObject: tokens, options: .sortedKeys)
+            else {
+                self.catalog[index].appearance = nil
+                self.catalog[index].definition = nil
+                continue
+            }
+            self.catalog[index].appearance = Self.appearance(entry.id, definition: definition)
+            self.catalog[index].definition = definition
         }
     }
 
@@ -262,6 +293,6 @@ final class AppearanceChoices {
     }
 
     private static func appearance(_ themeID: String, definition: Data? = nil) -> OpenClawAppearance {
-        ControlUIAppearanceSelection(themeID: themeID, definition: definition).appearance
+        ControlUIAppearanceSelection(themeID: themeID, definition: definition).appearance()
     }
 }

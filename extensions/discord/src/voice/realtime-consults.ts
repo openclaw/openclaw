@@ -309,6 +309,9 @@ export class DiscordRealtimeConsults {
       logger.warn(
         `discord voice: realtime active-run control failed; falling back to normal transcript handling: ${formatErrorMessage(error)}`,
       );
+      if (pendingForcedConsult === null) {
+        this.params.playback.speakControlResult(DISCORD_REALTIME_FALLBACK_TEXT);
+      }
     }
     if (this.params.stopped() || providerEpoch !== this.params.providerEpoch()) {
       return;
@@ -411,7 +414,7 @@ export class DiscordRealtimeConsults {
   private prepareForcedAgentProxyConsult(
     transcript: string,
     speakerContext?: DiscordRealtimeSpeakerContext,
-  ): AgentProxyConsultHandle | undefined {
+  ): AgentProxyConsultHandle | null | undefined {
     if (this.params.consultPolicy() !== "always" && this.params.wakeNamePolicy() === "never") {
       return undefined;
     }
@@ -425,7 +428,7 @@ export class DiscordRealtimeConsults {
       logger.info(
         `discord voice: realtime forced agent consult skipped reason=${skipReason} chars=${question.length}`,
       );
-      return undefined;
+      return null;
     }
     const context = speakerContext ?? this.params.turns.consumePendingSpeakerContext();
     if (!context) {

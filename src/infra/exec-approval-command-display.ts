@@ -44,7 +44,7 @@ function maskNodeShellDisplay(text: string, argv: string[]): string {
   }
   const index = argv.length - wrapper.length + valueTokenIndex;
   const payload = argv[index];
-  if (!payload || payload.trim() !== extractShellWrapperInlineCommand(argv)) {
+  if (!payload || payload.trim() !== extractShellWrapperInlineCommand(argv)?.trim()) {
     return text;
   }
   const masked = maskEnvironmentPrefix(payload);

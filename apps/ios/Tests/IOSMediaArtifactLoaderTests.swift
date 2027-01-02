@@ -713,7 +713,7 @@ final class TranscriptImageDownloadTests: XCTestCase {
             let transport = IOSGatewayChatTransport(
                 gateway: gateway,
                 mediaArtifactLoader: loader,
-                imageCacheProvider: { (cache, config.effectiveStableID, "binding")
+                imageCacheProvider: { _ in (cache, config.effectiveStableID, "binding")
                 })
             do {
                 let result = try await transport.loadMediaArtifact(
@@ -825,7 +825,7 @@ final class TranscriptImageDownloadTests: XCTestCase {
             return IOSGatewayChatTransport(
                 gateway: gateway,
                 mediaArtifactLoader: loader,
-                imageCacheProvider: { (cache, config.effectiveStableID, "binding") })
+                imageCacheProvider: { _ in (cache, config.effectiveStableID, "binding") })
         }
         let visit = OpenClawChatImageVisit()
         func display(_ transport: IOSGatewayChatTransport, _ visit: OpenClawChatImageVisit) async {
@@ -893,7 +893,7 @@ final class TranscriptImageDownloadTests: XCTestCase {
         let transport = IOSGatewayChatTransport(
             gateway: gateway,
             mediaArtifactLoader: loader,
-            imageCacheProvider: { (cache, config.effectiveStableID, "binding") })
+            imageCacheProvider: { _ in (cache, config.effectiveStableID, "binding") })
         var photos = 0
         await transport.displayImage(sessionKey: "main", artifactID: id, variant: .original) { update in
             if case .image = update { photos += 1 }

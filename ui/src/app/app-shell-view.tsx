@@ -484,6 +484,7 @@ export function ApplicationShell(props: {
               "content--new-session": view().activeRoute === "new-session",
               "content--connecting": view().initialGatewayConnection,
               "content--systems": view().activeRoute === "systems",
+              "content--cron": view().activeRoute === "cron",
               "content--custodian": view().activeRoute === "custodian",
               "content--workboard": view().workboardLayout,
               "content--refresh-notice": view().floatingUpdateCard.refreshRequired,

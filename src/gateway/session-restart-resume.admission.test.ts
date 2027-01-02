@@ -369,9 +369,14 @@ it.each([
     }),
 );
 
-it.each(["interrupted", "earlier"] as const)(
-  "resumes a crashed independent session beside an older registry row of its %s run",
-  (rowRun) =>
+it.each([
+  ["interrupted", "independent"],
+  ["earlier", "independent"],
+  ["interrupted", "handed-over"],
+  ["interrupted", "taken-back"],
+] as const)(
+  "resumes a crashed session beside the registry row of its %s run (%s)",
+  (rowRun, kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -384,9 +389,18 @@ it.each(["interrupted", "earlier"] as const)(
         updatedAt: 110,
         startedAt: 110,
         lifecycleRunId: runId,
-        createdVia: "spawn",
-        createdIndependently: true,
-        spawnedBy: "agent:main:dashboard:creator",
+        ...(kind === "independent"
+          ? {
+              createdVia: "spawn" as const,
+              createdIndependently: true as const,
+              spawnedBy: "agent:main:dashboard:creator",
+            }
+          : kind === "handed-over"
+            ? {
+                $sidebarParentKey: "agent:main:dashboard:creator",
+                $reportsToParent: "agent:main:dashboard:creator",
+              }
+            : {}),
       });
       if (rowRun === "earlier") {
         replaceSessionEntrySync(worker, {
@@ -402,10 +416,25 @@ it.each(["interrupted", "earlier"] as const)(
           childAgentId: "main",
           childSessionIdentity: { sessionId: "independent" },
           requesterSessionKey: "agent:main:dashboard:creator",
+          ...(kind === "independent" ? {} : { controllerSessionKey: worker.sessionKey }),
           requesterAgentId: "main",
           requesterOperatorSource: recordedRestartSource,
         }),
       );
+      if (kind !== "independent") {
+        subagentRuns.set(
+          "waiting-follow-up",
+          createSubagentRunRecord({
+            runId: "waiting-follow-up",
+            createdAt: Date.now() + 1_000,
+            childSessionKey: worker.sessionKey,
+            childAgentId: "main",
+            childSessionIdentity: { sessionId: "independent" },
+            requesterSessionKey: "agent:main:dashboard:creator",
+            requesterAgentId: "main",
+          }),
+        );
+      }
       const { resume, resumedSources } = spyOnResumeSources("older-registry-resume");
       const warn = vi.fn();
       try {
@@ -458,7 +487,7 @@ it.each(["interrupted", "earlier"] as const)(
           }),
         );
         const creatorRuns = [...subagentRuns.values()].filter(
-          (run) => run.childSessionKey === worker.sessionKey,
+          (run) => run.childSessionKey === worker.sessionKey && run.runId !== "waiting-follow-up",
         );
         expect(creatorRuns).toMatchObject([
           {
@@ -469,10 +498,103 @@ it.each(["interrupted", "earlier"] as const)(
       } finally {
         resume.mockRestore();
         subagentRuns.delete(rowRunId);
+        subagentRuns.delete("waiting-follow-up");
         subagentRuns.delete("resumed-run");
       }
     }),
 );
+
+it("keeps the result owner of an interrupted task and of each message waiting behind it", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const worker = { agentId: "main", sessionKey: "agent:main:dashboard:handed-over" };
+    const supervisor = "agent:main:dashboard:supervisor";
+    replaceSessionEntrySync(worker, {
+      sessionId: "handed-over",
+      updatedAt: 110,
+      $sidebarParentKey: supervisor,
+      $reportsToParent: supervisor,
+    });
+    const waiting = ["working", "send-first", "send-second"];
+    for (const [index, runId] of waiting.entries()) {
+      subagentRuns.set(
+        runId,
+        createSubagentRunRecord({
+          runId,
+          createdAt: 100 + index,
+          childSessionKey: worker.sessionKey,
+          childAgentId: "main",
+          childSessionIdentity: { sessionId: "handed-over" },
+          controllerSessionKey: worker.sessionKey,
+          requesterSessionKey: supervisor,
+          requesterTurnRunId: `turn-${runId}`,
+          requesterAgentId: "main",
+          requesterOperatorSource: recordedRestartSource,
+        }),
+      );
+    }
+    const resume = async (interrupted: string, runId: string, sourceTool = "sessions_send") => {
+      const inputProvenance = {
+        kind: sourceTool === "restart" ? ("internal_system" as const) : ("inter_session" as const),
+        sourceTool,
+        sourceSessionKey: supervisor,
+        runId: interrupted,
+      };
+      await prepareReplySubagentContinuation(
+        {
+          followupRun: createTestFollowupRun({
+            ...worker,
+            config: cfg,
+            sessionId: "handed-over",
+            inputProvenance,
+          }),
+          sessionCtx: {
+            MessageSid: `${interrupted}:readmission-1`,
+            InputProvenance: inputProvenance,
+          },
+          sessionKey: worker.sessionKey,
+          getActiveSessionEntry: () => loadExactSessionEntry(worker)?.entry,
+        },
+        runId,
+        cfg,
+        prepareAgentRunAdmission({
+          cfg,
+          operationalRunInstance: createOperationalRunInstanceRef(runId),
+          facts: {
+            runId,
+            agentId: "main",
+            ingress: { kind: "system", boundary: "test", state: "present" },
+          },
+        }),
+      );
+    };
+    const owners = () =>
+      [...subagentRuns.values()]
+        .filter((run) => run.childSessionKey === worker.sessionKey)
+        .map((run) => `${run.requesterTurnRunId}: ${run.runId}`)
+        .toSorted();
+    try {
+      await resume("unknown", "rerun-unknown");
+      await resume("working", "rerun-working", "restart");
+      expect(owners()).toEqual([
+        "turn-send-first: send-first",
+        "turn-send-second: send-second",
+        "turn-working: rerun-working",
+      ]);
+      await resume("send-first", "rerun-first");
+      await resume("send-second", "rerun-second");
+      expect(owners()).toEqual([
+        "turn-send-first: rerun-first",
+        "turn-send-second: rerun-second",
+        "turn-working: rerun-working",
+      ]);
+    } finally {
+      for (const runId of [...waiting, "rerun-working", "rerun-first", "rerun-second"]) {
+        subagentRuns.delete(runId);
+      }
+    }
+  }));
 
 const answered = {
   originatingChannel: "slack",
@@ -658,7 +780,7 @@ it("recovers an interrupted run after one transient discovery worker exit", () =
     });
     const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
     expect(report.ok && report.value?.content).toContain(
-      "The original requester's sign-in was not saved",
+      "the permissions it ran with were not saved",
     );
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
@@ -727,7 +849,7 @@ it("processes saved restart markers after the full inventory read queue drains",
       await withinTest(recovery, test.signal);
       const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved",
+        "the permissions it ran with were not saved",
       );
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
       await holders;
@@ -784,7 +906,7 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            "OpenClaw did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+            "OpenClaw did not resume this run after the Gateway restarted, because the permissions it ran with were not saved. Send your message again to run it with your current permissions.",
           details: { error: refusal },
         },
       });
@@ -925,7 +1047,7 @@ it("records one refusal and ends a yielded run whose requester was not saved", (
       const transcript = await loadSessionTranscriptEvents(target);
       const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        "the permissions it ran with were not saved",
       );
       await boot();
       expect(await loadSessionTranscriptEvents(target)).toEqual(transcript);
@@ -1062,7 +1184,7 @@ it.for([true, false])(
       expect(await readNotice()).toMatchObject({
         ok: true,
         value: {
-          content: expect.stringContaining("The original requester's sign-in was not saved"),
+          content: expect.stringContaining("the permissions it ran with were not saved"),
           details: { runId: "restart-resume:interrupted" },
         },
       });
@@ -1199,7 +1321,7 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
         ["run-failed-before-reply"],
       );
       expect(report.ok && report.value?.content).toContain(
-        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+        "the permissions it ran with were not saved",
       );
       expect(loadExactSessionEntry(target("predecessor"))?.entry.lifecycleRunId).toBeUndefined();
       for (const name of ["older", "intermediate"]) {

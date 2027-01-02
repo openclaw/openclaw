@@ -1,3 +1,4 @@
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -30,6 +31,7 @@ import {
 import { CONFIG_DIR } from "../utils.js";
 import { resolveClawHubInstallConfirmation } from "./clawhub-install-confirmation.js";
 import { resolveOptionFromCommand, runCommandWithRuntime } from "./cli-utils.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatCliJsonFailure } from "./failure-output.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
@@ -64,6 +66,57 @@ function isClawHubSkillBlockedCliFailure(result: { code?: string; warning?: stri
 
 const GATEWAY_SKILLS_REFRESH_TIMEOUT_MS = 120_000;
 
+const INVALID_SKILLS_STATUS_REPLY =
+  "Gateway skills.status reply did not include a valid skills report. Try again, or contact the Gateway admin if the problem persists.";
+
+const SKILL_REQUIREMENT_KEYS = ["bins", "anyBins", "env", "config", "os"] as const;
+
+function isSkillRequirementMap(value: unknown): boolean {
+  return isRecord(value) && SKILL_REQUIREMENT_KEYS.every((key) => isStringArray(value[key]));
+}
+
+function isOptionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isSkillStatusEntry(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.name === "string" &&
+    typeof value.skillKey === "string" &&
+    typeof value.description === "string" &&
+    typeof value.source === "string" &&
+    typeof value.bundled === "boolean" &&
+    typeof value.filePath === "string" &&
+    typeof value.eligible === "boolean" &&
+    typeof value.disabled === "boolean" &&
+    typeof value.blockedByAllowlist === "boolean" &&
+    isOptionalBoolean(value.blockedByAgentFilter) &&
+    isOptionalBoolean(value.modelVisible) &&
+    isOptionalBoolean(value.userInvocable) &&
+    isOptionalBoolean(value.commandVisible) &&
+    isSkillRequirementMap(value.requirements) &&
+    isSkillRequirementMap(value.missing) &&
+    Array.isArray(value.install) &&
+    value.install.every((option) => isRecord(option) && typeof option.label === "string") &&
+    (value.emoji === undefined || typeof value.emoji === "string") &&
+    (value.homepage === undefined || typeof value.homepage === "string") &&
+    (value.primaryEnv === undefined || typeof value.primaryEnv === "string")
+  );
+}
+
+function isSkillsStatusReport(value: unknown): value is SkillStatusReport {
+  return (
+    isRecord(value) &&
+    typeof value.workspaceDir === "string" &&
+    typeof value.managedSkillsDir === "string" &&
+    (value.agentId === undefined || typeof value.agentId === "string") &&
+    (value.agentSkillFilter === undefined || isStringArray(value.agentSkillFilter)) &&
+    Array.isArray(value.skills) &&
+    value.skills.every(isSkillStatusEntry)
+  );
+}
+
 async function refreshLocalGatewaySkills(
   target: Pick<ResolvedSkillsWorkspace, "config"> & { agentId?: string },
 ): Promise<void> {
@@ -94,13 +147,18 @@ async function loadSkillsStatusReport(
   signal?: AbortSignal,
 ): Promise<SkillStatusReport> {
   const config = await readBestEffortConfig({ observe: false, pluginValidation: "core-only" });
-  const requestStatus = (id?: string) =>
-    callSkillsGateway<SkillStatusReport>({
+  const requestStatus = async (id?: string) => {
+    const report = await callSkillsGateway<unknown>({
       config,
       method: "skills.status",
       params: id === undefined ? {} : { agentId: id },
       signal,
     });
+    if (!isSkillsStatusReport(report)) {
+      throwExpectedCliError(INVALID_SKILLS_STATUS_REPLY);
+    }
+    return report;
+  };
   const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
   if (!(await isImplicitLocalGatewayTarget({ config }))) {
     if (agentId === undefined) {

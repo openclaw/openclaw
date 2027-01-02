@@ -53,6 +53,7 @@ export function preparePendingInputQueueItems(
   preparation: PendingInputPreparation,
   cancelling?: ReadonlySet<string>,
   canEdit = true,
+  steerErrors?: ReadonlyMap<string, string>,
 ): ChatQueueDisplayItem[] {
   return inputs
     .filter(
@@ -71,6 +72,7 @@ export function preparePendingInputQueueItems(
       const { normalizedMessage, displayMarkdown, humanMentions } = prepareChatMessageRender(
         input.message,
       );
+      const media = readPersistedMediaFacts(asNullableRecord(input.message) ?? {});
       return {
         id: `pending-input:${input.id}`,
         text,
@@ -83,13 +85,17 @@ export function preparePendingInputQueueItems(
         editable:
           canEdit &&
           asNullableRecord(asNullableRecord(input.message)?.["__openclaw"])?.truncated !== true &&
-          !readPersistedMediaFacts(asNullableRecord(input.message) ?? {})?.length &&
+          !media?.length &&
           normalizedMessage.content.every((part) => part.type === "text"),
         unconfirmed: input.unconfirmed,
         waitingFor: input.waitingFor,
         steering: input.steering,
         sendNow: input.sendNow,
-        sendError: input.stuck ? preparation.t("chat.pendingInputs.stuck") : undefined,
+        sendError: input.stuck
+          ? preparation.t("chat.pendingInputs.stuck")
+          : input.queued
+            ? steerErrors?.get(input.id)
+            : undefined,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,

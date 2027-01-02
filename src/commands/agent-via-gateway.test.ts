@@ -346,11 +346,16 @@ afterEach(() => {
   }
 });
 
-it.each(["", "   "])("rejects blank --to %j before local or Gateway dispatch", async (to) => {
+it.each([
+  ["to", ""],
+  ["to", "   "],
+  ["model", ""],
+  ["model", "   "],
+] as const)("rejects blank --%s %j before local or Gateway dispatch", async (flag, value) => {
   for (const local of [false, true]) {
-    await expect(runText({ local, to })).rejects.toMatchObject({
+    await expect(runText({ local, [flag]: value })).rejects.toMatchObject({
       name: "ExpectedCliError",
-      message: "--to must not be blank",
+      message: `--${flag} must not be blank`,
     });
   }
   expectUncalled(callGateway, agentCommand);

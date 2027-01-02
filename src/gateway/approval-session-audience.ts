@@ -9,6 +9,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry-state.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { readHandoverSupervisor } from "../config/sessions/session-entry-lineage.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -65,17 +66,15 @@ async function resolveApprovalSessionAudience(
     const subagentLineage = persisted
       ? buildLatestSubagentSessionListReadIndex([sessionKey]).getLatestSubagentRun(sessionKey)
       : getLatestLiveSubagentRunByChildSessionKey(sessionKey);
-    const registryParents = [
-      subagentLineage?.controllerSessionKey,
-      subagentLineage?.requesterSessionKey,
-    ]
+    const registryParents = (
+      canonicalize(subagentLineage?.controllerSessionKey, sessionKey) === sessionKey
+        ? []
+        : [subagentLineage?.controllerSessionKey, subagentLineage?.requesterSessionKey]
+    )
       .map((parent) => canonicalize(parent, sessionKey))
       .filter((candidate): candidate is string => Boolean(candidate));
-    if (registryParents.length > 0) {
-      for (const parentSessionKey of registryParents) {
-        enqueue(parentSessionKey);
-      }
-      continue;
+    for (const parentSessionKey of registryParents) {
+      enqueue(parentSessionKey);
     }
     const parsed = parseAgentSessionKey(sessionKey);
     const target =
@@ -94,7 +93,16 @@ async function resolveApprovalSessionAudience(
           storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: target.agentId }),
           clone: false,
           hydrateSkillPromptRefs: false,
+        }).catch((error: unknown) => {
+          if (registryParents.length === 0) {
+            throw error;
+          }
+          return undefined;
         });
+    enqueue(canonicalize(readHandoverSupervisor(storedLineage), sessionKey));
+    if (registryParents.length > 0) {
+      continue;
+    }
     const parentSessionKey = storedLineage?.parentSessionKey?.trim()
       ? storedLineage.parentSessionKey
       : storedLineage?.spawnedBy;

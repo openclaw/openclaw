@@ -48,7 +48,6 @@ function evidenceFixture(options: Partial<Parameters<typeof writeQaEvidence>[0]>
   writeQaEvidence({
     dir: evidenceDir,
     entries: [{ id: "same-label", status: "pass" }],
-    scorecard: allProfileScorecardFixture(),
     ...options,
   });
   const evidencePath = path.join(evidenceDir, "qa-evidence.json");
@@ -177,14 +176,10 @@ function writeQaEvidence(params: {
   profile?: string;
   generatedAt?: string;
 }) {
-  const scorecard = params.scorecard ?? {
-    filters: { surface: null, category: null },
-    run: { evidenceEntryCount: params.entries.length },
-    categories: partialCounts(),
-    features: partialCounts(),
-    coverageIds: missingCounts(),
-    categoryReports: [],
-  };
+  const taxonomy = readQaMaturityTaxonomySource(
+    params.taxonomyPath ?? path.join(repoRoot, "taxonomy.yaml"),
+  );
+  const scorecard = params.scorecard ?? allProfileScorecardFixture(params.entries.length, taxonomy);
   fs.mkdirSync(params.dir, { recursive: true });
   fs.writeFileSync(
     path.join(params.dir, "qa-evidence.json"),
@@ -199,11 +194,7 @@ function writeQaEvidence(params: {
           ? undefined
           : qaProfileEvidencePlan.build({
               profile: params.profile ?? "all",
-              taxonomyIdentity: qaMaturityTaxonomyIdentity(
-                readQaMaturityTaxonomySource(
-                  params.taxonomyPath ?? path.join(repoRoot, "taxonomy.yaml"),
-                ),
-              ),
+              taxonomyIdentity: qaMaturityTaxonomyIdentity(taxonomy),
               membershipScenarios: [],
               selectedScenarios: [],
               excludedScenarios: [],
@@ -231,9 +222,8 @@ function writeQaEvidence(params: {
 
 function allProfileScorecardFixture(
   evidenceEntryCount = 1,
-  taxonomyPath = path.join(repoRoot, "taxonomy.yaml"),
+  taxonomy = readQaMaturityTaxonomySource(path.join(repoRoot, "taxonomy.yaml")),
 ) {
-  const taxonomy = readQaMaturityTaxonomySource(taxonomyPath);
   const activeSurfaces = taxonomy.surfaces.filter((surface) => !surface.archived);
   const categoryReports = activeSurfaces.flatMap((surface) =>
     surface.categories.map((category) => {
@@ -290,15 +280,7 @@ function expectedMaturityScorePercent(): number {
 
 describe("maturity docs renderer CLI", () => {
   it("accounts for unresolved root instances separately from slim evidence rows", () => {
-    const evidenceDir = tempDirs.make("openclaw-maturity-unresolved-");
-    const outputDir = tempDirs.make("openclaw-maturity-unresolved-docs-");
-    writeQaEvidence({
-      dir: evidenceDir,
-      entries: [{ id: "same-label", status: "pass" }],
-      scorecard: allProfileScorecardFixture(),
-    });
-    const evidencePath = path.join(evidenceDir, "qa-evidence.json");
-    const legacy = validateQaEvidenceSummaryJson(JSON.parse(fs.readFileSync(evidencePath, "utf8")));
+    const { outputDir, evidenceDir, evidencePath, evidence: legacy } = evidenceFixture();
     const invocation = createMaturityInvocation(6);
     const passing = invocation.begin(0);
     invocation.complete(passing, { status: "pass", entries: legacy.entries });
@@ -350,17 +332,7 @@ describe("maturity docs renderer CLI", () => {
   it.each(["pass", "ownerless"] as const)(
     "excludes contained unresolved instances while preserving %s row accounting",
     (status) => {
-      const evidenceDir = tempDirs.make("openclaw-maturity-contained-");
-      const outputDir = tempDirs.make("openclaw-maturity-contained-docs-");
-      writeQaEvidence({
-        dir: evidenceDir,
-        entries: [{ id: "same-label", status: "pass" }],
-        scorecard: allProfileScorecardFixture(),
-      });
-      const evidencePath = path.join(evidenceDir, "qa-evidence.json");
-      const legacy = validateQaEvidenceSummaryJson(
-        JSON.parse(fs.readFileSync(evidencePath, "utf8")),
-      );
+      const { outputDir, evidenceDir, evidencePath, evidence: legacy } = evidenceFixture();
       const child = createMaturityInvocation(2);
       const childStatus = status === "ownerless" ? "pass" : status;
       const childObservation = child.begin(0);
@@ -533,7 +505,7 @@ describe("maturity docs renderer CLI", () => {
     writeQaEvidence({
       dir: evidenceDir,
       entries: [{ id: "synthetic-docs-links", status: "skipped" }],
-      scorecard: allProfileScorecardFixture(1, taxonomyPath),
+      scorecard: allProfileScorecardFixture(1, readQaMaturityTaxonomySource(taxonomyPath)),
     });
 
     const result = runCli(
@@ -611,18 +583,16 @@ describe("maturity docs renderer CLI", () => {
   });
 
   it("rejects mismatched historical identity before mutating strict output", () => {
-    const outputDir = tempDirs.make("openclaw-maturity-identity-output-");
-    const evidenceDir = tempDirs.make("openclaw-maturity-identity-evidence-");
+    const {
+      outputDir,
+      evidenceDir,
+      evidencePath: file,
+    } = evidenceFixture({
+      entries: [{ id: "historical-pass", status: "pass" }],
+    });
     const staticAssetsDir = path.join(outputDir, "assets");
     fs.mkdirSync(staticAssetsDir);
     fs.writeFileSync(path.join(staticAssetsDir, "taxonomy.yaml"), "preserved\n");
-    writeQaEvidence({
-      dir: evidenceDir,
-      entries: [{ id: "historical-pass", status: "pass" }],
-      scorecard: allProfileScorecardFixture(),
-    });
-
-    const file = path.join(evidenceDir, "qa-evidence.json");
     const evidence = JSON.parse(fs.readFileSync(file, "utf8"));
     evidence.profilePlan.taxonomyIdentity.sha256 = "0".repeat(64);
     fs.writeFileSync(file, JSON.stringify(evidence));
@@ -645,13 +615,9 @@ describe("maturity docs renderer CLI", () => {
   });
 
   it("keeps historical category counts but leaves current coverage unscored", () => {
-    const outputDir = tempDirs.make("openclaw-maturity-identity-output-");
-    const evidenceDir = tempDirs.make("openclaw-maturity-identity-evidence-");
-    writeQaEvidence({
-      dir: evidenceDir,
+    const { outputDir, evidenceDir } = evidenceFixture({
       entries: [{ id: "historical-pass", status: "pass" }],
       historical: true,
-      scorecard: allProfileScorecardFixture(),
     });
 
     const scoresPath = path.join(outputDir, "scores.yaml");
@@ -693,12 +659,8 @@ describe("maturity docs renderer CLI", () => {
   });
 
   it("marks same-category historical evidence mismatched after capability meaning changes", () => {
-    const outputDir = tempDirs.make("openclaw-maturity-identity-output-");
-    const evidenceDir = tempDirs.make("openclaw-maturity-identity-evidence-");
-    writeQaEvidence({
-      dir: evidenceDir,
+    const { outputDir, evidenceDir } = evidenceFixture({
       entries: [{ id: "previous-pass", status: "pass" }],
-      scorecard: allProfileScorecardFixture(),
     });
     const taxonomy = readQaMaturityTaxonomySource(path.join(repoRoot, "taxonomy.yaml"));
     taxonomy.surfaces
@@ -723,13 +685,11 @@ describe("maturity docs renderer CLI", () => {
       dir: path.join(evidenceDir, "release"),
       profile: "release",
       entries: [{ id: "current-pass", status: "pass" }],
-      scorecard: allProfileScorecardFixture(),
     });
     writeQaEvidence({
       dir: path.join(evidenceDir, "all"),
       generatedAt: "2099-01-01T00:00:00.000Z",
       entries: [{ id: "old-pass", status: "pass" }],
-      scorecard: allProfileScorecardFixture(),
     });
     const file = path.join(evidenceDir, "all", "qa-evidence.json");
     const stale = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -762,7 +722,6 @@ describe("maturity docs renderer CLI", () => {
         generatedAt:
           profile === "release" ? "2099-01-01T00:00:00.000Z" : "2026-10-01T00:00:00.000Z",
         entries: [{ id: "pass", status: "pass" }],
-        scorecard: allProfileScorecardFixture(),
       });
     }
     const result = renderEvidence(outputDir, evidenceDir);
@@ -782,14 +741,19 @@ describe("maturity docs renderer CLI", () => {
   });
 
   it("renders markdown summaries whose surface links resolve to taxonomy anchors", () => {
-    const outputDir = tempDirs.make("openclaw-maturity-docs-output-");
-    const evidenceDir = tempDirs.make("openclaw-maturity-docs-evidence-");
-    writeQaEvidence({
-      dir: evidenceDir,
+    const { outputDir, evidenceDir } = evidenceFixture({
       entries: [
         { id: "passing-scenario", status: "pass" },
         { id: "skipped-scenario", status: "skipped" },
       ],
+      scorecard: {
+        filters: { surface: null, category: null },
+        run: { evidenceEntryCount: 2 },
+        categories: partialCounts(),
+        features: partialCounts(),
+        coverageIds: missingCounts(),
+        categoryReports: [],
+      },
     });
 
     const result = renderEvidence(outputDir, evidenceDir);
@@ -974,7 +938,7 @@ describe("maturity docs renderer CLI", () => {
         { id: "blocked", status: "blocked" },
         { id: "failed", status: "fail" },
       ],
-      scorecard: allProfileScorecardFixture(3, taxonomyPath),
+      scorecard: allProfileScorecardFixture(3, readQaMaturityTaxonomySource(taxonomyPath)),
     });
     const child = createMaturityInvocation(2);
     for (const [index, entry] of legacy.entries.entries()) {
@@ -1079,7 +1043,6 @@ describe("maturity docs renderer CLI", () => {
       dir: evidenceDir,
       taxonomyPath,
       entries: [{ id: "synthetic-review", status: "pass" }],
-      scorecard: allProfileScorecardFixture(1, taxonomyPath),
     });
     const result = runCli(
       "--taxonomy",

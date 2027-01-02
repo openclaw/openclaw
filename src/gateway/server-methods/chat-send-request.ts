@@ -62,7 +62,7 @@ import {
   normalizeOptionalChatSystemReceipt,
   type ChatSendExplicitOrigin,
 } from "./chat-origin-routing.js";
-import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
+import { resolveControlUiSendParams } from "./chat-server-timing.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -114,12 +114,24 @@ export type NormalizedChatSendRequest = {
   normalizedAttachments: ChatAttachment[];
   rawMessage: string;
   requestIdentity?: string;
+  unnamedRequestIdentity?: string;
   mentions?: HumanMention[];
   humanAddressed?: true;
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;
+  recordingRunId?: string;
 };
+
+export function isSameChatSendRequest(
+  request: Pick<NormalizedChatSendRequest, "requestIdentity" | "unnamedRequestIdentity">,
+  identity: string | undefined,
+): boolean {
+  return (
+    identity === request.requestIdentity ||
+    (identity !== undefined && identity === request.unnamedRequestIdentity)
+  );
+}
 
 function shouldNormalizeTalkThinking(
   request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
@@ -192,14 +204,14 @@ export function normalizeChatSendRequest(params: {
     (isOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) &&
     params.client?.connect?.scopes?.includes("operator.admin") === true &&
     hasGatewayClientCap(params.client?.connect?.caps, GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS);
-  const controlUiReconnectResume = resolveControlUiReconnectResumeParams(params.params, clientInfo);
-  if (!validateChatSendParams(controlUiReconnectResume.params)) {
+  const controlUiSend = resolveControlUiSendParams(params.params, clientInfo);
+  if (!validateChatSendParams(controlUiSend.params)) {
     return reject(
       `invalid chat.send params: ${formatValidationErrors(validateChatSendParams.errors)}`,
     );
   }
 
-  const p = controlUiReconnectResume.params as ChatSendRequestParams;
+  const p = controlUiSend.params as ChatSendRequestParams;
   const providerReview = params.providerReviewAcknowledgment
     ? readProviderReviewAcknowledgment(params.providerReviewAcknowledgment)
     : undefined;
@@ -442,15 +454,9 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
-  const requestInput = p.requireIdle
-    ? stableStringify({
-        ...p,
-        attachments: normalizedAttachments,
-        thinking,
-        fastMode,
-        retryAbortedAttempt: undefined,
-      })
-    : JSON.stringify([
+  const ordinaryInput = p.requireIdle
+    ? undefined
+    : [
         p.message,
         ...(uploadedImage
           ? [{ imageUploadId: uploadedImage.imageUploadId, sha256: uploadedImage.sha256 }]
@@ -467,8 +473,19 @@ export function normalizeChatSendRequest(params: {
         ...(p.replacesQueued ? [{ replacesQueued: p.replacesQueued }] : []),
         ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
         ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
+      ];
+  const requestInput = ordinaryInput
+    ? JSON.stringify([
+        ...ordinaryInput,
         ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
-      ]);
+      ])
+    : stableStringify({
+        ...p,
+        attachments: normalizedAttachments,
+        thinking,
+        fastMode,
+        retryAbortedAttempt: undefined,
+      });
 
   const value: NormalizedChatSendRequest = {
     ordinaryChat,
@@ -514,7 +531,8 @@ export function normalizeChatSendRequest(params: {
     normalizedAttachments,
     rawMessage: modelMessage,
     ...(mentions.value ? { mentions: mentions.value } : {}),
-    reconnectResumeRequested: controlUiReconnectResume.resumeRequested,
+    reconnectResumeRequested: controlUiSend.resumeRequested,
+    recordingRunId: recoveredInput || p.requireIdle ? undefined : controlUiSend.recordingRunId,
   };
   if (recoveredInput?.operatorAuthority?.participationCeiling) {
     const attached = applyChatSendParticipation(value);
@@ -533,9 +551,17 @@ export function normalizeChatSendRequest(params: {
     };
   }
   return loadChatRequestIdentityKeyAsync().then((key) => {
-    const request: NormalizedChatSendRequest = key
-      ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
-      : value;
+    if (!key) {
+      return { ok: true as const, value };
+    }
+    const sign = (input: string) => createHmac("sha256", key).update(input).digest("hex");
+    const request: NormalizedChatSendRequest = {
+      ...value,
+      requestIdentity: sign(requestInput),
+      ...(ordinaryInput && targetPrecondition
+        ? { unnamedRequestIdentity: sign(JSON.stringify(ordinaryInput)) }
+        : {}),
+    };
     return { ok: true as const, value: request };
   });
 }
