@@ -463,14 +463,14 @@ suite.define(() => {
           await stop.press("Enter");
           const paused = pane.getByText("Queue paused", { exact: true });
           await paused.waitFor();
-          expect(requests("sessions.abort")).toHaveLength(0);
+          expect(requests("chat.abort")).toHaveLength(0);
           await capture("offline", paused);
           link.reconnect();
           await waitForControlUiGatewayReady(page);
           await expect
-            .poll(() => requests("sessions.abort")[0]?.params)
-            .toEqual({ key, runId, pauseQueued: true, userInitiated: true });
-          await expect.poll(() => link.response(requests("sessions.abort")[0]?.id)?.ok).toBe(true);
+            .poll(() => requests("chat.abort")[0]?.params)
+            .toEqual({ sessionKey: key, runId, userInitiated: true });
+          await expect.poll(() => link.response(requests("chat.abort")[0]?.id)?.ok).toBe(true);
           await stop.waitFor({ state: "hidden" });
           await paused.waitFor();
           await row.waitFor();
@@ -499,10 +499,10 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
           await assistant(last).waitFor();
           expect(prompts()).toEqual([active, selected, sibling]);
-          expect(requests("chat.abort")).toHaveLength(0);
+          expect(requests("sessions.abort")).toHaveLength(0);
           expect(provider.failures).toEqual([]);
           const summary = {
-            aborts: requests("sessions.abort").length,
+            aborts: requests("chat.abort").length,
             sends: prompts().length,
             providerCalls: provider.requests() - original.index + 1,
             partialCopies: await assistant(partial).count(),
@@ -523,7 +523,7 @@ suite.define(() => {
           await capture("complete", assistant(last));
           if (dir) {
             const rpc = link.sent
-              .filter(({ method }) => method === "chat.send" || method === "sessions.abort")
+              .filter(({ method }) => method === "chat.send" || method === "chat.abort")
               .map(({ method, connection, params, id }) => ({
                 method,
                 connection,
