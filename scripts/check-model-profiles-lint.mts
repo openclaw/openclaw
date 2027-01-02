@@ -130,8 +130,9 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
       if (id.type !== "Identifier" || !init) {
         continue;
       }
-      if (init.type === "ArrayExpression") {
-        for (const item of init.elements) {
+      const initializer = init.type === "TSAsExpression" ? init.expression : init;
+      if (initializer.type === "ArrayExpression") {
+        for (const item of initializer.elements) {
           if (id.name === "PLUGIN_MODEL_PROFILE_ANCESTORS" && item?.type === "Identifier") {
             privateSymbols.add(item.name);
           }
@@ -144,7 +145,7 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
         }
         continue;
       }
-      const call = init.type === "TSAsExpression" ? init.expression : init;
+      const call = initializer;
       if (
         call.type !== "CallExpression" ||
         call.callee.type !== "MemberExpression" ||
@@ -378,6 +379,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
       args.prune && !indexedBaseline && reference && !fs.existsSync(path.join(root, baselinePath))
         ? reference
         : loadRatchetSnapshot(root, baselinePath, indexedBaseline, parseBaseline);
+    const needsPrune = args.prune && (!indexedBaseline || !isDeepStrictEqual(current, baseline));
     function transfer(sourceRef: string, counts: Map<string, number>) {
       for (const { from, to } of listRatchetRenames(
         root,
@@ -425,7 +427,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     ) {
       return 1;
     }
-    if (args.prune && (!indexedBaseline || delta.decreased.length)) {
+    if (needsPrune) {
       fs.mkdirSync(path.dirname(path.join(root, baselinePath)), { recursive: true });
       const rows = [...current.keys()].toSorted().map((key) => `${key}\t${current.get(key)}`);
       fs.writeFileSync(

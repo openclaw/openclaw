@@ -225,7 +225,7 @@ it("excludes only matching compiler-private layers from chat budgets in the sele
     `const LAYER_MODEL_PROFILE = JSON.parse('${JSON.stringify(layer)}') as AgentProfileV2Resource;
     const CHILD_MODEL_PROFILE = JSON.parse('${JSON.stringify(descendant)}') as AgentProfileV2Resource;
     export const PLUGIN_MODEL_PROFILE_ANCESTORS: readonly AgentProfileV2Resource[] = [LAYER_MODEL_PROFILE];
-    export const PLUGIN_MODEL_PROFILE_BINDINGS = [[CHILD_MODEL_PROFILE, {classId: 'demo:child'}]];`,
+    export const PLUGIN_MODEL_PROFILE_BINDINGS = [[CHILD_MODEL_PROFILE, {classId: 'demo:child'}]] as const;`,
   );
   expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
   write(child, JSON.stringify(descendant));
@@ -259,6 +259,21 @@ it("preserves sparse debt on prune but counts real working-tree deletions", () =
   expect(check(1)).toContain("--prune");
   check(0, "--prune");
   expect(read(baseline)).not.toContain(allowance);
+});
+
+it("persists a moved sparse allowance but does not materialize an unchanged baseline", () => {
+  const { write, read, check, git, commit, file } = repo();
+  const after = "extensions/demo/model-profiles/renamed.yml";
+  write(family, "spec: {}\n");
+  write(baseline, `no-empty-profile-spec ${family}\t1\n`);
+  commit();
+  git("sparse-checkout", "set", "--cone", "extensions");
+  check(0, "--prune");
+  expect(fs.existsSync(file(baseline))).toBe(false);
+  fs.renameSync(file(family), file(after));
+  check(0, "--prune");
+  expect(read(baseline)).toContain(`${after}\t1`);
+  check(0);
 });
 
 it("reads a sparse baseline from the index but rejects a real baseline deletion", () => {
