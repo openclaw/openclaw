@@ -346,10 +346,12 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
   const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const onAgentEvent = vi.fn();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {
         runId: "run:transport-drop",
+        onAgentEvent,
         config: scenario.config,
         timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
@@ -378,7 +380,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   failoverRetryController.observeAttempt(attempt);
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
-  const onAgentEvent = vi.fn();
   const runtime = {
     attemptedThinking: new Set(["off"]),
     thinkLevel: "off",
