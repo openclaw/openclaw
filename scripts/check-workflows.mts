@@ -30,12 +30,14 @@ import {
   installedPrek,
   matchesVersion,
   pinnedActionlintBuild,
+  acquireNpmPrek,
   cachedPrekAvailable,
   npmPrek,
   PREK_VERSION,
   stageZizmor,
   withConfiguredHook,
   withPreCommitStage,
+  withPrekUmask,
   workflowHookEnv,
   windowsPreCommitPython,
   cachedPrekConfig,
@@ -648,7 +650,7 @@ function runHookRunner(
       return runPrek(
         local,
         ["list", "--config", file, tool, "--hook-stage", "pre-commit", "--output-format", "json"],
-        { ...env, SKIP: "" },
+        { ...env, SKIP: "", PREK_QUIET: "0" },
         [],
         tool,
       );
@@ -709,7 +711,12 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const scan = (runner: typeof local) => {
     const { home, file } = warm ?? preparePrekConfig(configText, plan.cache);
     const args = ["run", "--config", file, tool, "--files0-from", "-"];
-    runPrek(runner, args, { ...env, PREK_HOME: home }, selected, tool, offline);
+    const hookEnv = { ...env, PREK_HOME: home };
+    if (!runner && !offline && !acquireNpmPrek(hookEnv)) {
+      console.warn("[check-workflows] pnpm could not acquire prek. Trying the pinned hook.");
+      return runHookRunner(plan, selected, env, undefined);
+    }
+    runPrek(runner, args, hookEnv, selected, tool);
   };
   if (!local && !packaged) {
     return runStockBuild(plan, selected, (command) => scan({ command, args: [] }), env);
@@ -726,13 +733,11 @@ function runPrek(
   env: NodeJS.ProcessEnv,
   selected: string[],
   tool: HookCache["tool"],
-  offline = false,
 ) {
   const spec = local
     ? { command: local.command, args: [...local.args, ...args], options: { env } }
-    : npmPrek(env, args, offline);
-  const mask = process.platform === "win32" ? undefined : process.umask(0o077);
-  try {
+    : npmPrek(env, args, true);
+  return withPrekUmask(() => {
     const listing = args[0] === "list";
     const result = spawnSync(spec.command, spec.args, {
       ...spec.options,
@@ -754,11 +759,7 @@ function runPrek(
         throw new Error(`No matching ${tool} hooks run at the pre-commit stage.`);
       }
     }
-  } finally {
-    if (mask !== undefined) {
-      process.umask(mask);
-    }
-  }
+  });
 }
 
 function downloadTimeoutMs() {

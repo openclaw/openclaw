@@ -346,7 +346,11 @@ cleared after selection. The checker tries an installed prek 0.6.2 first.
 On platforms with a prek npm package and a cached actionlint hook, it checks
 whether pnpm can run that version offline. If pnpm cannot launch or validate
 the hook, it tries an installed `pre-commit` or `python3 -m pre_commit` before
-asking pnpm to download prek. Stock hooks split long file lists into batches.
+asking pnpm to download prek. The checker asks the downloaded package for
+its version first. If pnpm cannot fetch it, the checker tries the temporary
+pre-commit environment. A version mismatch stops the check. After verification
+the checker runs the package offline and propagates any hook failure.
+Stock hooks split long file lists into batches.
 An installed runner can still need Git or Go downloads on its first run.
 
 The checker requires the pinned upstream hook for each scanner. If you
@@ -373,9 +377,10 @@ treats a blank `stages:` as unset and pre-commit rejects it.
 Pre-commit resolves hook definitions before applying `SKIP`. It can fetch
 a missing checkout even for a skipped hook. When you skip a scanner by ID,
 the checker asks [prek list](https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/list.rs#L40-L58)
-which hooks match at the pre-commit stage. It clears `SKIP` for that query
-so prek reads the manifests and resolves inherited aliases and stages.
-This does not execute the hooks. An empty selection fails the check.
+which hooks match at the pre-commit stage. It clears `SKIP` and sets
+`PREK_QUIET=0` for that query so it can read the result even in quiet mode.
+The query reads manifests and resolves aliases and stages without running
+the hooks. An empty selection fails the check.
 Aliases go through the runner's own selectors. In particular, prek treats
 `lint:ci` as a hook in a project and pre-commit reads it as a literal name.
 If you use Python-specific expressions such as `(?a)`, install pre-commit.
@@ -506,10 +511,11 @@ the checker tries a verified Cargo build from the cache, then an installed
 existing Python installation use a compatible wheel even if Node targets a
 different architecture. If no runner is installed, the checker tries to
 build the missing tool with Cargo using the exact published crate version
-and its lockfile. If Cargo is missing, the checker tries the temporary
-pre-commit environment described above. A broken launcher, failed staging,
-interrupted or failed build, failed verification or failed scan stops the check. Go and Cargo run a fresh build
-from its private directory before removing it. If the cache refuses to launch
+and its lockfile. If Cargo is missing or the install exits unsuccessfully,
+the checker tries the temporary pre-commit environment described above.
+A broken Cargo launcher, failed staging, interruption, failed verification
+or failed scan stops the check. Go and Cargo run a fresh build from its
+private directory before removing it. If the cache refuses to launch
 a copy, the verified build is still usable.
 
 For an offline checkout, supply a matching actionlint executable, a previous

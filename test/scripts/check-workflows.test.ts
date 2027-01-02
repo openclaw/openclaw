@@ -433,9 +433,10 @@ describe("check-workflows", () => {
       checkEnv,
       recordStore,
       initStore,
+      'if [ "$1 $2 $3" = "dlx @j178/prek@0.6.2 --version" ]; then echo "prek 0.6.2"; exit 0; fi',
       'echo "pnpm $*" >> "$MARKER"',
-      '/bin/cat "$5" > "$MARKER.config"',
-      'echo "$5" > "$MARKER.stage"',
+      '/bin/cat "$6" > "$MARKER.config"',
+      'echo "$6" > "$MARKER.stage"',
       '/bin/cat > "$MARKER.files"',
     ]);
     writeCommand(bin, "zizmor", [
@@ -483,7 +484,7 @@ describe("check-workflows", () => {
       ]);
     }
     if (scenario.expected === "prek" || scenario.expected === "pnpm") {
-      const runner = scenario.expected === "pnpm" ? "pnpm dlx @j178/prek@0.6.2" : "prek";
+      const runner = scenario.expected === "pnpm" ? "pnpm --offline dlx @j178/prek@0.6.2" : "prek";
       const file = readFileSync(`${marker}.stage`, "utf8").trimEnd();
       expect(path.basename(file)).toBe(".pre-commit-config.yaml");
       const home = readFileSync(`${marker}.home`, "utf8").trimEnd();
@@ -932,6 +933,7 @@ describe("check-workflows", () => {
     writeCommand(temp, runner, [
       'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
       'test "$1" = ' + command + " || exit 9",
+      'test "$PREK_QUIET" = ' + (command === "list" ? "0" : "1") + " || exit 11",
       'if [ "$1" = list ]; then test -z "$SKIP" && test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10; fi',
       '/bin/cp "$3" checked',
       "exit 7",
@@ -939,7 +941,7 @@ describe("check-workflows", () => {
     const result = spawnSync(testNodeExecPath, [scriptPath], {
       cwd: temp,
       encoding: "utf8",
-      env: { PATH: temp, HOME: temp, SKIP: "zizmor," + skip },
+      env: { PATH: temp, HOME: temp, PREK_QUIET: "1", SKIP: "zizmor," + skip },
     });
     expect(result.status, result.stderr).toBe(7);
     expect(result.stderr).toContain("[check-workflows] FAILED (exit 7)");
@@ -965,6 +967,7 @@ describe("check-workflows", () => {
       writeCommand(temp, "node", ["echo post >> post"]);
       writeCommand(temp, "prek", [
         'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'if [ "$PREK_QUIET" != 0 ]; then exit 0; fi',
         'if [ "$1 $4" = "list zizmor" ]; then echo "[{}]"; exit 0; fi',
         'test "$1 $4" = "list actionlint" && test -z "$SKIP" || exit 9',
         'test "$5 $6 $7 $8" = "--hook-stage pre-commit --output-format json" || exit 10',
@@ -974,7 +977,7 @@ describe("check-workflows", () => {
       const result = spawnSync(testNodeExecPath, [scriptPath], {
         cwd: temp,
         encoding: "utf8",
-        env: { PATH: temp, HOME: temp, SKIP: "actionlint,zizmor" },
+        env: { PATH: temp, HOME: temp, PREK_QUIET: "1", SKIP: "actionlint,zizmor" },
       });
       expect(result.status, result.stderr).toBe(status);
       if (status) {
@@ -2193,7 +2196,17 @@ describe("check-workflows", () => {
     { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
     { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
     { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
-    { phase: "stock-build-error", status: 1, calls: [] },
+    { phase: "stock-build-error", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-cargo-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
+    { phase: "stock-build-signal", status: 1, calls: [] },
+    ...(hasPrekPackage()
+      ? [
+          { phase: "stock-npm-error", status: 0, calls: ["venv", "pip", "hook"] },
+          { phase: "stock-npm-signal", status: 1, calls: [] },
+          { phase: "stock-npm-version", status: 1, calls: [] },
+          { phase: "stock-npm-scan", status: 13, calls: ["scan"] },
+        ]
+      : []),
     { phase: "stock-broken-launcher", status: 1, calls: [] },
     { phase: "stock-verify-denied", status: 1, calls: [] },
     { phase: "stock-symlink", status: 0, calls: ["venv", "pip", "hook"] },
@@ -2203,7 +2216,8 @@ describe("check-workflows", () => {
     const stage = path.join(temp, "temporary files");
     mkdirSync(stage, { mode: 0o700 });
     const stock = phase.startsWith("stock-");
-    const tool = phase === "stock-actionlint" ? "actionlint" : "zizmor";
+    const npm = phase.startsWith("stock-npm-");
+    const tool = npm || phase.endsWith("-actionlint") ? "actionlint" : "zizmor";
     if (!stock) {
       writeFileSync(
         configPath,
@@ -2218,8 +2232,24 @@ describe("check-workflows", () => {
       mkdirSync(path.join(temp, "bin"));
       writeCommand(path.join(temp, "bin"), "cargo", ["exit 101"]);
       search = `${temp}/active/../bin:${temp}`;
-    } else if (phase === "stock-build-error") {
+    } else if (phase === "stock-build-error" || phase === "stock-cargo-actionlint") {
       writeCommand(temp, "cargo", ["exit 101"]);
+    } else if (phase === "stock-build-signal") {
+      writeCommand(temp, "cargo", ["kill -TERM $$"]);
+    } else if (npm) {
+      writeCommand(temp, "pnpm", [
+        'if [ "$1 $2 $3" = "dlx @j178/prek@0.6.2 --version" ]; then',
+        '  case "$PHASE" in',
+        "    stock-npm-error) exit 1;;",
+        "    stock-npm-signal) kill -TERM $$;;",
+        '    stock-npm-version) echo "prek 0.6.1"; exit 0;;',
+        '    *) echo "prek 0.6.2"; exit 0;;',
+        "  esac",
+        "fi",
+        'test "$1 $2 $3 $4" = "--offline dlx @j178/prek@0.6.2 run" || exit 15',
+        "echo scan >> calls",
+        "exit 13",
+      ]);
     } else if (phase === "stock-broken-launcher") {
       writeFileSync(path.join(temp, "cargo"), "#!/missing-interpreter\n", { mode: 0o755 });
     } else if (phase === "stock-verify-denied") {
@@ -2254,7 +2284,7 @@ describe("check-workflows", () => {
     writeFileSync(marker, "");
     const result = spawnSync(
       testNodeExecPath,
-      stock
+      stock && !npm
         ? [
             "--import",
             "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",

@@ -504,28 +504,65 @@ export function npmPrek(
   });
 }
 
+export function withPrekUmask<T>(run: () => T): T {
+  const mask = process.platform === "win32" ? undefined : process.umask(0o077);
+  try {
+    return run();
+  } finally {
+    if (mask !== undefined) {
+      process.umask(mask);
+    }
+  }
+}
+
+function probeNpmPrek(
+  env: NodeJS.ProcessEnv,
+  args: string[],
+  offline: boolean,
+  platform: NodeJS.Platform,
+) {
+  let spec: ReturnType<typeof npmPrek>;
+  try {
+    spec = npmPrek({ ...env, PREK_QUIET: "0" }, args, offline, platform);
+  } catch {
+    return undefined;
+  }
+  return withPrekUmask(() =>
+    spawnSync(spec.command, spec.args, {
+      ...spec.options,
+      stdio: "pipe",
+      encoding: "utf8",
+    }),
+  );
+}
+
+function isPinnedPrek(output: string) {
+  return PREK_BUILDS.includes(output.split(/\r?\n/u, 1)[0]?.trim() ?? "");
+}
+
+export function acquireNpmPrek(env: NodeJS.ProcessEnv) {
+  const version = probeNpmPrek(env, ["--version"], false, process.platform);
+  if (version?.signal) {
+    throw new Error(`prek acquisition stopped by ${version.signal}`);
+  }
+  if (!version || version.status !== 0) {
+    return false;
+  }
+  if (!isPinnedPrek(version.stdout)) {
+    throw new Error(`Expected prek ${PREK_VERSION} from pnpm.`);
+  }
+  return true;
+}
+
 export function cachedPrekAvailable(
   env: NodeJS.ProcessEnv,
   { home, file }: NonNullable<ReturnType<typeof cachedPrekConfig>>,
   platform = process.platform,
 ) {
-  const probe = (...args: string[]) => {
-    try {
-      const spec = npmPrek({ ...env, PREK_HOME: home, PREK_QUIET: "0" }, args, true, platform);
-      return spawnSync(spec.command, spec.args, {
-        ...spec.options,
-        stdio: "pipe",
-        encoding: "utf8",
-      });
-    } catch {
-      return undefined;
-    }
-  };
+  const probe = (...args: string[]) =>
+    probeNpmPrek({ ...env, PREK_HOME: home }, args, true, platform);
   const version = probe("--version");
-  if (
-    version?.status !== 0 ||
-    !PREK_BUILDS.includes(version.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "")
-  ) {
+  if (version?.status !== 0 || !isPinnedPrek(version.stdout)) {
     return false;
   }
   const config = probe("validate-config", file);
@@ -747,7 +784,7 @@ export function runCargoTool(
   beforeBuild: () => true | undefined,
 ) {
   const expected = `${tool} ${version}`;
-  let missingCargo: string | undefined;
+  let unavailable: string | undefined;
   const ran = runCompiledTool(
     tool,
     version,
@@ -761,23 +798,24 @@ export function runCargoTool(
         { cwd: stage, stdio: "inherit" },
       );
       if (result.status !== 0) {
-        if (
-          !result.error ||
-          !("code" in result.error) ||
-          result.error.code !== "ENOENT" ||
-          findExecutableOnPath(
+        const missing =
+          result.error &&
+          "code" in result.error &&
+          result.error.code === "ENOENT" &&
+          !findExecutableOnPath(
             "cargo",
             process.env.PATH ?? (process.platform === "win32" ? undefined : "/usr/bin:/bin"),
             process.platform,
             { PATHEXT: ".COM;.EXE" },
             stage,
-          )
-        ) {
-          throw new Error(
-            `Could not build ${expected} (${result.error?.message ?? result.signal ?? result.status}).`,
           );
+        const reason = `Could not build ${expected} (${result.error?.message ?? result.signal ?? result.status}).`;
+        if (!missing && (result.error || result.signal || result.status === null)) {
+          throw new Error(reason);
         }
-        missingCargo = `Could not build ${expected} (${result.error.message}). Install ${expected} on PATH or install Rust and Cargo.`;
+        unavailable = missing
+          ? `${reason} Install ${expected} on PATH or install Rust and Cargo.`
+          : reason;
         return undefined;
       }
       return bin;
@@ -788,12 +826,12 @@ export function runCargoTool(
     },
     beforeBuild,
   );
-  if (!ran && !missingCargo) {
+  if (!ran && !unavailable) {
     throw new Error(
       `Cannot stage ${expected}. Use a private, writable, executable temporary directory.`,
     );
   }
-  return missingCargo;
+  return unavailable;
 }
 
 function executableZizmor(file: string, bytes: Buffer) {
