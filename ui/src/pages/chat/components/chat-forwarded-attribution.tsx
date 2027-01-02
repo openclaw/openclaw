@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import "./chat-attribution.css";
 import { pathForRoute } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -7,6 +7,8 @@ import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-cha
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
+import { watchCronJobDefinition } from "../../../lib/cron/watch-job-definition.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
@@ -77,8 +79,28 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
 type ForwardedSource = ReturnType<typeof forwardedSource>;
 
 function ForwardedLink(props: { source: ForwardedSource; basePath?: string }) {
+  const gateway = useOptionalApplication()?.gateway;
+  const [automation, setAutomation] = createSignal<{ id: string; name: string }>();
+  onSettled(() => {
+    const id = props.source.cronJobId;
+    if (!gateway || !id || props.source.cronRunSessionId) {
+      return undefined;
+    }
+    const observer = watchCronJobDefinition(
+      gateway,
+      id,
+      ({ job }) =>
+        setAutomation(job ? { id: job.id, name: job.displayName ?? job.name } : undefined),
+      { reuseForChat: true },
+    );
+    return () => observer.dispose();
+  });
   const initialLabel = createMemo(
-    () => props.source.sourceLabel ?? props.source.linkableSourceKey ?? "",
+    () =>
+      (automation()?.id === props.source.cronJobId ? automation()?.name : undefined) ??
+      props.source.sourceLabel ??
+      props.source.linkableSourceKey ??
+      "",
   );
   return (
     <Show

@@ -135,7 +135,7 @@ internal fun parseChatMessageOrigin(
   return ChatMessageOrigin(
     sessionKey = sessionKey,
     agentId = sender.nonBlankString("agentId") ?: sessionKey.sessionAgentId(),
-    name = sender.nonBlankString("label") ?: scheduled.nonBlankString("label"),
+    name = sender.nonBlankString("label"),
     automation = scheduled != null,
     jobId = scheduled.nonBlankString("jobId") ?: sessionKey?.let { automationSource.matchEntire(it)?.groupValues?.get(1) },
   )

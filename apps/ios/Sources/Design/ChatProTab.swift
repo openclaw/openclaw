@@ -832,6 +832,13 @@ struct ChatProTab: View {
                     presentingDetail: self.linkedAutomation != nil,
                     open: { self.linkedAutomation = .init(id: $0, gatewayID: gatewayID) }))
             }
+            .environment(\.openClawAutomationName) { id in
+                let gatewayID = self.appModel.chatTranscriptCacheGatewayID
+                guard let client = await AutomationGateway.connected(self.appModel, gatewayID: gatewayID),
+                      let job = try? await client.read(ChatInfoAutomation.self, "cron.get", ["id": .init(id)]),
+                      job.id == id else { return nil }
+                return job.displayName ?? job.name
+            }
             .environment(\.openClawForwardedSessionAccess, self.forwardedSessionAccess)
             .environment(
                 \.openClawForwardedSession,
