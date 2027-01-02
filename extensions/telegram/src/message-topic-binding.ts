@@ -174,12 +174,11 @@ export async function resolveTelegramMessageMutationChatId(params: {
     messageId: String(params.messageId),
   });
   assertScheduledEdit?.(editTarget);
-  const threadSpec =
-    resolveTelegramSendThreadSpec({
-      targetMessageThreadId: target.messageThreadId,
-      targetDirectMessagesTopicId: target.directMessagesTopicId,
-      chatType: target.chatType,
-    }) ?? { scope: "none" };
+  const threadSpec = resolveTelegramSendThreadSpec({
+    targetMessageThreadId: target.messageThreadId,
+    targetDirectMessagesTopicId: target.directMessagesTopicId,
+    chatType: target.chatType,
+  }) ?? { scope: "none" };
   const hasBinding = assertScheduledEdit
     ? cached?.threadBinding?.kind === "provider-observed-v1" &&
       cached.threadBinding.threadSpec.scope === threadSpec.scope &&

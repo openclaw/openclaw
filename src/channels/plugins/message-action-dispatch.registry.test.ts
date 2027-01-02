@@ -484,30 +484,27 @@ describe("scheduled exact edit scope", () => {
   it.each([
     { targets: [] },
     { targets: [{ channel: "other", accountId: "other", target: "other", messageId: "99" }] },
-  ])(
-    "preserves independent trusted edits with saved targets %j",
-    async ({ targets }) => {
-      const fixture = registerScopedEditor();
-      const assertOwnerCurrent = vi.fn(() => {
-        throw new Error("edit grant owner unavailable");
-      });
-      fixture.context.messageActionAuthorization = {
-        scheduled: {
-          ...fixture.context.messageActionAuthorization!.scheduled!,
-          policy: { version: 1, mode: "trusted" },
-          messageEdits: { targets, assertOwnerCurrent },
-        },
-      };
-      fixture.handleAction.mockImplementation(async (context) => {
-        expect(context.conversationReadOrigin).toBe("direct-operator");
-        expect(context.assertScheduledMessageEdit).toBeUndefined();
-        return receipt;
-      });
-      await expectDelivery(dispatchChannelMessageAction(fixture.context));
-      expect(fixture.handleAction).toHaveBeenCalledOnce();
-      expect(assertOwnerCurrent).not.toHaveBeenCalled();
-    },
-  );
+  ])("preserves independent trusted edits with saved targets %j", async ({ targets }) => {
+    const fixture = registerScopedEditor();
+    const assertOwnerCurrent = vi.fn(() => {
+      throw new Error("edit grant owner unavailable");
+    });
+    fixture.context.messageActionAuthorization = {
+      scheduled: {
+        ...fixture.context.messageActionAuthorization!.scheduled!,
+        policy: { version: 1, mode: "trusted" },
+        messageEdits: { targets, assertOwnerCurrent },
+      },
+    };
+    fixture.handleAction.mockImplementation(async (context) => {
+      expect(context.conversationReadOrigin).toBe("direct-operator");
+      expect(context.assertScheduledMessageEdit).toBeUndefined();
+      return receipt;
+    });
+    await expectDelivery(dispatchChannelMessageAction(fixture.context));
+    expect(fixture.handleAction).toHaveBeenCalledOnce();
+    expect(assertOwnerCurrent).not.toHaveBeenCalled();
+  });
 
   it("still refuses a delegated account edit with an empty saved scope", async () => {
     const fixture = registerScopedEditor();

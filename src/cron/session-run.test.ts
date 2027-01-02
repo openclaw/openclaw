@@ -22,9 +22,10 @@ import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import { createCronServiceWithStateForTest } from "./service.test-harness.js";
 import { createCronAgentWatchdog } from "./service/agent-watchdog.js";
 import { createCronCompletionDeliveryFence } from "./service/delivery-attempt-fence.js";
-import { claimCronRunReceiptForTest } from "./store/run-receipt-store.test-support.js";
+import { cronJobMessageActionAuthorityInputsEqual } from "./service/jobs-tool-policy.js";
 import { runCronSessionTurn } from "./session-run.js";
 import * as cronStore from "./store.js";
+import { claimCronRunReceiptForTest } from "./store/run-receipt-store.test-support.js";
 
 const fixture = vi.hoisted(() => ({
   config: {},
@@ -285,79 +286,101 @@ describe("scheduled session prompts", () => {
   it.each(["narrow", "clear"] as const)(
     "preserves committed edit-grant %s through the shared-session chat delivery wrapper",
     async (change) => {
-      await withOpenClawTestState({ label: "shared-session-edit-revocation" }, async (testState) => {
-        const storePath = testState.statePath("cron", "jobs.json");
-        const first = {
-          channel: "telegram",
-          accountId: "default",
-          target: "-1001:topic:1",
-          messageId: "42",
-        };
-        const second = {
-          channel: "telegram",
-          accountId: "default",
-          target: "-1002:topic:1",
-          messageId: "73",
-        };
-        const job = makeCronJob({
-          agentId: "main",
-          sessionTarget: "session:agent:main:scheduled",
-          payload: { kind: "agentTurn", message: "edit original messages", toolsAllow: ["message"] },
-          scheduledToolPolicy: { version: 1, mode: "account" },
-          messageEditTargets: [first, second],
-          delivery: { mode: "announce", ...baseRoute },
-        });
-        await cronStore.saveCronStore(storePath, { version: 1, jobs: [job] });
-        const handle = claimCronRunReceiptForTest(storePath, job, Date.now());
-        const { cron, state } = createCronServiceWithStateForTest(
-          cronTestDeps({ storePath, cronEnabled: false }),
-        );
-        await cron.readJob(job.id);
-        const marker = markCronJobActive(job.id);
-        const originalFence = createCronCompletionDeliveryFence({
-          state,
-          job,
-          handle,
-          activeJobMarker: marker,
-          signal: new AbortController().signal,
-        });
-        const deliveryPlan = { source: "delivery", mode: "announce", requested: true } as const;
-        const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute } as const;
-        fixture.delivery.mockResolvedValue({
-          deliveryPlan,
-          resolvedDelivery,
-          deliveryRequested: true,
-          sourceDelivery: resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery }),
-          deliverySystemPrompt: undefined,
-          messageToolFormatPrompt: undefined,
-        });
-        const { terminal, enqueued } = captureSession();
-        const run = runCronSessionTurn({ ...input(), job, deliveryAttemptFence: originalFence });
-        try {
-          const options = await awaitGateBeforeSettlement(
-            enqueued.promise,
-            run,
-            "settled before enqueue",
+      await withOpenClawTestState(
+        { label: "shared-session-edit-revocation" },
+        async (testState) => {
+          const storePath = testState.statePath("cron", "jobs.json");
+          const first = {
+            channel: "telegram",
+            accountId: "default",
+            target: "-1001:topic:1",
+            messageId: "42",
+          };
+          const second = {
+            channel: "telegram",
+            accountId: "default",
+            target: "-1002:topic:1",
+            messageId: "73",
+          };
+          const owner = {
+            agentId: "main",
+            sessionKey: "agent:main:telegram:direct:1234",
+            accountId: "default",
+          };
+          const job = makeCronJob({
+            agentId: "main",
+            owner,
+            sessionTarget: "session:agent:main:scheduled",
+            payload: {
+              kind: "agentTurn",
+              message: "edit original messages",
+              toolsAllow: ["message"],
+            },
+            scheduledToolPolicy: {
+              version: 1,
+              mode: "account",
+              ownerSessionKey: owner.sessionKey,
+              ownerAccountId: owner.accountId,
+            },
+            messageEditTargets: [first, second],
+            delivery: { mode: "announce", ...baseRoute },
+          });
+          expect(
+            cronJobMessageActionAuthorityInputsEqual(job, { ...job, messageEditTargets: [first] }),
+          ).toBe(false);
+          await cronStore.saveCronStore(storePath, { version: 1, jobs: [job] });
+          const handle = claimCronRunReceiptForTest(storePath, job, Date.now());
+          const { cron, state } = createCronServiceWithStateForTest(
+            cronTestDeps({ storePath, cronEnabled: false }),
           );
-          const wrapped = options.scheduledAutomation?.deliveryAttemptFence;
-          assert(wrapped?.standingGrantAuthority);
-          expect(wrapped.standingGrantAuthority).toBe(originalFence.standingGrantAuthority);
-          expect(wrapped.standingGrantAuthority.assertCurrent).not.toThrow();
-          await cron.update(job.id, { messageEditTargets: change === "narrow" ? [first] : null });
-          expect(originalFence.assertCurrent).not.toThrow();
-          const providerWrite = vi.fn();
-          expect(() => {
-            wrapped.standingGrantAuthority!.assertCurrent();
-            providerWrite();
-          }).toThrow();
-          expect(providerWrite).not.toHaveBeenCalled();
-        } finally {
-          terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
-          await run;
-          clearCronJobActive(job.id, marker);
-          await cron.stop();
-        }
-      });
+          await cron.readJob(job.id);
+          const marker = markCronJobActive(job.id);
+          const originalFence = createCronCompletionDeliveryFence({
+            state,
+            job,
+            handle,
+            activeJobMarker: marker,
+            signal: new AbortController().signal,
+          });
+          const deliveryPlan = { source: "delivery", mode: "announce", requested: true } as const;
+          const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute } as const;
+          fixture.delivery.mockResolvedValue({
+            deliveryPlan,
+            resolvedDelivery,
+            deliveryRequested: true,
+            sourceDelivery: resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery }),
+            deliverySystemPrompt: undefined,
+            messageToolFormatPrompt: undefined,
+          });
+          const { terminal, enqueued } = captureSession();
+          const run = runCronSessionTurn({ ...input(), job, deliveryAttemptFence: originalFence });
+          try {
+            const options = await awaitGateBeforeSettlement(
+              enqueued.promise,
+              run,
+              "settled before enqueue",
+            );
+            const wrapped = options.scheduledAutomation?.deliveryAttemptFence;
+            assert(wrapped?.standingGrantAuthority);
+            expect(wrapped.standingGrantAuthority).toBe(originalFence.standingGrantAuthority);
+            expect(wrapped.standingGrantAuthority.assertCurrent).not.toThrow();
+            await cron.update(job.id, { messageEditTargets: change === "narrow" ? [first] : null });
+            expect(marker?.messageSourceAuthorityRevoked).toBe(true);
+            expect(originalFence.assertCurrent).not.toThrow();
+            const providerWrite = vi.fn();
+            expect(() => {
+              wrapped.standingGrantAuthority!.assertCurrent();
+              providerWrite();
+            }).toThrow("cron message source authority revoked");
+            expect(providerWrite).not.toHaveBeenCalled();
+          } finally {
+            terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
+            await run;
+            clearCronJobActive(job.id, marker);
+            await cron.stop();
+          }
+        },
+      );
     },
   );
 
