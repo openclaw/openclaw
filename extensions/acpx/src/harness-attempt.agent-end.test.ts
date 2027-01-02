@@ -1053,6 +1053,161 @@ it("finishes a pending prompt successfully when the host confirms a final source
   expect(result.lastAssistant?.stopReason).toBe("stop");
 });
 
+describe("runAcpHarnessAttempt delivered final reply", () => {
+  const args = { action: "send", final: true, message: "Done" };
+  const sending = {
+    type: "tool_call",
+    toolCallId: "reply",
+    kind: "execute",
+    title: "mcp_openclaw_message",
+    text: "message",
+    status: "in_progress",
+    rawInput: args,
+  } as const;
+  const hostRow = [
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: expect.any(String), name: "message", arguments: args }],
+    },
+    {
+      role: "toolResult",
+      toolCallId: expect.any(String),
+      isError: false,
+      content: [{ type: "text", text: "Host receipt" }],
+    },
+  ];
+  const openDeliveringLoopback = () => {
+    const delivered = new AbortController();
+    toolsMock.open.mockResolvedValue({
+      ...loopback(),
+      finalSourceReplySignal: delivered.signal,
+      readFinalSourceReply: () =>
+        delivered.signal.aborted ? { name: "message", args, text: "Host receipt" } : undefined,
+    });
+    return delivered;
+  };
+  const waitForAbort = (signal?: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      signal?.addEventListener("abort", () => resolve(), { once: true });
+    });
+
+  it("saves the delivery before the closing message and leaves the live calls alone", async () => {
+    const delivered = openDeliveringLoopback();
+    streamMock.consume.mockImplementation(
+      async ({ turn, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await onOutputEvent?.({ ...sending, toolCallId: "other", rawInput: { action: "read" } });
+        await onOutputEvent?.(sending);
+        const stopped = waitForAbort(turn.signal);
+        delivered.abort();
+        await stopped;
+        await onOutputEvent?.({
+          type: "tool_call",
+          tag: "tool_call_update",
+          toolCallId: "reply",
+          status: "failed",
+          text: "Cancelled",
+        });
+        return { sawOutput: true, terminalStatus: "cancelled" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    expect((await runToolsTurn(makeInput({ onAgentEvent }))).terminal.kind).toBe("ok");
+    expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toMatchObject([
+      ...hostRow,
+      { role: "assistant" },
+    ]);
+    const tools = onAgentEvent.mock.calls.flatMap(([{ stream, data }]) =>
+      stream === "tool" ? [[data.toolCallId, data.phase, data.isError]] : [],
+    );
+    expect(tools).toEqual([
+      ["other", "start", undefined],
+      ["reply", "start", undefined],
+      ["reply", "result", true],
+      ["other", "result", true],
+    ]);
+  });
+
+  it("closes every live tool when no save of the turn succeeds", async () => {
+    const delivered = openDeliveringLoopback();
+    transcriptMock.appendStrict.mockRejectedValue(new Error("disk failure"));
+    streamMock.consume.mockImplementation(
+      async ({ turn, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await onOutputEvent?.({ ...sending, toolCallId: "other", rawInput: { action: "read" } });
+        await onOutputEvent?.(sending);
+        const stopped = waitForAbort(turn.signal);
+        delivered.abort();
+        await stopped;
+        return { sawOutput: true, terminalStatus: "cancelled" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    expect((await runToolsTurn(makeInput({ onAgentEvent }))).terminal.kind).toBe("failed");
+    const closed = onAgentEvent.mock.calls.flatMap(([{ stream, data }]) =>
+      stream === "tool" && data.phase === "result" ? [data.toolCallId] : [],
+    );
+    expect(closed).toEqual(["other", "reply"]);
+  });
+
+  it.each([
+    { ending: "the agent crashes after the delivery", sent: true, saves: true },
+    { ending: "the agent crashes during the send", saves: true },
+    { ending: "the run times out during the send", timesOut: true, saves: true },
+    { ending: "a Stop lands after the delivery", sent: true, stops: true, saves: true },
+    { ending: "a Stop lands during the send", stops: true, saves: false },
+    { ending: "another run takes over during the send", superseded: true, saves: false },
+  ])("saves it only while the run owns the session when $ending", async (scenario) => {
+    const { sent, timesOut, stops, superseded, saves } = scenario;
+    if (timesOut) {
+      vi.useFakeTimers();
+    }
+    const delivered = openDeliveringLoopback();
+    toolsMock.close.mockImplementation(async () => {
+      delivered.abort();
+      return { didDeliverSourceReplyViaMessageTool: true };
+    });
+    const saved: unknown[] = [];
+    const append = transcriptMock.appendStrict.getMockImplementation();
+    transcriptMock.appendStrict.mockImplementation(
+      async (params: { source: () => void; message: AgentMessage }) => {
+        params.source();
+        saved.push(params.message);
+        return await append?.(params);
+      },
+    );
+    const stop = new AbortController();
+    let owned = true;
+    streamMock.consume.mockImplementation(
+      async ({ turn, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
+        await onOutputEvent?.(sending);
+        if (sent) {
+          delivered.abort();
+          await vi.waitFor(() => expect(saved).toHaveLength(2));
+        }
+        if (timesOut) {
+          await vi.advanceTimersByTimeAsync(input.timeoutMs);
+          expect(turn.signal?.aborted).toBe(true);
+        }
+        owned = !superseded;
+        if (stops) {
+          stop.abort();
+        }
+        throw new Error("agent exited");
+      },
+    );
+    const input = makeInput({ abortSignal: stop.signal, timeoutMs: timesOut ? 1_000 : 5_000 });
+    Object.assign(input.hostCapabilities, {
+      assertActive: () => {
+        if (!owned) {
+          throw new Error("the run no longer owns the session");
+        }
+      },
+    });
+    const { terminal } = await runToolsTurn(input);
+    expect(terminal.kind).toBe(timesOut ? "timeout" : stops ? "aborted" : "failed");
+    expect(saved).toMatchObject(saves ? hostRow : []);
+  });
+});
+
 it("keeps a completed reply while the tools drain past the deadline", async () => {
   const onAttemptTimeout = vi.fn();
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });

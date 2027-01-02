@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import {
   createAgentHarnessToolCallMessage,
@@ -18,6 +20,7 @@ type ToolCall = {
   name: string;
   transportKind: ToolCallEvent["kind"];
   args: Record<string, unknown>;
+  input?: Record<string, unknown>;
   title?: string;
   unwrapped?: boolean;
   envelope?: boolean;
@@ -46,9 +49,11 @@ export function createAcpToolCallProjection(params: {
   label: string;
   emit: (event: AgentEvent) => Promise<void>;
   /** Saves a finished call with its result. */
-  save: (messages: Array<AgentMessage & { idempotencyKey: string }>) => Promise<void>;
+  save: (messages: Array<AgentMessage & { idempotencyKey: string }>) => Promise<unknown>;
   attribution: Parameters<typeof createAgentHarnessToolCallMessage>[0];
   requestId: string;
+  /** Whether the host cancelled the prompt because the final reply was delivered. */
+  isPromptStopped?: () => boolean;
   openclawToolTitles?: ReadonlyMap<string, string>;
   /** Reports whether assistant text was published since the previous tool start. */
   takeFollowsAssistantText?: () => boolean;
@@ -77,8 +82,30 @@ export function createAcpToolCallProjection(params: {
       ? { name: eager, args: input ?? {}, complete: Object.keys(input ?? {}).length > 0 }
       : undefined;
   };
+  let reply: ToolCall | undefined;
+  let coveredByReply: ToolCall | undefined;
+  const sentAs = ({ args, input }: ToolCall, delivered: Record<string, unknown>) =>
+    [args, args.args, input, input?.args].some((sent) => isDeepStrictEqual(sent, delivered));
   const finish = async (call: ToolCall, result: NonNullable<ToolCall["result"]>) => {
     call.result = result;
+    let unsaved: ToolCall | undefined = call;
+    const mayCover = result.isError
+      ? !coveredByReply && params.isPromptStopped?.()
+      : !coveredByReply || coveredByReply.result?.isError;
+    const isTool = (name: string) =>
+      call.unwrapped ? call.name === name : call.title === `mcp__openclaw__${name}`;
+    const id = call.args.id ?? call.input?.id;
+    const receiptOnly = !Object.keys(call.args).length && result.text === reply?.result?.text;
+    if (
+      reply &&
+      mayCover &&
+      (isTool(reply.name) ||
+        (isTool("dispatch_action") &&
+          (id === reply.name || id === `openclaw:core:${reply.name}`))) &&
+      (receiptOnly || sentAs(call, reply.args))
+    ) {
+      [unsaved, coveredByReply] = [coveredByReply, call];
+    }
     const meta = call.title ? { meta: call.title } : {};
     await params.emit({
       stream: "tool",
@@ -105,9 +132,14 @@ export function createAcpToolCallProjection(params: {
         isError: result.isError,
       }),
     });
-    if (!result.unknown) {
+    if (unsaved) {
+      await saveRow(unsaved);
+    }
+  };
+  const saveRow = async ({ result, ...call }: ToolCall, save = params.save) => {
+    if (result && !result.unknown) {
       const key = `${params.requestId}:acp:tool:${call.id}`;
-      await params.save([
+      await save([
         {
           ...createAgentHarnessToolCallMessage(
             params.attribution,
@@ -188,6 +220,7 @@ export function createAcpToolCallProjection(params: {
           call.unwrapped = true;
         }
       }
+      call.input = rawInput ?? call.input;
       const terminal = event.status === "completed" || event.status === "failed";
       const resolving = call.unwrapped ? call.awaitingArgs : call.envelope;
       if (!call.started && (terminal || !resolving)) {
@@ -206,6 +239,18 @@ export function createAcpToolCallProjection(params: {
         unknown: false,
         endedAt: Date.now(),
       });
+    },
+    async saveReply(
+      { text, ...sent }: Pick<ToolCall, "name" | "args"> & { text: string },
+      save: typeof params.save,
+    ): Promise<void> {
+      const now = Date.now();
+      const output = text || `${sent.name} completed`;
+      const receipt = truncateNativeToolTranscriptText(output, params.label);
+      const result = { text: receipt, isError: false, unknown: false, endedAt: now };
+      const row = { ...sent, id: randomUUID(), transportKind: undefined, startedAt: now, result };
+      reply = row;
+      await saveRow(row, save);
     },
     async settle(): Promise<void> {
       for (const call of calls.values()) {

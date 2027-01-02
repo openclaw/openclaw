@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
 
@@ -16,7 +17,7 @@ const LOOPBACK_TOOL_TITLES = new Map<string, string>(
 
 type ObserveEvent = Parameters<ReturnType<typeof createAcpToolCallProjection>["observe"]>[0];
 
-function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
+function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES, isPromptStopped?: () => boolean) {
   const emit = vi.fn<Parameters<typeof createAcpToolCallProjection>[0]["emit"]>(async () => {});
   const save = vi.fn<Parameters<typeof createAcpToolCallProjection>[0]["save"]>(async () => {});
   const projection = createAcpToolCallProjection({
@@ -25,6 +26,7 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
     save,
     attribution: ATTRIBUTION,
     requestId: "req",
+    isPromptStopped,
     openclawToolTitles,
   });
   const observe = (toolCallId: string, overrides: Partial<ObserveEvent> = {}) =>
@@ -46,7 +48,7 @@ function setup(openclawToolTitles = LOOPBACK_TOOL_TITLES) {
             ? { role: "toolResult", toolCallId: message.toolCallId, toolName: message.toolName }
             : message,
       );
-  return { emit, observe, rows };
+  return { emit, observe, projection, rows, save };
 }
 
 const pair = (id: string, name: string, args: Record<string, unknown>) => [
@@ -55,6 +57,194 @@ const pair = (id: string, name: string, args: Record<string, unknown>) => [
 ];
 
 describe("createAcpToolCallProjection", () => {
+  describe("with a final reply the host delivered", () => {
+    const args = { action: "send", final: true, message: "Done" };
+    const sending = { title: "openclaw_message", rawInput: args, status: "in_progress" } as const;
+    const silent = { ...sending, rawInput: undefined };
+    const unmapped = { ...sending, title: "mcp__openclaw__message", kind: "other" } as const;
+    const dispatched = {
+      ...sending,
+      title: "openclaw_dispatch_action",
+      rawInput: { id: "message", args },
+    };
+    const failed = { status: "failed", rawOutput: "Cancelled" } as const;
+    const completed = { status: "completed", rawOutput: "Sent" } as const;
+    type Step = "deliver" | "stop" | readonly [id: string, event: Partial<ObserveEvent>];
+
+    const run = async (steps: readonly Step[], saveReply?: () => Promise<void>) => {
+      let stopped = false;
+      const { emit, observe, projection, save } = setup(
+        new Map([
+          ["openclaw_message", "message"],
+          ["openclaw_dispatch_action", "dispatch_action"],
+        ]),
+        () => stopped,
+      );
+      for (const step of steps) {
+        if (step === "stop") {
+          stopped = true;
+        } else if (step === "deliver") {
+          await projection
+            .saveReply({ name: "message", args, text: "Sent" }, saveReply ?? save)
+            .catch(() => {});
+        } else {
+          await observe(...step);
+        }
+      }
+      await projection.settle();
+      const rows = save.mock.calls.map(([[call, result]]) => {
+        assert(call?.role === "assistant" && call.content[0]?.type === "toolCall");
+        assert(result?.role === "toolResult" && result.toolCallId === call.content[0].id);
+        const { id, arguments: sent } = call.content[0];
+        return [
+          steps.some(([step]) => step === id) ? id : "host",
+          sent,
+          result.isError ? "failed" : "delivered",
+        ];
+      });
+      return { emit, rows };
+    };
+    const host = ["host", args, "delivered"];
+
+    it.each<{ agent: string; steps: Step[]; rows: unknown[] }>([
+      { agent: "never reports the call", steps: ["deliver", "stop"], rows: [host] },
+      {
+        agent: "reports nothing after the start",
+        steps: [["a", sending], "deliver", "stop"],
+        rows: [host],
+      },
+      {
+        agent: "reports the call as cancelled",
+        steps: [["a", sending], "deliver", "stop", ["a", failed]],
+        rows: [host],
+      },
+      {
+        agent: "reports the call only after the delivery",
+        steps: ["deliver", ["a", sending], "stop", ["a", failed]],
+        rows: [host],
+      },
+      {
+        agent: "reports success after the delivery",
+        steps: [["a", sending], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "reports a suppressed first call as completed and then retries",
+        steps: [
+          ["a", sending],
+          ["a", { ...completed, rawOutput: "Suppressed" }],
+          ["b", sending],
+          "deliver",
+          "stop",
+          ["b", failed],
+        ],
+        rows: [["a", args, "delivered"], host],
+      },
+      {
+        agent: "reported a failure before the delivery",
+        steps: [["a", sending], ["a", failed], "deliver", "stop"],
+        rows: [["a", args, "failed"], host],
+      },
+      {
+        agent: "reports its own failure before the cancel",
+        steps: [["a", sending], "deliver", ["a", failed], "stop"],
+        rows: [host, ["a", args, "failed"]],
+      },
+      {
+        agent: "never sent the arguments and reports the host's receipt",
+        steps: [["a", silent], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "never sent the arguments and reports a failure",
+        steps: [["a", silent], "deliver", "stop", ["a", failed]],
+        rows: [host, ["a", {}, "failed"]],
+      },
+      {
+        agent: "sends the arguments late under a title of its own",
+        steps: [["a", { ...unmapped, rawInput: {} }], ["a", unmapped], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "sends the reply through Tool Search",
+        steps: [["a", dispatched], "deliver", ["a", completed]],
+        rows: [host],
+      },
+      {
+        agent: "calls other tools with the same arguments or receipt",
+        steps: [
+          "deliver",
+          ["a", { ...completed, title: "message", kind: "other", rawInput: args }],
+          ["b", { ...dispatched, ...completed, rawInput: { id: "openclaw:core:other", args } }],
+          ["c", { ...completed, title: "mcp__openclaw__other", kind: "other" }],
+        ],
+        rows: [
+          host,
+          ["a", args, "delivered"],
+          ["b", { id: "openclaw:core:other", args }, "delivered"],
+          ["c", {}, "delivered"],
+        ],
+      },
+      {
+        agent: "has another message without arguments open",
+        steps: [["b", silent], "deliver", ["b", { ...completed, rawOutput: "Other receipt" }]],
+        rows: [host, ["b", {}, "delivered"]],
+      },
+      {
+        agent: "had the same receipt for an earlier message without arguments",
+        steps: [["b", silent], ["b", completed], "deliver", "stop"],
+        rows: [["b", {}, "delivered"], host],
+      },
+      {
+        agent: "has another message open",
+        steps: [
+          ["b", { ...sending, rawInput: { ...args, message: "Done." } }],
+          "deliver",
+          "stop",
+          ["b", failed],
+        ],
+        rows: [host, ["b", { ...args, message: "Done." }, "failed"]],
+      },
+      {
+        agent: "retries a failed call that then arrives late",
+        steps: [["a", sending], ["a", failed], "deliver", ["b", sending], "stop", ["b", failed]],
+        rows: [["a", args, "failed"], host],
+      },
+      {
+        agent: "reports one of two identical calls as failed and the other as sent",
+        steps: [["a", sending], ["b", sending], "deliver", "stop", ["a", failed], ["b", completed]],
+        rows: [host, ["a", args, "failed"]],
+      },
+      {
+        agent: "reports two identical calls as failed",
+        steps: [["a", sending], ["b", sending], "deliver", "stop", ["a", failed], ["b", failed]],
+        rows: [host, ["b", args, "failed"]],
+      },
+      {
+        agent: "reports two identical calls as sent",
+        steps: [["a", sending], ["b", sending], "deliver", ["a", completed], ["b", completed]],
+        rows: [host, ["b", args, "delivered"]],
+      },
+    ])("saves the delivery once when the agent $agent", async ({ steps, rows }) => {
+      expect((await run(steps)).rows).toEqual(rows);
+    });
+
+    it("closes every live tool as the agent left it when the delivery cannot be saved", async () => {
+      const { emit } = await run([["a", sending], ["b", silent], "deliver"], () =>
+        Promise.reject(new Error("disk failure")),
+      );
+      const phases = emit.mock.calls.flatMap(([{ stream, data }]) =>
+        stream === "tool" ? [[data.toolCallId, data.phase]] : [],
+      );
+      expect(phases).toEqual([
+        ["a", "start"],
+        ["a", "result"],
+        ["b", "start"],
+        ["b", "result"],
+      ]);
+    });
+  });
+
   it("unwraps OpenClaw MCP call_mcp_tool envelopes for live events and transcript rows", async () => {
     const { emit, observe, rows } = setup();
 

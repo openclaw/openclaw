@@ -41,7 +41,7 @@ const tool = (toolCallId: string, status: "in_progress" | "completed"): AcpRunti
 
 const harness = createTurnHistoryHarness<
   { send: (...events: AcpRuntimeEvent[]) => Promise<void> },
-  { abortSignal?: AbortSignal },
+  { abortSignal?: AbortSignal; generationSignal?: AbortSignal; hostCapabilities?: object },
   Awaited<ReturnType<typeof runAcpHarnessAttempt>>
 >(async (run, play, options) => {
   let active: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
@@ -82,7 +82,7 @@ const harness = createTurnHistoryHarness<
   });
   const runtime = {
     advertisesAntigravity: async () => false,
-    advertisesHttpMcp: async () => false,
+    advertisesHttpMcp: async () => Boolean(options?.hostCapabilities),
     advertisesSystemPromptAppend: async () => false,
     getCapabilities: async () => ({ controls: [], steer: true }),
     getStatus: async () => ({ models: { currentModelId: "test-model" } }),
@@ -119,7 +119,7 @@ const harness = createTurnHistoryHarness<
       harnessId: "acp-fixture",
       label: "Fixture ACP",
       command: ["fixture"],
-      generationSignal: new AbortController().signal,
+      generationSignal: options?.generationSignal ?? new AbortController().signal,
     }),
   );
 });
@@ -136,6 +136,42 @@ it("keeps the answer above a tool that is still running when the turn is stopped
     { abortSignal: stop.signal },
   );
   expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:ANSWER"]);
+});
+
+it.each(["plugin reload", "no tool event"])("orders the final reply: %s", async (end) => {
+  const delivered = new AbortController();
+  const reload = new AbortController();
+  const args = { action: "send", final: true, message: "DONE" };
+  await harness.run(
+    async ({ send }) => {
+      await send(say("LOOKING"));
+      if (end === "plugin reload") {
+        await send(tool("t1", "in_progress"));
+        reload.abort();
+        throw new Error("agent exited");
+      }
+      delivered.abort();
+    },
+    {
+      generationSignal: reload.signal,
+      hostCapabilities: {
+        assertActive: () => {},
+        openToolLoopback: async () => ({
+          url: "http://127.0.0.1:1/mcp",
+          headers: {},
+          toolNames: ["message"],
+          finalSourceReplySignal: delivered.signal,
+          readFinalSourceReply: () => ({ name: "message", args, text: "Sent" }),
+          close: async () => delivered.abort(),
+        }),
+      },
+    },
+  );
+  expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:LOOKING", "call:1", "result:1"]);
+  expect((await harness.messages()).slice(2, 4)).toMatchObject([
+    { content: [{ type: "toolCall", name: "message", arguments: args }] },
+    { isError: false, content: [{ type: "text", text: "Sent" }] },
+  ]);
 });
 
 it("replies to a channel with only the text after the last tool call", async () => {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -48,6 +49,7 @@ import {
   startCliMcpLoopbackRuntime,
 } from "../cli-runner/prepare-mcp.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
+import { collectTextContentBlocks } from "../content-blocks.js";
 import { isCoreCodingSurfaceToolName } from "../core-tool-facts.js";
 import { classifyMessagingToolResult } from "../embedded-agent-message-tool-result.js";
 import {
@@ -120,12 +122,16 @@ function isSelectedTool(
   return meta !== undefined && meta.mcp === undefined;
 }
 
+type FinalSourceReply = { name: string; args: Record<string, unknown>; text: string };
+
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
   toolNames: readonly string[];
   targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
+  /** The delivered call as the agent sent it, set before finalSourceReplySignal aborts. */
+  readFinalSourceReply?: () => FinalSourceReply | undefined;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
@@ -396,15 +402,23 @@ export async function openHarnessToolLoopback(params: {
       hasRepliedRef: attempt.hasRepliedRef ? { value: attempt.hasRepliedRef.value } : undefined,
     };
     const finalSourceReply = new AbortController();
+    let deliveredReply: FinalSourceReply | undefined;
+    const sentArgs = new Map<string, Record<string, unknown>>();
     let possibleSends = 0;
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
       onRequestStart: () => (possibleSends += 1),
       onRequestClassified: settle,
-      onToolCallStart: ({ toolName }) => {
+      onToolCallStart: ({ toolName, args }) => {
         facts.toolCallCount += 1;
-        possibleSends += isMessagingTool(toolName) ? 1 : 0;
+        if (!isMessagingTool(toolName)) {
+          return undefined;
+        }
+        possibleSends += 1;
+        const id = String(facts.toolCallCount);
+        sentArgs.set(id, structuredClone(args));
+        return id;
       },
       onToolCallFinish: ({ toolName }) => (isMessagingTool(toolName) ? settle() : undefined),
       onToolCallResult: (call) => {
@@ -434,6 +448,11 @@ export async function openHarnessToolLoopback(params: {
             isError,
           );
           if (final) {
+            deliveredReply = {
+              name: toolName,
+              args: sentArgs.get(call.correlationId ?? "") ?? args,
+              text: collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n"),
+            };
             finalSourceReply.abort();
           }
         }
@@ -486,6 +505,7 @@ export async function openHarnessToolLoopback(params: {
       toolNames,
       ...(targetToolNames ? { targetToolNames } : {}),
       finalSourceReplySignal: finalSourceReply.signal,
+      readFinalSourceReply: () => deliveredReply,
       close: () =>
         (closed ??= (async () => {
           try {

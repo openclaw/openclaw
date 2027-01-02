@@ -672,6 +672,7 @@ export async function runAcpHarnessAttempt(params: {
   let textIndex = 1;
   let savedPiece: { itemId: string; commentaryId: string; text: string } | undefined;
   let saveText = async () => {};
+  let replySaved: Promise<void> | undefined;
   let publishedLength = 0;
   let segmentText = "";
   let segmentMessageId: string | undefined;
@@ -1926,6 +1927,7 @@ export async function runAcpHarnessAttempt(params: {
         await history.append(group);
         assertActive();
       },
+      isPromptStopped: () => promptStop.signal.aborted,
       openclawToolTitles,
       takeFollowsAssistantText: () => {
         const follows = textBeforeTool;
@@ -1950,10 +1952,18 @@ export async function runAcpHarnessAttempt(params: {
       },
     });
     const delivered = loopback?.finalSourceReplySignal;
+    const readReply = loopback?.readFinalSourceReply;
     const stopPrompt = () => promptStop.abort();
     const finishDeliveredPrompt = () => {
       decideSteerGate("closed");
       clearTimeout(timer);
+      const reply = input.abortSignal?.aborted ? undefined : readReply?.();
+      if (reply) {
+        void saveText().catch(() => {});
+        replySaved = toolCalls.saveReply(reply, history.append).catch((error: unknown) => {
+          log.warn(`Could not save the delivered reply: ${formatErrorMessage(error)}`);
+        });
+      }
       void loopback?.close().then(stopPrompt, stopPrompt);
     };
     if (delivered?.aborted) {
@@ -2522,6 +2532,7 @@ export async function runAcpHarnessAttempt(params: {
       await abandonPreflight();
     }
     toolFacts = (await closeLoopback()?.catch(() => undefined)) ?? toolFacts;
+    await replySaved;
     if (activeRegistered) {
       clearActiveEmbeddedRun(
         input.sessionId,
