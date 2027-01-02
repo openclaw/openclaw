@@ -24,11 +24,11 @@ export async function prepareStateCleanupReleasePaths(
   if (trial?.v !== 2 || trial.phase !== "restoring") {
     return paths;
   }
-  const [selected, target, previous] = await Promise.all(
-    [slot, path.resolve(prefix, trial.target), path.resolve(prefix, trial.previous)].map((file) =>
-      fs.realpath(file),
-    ),
-  );
+  const [selected, target, previous] = await Promise.all([
+    fs.realpath(slot),
+    fs.realpath(path.resolve(prefix, trial.target)),
+    fs.realpath(path.resolve(prefix, trial.previous)),
+  ]);
   if (
     (selected !== target && selected !== previous) ||
     (await readPackageName(previous)) !== "openclaw"
