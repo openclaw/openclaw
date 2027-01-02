@@ -65,9 +65,6 @@ struct RootSidebar: View {
                 Color.clear.frame(height: self.drawerFooterBottomInset)
             }
         }
-        .task(id: self.appModel.chatViewModelIdentityID) {
-            await self.appModel.sessionGroups.refresh(appModel: self.appModel)
-        }
         .foregroundStyle(OpenClawSidebarPalette.text)
         .background(OpenClawSidebarPalette.background)
         .onChange(of: self.isSidebarVisible) { _, isVisible in

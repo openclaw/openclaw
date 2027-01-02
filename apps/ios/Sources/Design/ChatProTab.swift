@@ -477,7 +477,7 @@ struct ChatProTab: View {
         .padding(.trailing, self.drawerTrailingInset ?? 0)
         .ignoresSafeArea(.container, edges: self.drawerTrailingInset == nil ? [] : .trailing)
         .fullScreenCover(isPresented: self.$showsVideoCall) {
-            TalkCameraControls(
+            AnyView(TalkCameraControls(
                 manager: self.appModel.talkMode,
                 agentName: self.agentDisplayName,
                 status: Self.talkControl(appModel: self.appModel).statusPhrase,
@@ -487,7 +487,7 @@ struct ChatProTab: View {
                 },
                 showChat: { self.showsVideoCall = false },
                 setSpeakerphone: self.appModel.setTalkSpeakerphoneEnabled,
-                avatar: { self.headerIdentityBadge(size: 112) })
+                avatar: { self.headerIdentityBadge(size: 112) }))
         }
         .onChange(of: self.appModel.talkMode.canShareCamera) { _, ready in
             if ready, !self.hasOpenedVideoCall {
@@ -869,24 +869,13 @@ struct ChatProTab: View {
                 automation: self.$linkedAutomation))
             .task(id: self.linkedSession) { await self.openLinkedSession() }
             .sheet(item: self.$linkedAutomation) { link in
-                NavigationStack {
+                AnyView(NavigationStack {
                     AutomationsScreen(gatewayID: link.gatewayID, initialJobID: link.id)
                         .id(self.appModel.operatorAuthorityGeneration)
-                }
+                })
             }
             .navigationDestination(item: self.$infoVisit) { visit in
-                let catalog = self.appModel.chatPresentation.infoCatalog(
-                    for: visit,
-                    profileID: self.appModel.sidebarProfileID)
-                ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled) { target in
-                    guard !self.isGatewayTransitionPending, let openSessionDashboard else { return }
-                    self.infoVisit = nil
-                    openSessionDashboard(target)
-                }
-                .environment(catalog)
-                .id(catalog.id)
-                .chatEndPullHandoffLift()
-                .chatEndPullArrival()
+                AnyView(self.infoDestinationContent(visit))
             }
             .task(id: self.viewModel.map(ObjectIdentifier.init)) {
                 // Screenshots start with text in the composer: `--openclaw-composer-text <text>`.
@@ -922,7 +911,9 @@ struct ChatProTab: View {
                 if let visit = self.infoVisit, self.viewModel !== visit.model { self.infoVisit = nil }
             }
             .sheet(isPresented: self.$showsPeople) {
-                if let viewModel { ChatPeopleSheet(viewModel: viewModel) }
+                AnyView(Group {
+                    if let viewModel { ChatPeopleSheet(viewModel: viewModel) }
+                })
             }
             .task(id: self.viewModel?.sessionViewers.isEmpty) {
                 // Screenshots open People without a tap once someone else has the chat open.
@@ -931,29 +922,12 @@ struct ChatProTab: View {
                 self.showsPeople = true
             }
             .sheet(isPresented: self.$showsShare) {
-                if let viewModel { ChatShareSheet(viewModel: viewModel) }
+                AnyView(Group {
+                    if let viewModel { ChatShareSheet(viewModel: viewModel) }
+                })
             }
             .sheet(isPresented: Binding(get: { self.sideChat != nil }, set: { if !$0 { self.sideChat = nil } })) {
-                // Switching side chats replaces the content; the sheet itself stays up.
-                if let visit = self.sideChat {
-                    ChatSideChatSheet(
-                        visit: visit,
-                        assistantName: self.agentDisplayName,
-                        userAccent: OpenClawBrand.accent,
-                        options: self
-                            .chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
-                        dictationControl: self.parentHoldsDictation ? nil : Self
-                            .dictationControl(appModel: self.appModel),
-                        voiceNoteControl: self.sideChatVoiceNoteControl,
-                        onClose: { self.closeSideChat(visit) },
-                        switcher: self.sideChatSwitcher)
-                        .id(visit.id)
-                        .environment(
-                            \.openClawChatSessionLinkAvailable,
-                            .init(unavailable: self.unavailableSessionLinks) { url in
-                                self.sessionLinkAvailability?(url) == false ? false : nil
-                            })
-                }
+                AnyView(self.sideChatSheetContent)
             }
             .onChange(of: self.appModel.chatDictationPhase != .idle) { _, dictating in
                 self.parentHoldsDictation = ChatSideChat.parentHoldsDictation(
@@ -1575,6 +1549,46 @@ struct ChatProTab: View {
             cancel: {
                 appModel.cancelChatDictation()
             })
+    }
+
+    @ViewBuilder
+    private func infoDestinationContent(_ visit: ChatInfoVisit) -> some View {
+        let catalog = self.appModel.chatPresentation.infoCatalog(
+            for: visit,
+            profileID: self.appModel.sidebarProfileID)
+        ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled) { target in
+            guard !self.isGatewayTransitionPending, let openSessionDashboard else { return }
+            self.infoVisit = nil
+            openSessionDashboard(target)
+        }
+        .environment(catalog)
+        .id(catalog.id)
+        .chatEndPullHandoffLift()
+        .chatEndPullArrival()
+    }
+
+    @ViewBuilder
+    private var sideChatSheetContent: some View {
+        // Switching side chats replaces the content; the sheet itself stays up.
+        if let visit = self.sideChat {
+            ChatSideChatSheet(
+                visit: visit,
+                assistantName: self.agentDisplayName,
+                userAccent: OpenClawBrand.accent,
+                options: self
+                    .chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
+                dictationControl: self.parentHoldsDictation ? nil : Self
+                    .dictationControl(appModel: self.appModel),
+                voiceNoteControl: self.sideChatVoiceNoteControl,
+                onClose: { self.closeSideChat(visit) },
+                switcher: self.sideChatSwitcher)
+                .id(visit.id)
+                .environment(
+                    \.openClawChatSessionLinkAvailable,
+                    .init(unavailable: self.unavailableSessionLinks) { url in
+                        self.sessionLinkAvailability?(url) == false ? false : nil
+                    })
+        }
     }
 
     private var voiceNoteControl: OpenClawChatVoiceNoteControl {
