@@ -242,7 +242,8 @@ describe("ensureConfigReady", () => {
       await expect(guard("gateway start")).rejects.toBe(unknown);
       expect(readRuntime).not.toHaveBeenCalled();
       resetConfigGuardStateForTests();
-      readRuntime.mockResolvedValueOnce({ status: "running", pid: process.ppid });
+      const unrelatedPid = 999_999_999;
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: unrelatedPid });
       await expect(guard("gateway start")).rejects.toBe(held);
       resetConfigGuardStateForTests();
       readRuntime.mockResolvedValueOnce({ status: "running", pid: process.pid });

@@ -107,6 +107,15 @@ it.each(["config", "malformed"] as const)(
   },
 );
 
+it("contacts the selected port with explicit credentials when config is malformed", async () => {
+  await withLogsGateway("malformed", async ({ port, requests, output }) => {
+    await runLogs(["--port", port, "--token", "fixture-token"]);
+    expect(requests).toEqual(["connect", "logs.tail"]);
+    expect(output.stdout).toContain("selected local log");
+    expect(output.stderr).toContain("openclaw doctor --fix");
+  });
+});
+
 it("uses the failure reason as the JSON summary after a post-hello timeout", async () => {
   await withLogsGateway("timeout", async ({ port, requests, output }) => {
     await expect(runLogs(explicitTarget(port))).rejects.toBeInstanceOf(ExitError);

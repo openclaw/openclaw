@@ -199,6 +199,7 @@ The commands you see depend on your config, channel, plugins, and skills.
       chat, even from the main session. If you see **Reset conversation?**,
       confirming resets the current conversation and keeps your dashboard.
       In both cases, text after `/new` becomes the first message and doesn't choose a model.
+      The main chat in the iOS app also opens a separate chat and sends that text there.
     </Note>
 
   </Accordion>

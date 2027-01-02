@@ -280,7 +280,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
         `INSERT INTO "${namespace}".audit_events (event_id, source_id, source_sequence, occurred_at, kind, action, status, actor_type, actor_id) VALUES ('next', 'next', 3, 1, 'test', 'test', 'ok', 'test', 'test') RETURNING sequence`,
       ),
     ).toEqual([{ sequence: "9007199254741000" }]);
-    for (const marker of ["{", String(OPENCLAW_STATE_SCHEMA_VERSION + 1)]) {
+    for (const marker of ["{", String(OPENCLAW_STATE_SCHEMA_VERSION + 2)]) {
       await client.query(
         `UPDATE "${namespace}".config_machine_state SET value_json = $1 WHERE state_key = 'state.schema.contentVersion'`,
         [marker],

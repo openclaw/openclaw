@@ -159,7 +159,7 @@ class FoldAwareDialogTest {
     setContent { TrustPrompt() }
     val dialog = latestDialog()
     assertNotSame(activity.window, dialog.window)
-    val action = composeRule.onNodeWithText("Trust and continue").assertIsDisplayed()
+    val action = composeRule.onNodeWithText("Trust and connect").assertIsDisplayed()
     capture("trust-flat")
     val before = screenBounds(action, dialogView(dialog))
     val activityOrigin = windowOrigin(activityView)
@@ -258,13 +258,12 @@ class FoldAwareDialogTest {
         trustPrompt.copy(
           fingerprintSha256 = null,
           probeFailure = GatewayTlsProbeFailure.TLS_HANDSHAKE_TIMEOUT,
-          systemTrustAvailable = true,
         ),
       )
     }
     val dialog = latestDialog()
     val textLayouts = mutableListOf<TextLayoutResult>()
-    composeRule.onNodeWithText("Trust this gateway?").performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+    composeRule.onNodeWithText("Trust this Gateway?").performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
       assertTrue(it(textLayouts))
     }
     assertEquals(
@@ -299,8 +298,8 @@ class FoldAwareDialogTest {
         if (features == postures[2] && ime == 900) {
           assertEquals("Keep the selected bottom pane, even when the IME covers it completely", 0, viewport.height())
         } else {
-          composeRule.onNodeWithText("Trust and continue").performScrollTo().assertIsDisplayed()
-          val action = screenBounds(composeRule.onNodeWithText("Trust and continue"), dialogView(dialog))
+          reach("Trust and connect")
+          val action = screenBounds(composeRule.onNodeWithText("Trust and connect"), dialogView(dialog))
           assertTrue("The action must remain above the dialog's keyboard/navigation inset: $action", action.bottom <= 1000 - maxOf(ime, 24))
         }
       }
@@ -317,7 +316,7 @@ class FoldAwareDialogTest {
     }
     val dialog = latestDialog()
     val textLayouts = mutableListOf<TextLayoutResult>()
-    composeRule.onNodeWithText("Trust this gateway?").performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
+    composeRule.onNodeWithText("Certificate changed").performSemanticsAction(SemanticsActions.GetTextLayoutResult) {
       assertTrue(it(textLayouts))
     }
     assertEquals(
@@ -329,18 +328,18 @@ class FoldAwareDialogTest {
     )
     emit(listOf(testFold(Rect(490, 0, 510, 1000)), testFold(Rect(0, 490, 1000, 510))))
     val scroll = composeRule.onNode(hasScrollAction())
-    val message = composeRule.onNodeWithText("Old SHA-256:", substring = true)
-    composeRule.onNodeWithText("Trust this gateway?").performScrollTo().assertIsDisplayed()
+    val message = composeRule.onNodeWithText("Saved SHA-256")
+    composeRule.onNodeWithText("Certificate changed").performScrollTo().assertIsDisplayed()
     val before = message.getUnclippedBoundsInRoot()
     scroll.performTouchInput { swipeUp() }
     assertTrue("A real swipe must move the certificate content", message.getUnclippedBoundsInRoot().top < before.top)
-    for (label in listOf("Use system trust", "Cancel", "Trust and continue")) {
-      val action = composeRule.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+    for (label in listOf("Use Android system trust", "Connect", "Cancel", "Trust only this certificate", "Connect")) {
+      val action = reach(label)
       assertInside(screenBounds(action, dialogView(dialog)), Rect(0, 0, 490, 490))
       action.performClick()
     }
     assertEquals(listOf("system", "decline", "accept:null"), callbacks)
-    composeRule.onNodeWithText("Trust this gateway?").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithText("Certificate changed").performScrollTo().assertIsDisplayed()
   }
 
   @Test
@@ -449,17 +448,15 @@ class FoldAwareDialogTest {
 
   @Test
   @Config(shadows = [UnreadableGalleryImage::class])
-  fun scanErrorKeepsIllustrationMessageAndChoicesReachableWithoutLeavingThePane() {
+  fun unreadableImageKeepsEveryRecoveryReachableAndNeverReopensThePicker() {
     fontScale = 2f
     withModel { model, _ ->
       MlKitContext.initializeIfNeeded(RuntimeEnvironment.getApplication())
       setContent { OnboardingFlow(model) }
       composeRule.onNodeWithText("Continue").performClick()
-      composeRule.onNodeWithText("Scan QR or setup code").performClick()
-      composeRule.onNodeWithText("Choose from gallery").performClick()
 
-      fun returnUnreadableImage() {
-        val uri = Uri.parse("content://ai.openclaw.fixture/missing-image")
+      fun pickUnreadableImage(action: String) {
+        composeRule.onNodeWithText(action).performClick()
         val request = checkNotNull(shadowOf(activity).nextStartedActivityForResult)
         assertEquals(Intent.ACTION_GET_CONTENT, request.intent.action)
         composeRule.runOnIdle {
@@ -467,33 +464,17 @@ class FoldAwareDialogTest {
             (activity as ComponentActivity).activityResultRegistry.dispatchResult(
               request.requestCode,
               Activity.RESULT_OK,
-              Intent().setData(uri),
+              Intent().setData(Uri.parse("content://ai.openclaw.fixture/missing-image")),
             ),
           )
         }
-        composeRule.waitForIdle()
+        composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
       }
-      returnUnreadableImage()
-      inDialog("QR code not accepted").assertExists()
-      val first = latestDialog()
-      emit(listOf(testFold(Rect(490, 0, 510, 1000)), testFold(Rect(0, 490, 1000, 510))))
-      composeRule.onNodeWithText("QR code not accepted").performScrollTo().assertIsDisplayed()
-      capture("scan-error-title")
-      for (label in listOf("Choose another image", "Enter setup code")) {
-        val action = inDialog(label).performScrollTo().assertIsDisplayed()
-        assertInside(screenBounds(action, dialogView(first)), Rect(0, 0, 490, 490))
-      }
-      capture("scan-error-actions")
-      inDialog("Choose another image").performScrollTo().performClick()
-      composeRule.waitForIdle()
-      assertFalse(first.isShowing)
-      returnUnreadableImage()
-      val second = latestDialog()
-      assertNotSame(first, second)
-      inDialog("Enter setup code").performScrollTo().performClick()
-      composeRule.waitForIdle()
-      assertFalse(second.isShowing)
-      composeRule.onNode(hasSetTextAction() and hasText("Paste setup code")).assertIsDisplayed()
+      pickUnreadableImage("Choose an image")
+      capture("scan-error")
+      pickUnreadableImage("Choose another image")
+      composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
+      composeRule.onNode(hasSetTextAction()).assertIsDisplayed()
       assertNull("Choosing another image must launch the picker only once", shadowOf(activity).nextStartedActivityForResult)
     }
   }
@@ -516,7 +497,7 @@ class FoldAwareDialogTest {
   }
 
   @Test
-  fun settingsConfirmationsScrollLongNamesAndKeepCancellationLocal() {
+  fun setupReplacementStaysInsideThePaneAndCancellationIsLocal() {
     fontScale = 2f
     withModel { model, prefs ->
       val name = "A long synthetic gateway name ".repeat(12).trim()
@@ -525,31 +506,10 @@ class FoldAwareDialogTest {
         GatewayRegistryEntry(endpoint.stableId, GatewayRegistryEntryKind.MANUAL, name, "gateway.test", 443),
       )
       setContent { SettingsDetailScreen(model, SettingsRoute.Gateway, onBack = {}) }
-      composeRule.onNodeWithText("Forget").performScrollTo().performClick()
-      inDialog("Forget gateway?").assertExists()
-      val dialog = latestDialog()
-      emit(listOf(testFold(Rect(490, 0, 510, 1000)), testFold(Rect(0, 490, 1000, 510))))
-      inDialog("Forget gateway?").performScrollTo().assertIsDisplayed()
-      composeRule.onNode(hasText(name, substring = true) and hasAnyAncestor(isDialog())).assertExists()
-      for (label in listOf("Cancel", "Forget")) {
-        val action = inDialog(label).performScrollTo().assertIsDisplayed()
-        assertInside(screenBounds(action, dialogView(dialog)), Rect(0, 0, 490, 490))
-      }
-      inDialog("Cancel").performScrollTo().performClick()
-      composeRule.waitForIdle()
-      assertFalse(dialog.isShowing)
-      assertEquals(
-        name,
-        prefs.gatewayRegistry.entries.value
-          .single()
-          .name,
-      )
-
-      emit(emptyList())
       val setupCode = Base64.getEncoder().encodeToString("""{"url":"wss://gateway.test","bootstrapToken":"synthetic-bootstrap"}""".toByteArray())
-      composeRule.onNodeWithText("Manual Gateway").performScrollTo().performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("Setup code")).performScrollTo().performTextReplacement(setupCode)
-      composeRule.onNodeWithText("Connect").performScrollTo().performClick()
+      composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
+      composeRule.onNode(hasSetTextAction()).performTextReplacement(setupCode)
+      composeRule.onNodeWithText("Replace setup").performScrollTo().performClick()
       val replace = latestDialog()
       emit(listOf(testFold(Rect(0, 490, 1000, 510))))
       for (label in listOf("Replace gateway setup?", "Cancel", "Replace setup")) {
@@ -619,15 +579,20 @@ class FoldAwareDialogTest {
   private fun TrustPrompt(value: NodeRuntime.GatewayTrustPrompt = trustPrompt) {
     GatewayTrustDialog(
       prompt = value,
-      confirmLabel = "Trust and continue",
-      cancelLabel = "Cancel",
       onAccept = { callbacks.add("accept:$it") },
       onUseSystemTrust = { callbacks.add("system") },
       onDecline = { callbacks.add("decline") },
     )
   }
 
-  private fun prompt(title: String = "Trust this gateway?"): SemanticsNodeInteraction = composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, title), useUnmergedTree = true)
+  private fun prompt(title: String = "Gateway certificate"): SemanticsNodeInteraction = composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, title), useUnmergedTree = true)
+
+  /** Actions stay pinned while there is room and scroll with the page when there is not. */
+  private fun reach(label: String): SemanticsNodeInteraction {
+    val node = composeRule.onNodeWithText(label)
+    val scrolls = composeRule.onAllNodes(hasText(label) and hasAnyAncestor(hasScrollAction())).fetchSemanticsNodes().isNotEmpty()
+    return (if (scrolls) node.performScrollTo() else node).assertIsDisplayed()
+  }
 
   private fun assertInside(
     child: Rect,

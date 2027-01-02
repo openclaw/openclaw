@@ -10,17 +10,22 @@ import { ensureAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/au
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { isTrustedToolExecutionPreflightError } from "../agents/tool-execution-error.js";
 import { hasAuthProfileForProvider } from "../agents/tools/model-config.helpers.js";
+import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { coerceSecretRef } from "../config/types.secrets.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry-contributions.js";
 import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
 import { resolvePluginWebSearchProviders } from "../plugins/web-search-providers.runtime.js";
+import { setPathExistingStrict } from "../secrets/path-utils.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebSearchMetadata } from "../secrets/runtime-web-tools.types.js";
+import { parseDotPath } from "../secrets/shared.js";
+import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
 import {
   hasWebProviderEntryCredential,
   providerRequiresCredential,
@@ -35,6 +40,8 @@ import type {
   RunWebSearchResult,
   RuntimeWebSearchConfig as WebSearchConfig,
 } from "./runtime-types.js";
+
+const log = createSubsystemLogger("web-search");
 
 function resolveSearchConfig(cfg?: OpenClawConfig): WebSearchConfig {
   return resolveWebProviderConfig(cfg, "search") as NonNullable<WebSearchConfig> | undefined;
@@ -477,11 +484,51 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           );
         params.signal?.throwIfAborted();
         assertRequestCurrent?.();
+        let unavailableFallbackStoreKey = false;
         try {
+          let candidateConfig = config;
+          if (allowFallback && candidate !== candidates[0] && config) {
+            const configuredValue =
+              candidate.getConfiguredCredentialValue?.(config) ??
+              candidate.getCredentialValue(search);
+            const configuredRef = coerceSecretRef(configuredValue, config.secrets?.defaults);
+            const fallback =
+              !configuredRef && !normalizeSecretInput(configuredValue)
+                ? candidate.getConfiguredCredentialFallback?.(config)
+                : undefined;
+            const ref = configuredRef ?? coerceSecretRef(fallback?.value, config.secrets?.defaults);
+            if (ref?.source === "store") {
+              const { resolveSecretRefString } = await import("../secrets/resolve.js");
+              const value = await resolveSecretRefString(ref, {
+                config,
+                assertCurrent: assertRequestCurrent,
+              }).catch((error: unknown) => {
+                if (isTrustedToolExecutionPreflightError(error)) {
+                  throw error;
+                }
+                unavailableFallbackStoreKey = true;
+                return undefined;
+              });
+              params.signal?.throwIfAborted();
+              assertRequestCurrent?.();
+              if (value !== undefined) {
+                candidateConfig = cloneConfigWithResolutionFacts(config);
+                if (!fallback && candidate.setConfiguredCredentialValue) {
+                  candidate.setConfiguredCredentialValue(candidateConfig, value);
+                } else {
+                  setPathExistingStrict(
+                    candidateConfig,
+                    parseDotPath(fallback?.path ?? candidate.credentialPath),
+                    value,
+                  );
+                }
+              }
+            }
+          }
           const definition = candidate.createTool({
-            config,
+            config: candidateConfig,
             agentDir: params.agentDir,
-            searchConfig: search,
+            searchConfig: resolveSearchConfig(candidateConfig),
             runtimeMetadata: runtimeWebSearch,
           });
           if (!definition) {
@@ -503,6 +550,11 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
             executed !== null &&
             isMissingCredentialCode(executed.error)
           ) {
+            if (unavailableFallbackStoreKey) {
+              log.warn(
+                `web_search provider "${candidate.id}": store-backed API key is unavailable during automatic fallback.`,
+              );
+            }
             firstFailure ??= new WebSearchProviderError(
               candidate.id,
               new Error(`web_search provider "${candidate.id}" returned ${executed.error}`),
@@ -516,6 +568,11 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           assertRequestCurrent?.();
           if (isTrustedToolExecutionPreflightError(error)) {
             throw error;
+          }
+          if (unavailableFallbackStoreKey) {
+            log.warn(
+              `web_search provider "${candidate.id}": store-backed API key is unavailable during automatic fallback.`,
+            );
           }
           const failure = new WebSearchProviderError(candidate.id, error);
           firstFailure ??= failure;

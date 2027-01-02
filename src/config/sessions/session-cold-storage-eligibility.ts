@@ -1,13 +1,10 @@
 import type { ExpressionBuilder } from "kysely";
-import {
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { iterateSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { readLegacyCompactionHistory } from "./legacy-compaction-history.js";
 import { parseCanonicalSqliteSessionEntry } from "./session-entry-json.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export function readSessionColdNodeProtection(
@@ -18,7 +15,7 @@ export function readSessionColdNodeProtection(
   assertCurrent?: () => void,
   previousPage?: { protectedIds: Set<string>; busyKeys: Set<string> },
 ) {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
   const contains = (eb: ExpressionBuilder<DB, "session_nodes">, needle: string) =>
     eb(eb.fn<number>(postgres ? "strpos" : "instr", ["entry_json", eb.val(needle)]), ">", 0);
@@ -125,7 +122,7 @@ export function readSessionColdStorageProtection(
   sessionIds?: readonly string[],
   assertCurrent?: () => void,
 ): Set<string> {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const { protectedIds, busyKeys } = readSessionColdNodeProtection(
     database,
     beforeMs,

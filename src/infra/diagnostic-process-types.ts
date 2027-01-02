@@ -73,6 +73,12 @@ type PostgresStatementTiming = {
   outcome: "ok" | "error";
 };
 
+export type PostgresWorkerTiming = {
+  lockWaitMs?: number;
+  statementMs?: number;
+  commitMs?: number;
+};
+
 export type PostgresStatementBatch = {
   failed?: true;
   statements: PostgresStatementTiming[];

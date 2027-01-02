@@ -163,7 +163,9 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
             channelId: message.channel,
             threadTs: statusThreadTs,
             status: "processing",
-            title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel,
+            ...(prepared.ctxPayload.ChatType === "channel"
+              ? {}
+              : { title: prepared.sessionDisplayName ?? prepared.ctxPayload.ThreadLabel }),
             eventScope: prepared.eventScope,
           });
         }

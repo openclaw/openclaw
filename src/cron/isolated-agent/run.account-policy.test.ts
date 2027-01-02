@@ -264,6 +264,7 @@ it.each<AccountCase>([
         const reason = persisted?.state.lastError;
         if (options.local === "ambiguous") {
           expect(reason).toBe(routeError);
+          expect(persisted?.state.lastDeliveryError).toBe(routeError);
           expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
         } else {
           expect(reason).toContain(`Scheduled account "${accountId}" is unavailable`);
@@ -274,8 +275,8 @@ it.each<AccountCase>([
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
         if (options.privateTopic) {
           expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
-          expect(alerts).toEqual([expect.stringContaining("creator's conversation")]);
-          expect(alerts[0]).toContain('toolsAllowMode to "exact" to exclude default tools');
+          expect(alerts).toEqual([expect.stringContaining("In the chat where you created it")]);
+          expect(alerts[0]).not.toContain("toolsAllowMode");
           expect(alerts[0]).not.toContain("couldn't confirm");
           if (options.privateTopic === "at") {
             expect(persisted?.enabled).toBe(false);

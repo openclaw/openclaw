@@ -231,6 +231,7 @@ suite.define(() => {
       await page.getByRole("button", { name: node.label, exact: true }).click();
       await pollLocatorText(folderChip(page)).toContain("Existing folder");
       await page.setViewportSize({ width: 820, height: 1180 });
+      await page.locator(".shell--mobile-nav").waitFor();
       await expectAlignedPlaceRow(page);
       await useRemoteFolder(page, "/workspace/native-project");
       await expectAlignedPlaceRow(page);

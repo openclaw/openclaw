@@ -15,7 +15,7 @@ private let clientDatabaseLogger = Logger(
     category: "ClientDatabases")
 
 private struct WatchChatPreview {
-    var items: [OpenClawWatchChatItem]
+    var items: [OpenClawWatchChatItem]?
     var status: OpenClawWatchAppStatus?
     var statusText: String?
 }
@@ -158,6 +158,11 @@ struct GatewayPairingRetry {
 struct GatewayConnection: Equatable {
     var node = GatewaySessionPhase.idle
     var `operator` = GatewaySessionPhase.idle
+    var sessionRetryProblem: GatewayConnectionProblem?
+
+    var reconnectPhase: GatewaySessionPhase {
+        self.operator == .idle ? self.node : self.operator
+    }
 
     var isPaused: Bool {
         self.pausedProblem != nil
@@ -443,6 +448,7 @@ final class NodeAppModel {
     }
 
     private(set) var isSceneActive = false
+    @ObservationIgnored private var hasActivatedScene = false
     var isBackgrounded: Bool = false
     private let camera: any CameraServicing
     private(set) var preferredCameraFacing: OpenClawCameraFacing
@@ -475,6 +481,7 @@ final class NodeAppModel {
 
     /// Privileged requests must notice authority loss even if UI observation coalesces a reconnect.
     private(set) var operatorAuthorityGeneration: UInt64 = 0
+    @ObservationIgnored var rosterPages: [ChatSessionRosterPageQuery: OpenClawChatSessionsListResponse] = [:]
 
     @ObservationIgnored private var savedDrafts: (
         gateway: GatewayStableIdentifier.Key,
@@ -568,7 +575,7 @@ final class NodeAppModel {
         self.connection.operator.pausedProblem
     }
 
-    private var gatewayPreconnectProblem: (stableID: String, problem: GatewayConnectionProblem)?
+    private(set) var gatewayPreconnectProblem: (stableID: String, problem: GatewayConnectionProblem)?
     var gatewayDisplayStatusText: String {
         GatewayStatusBuilder.source(for: self.connection.node, appModel: self).statusText
     }
@@ -599,7 +606,9 @@ final class NodeAppModel {
     var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
-    var gatewayAccentColorHex: String?
+    /// The Gateway's own accent (`ui.prefs.accent`, `ui.seamColor`), for people who have not chosen one.
+    private(set) var gatewayAccentHex: String?
+    @ObservationIgnored private(set) var controlUIAppearanceTask: Task<Void, Never>?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
@@ -625,6 +634,10 @@ final class NodeAppModel {
     private(set) var pendingExecApprovalPrompt: ExecApprovalPrompt?
     private(set) var pendingExecApprovalPromptResolving: Bool = false
     private(set) var pendingExecApprovalPromptErrorText: String?
+    var pendingExecApprovalFailureText: String? {
+        self.pendingExecApprovalPromptResolving ? nil : self.pendingExecApprovalPromptErrorText
+    }
+
     // A canonical applied:false winner keeps the prompt visible but freezes its actions.
     private(set) var pendingExecApprovalPromptOutcome: ExecApprovalOutcome?
     var pendingExecApprovalPromptResolvedText: String? {
@@ -741,6 +754,23 @@ final class NodeAppModel {
     @ObservationIgnored private var operatorTalkConnectionGeneration: UInt64 = 0
     @ObservationIgnored private var operatorTalkHydrationGeneration: UInt64?
     private(set) var gatewayConnectGeneration: UInt64 = 0
+    private enum ManualGatewayAttempt: Equatable {
+        case reserved
+        case handedOff
+        case lookupFailed(String, GatewayConnectionProblem)
+    }
+
+    private var manualGatewayAttempt: ManualGatewayAttempt?
+    var isManualGatewayConnectPending: Bool {
+        self.manualGatewayAttempt == .reserved || self.manualGatewayAttempt == .handedOff
+    }
+
+    func lookupFailure(for stableID: String?) -> GatewayConnectionProblem? {
+        guard case let .lookupFailed(target, problem) = self.manualGatewayAttempt,
+              GatewayStableIdentifier.matches(target, stableID) else { return nil }
+        return problem
+    }
+
     /// Socket, foreground and wake reconnects keep their attempt's generation, so they must not
     /// override an "Auto-connect on launch" choice the user made after the attempt connected.
     @ObservationIgnored private var autoConnectEnabledGeneration: UInt64?
@@ -802,6 +832,7 @@ final class NodeAppModel {
     @ObservationIgnored private var pendingForegroundRecovery: ForegroundGatewayRecovery?
     private var backgroundGraceTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var backgroundGraceTaskTimer: Task<Void, Never>?
+    @ObservationIgnored private var backgroundChatRead: Task<Void, Never>?
     var backgroundReconnectSuppressed = false
     private var backgroundReconnectLeaseUntil: Date?
     @ObservationIgnored private var foregroundGatewayResumeCheckTask: Task<Void, Never>?
@@ -885,6 +916,14 @@ final class NodeAppModel {
     private var apnsRegistrationReceipt: PushRegistrationReceipt?
     private(set) var completionConfirmationPending = false
     private var pendingCompletion: AgentFinishedNotification?
+    enum CompletionLaunch: Equatable {
+        case resolving
+        case offline
+        case deferred
+        case opening(String)
+    }
+
+    private(set) var completionLaunch: CompletionLaunch?
     private var apnsLastRegisteredGatewayStableID: String?
     private struct RelayPublicationKey: Equatable {
         let route: GatewayNodeSessionRoute
@@ -1618,7 +1657,7 @@ final class NodeAppModel {
     /// Upper bound for holding a wake open for queued chat sends; a slow reconnect leaves less.
     private static let backgroundWakeChatOutboxDrainTimeoutMs = 8000
     private static let preferredCameraFacingKey = "camera.preferredFacing"
-    private static let foregroundResumeHealthTimeoutSeconds = 1
+    private static let foregroundResumeHealthTimeoutSeconds = 2
 
     var cameraFlashNonce: Int = 0
     var screenRecordActive: Bool = false
@@ -1789,6 +1828,7 @@ final class NodeAppModel {
 
     func setScenePhase(_ phase: ScenePhase) {
         self.isSceneActive = phase == .active
+        if self.isSceneActive { self.hasActivatedScene = true }
         self.isEnteringForeground = false
         let keepTalkActive = UserDefaults.standard.bool(forKey: "talk.background.enabled")
         if phase != .active {
@@ -1947,6 +1987,13 @@ final class NodeAppModel {
             return
         }
         self.backgroundGraceTaskID = taskID
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        self.backgroundChatRead = Task(priority: .background) { [weak self] in
+            guard let self, let drawer = self.confirmedSidebarDrawer,
+                  let read = drawer.recentChatRead(app: self),
+                  !Task.isCancelled, self.backgroundGraceTaskID == taskID else { return }
+            await drawer.prepareRecentChats(read, app: self, wakeDeadline: deadline)
+        }
         self.pushWakeLogger.info("Background grace started seconds=\(seconds, privacy: .public)")
         self.backgroundGraceTaskTimer = Task { [weak self] in
             guard let self else { return }
@@ -1964,6 +2011,8 @@ final class NodeAppModel {
     }
 
     private func endBackgroundConnectionGracePeriod(reason: String) {
+        self.backgroundChatRead?.cancel()
+        self.backgroundChatRead = nil
         self.backgroundGraceTaskTimer?.cancel()
         self.backgroundGraceTaskTimer = nil
         guard self.backgroundGraceTaskID != .invalid else { return }
@@ -2283,14 +2332,15 @@ final class NodeAppModel {
             let session = config["session"] as? [String: Any]
             let mainKey = SessionKey.normalizeMainKey(session?["mainKey"] as? String)
             let scope = (session?["scope"] as? String) ?? "per-sender"
-            let accentHex = ColorHexSupport.gatewayUserAccentHex(configUI: config["ui"] as? [String: Any])
-            let profileAccentHex = await self.fetchProfileAccentHex(ifCurrentRoute: sourceRoute)
+            let ui = config["ui"] as? [String: Any]
             guard shouldApply(),
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
             else { return }
             self.mainSessionBaseKey = mainKey
             self.gatewaySessionScope = scope
-            self.gatewayAccentColorHex = profileAccentHex ?? accentHex
+            self.gatewayAccentHex = GatewayUserPreferences.gatewayAccentHex(
+                preference: (ui?["prefs"] as? [String: Any])?["accent"] as? String,
+                seamColor: ui?["seamColor"] as? String)
             if !self.isBackgrounded { self.isBrandingStale = false }
             self.synchronizeTalkSessionKey()
         } catch {
@@ -2298,21 +2348,44 @@ final class NodeAppModel {
         }
     }
 
-    /// Caller's per-profile accent (users.prefs.get). nil covers every
-    /// non-authoritative outcome — profile-less connections
-    /// (no_durable_identity), older gateways without the method, and malformed
-    /// stored values — so the gateway accent stays the fallback.
-    private func fetchProfileAccentHex(ifCurrentRoute sourceRoute: GatewayNodeSessionRoute) async -> String? {
-        do {
-            let res = try await operatorGateway.request(
-                method: "users.prefs.get",
-                paramsJSON: #"{"keys":["ui.accent"]}"#,
-                timeoutSeconds: 8,
-                ifCurrentRoute: sourceRoute)
-            return try GatewayUserPreferences.decodeProfileAccentHex(res)
-        } catch {
-            return nil
-        }
+    /// The Control UI theme with the caller's accent and typeface overrides (themes.get, users.prefs.get). Gateways
+    /// without themes.get leave the current theme in place; a profile-less connection gets the Gateway's theme.
+    /// Call it after `refreshBrandingFromGateway` when the Gateway's own accent may have changed.
+    func refreshControlUIAppearance() async {
+        guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
+              let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
+        else { return }
+        async let themeRead = self.operatorGateway.request(
+            method: "themes.get",
+            paramsJSON: "{}",
+            timeoutSeconds: 8,
+            ifCurrentRoute: sourceRoute)
+        async let preferencesRead = self.operatorGateway.request(
+            method: "users.prefs.get",
+            paramsJSON: #"{"keys":["ui.accent","ui.fontUi","ui.fontChat"]}"#,
+            timeoutSeconds: 8,
+            ifCurrentRoute: sourceRoute)
+        let theme = try? await themeRead
+        let preferences = try? await preferencesRead
+        // A failed read is not a cleared choice; only a Gateway without the method has no preferences to read.
+        if preferences == nil,
+           await self.operatorGateway.supportsServerMethod("users.prefs.get", ifCurrentRoute: sourceRoute) != false
+        { return }
+        guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute, !Task.isCancelled,
+              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
+              let selection = ControlUIAppearanceSelection.decode(
+                  theme: theme,
+                  preferences: preferences,
+                  gatewayAccent: self.gatewayAccentHex,
+                  current: ControlUIAppearance.shared.selection)
+        else { return }
+        ControlUIAppearance.shared.apply(selection, from: sourceGatewayID)
+    }
+
+    /// Reads the appearance on its own, so connecting and approval events never wait for it. The latest read wins.
+    private func scheduleControlUIAppearanceRefresh() {
+        self.controlUIAppearanceTask?.cancel()
+        self.controlUIAppearanceTask = Task { [weak self] in await self?.refreshControlUIAppearance() }
     }
 
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
@@ -2371,6 +2444,7 @@ final class NodeAppModel {
         }
         await self.refreshBrandingFromGateway(shouldApply: isCurrent)
         guard isCurrent() else { return }
+        self.scheduleControlUIAppearanceRefresh()
         await self.refreshAgentsFromGateway(shouldApply: isCurrent)
     }
 
@@ -2446,7 +2520,7 @@ final class NodeAppModel {
         // Keep chat/agent bursts off its MainActor loop and out of its buffer.
         await gateway.makeServerEventSubscription(bufferingNewest: 200, matching: { frame in
             switch frame.event {
-            case "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed",
+            case "ui.command", "config.changed", "users.prefs.changed", "plugins.changed", "voicewake.changed",
                  "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                  "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved": true
             default: false
@@ -2521,6 +2595,9 @@ final class NodeAppModel {
             }
             self.isAgentListStale = true
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            self.scheduleControlUIAppearanceRefresh()
+        case "plugins.changed":
+            self.scheduleControlUIAppearanceRefresh()
         case "users.prefs.changed":
             struct Changed: Decodable { let keys: [String] }
             let keys = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
@@ -2528,8 +2605,8 @@ final class NodeAppModel {
                 await self.refreshPersonalSidebarPins()
             }
             // An event without readable keys does not tell us which preference changed.
-            if keys?.contains("ui.accent") != false {
-                await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            if keys?.contains(where: ControlUIAppearanceSelection.affects(preferenceKey:)) != false {
+                self.scheduleControlUIAppearanceRefresh()
             }
         case "voicewake.changed":
             struct Payload: Decodable { var triggers: [String] }
@@ -3859,6 +3936,7 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
+        self.cancelCompletionLaunch()
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
@@ -3920,6 +3998,7 @@ extension NodeAppModel {
     }
 
     func requestNewChat() {
+        self.cancelCompletionLaunch()
         self.newChatRequestID &+= 1
     }
 
@@ -4106,9 +4185,11 @@ extension NodeAppModel {
            !forceReconnect
         {
             self.pendingForegroundRecovery?.connectGeneration = self.gatewayConnectGeneration
+            self.finishManualGatewayConnect()
             return
         }
 
+        if self.manualGatewayAttempt == .reserved { self.manualGatewayAttempt = .handedOff }
         self.gatewayRouteGeneration &+= 1
         self.stopNodePublishers()
         self.activeGatewayConnectConfig = nextConfig
@@ -4157,7 +4238,8 @@ extension NodeAppModel {
         self.connectToGateway(cfg, forceReconnect: forceReconnect)
     }
 
-    func beginGatewayConnectAttempt() -> UInt64 {
+    func beginGatewayConnectAttempt(userInitiated: Bool = false) -> UInt64 {
+        self.manualGatewayAttempt = userInitiated ? .reserved : nil
         if self.reconnectDisposition == .explicitlyDisconnected {
             self.reconnectDisposition = .suspended
         }
@@ -4165,7 +4247,29 @@ extension NodeAppModel {
         return self.gatewayConnectGeneration
     }
 
+    func failGatewayLookup(stableID: String, expectedGeneration: UInt64?) {
+        guard self.gatewayConnectGeneration == expectedGeneration, self.manualGatewayAttempt == .reserved,
+              let problem = GatewayConnectionProblemMapper.map(error: URLError(.dnsLookupFailed)) else { return }
+        let route = self.activeGatewayConnectConfig?.effectiveStableID ?? self.connectedGatewayID
+        if GatewayStableIdentifier.matches(route, stableID), self.connection.reconnectPhase.connectedInfo != nil {
+            self.finishManualGatewayConnect()
+        } else {
+            self.manualGatewayAttempt = .lookupFailed(stableID, problem)
+        }
+    }
+
+    func finishGatewayPreparation(expectedGeneration: UInt64) {
+        guard self.gatewayConnectGeneration == expectedGeneration,
+              self.manualGatewayAttempt == .reserved else { return }
+        self.finishManualGatewayConnect()
+    }
+
+    func finishManualGatewayConnect() {
+        self.manualGatewayAttempt = nil
+    }
+
     private func invalidateGatewayConnectAttempts() {
+        self.finishManualGatewayConnect()
         self.gatewayConnectGeneration &+= 1
         self.cancelGatewayPreconnectVerification()
     }
@@ -4366,7 +4470,8 @@ extension NodeAppModel {
             self.gatewayDefaultAgentId = nil
             self.chatSessionRoutingGatewayKey = nil
         }
-        self.gatewayAccentColorHex = nil
+        self.gatewayAccentHex = nil
+        ControlUIAppearance.shared.prepare(for: stableID)
         self.gatewayAgents = []
         self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -4420,11 +4525,29 @@ extension NodeAppModel {
                 self.lastGatewayProblem = nil
             }
         }
-        if self.connection.isPaused {
+        if role == .operator || self.connection.operator == .idle {
             switch event {
-            case .failed, .dropped: self.stopReconnectingSessions()
-            default: break
+            case .connected, .stopped, .failed:
+                if self.manualGatewayAttempt == .handedOff {
+                    self.finishManualGatewayConnect()
+                } else if case .connected = event, self.lookupFailure(for: self.connectedGatewayID) != nil {
+                    self.finishManualGatewayConnect()
+                }
+                if case let .failed(problem) = event, !self.connection.isPaused {
+                    self.connection.sessionRetryProblem = problem
+                } else if self.connection.sessionRetryProblem != nil {
+                    self.connection.sessionRetryProblem = nil
+                }
+            case .addressResolved, .attemptStarted, .dropped: break
             }
+        }
+        switch event {
+        case .failed, .dropped:
+            if self.completionLaunch == .resolving, role == .operator || self.connection.operator == .idle {
+                self.completionLaunch = .offline
+            }
+            if self.connection.isPaused { self.stopReconnectingSessions() }
+        default: break
         }
         return true
     }
@@ -4478,6 +4601,7 @@ extension NodeAppModel {
     {
         guard expectedGeneration == self.gatewayConnectGeneration else { return }
         let problem = GatewayConnectionIssue.addingEndpointGuidance(to: problem, host: host)
+        self.finishManualGatewayConnect()
         self.gatewayPreconnectProblem = (stableID: stableID, problem: problem)
         // The failure belongs to a target that has not committed, so no session phase changes.
         self.lastGatewayProblem = problem
@@ -4969,6 +5093,7 @@ extension NodeAppModel {
         self.isGatewayOverviewStale = true
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
+        self.scheduleControlUIAppearanceRefresh()
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.talkMode.reloadConfig(shouldApply: shouldContinue)
@@ -5219,8 +5344,7 @@ extension NodeAppModel {
                         if let nextProblem, nextProblem.needsPairingApproval || nextProblem.pauseReconnect {
                             self.applyOperatorGatewayConnectionProblem(nextProblem, route: route)
                         } else {
-                            // Retryable failures back off without recording a problem.
-                            self.apply(.failed(nextProblem), to: .operator, route: route)
+                            self.apply(.failed(nextProblem ?? .handshakeFailure(error)), to: .operator, route: route)
                         }
                         if talkPermissionUpgradeRequest, nextProblem?.kind == .pairingScopeUpgradeRequired {
                             self.talkMode.markTalkPermissionUpgradeRequested()
@@ -5571,7 +5695,7 @@ extension NodeAppModel {
         let problem = GatewayConnectionProblemMapper.map(
             error: error,
             preserving: self.nodeGatewayProblem)
-            ?? GatewayConnectionProblem.unmapped(error)
+            ?? GatewayConnectionProblem.handshakeFailure(error)
         let url = self.activeGatewayConnectConfig?.url
         return GatewayConnectionIssue.addingEndpointGuidance(
             to: problem,
@@ -5695,12 +5819,14 @@ extension NodeAppModel {
             scopes: scopes,
             scopesAreExplicit: forceExplicitScopes,
             caps: [
+                OpenClawGatewayClientCapability.chatHistoryUnclippedRun,
                 OpenClawGatewayClientCapability.chatVideoUpload,
                 "ui-desktop-commands",
                 OpenClawGatewayClientCapability.agentKind,
                 OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
+                OpenClawGatewayClientCapability.sessionEventFieldRefs,
                 OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
                 GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
                 OpenClawGatewayClientCapability.ultrafast,
@@ -5814,7 +5940,7 @@ extension NodeAppModel {
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = "per-sender"
         self.chatSessionRoutingGatewayKey = nil
-        self.gatewayAccentColorHex = nil
+        self.gatewayAccentHex = nil
         self.selectedAgentId = nil
         self.gatewayDefaultAgentId = fixture.defaultAgentID
         self.gatewayAgents = fixture.agents
@@ -5866,12 +5992,11 @@ extension NodeAppModel {
     private func refreshShareRouteFromGateway(shouldApply: () -> Bool = { true }) async {
         struct SessionRow: Decodable {
             var key: String
-            var updatedAt: Double?
             var lastChannel: String?
             var lastTo: String?
         }
-        struct SessionsListResult: Decodable {
-            var sessions: [SessionRow]
+        struct Descriptor: Decodable {
+            var session: SessionRow?
         }
 
         do {
@@ -5880,21 +6005,18 @@ extension NodeAppModel {
             else { return }
             let sourceAgentID = self.chatDeliveryAgentId
             let sourceMainSessionKey = self.mainSessionKey
-            let request = OpenClawChatGatewayRequests.sessionsList(
-                limit: 80,
-                search: nil,
-                archived: false,
-                agentID: sourceAgentID,
-                timeoutMs: 10000)
-            let response = try await operatorGateway.request(request, ifCurrentRoute: sourceRoute)
-            let decoded = try JSONDecoder().decode(SessionsListResult.self, from: response)
-            let sorted = decoded.sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
-            let selected = sorted.first { row in
-                row.key == sourceMainSessionKey &&
-                    Self.trimmedOrNil(row.lastChannel) != nil && Self.trimmedOrNil(row.lastTo) != nil
-            }
-            let channel = Self.trimmedOrNil(selected?.lastChannel)
-            let to = Self.trimmedOrNil(selected?.lastTo)
+            let response = try await operatorGateway.request(
+                .init(
+                    method: "sessions.describe",
+                    params: ["key": AnyCodable(sourceMainSessionKey)],
+                    timeoutMs: 10000),
+                ifCurrentRoute: sourceRoute)
+            let described = try JSONDecoder().decode(Descriptor.self, from: response).session
+            let session = described?.key == sourceMainSessionKey ? described : nil
+            let lastChannel = Self.trimmedOrNil(session?.lastChannel)
+            let lastTo = Self.trimmedOrNil(session?.lastTo)
+            let channel = lastTo == nil ? nil : lastChannel
+            let to = lastChannel == nil ? nil : lastTo
 
             guard shouldApply(),
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
@@ -7011,21 +7133,21 @@ extension NodeAppModel {
 
     private func makeWatchChatPreview(sessionKey: String, agentID: String?) async -> WatchChatPreview {
         do {
-            let payload: OpenClawChatHistoryPayload
+            let items: [OpenClawWatchChatItem]
             if self.isAppleReviewDemoModeEnabled {
-                payload = try await self.appleReviewDemoChatTransport.requestHistory(sessionKey: sessionKey)
+                let history = try await self.appleReviewDemoChatTransport.requestHistory(sessionKey: sessionKey)
+                items = OpenClawChatHistoryPresentation.makeWatchItems(from: history.messages ?? [])
             } else {
                 guard self.isOperatorGatewayConnected else {
                     return WatchChatPreview(
-                        items: [],
+                        items: nil,
                         status: OpenClawWatchAppStatus(code: .chatConnectIPhone),
                         statusText: "Connect iPhone chat to read messages")
                 }
-                payload = try await IOSGatewayChatTransport(gateway: self.operatorSession, globalAgentId: agentID)
-                    .requestHistory(sessionKey: sessionKey, agentID: nil, ifCurrentRoute: nil)
+                items = try await IOSGatewayChatTransport(gateway: self.operatorSession, globalAgentId: agentID)
+                    .watchPreview(sessionKey: sessionKey)
             }
 
-            let items = OpenClawChatHistoryPresentation.makeWatchItems(from: payload.messages ?? [])
             return WatchChatPreview(
                 items: items,
                 status: items.isEmpty
@@ -7035,7 +7157,7 @@ extension NodeAppModel {
         } catch {
             GatewayDiagnostics.log("watch app snapshot: chat preview failed error=\(error.localizedDescription)")
             return WatchChatPreview(
-                items: [],
+                items: nil,
                 status: OpenClawWatchAppStatus(code: .chatUnavailable),
                 statusText: "Chat unavailable")
         }
@@ -7320,6 +7442,9 @@ extension NodeAppModel {
             messaging: self.watchMessagingService,
             reportStorageWarning: { [weak self] message in
                 self?.updateWatchChatStorageWarning(message, for: journal)
+            },
+            chatChanged: { [weak self] context in
+                Task { await self?.syncWatchAppSnapshot(reason: "watch_chat", includeChat: true, onlyFor: context) }
             })
         self.watchReplyCoordinator = coordinator
         return coordinator
@@ -7442,9 +7567,10 @@ extension NodeAppModel {
         }
     }
 
-    private func syncWatchAppSnapshot(
+    func syncWatchAppSnapshot(
         reason: String,
         includeChat: Bool = false,
+        onlyFor chat: OpenClawWatchChatDeliveryContext? = nil,
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
@@ -7456,12 +7582,13 @@ extension NodeAppModel {
         let agentID = self.chatDeliveryAgentId
         let context = await self.makeWatchChatDeliveryContext(
             sessionKey: sessionKey, agentID: agentID, gatewayStableID: self.currentWatchChatGatewayStableID())
+        guard chat == nil || chat == context else { return }
         let chatPreview = includeChat ? await makeWatchChatPreview(sessionKey: sessionKey, agentID: agentID) : nil
         guard shouldContinue() else { return }
         guard deliveryGeneration == self.gatewayConnectGeneration,
               sessionKey.utf8.elementsEqual(self.chatSessionKey.utf8), agentID == self.chatDeliveryAgentId
         else {
-            await self.syncWatchAppSnapshot(reason: "\(reason)_route_repair")
+            await self.syncWatchAppSnapshot(reason: "\(reason)_route_repair", onlyFor: chat)
             return
         }
         let message = self.makeWatchAppSnapshot(chatPreview: chatPreview, chatDeliveryContext: context)
@@ -8418,6 +8545,14 @@ extension NodeAppModel {
             wakeId: wakeId,
             trigger: normalizedTrigger)
         let chat = await self.drainChatOutboxForBackgroundWake(wakeId: wakeId, startedAt: wakeStartedAt)
+        if self.isBackgrounded, chat == .idle || chat == .delivered,
+           let drawer = self.confirmedSidebarDrawer, let read = drawer.recentChatRead(app: self)
+        {
+            let remaining = Self.backgroundWakeBudgetMs - Int(Date().timeIntervalSince(wakeStartedAt) * 1000)
+            if remaining > 0 {
+                await drawer.prepareRecentChats(read, app: self, wakeDeadline: .now + .milliseconds(remaining))
+            }
+        }
         let outcomeMessage =
             "Background refresh wake outcome wakeId=\(wakeId) "
                 + "applied=\(result.applied) "
@@ -8530,20 +8665,69 @@ extension NodeAppModel {
 
     func handleAgentFinishedTap(_ completion: AgentFinishedNotification) {
         guard AgentFinishedNotification.enabled else { return }
+        if self.completionLaunch != .deferred, !self.hasActivatedScene || self.completionLaunch != nil {
+            self.completionLaunch = .resolving
+        }
         self.pendingCompletion = completion
         Task { await self.openPendingCompletion() }
     }
 
+    enum CompletionLaunchResult {
+        case ready
+        case offline
+        case unavailable
+    }
+
+    func completionLaunchResult(for launch: CompletionLaunch) -> CompletionLaunchResult? {
+        switch launch {
+        case .deferred: return nil
+        case .offline: return .offline
+        case .resolving:
+            if self.pendingCompletion == nil { return .unavailable }
+        case let .opening(key):
+            guard self.chatSessionKey == key else { return .unavailable }
+            if let chat = self.chatPresentation.viewModel, chat.sessionKey == key,
+               chat.hasAppliedLiveHistory || chat.hasChatLoadFailure { return .ready }
+        }
+        switch GatewayStatusBuilder.buildChat(appModel: self) {
+        case .connected, .connecting: return nil
+        case .disconnected: return self.isSceneActive ? .offline : nil
+        case .error: return .offline
+        }
+    }
+
+    func finishCompletionLaunch(_ result: CompletionLaunchResult) {
+        if result == .offline, self.pendingCompletion != nil {
+            self.completionLaunch = .deferred
+            return
+        }
+        self.cancelCompletionLaunch()
+    }
+
+    func cancelCompletionLaunch() {
+        guard self.completionLaunch != nil else { return }
+        self.pendingCompletion = nil
+        self.completionLaunch = nil
+    }
+
     private func openPendingCompletion() async {
         guard let completion = self.pendingCompletion, self.operatorConnected,
-              self.chatSessionRoutingRestoreTask == nil,
-              let route = await self.operatorGateway.currentRoute(),
-              self.pendingCompletion == completion
+              self.chatSessionRoutingRestoreTask == nil
         else { return }
+        guard let route = await self.operatorGateway.currentRoute() else {
+            if self.completionLaunch == .resolving, self.pendingCompletion == completion {
+                self.completionLaunch = .offline
+            }
+            return
+        }
+        guard self.pendingCompletion == completion else { return }
         let requestID = self.openChatRequestID
         let generation = self.operatorAuthorityGeneration
         defer {
-            if self.pendingCompletion == completion { self.pendingCompletion = nil }
+            if self.pendingCompletion == completion, self.completionLaunch != .offline {
+                self.pendingCompletion = nil
+                if self.completionLaunch == .deferred { self.completionLaunch = nil }
+            }
         }
         do {
             let identity = try await self.fetchPushRelayGatewayIdentity(ifCurrentRoute: route)
@@ -8559,7 +8743,9 @@ extension NodeAppModel {
                   self.openChatRequestID == requestID,
                   self.pendingCompletion == completion, AgentFinishedNotification.enabled
             else { return }
+            let launchedFromAlert = self.completionLaunch != nil
             self.openChat(sessionKey: key)
+            if launchedFromAlert { self.completionLaunch = .opening(self.chatSessionKey) }
         } catch {
             self.pushWakeLogger.debug("Agent finished: conversation unavailable")
         }

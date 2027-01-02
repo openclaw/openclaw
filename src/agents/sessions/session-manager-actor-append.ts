@@ -9,6 +9,7 @@ import type {
 } from "../../config/sessions/session-actor-contract.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
+import { saveWhenStorageAllows, type StorageWait } from "../../config/sessions/storage-wait.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
@@ -25,7 +26,20 @@ type AppendValue =
   | SessionActorPhaseResults["appendToolResult"];
 type CommittedAppend = Extract<SessionActorOutcome<AppendValue>, { kind: "committed" }>;
 
-export async function appendSessionManagerActor(input: {
+export async function appendSessionManagerActor(
+  input: Parameters<typeof appendOnce>[0] & { storageWait?: StorageWait },
+): ReturnType<typeof appendOnce> {
+  try {
+    return await saveWhenStorageAllows(() => appendOnce(input), input.storageWait?.signal, {
+      mayHaveSaved: hasSqliteWorkerOutcomeUnknown,
+      onWait: input.storageWait?.onWait,
+    });
+  } finally {
+    input.storageWait?.onDone?.();
+  }
+}
+
+async function appendOnce(input: {
   actor: SessionActor;
   toolUsageRecorder?: RunToolUsageRecorder;
   append: SessionActorAppend;
@@ -95,6 +109,7 @@ export async function appendSessionManagerActor(input: {
         recordModelFallbackStop(error);
         throw error;
       }
+      recorder?.rolledBack(toolUsage);
       throw cause;
     }
     return finish(captured, cause);
@@ -108,6 +123,7 @@ export async function appendSessionManagerActor(input: {
     throw error;
   }
   if (outcome.kind === "rolled-back" || outcome.kind === "stale-version") {
+    recorder?.rolledBack(toolUsage);
     if (outcome.error.name === "SessionTranscriptWriterClaimReboundError") {
       throw new SessionTranscriptWriterClaimReboundError();
     }

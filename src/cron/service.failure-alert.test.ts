@@ -302,7 +302,7 @@ describe("CronService failure alerts", () => {
             : [
                 "OpenClaw couldn’t use this automation’s model.",
                 "In Automations, check this automation’s model and choose an available one.",
-                "OpenClaw couldn't confirm whether a message was delivered.",
+                "The scheduled message wasn't delivered.",
               ];
         expect(alert.text).toBe(['Automation "Weekly report" failed', ...lines].join("\n"));
         expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("model_not_found");
@@ -345,6 +345,100 @@ describe("CronService failure alerts", () => {
           "Check automation history for details.",
         ].join("\n"),
       });
+    }),
+  );
+
+  it("tells a listed owner once per outage that a command cannot start", () =>
+    withAlerts(async ({ sendCronFailureAlert, addJob, runJob }) => {
+      const job = await addJob("Garden check");
+      const waiting = {
+        status: "error",
+        error: operatorRefusalText("requester-access-ended", "run this automation"),
+        failureNotificationDetail: { kind: "sender-not-owner" },
+      } as const;
+      await runJob(job, 1, { status: "error", error: "Disk full" });
+      await runJob(job, 2, waiting);
+      expect(sendCronFailureAlert.mock.lastCall?.[0]).toMatchObject({
+        target: "owner",
+        listedOwnerOnly: true,
+        to: undefined,
+        payload: {
+          text: expect.stringMatching(
+            /"Garden check"[^]*Add them back to commands\.ownerAllowFrom/,
+          ),
+        },
+      });
+      await runJob(job, 2, waiting);
+      vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000);
+      await runJob(job, 2, waiting);
+      await runJob(job, 2, { status: "ok", delivered: true });
+      await runJob(job, 3, waiting);
+    }));
+
+  it.each([
+    { name: "off for the Gateway", failureAlert: undefined, alerts: 0 },
+    { name: "set on the automation", failureAlert: { after: 1 }, alerts: 1 },
+  ])("a listed owner's alert follows the setting: $name", ({ failureAlert, alerts }) =>
+    withAlerts(
+      async ({ sendCronFailureAlert, addJob, runJob }) => {
+        const job = await addJob("Garden check", { failureAlert });
+        await runJob(job, alerts, {
+          status: "error",
+          error: operatorRefusalText("requester-access-ended", "run this automation"),
+          failureNotificationDetail: { kind: "sender-not-owner" },
+        });
+        expect(sendCronFailureAlert).toHaveBeenCalledTimes(alerts);
+      },
+      { failureAlert: { enabled: false } },
+    ),
+  );
+
+  it("tells a listed owner once when a watched command cannot start, also after a restart", () =>
+    withAlerts(async ({ cron, createService, sendCronFailureAlert, addJob }) => {
+      const job = await addJob("Garden watch", {
+        schedule: { kind: "on-exit", command: "true" },
+        payload: { kind: "command", argv: ["true"] },
+      });
+      const refuse = (service: typeof cron) =>
+        service.recordExternalFailure(job.id, "The watch did not start.", {}, undefined, {
+          kind: "sender-not-owner",
+        });
+      await refuse(cron);
+      await refuse(cron);
+      cron.stop();
+      const resumed = createService();
+      try {
+        await resumed.start();
+        await refuse(resumed);
+        expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+        expect(alertCallArg(sendCronFailureAlert)).toMatchObject({
+          target: "owner",
+          listedOwnerOnly: true,
+          payload: {
+            text: expect.stringMatching(
+              /"Garden watch"[^]*no longer a Gateway owner[^]*Add them back to commands\.ownerAllowFrom/,
+            ),
+          },
+        });
+        expect(resumed.getJob(job.id)?.enabled).toBe(true);
+      } finally {
+        resumed.stop();
+      }
+    }));
+
+  it.each([true, false])("sends one message per cause when the agent told the owner (%s)", (told) =>
+    withAlerts(async ({ addJob, runJob, runCronFailureRepair }) => {
+      runCronFailureRepair.mockImplementation(async (request) => {
+        if (told) {
+          request.onOwnerTold?.();
+        }
+      });
+      const job = await addJob("weekly report", { owner: { sessionKey: "agent:main:owner" } });
+      const failure = { status: "error", error: "Unknown report format" } as const;
+      await runJob(job, 0, failure);
+      expect(runCronFailureRepair).toHaveBeenCalledOnce();
+      await runJob(job, told ? 0 : 1, failure);
+      await runJob(job, 1, { status: "error", error: "Disk full" });
     }),
   );
 
@@ -753,7 +847,10 @@ describe("CronService failure alerts", () => {
 
   it.each([
     [true, "This run sent a message to Telegram."],
-    [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],
+    [
+      undefined,
+      "OpenClaw couldn't confirm whether a message reached Telegram.\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.",
+    ],
     [false, "No message from this run reached Telegram."],
   ] as const)("sends one bounded alert for delivered=%s", (delivered, line) =>
     withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
@@ -764,6 +861,7 @@ describe("CronService failure alerts", () => {
       await runJob(job, 1, {
         status: "error",
         delivered,
+        hadPotentialSideEffects: delivered === undefined,
         delivery: {
           delivered,
           resolved: { ok: true, channel, to },
@@ -777,27 +875,6 @@ describe("CronService failure alerts", () => {
       );
     }),
   );
-
-  it("gives only the sign-in step when a changed Gateway secret stops a run from starting", () =>
-    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
-      const job = await addJob("Weekly report", {
-        delivery: { mode: "announce", ...telegramRoute },
-        failureAlert: { channel: "discord", to: "alerts" },
-      });
-      await runJob(job, 1, {
-        status: "error",
-        error: operatorRefusalText("automation-gateway-secret-changed", "run this automation"),
-        errorClassification: { kind: "permanent" },
-        executionStarted: false,
-      });
-      expect(alertCallArg(sendCronFailureAlert).text).toBe(
-        [
-          'Automation "Weekly report" failed',
-          "Cause: automation-gateway-secret-changed",
-          "OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
-        ].join("\n"),
-      );
-    }));
 
   it("alerts once for blocked local-provider runs and recovers without repair or backoff", () =>
     withAlerts(
@@ -1060,7 +1137,6 @@ describe("CronService failure alerts", () => {
         expect(alert.text).toBe(
           [
             'Automation "Private report" failed',
-            "Cause: creator-read-shared-audience",
             "Other people can read this conversation, and your other sessions may be private to you. Ask again in a Draft session, which only you can read.",
           ].join("\n"),
         );
@@ -1324,6 +1400,17 @@ describe("CronService failure alerts", () => {
     );
   });
 
+  it("alerts a shared webhook when a local-provider skip sends no report", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const webhook = { mode: "webhook", to: "https://example.test/report" } as const;
+      const job = await addJob("local report", {
+        delivery: webhook,
+        failureAlert: { ...webhook, after: 1, includeSkipped: true },
+      });
+      await runJob(job, 1, skipped("Local provider unavailable at http://127.0.0.1:11434"));
+      expectAlertFields(sendCronFailureAlert, webhook);
+    }));
+
   it("threads failure alert mode/accountId and skips best-effort jobs", () =>
     withAlerts(
       async ({ sendCronFailureAlert, addJob, runJob }) => {
@@ -1419,7 +1506,7 @@ describe("CronService failure alerts", () => {
 
           await runJob(job, 1);
           expect(alertCallArg(sendCronFailureAlert).text).toBe(
-            `Automation "closed detail alert" failed\n${expected}\nOpenClaw couldn't confirm whether a message was delivered.`,
+            `Automation "closed detail alert" failed\n${expected}\nThe scheduled message wasn't delivered.`,
           );
         },
         {

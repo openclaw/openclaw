@@ -24,6 +24,7 @@ import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
 import { logVerbose } from "../../globals.js";
+import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { ExecRequestIdentity } from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -39,6 +40,7 @@ import type {
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { captureSessionControllerSourceStopAcknowledgment } from "../../sessions/session-controller.mailbox-source.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
+import { saveQueuedAgentStops } from "../../sessions/session-controller.rpc-sources.js";
 import { getAttachedBackend } from "../../sessions/session-controller.state.js";
 import {
   captureSessionControllerStop,
@@ -238,13 +240,14 @@ export function abortSessionRunTargetWithOutcome(params: {
   hookContext: SessionStopHookContext;
   messageIdentity?: unknown;
   recordAbortTarget?: SessionStopRequest["recordAbortTarget"];
-  stopChildren?: SessionStopRequest["stopChildren"];
+  stopChildren: NonNullable<SessionStopRequest["stopChildren"]>;
   retirements: Promise<void>[];
 }) {
   let selectedCapture: ChannelStopCapture | undefined;
   const resolveCapture = () =>
     (selectedCapture ??= typeof params.capture === "function" ? params.capture() : params.capture);
   const retiring = new Set<string>();
+  const savedStops = new Set<string>();
   const trackRetirement = (sessionId: string, start: () => Promise<void>) => {
     if (retiring.has(sessionId)) {
       return;
@@ -276,7 +279,22 @@ export function abortSessionRunTargetWithOutcome(params: {
     hookContext: params.hookContext,
     messageIdentity: params.messageIdentity,
     recordAbortTarget: params.recordAbortTarget,
-    stopChildren: params.stopChildren,
+    stopChildren: async (applyParentStop) => {
+      let failures: unknown[] = [];
+      const children = await params.stopChildren(() =>
+        saveQueuedAgentStops(
+          resolveCapture().controller.inputs,
+          (unsaved) => {
+            failures = unsaved;
+            return applyParentStop();
+          },
+          params.assertCurrent,
+          (runId) => savedStops.add(runId),
+        ),
+      );
+      throwCollectedErrors(failures, "Queued agent cancellation failed");
+      return children;
+    },
     externalParent: {
       stop: () => {
         let aborted = false;
@@ -307,7 +325,13 @@ export function abortSessionRunTargetWithOutcome(params: {
         );
       }
     },
+    afterParent: (result) => {
+      result.queuedCancelled += savedStops.size;
+    },
     onCancelled: (target) => {
+      if ("mailbox" in target && target.protocolRunId) {
+        savedStops.delete(target.protocolRunId);
+      }
       const selected = params.commandTarget.controller;
       if (
         "mailbox" in target

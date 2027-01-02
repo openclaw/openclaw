@@ -319,6 +319,7 @@ async function setup() {
   });
   return {
     view,
+    request,
     outlet,
     router,
     context,
@@ -340,7 +341,7 @@ async function setup() {
   };
 }
 
-it("offers draft Retry only after returning to the Gateway that owns the unconfirmed save", async () => {
+it("saves an unconfirmed draft again only after returning to the Gateway that owns it", async () => {
   const page = await setup();
   const { view, publish } = page;
   const button = (label: string) =>
@@ -362,7 +363,11 @@ it("offers draft Retry only after returning to the Gateway that owns the unconfi
     expect(otherRequest).not.toHaveBeenCalledWith("config.set", expect.anything());
 
     publish(true);
-    await waitForSolid(() => expect(button("Retry")?.disabled).toBe(false));
+    const saves = () => page.request.mock.calls.filter(([method]) => method === "config.set");
+    await waitForSolid(() => expect(saves()).toHaveLength(2), { timeout: 5_000 });
+    expect(saves()[1]?.[1]).toEqual(saves()[0]?.[1]);
+    expect(otherRequest).not.toHaveBeenCalledWith("config.set", expect.anything());
+    expect(button("Retry")).toBeUndefined();
     expect(view.container.textContent).not.toContain("a different Gateway");
     expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
   } finally {

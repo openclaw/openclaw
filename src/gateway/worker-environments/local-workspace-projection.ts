@@ -484,10 +484,7 @@ async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: strin
   }
 }
 
-export async function readSettledLocalWorkspaceProjection(
-  owner: LocalWorkspaceOwner,
-  cwd = "",
-): Promise<string | undefined> {
+async function readLocalWorkspaceRow(owner: LocalWorkspaceOwner) {
   const context = captureWorktreeRunEndContext(owner.env ?? process.env);
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
@@ -499,7 +496,19 @@ export async function readSettledLocalWorkspaceProjection(
   if (reply && (!reply.ok || reply.type !== "localWorkspace.get")) {
     throw new Error("Unexpected local workspace lookup");
   }
-  const row = reply?.row;
+  return reply?.row;
+}
+
+export async function hasUnsavedLocalWorkspaceChanges(owner: LocalWorkspaceOwner) {
+  const row = await readLocalWorkspaceRow(owner);
+  return Boolean(row?.pending_ref || row?.rejectedResult);
+}
+
+export async function readSettledLocalWorkspaceProjection(
+  owner: LocalWorkspaceOwner,
+  cwd = "",
+): Promise<string | undefined> {
+  const row = await readLocalWorkspaceRow(owner);
   if (
     !row?.baseline_ref ||
     !row.tree_root_digest ||

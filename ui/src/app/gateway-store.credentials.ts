@@ -15,7 +15,7 @@ import {
   type BootRecordOwner,
 } from "./boot-record.ts";
 import type { ApplicationGatewayConnection } from "./gateway.ts";
-import { retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
+import { clearSavedOutboxes, retirePluginRecoveryStorage } from "./plugin-recovery-storage.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { clearWarmBootState } from "./warm-boot-retirement.ts";
 
@@ -49,6 +49,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
+  let outboxOwner: string | undefined;
   let hasReceivedHello = false;
   return {
     get hasWarmBoot() {
@@ -59,11 +60,16 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       credentialsChanged: boolean,
       previousClient: Pick<GatewayBrowserClient, "offlineRecoveryScope"> | null,
     ): GatewayCredentials {
-      scope = gatewayCredentialScope(connection.gatewayUrl);
+      const gatewayScope = gatewayCredentialScope(connection.gatewayUrl);
+      if (scope !== gatewayScope) {
+        outboxOwner = undefined;
+      }
+      scope = gatewayScope;
       const boot =
         canOwnWarmBoot && !credentialsChanged ? readCredentialBootRecord(connection) : null;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
+        outboxOwner ??= boot.recoveryScope;
         selectBootRecordSignIn(boot.authMethod);
       }
       return {
@@ -104,6 +110,13 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
     },
     acceptRecoveryScope(gatewayUrl: string, recoveryScope?: string): void {
       retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
+      if (scope && recoveryScope && outboxOwner && outboxOwner !== recoveryScope) {
+        clearSavedOutboxes(scope, outboxOwner);
+      }
+      outboxOwner = recoveryScope;
+    },
+    releaseOutbox(): void {
+      outboxOwner = undefined;
     },
     retire(clearCaches: boolean): void {
       const gatewayScope = scope;

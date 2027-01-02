@@ -136,11 +136,12 @@ struct ChatAssistantRunGroup: Identifiable {
             var joins = runID != nil && groups.last?.runID == runID
             // Overlapping runs retain their own input even after another turn
             // begins. Metadata-free inputs never establish guessed ownership.
-            if case let .row(.message(message)) = part, part.boundaryID != nil,
-               let owner = message.workRunID
-            {
-                joins = joins && boundaries[owner] == message.id
-                boundaries[owner] = message.id
+            if case let .row(.message(message)) = part, part.boundaryID != nil {
+                if let owner = message.workRunID {
+                    joins = joins && boundaries[owner] == message.id
+                    boundaries[owner] = message.id
+                }
+                if let steered = message.steerTargetRunID { boundaries[steered] = message.id }
             }
             if joins {
                 groups[groups.count - 1].parts.append(part)
@@ -215,6 +216,7 @@ extension ChatTranscriptRow {
             return first
         #if os(iOS)
         case let .pluginViews(views): return views.runID
+        case let .sentMessages(sent): return sent.runID
         #endif
         case let .delegatedActivity(activity):
             return activity.runID
@@ -225,56 +227,22 @@ extension ChatTranscriptRow {
 }
 
 struct ChatAssistantRunFrame<Content: View>: View {
-    let showsAssistantAvatar: Bool
     var joinsAbove = false
     var joinsBelow = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        #if os(iOS)
-        HStack(alignment: .top, spacing: 8) {
-            if self.showsAssistantAvatar {
-                if self.joinsAbove {
-                    ChatAssistantAvatar()
-                        .hidden()
-                        .frame(height: 0)
-                        .clipped()
-                        .accessibilityHidden(true)
-                } else {
-                    ChatAssistantAvatar()
-                        .padding(.top, 5)
-                }
-            }
-            VStack(alignment: .leading, spacing: 8, content: self.content)
-                .environment(\.openClawAssistantRunContent, true)
-                .padding(.top, self.joinsAbove ? 0 : 4)
-                .padding(.bottom, self.joinsBelow ? 0 : 4)
-                .focusable(false)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Include disclosure and action rows in the container's accessibility bounds.
-        .contentShape(.accessibility, Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-assistant-run")
-        .assistantSpeakerLabel(avatarHidden: !self.showsAssistantAvatar)
-        #else
-        HStack(alignment: .top, spacing: 8) {
-            if self.showsAssistantAvatar {
-                ChatAssistantAvatar()
-                    .padding(.top, 5)
-            }
-            VStack(alignment: .leading, spacing: 8, content: self.content)
-                .environment(\.openClawAssistantRunContent, true)
-                .padding(.vertical, 4)
-                .focusable(false)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Include disclosure and action rows in the container's accessibility bounds.
-        .contentShape(.accessibility, Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-assistant-run")
-        .assistantSpeakerLabel(avatarHidden: !self.showsAssistantAvatar)
-        #endif
+        VStack(alignment: .leading, spacing: 8, content: self.content)
+            .environment(\.openClawAssistantRunContent, true)
+            .padding(.top, self.joinsAbove ? 0 : 4)
+            .padding(.bottom, self.joinsBelow ? 0 : 4)
+            .focusable(false)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Include disclosure and action rows in the container's accessibility bounds.
+            .contentShape(.accessibility, Rectangle())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-assistant-run")
+            .assistantSpeakerLabel()
     }
 }
 
