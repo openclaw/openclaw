@@ -6479,7 +6479,7 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed()
     composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
     composeRule.onNodeWithText(nativeString("Connection settings")).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Retry")).assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Retry")) and hasClickAction() and hasAnyAncestor(isDialog())).assertIsDisplayed()
     composeRule.onNodeWithText("Skipped 1 file · Unsupported file type").assertIsDisplayed()
 
     composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.None }
