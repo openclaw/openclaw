@@ -527,6 +527,9 @@ export function createModelLifecycle(params: {
     const responseStatus =
       observer.state.responseStatus ??
       (errorStatus === undefined ? undefined : Number(errorStatus));
+    const httpStatus = failure
+      ? (diagnosticHttpStatusCode({ status: observer.state.responseStatus }) ?? errorStatus)
+      : undefined;
     const terminalReason = failure
       ? observer.state.terminalReason === "aborted"
         ? "aborted"
@@ -573,6 +576,7 @@ export function createModelLifecycle(params: {
     emitCoreModelRequestEndedDiagnosticEvent(
       {
         ...terminal,
+        ...(httpStatus !== undefined ? { httpStatus: Number(httpStatus) } : {}),
         ...eventBase,
         durationMs,
         ...providerTimingFields,
