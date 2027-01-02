@@ -169,14 +169,14 @@ public final class OpenClawChatViewModel {
     var attachmentStagingCount = 0
     /// iPhone: one tile per picked item, shown until its attachment is staged or the tile is removed.
     public internal(set) var preparingAttachments: [OpenClawPreparingAttachment] = []
-    private struct UnsentStop {
+    struct UnsentStop {
         let transport: any OpenClawChatTransport
         let sessionKey: String
         let runID: String
         let abortKey: String
     }
 
-    @ObservationIgnored private var unsentStops: [UnsentStop] = []
+    @ObservationIgnored private(set) var unsentStops: [UnsentStop] = []
     private var abortingSessions: Set<String> = []
     private var currentAbortKey: String {
         self.composerSessionKey(for: self.sessionKey)

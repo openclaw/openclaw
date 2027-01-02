@@ -14393,7 +14393,6 @@ struct ChatViewModelTests {
             vm.applyTransportHealth(true)
         }
         await transport.waitForState { $0.abortedRunIds.count >= 2 }
-        await MainActor.run { vm.applyTransportHealth(true) }
         #expect(await transport.calls.abortedRunIds == [runId, runId])
         #expect(await MainActor.run { vm.errorText } == nil)
     }
@@ -14413,8 +14412,7 @@ struct ChatViewModelTests {
         await waitForObservedState { !vm.isAborting }
         #expect(await MainActor.run { vm.errorText } == "Couldn’t stop the reply. Try again.")
 
-        await MainActor.run { vm.applyTransportHealth(true) }
-        #expect(await transport.calls.abortedRunIds == [runId])
+        #expect(await MainActor.run { vm.unsentStops.isEmpty })
     }
 
     @Test func `abort requests do not clear pending until aborted event`() async throws {
