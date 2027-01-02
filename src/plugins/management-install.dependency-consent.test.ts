@@ -122,6 +122,89 @@ async function commitSource(source: string, init = false) {
   return `git:${pathToFileURL(source).href}#main`;
 }
 
+it("reuses consent for a Git marketplace bundle until it adds an MCP server", async () => {
+  await withOpenClawTestState(
+    { label: "marketplace-consent", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+    async (state) => {
+      const source = state.statePath("source");
+      const marketplace = "https://example.invalid/plugins.git";
+      vi.stubEnv("GIT_CONFIG_COUNT", "1");
+      vi.stubEnv("GIT_CONFIG_KEY_0", `url.${pathToFileURL(source).href}.insteadOf`);
+      vi.stubEnv("GIT_CONFIG_VALUE_0", marketplace);
+      await state.writeJson("source/.claude-plugin/marketplace.json", {
+        name: "test-marketplace",
+        plugins: [{ name: id, source: "./plugins/example" }],
+      });
+      const writeBundle = async (version: string, extra = false) => {
+        const server = { command: "example" };
+        await state.writeJson("source/plugins/example/.claude-plugin/plugin.json", {
+          name: id,
+          version,
+          mcpServers: { notes: server, ...(extra ? { extra: server } : {}) },
+        });
+      };
+      await writeBundle("1.0.0");
+      await commitSource(source, true);
+      await installManagedPlugin({
+        request: { source: "marketplace", marketplace, plugin: id, mode: "install" },
+        env: state.env,
+        onCapabilityConsent: async (review) => ({ reviewToken: review.reviewToken }),
+        runtime: { log() {} },
+      });
+      const records = await readPersistedInstalledPluginIndexInstallRecordsAsync({
+        env: state.env,
+      });
+      const { config } = await readConfigFileSnapshot();
+      const onCapabilityConsent = vi.fn(async () => undefined);
+      const update = (current: typeof config) =>
+        updateNpmInstalledPlugins({ config: current, pluginIds: [id], onCapabilityConsent });
+      const same = await update({
+        ...config,
+        plugins: { ...config.plugins, installs: records ?? {} },
+      });
+      expect(onCapabilityConsent).not.toHaveBeenCalled();
+      expect(same.outcomes[0]?.status).toBe("unchanged");
+      expect(records?.[id]?.acceptedSurfaceIntegrity).toMatch(/^[a-f0-9]{40}$/);
+      const legacy = { ...records?.[id] };
+      delete legacy.gitCommit;
+      delete legacy.acceptedSurfaceIntegrity;
+      const unverified = await update({
+        ...config,
+        plugins: { ...config.plugins, installs: { [id]: { ...legacy, source: "marketplace" } } },
+      });
+      expect(unverified.outcomes[0]?.status).toBe("error");
+      expect(onCapabilityConsent).toHaveBeenCalledOnce();
+      onCapabilityConsent.mockClear();
+      await expect(
+        installManagedPlugin({
+          request: { source: "marketplace", marketplace: source, plugin: id, mode: "update" },
+          env: state.env,
+          onCapabilityConsent,
+          runtime: { log() {} },
+        }),
+      ).rejects.toMatchObject({ capabilityConsent: { pluginId: id } });
+      expect(onCapabilityConsent).toHaveBeenCalledOnce();
+      onCapabilityConsent.mockClear();
+      await writeBundle("1.1.0");
+      await commitSource(source);
+      const next = await update(same.config);
+      expect(next.outcomes[0]?.status).toBe("updated");
+      expect(onCapabilityConsent).not.toHaveBeenCalled();
+      const installed = next.config.plugins?.installs?.[id];
+      expect(installed?.gitCommit).not.toBe(records?.[id]?.gitCommit);
+      expect(installed?.acceptedSurfaceIntegrity).toBe(installed?.gitCommit);
+      await writeBundle("1.2.0", true);
+      await commitSource(source);
+      const declined = await update(next.config);
+      expect(onCapabilityConsent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ widened: { mcpServers: ["extra"] } }),
+      );
+      expect(declined.outcomes[0]?.status).toBe("error");
+      expect(declined.config.plugins?.installs?.[id]).toEqual(installed);
+    },
+  );
+});
+
 it("prepares no dependencies for a declined Git install and leaves no files", async () => {
   await withOpenClawTestState(
     { label: "git-declined", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },

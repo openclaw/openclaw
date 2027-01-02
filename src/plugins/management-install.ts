@@ -569,6 +569,7 @@ async function installResolvedManagedPluginSource(
           marketplaceName: result.marketplaceName,
           marketplaceSource: result.marketplaceSource,
           marketplacePlugin: result.marketplacePlugin,
+          gitCommit: result.gitCommit,
         }),
       },
     );
