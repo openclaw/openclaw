@@ -236,7 +236,19 @@ it("reuses its child after a well-formed staging refusal", async () => {
   reply(child, { ok: true, location: "/fixture/staged" });
   await expect(second).resolves.toBe("/fixture/staged");
   expect(readBudget).not.toHaveBeenCalled();
-  expect(mock.spawn).toHaveBeenCalledOnce();
+  expect(mock.spawn).toHaveBeenCalledExactlyOnceWith(
+    process.execPath,
+    [
+      "--conditions=openclaw-sqlite-readonly-typed-failures",
+      "--fixture-readonly-session",
+      "--openclaw-sqlite-readonly-ready",
+    ],
+    expect.objectContaining({
+      env: {
+        OPENCLAW_STATE_DIR: "/fixture/state",
+      },
+    }),
+  );
   expect(child.kill).not.toHaveBeenCalled();
 });
 

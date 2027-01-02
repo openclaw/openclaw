@@ -22,6 +22,9 @@ export type SqliteSnapshotReclamation = { removed: number; bytes: number; skippe
 
 export const SQLITE_READONLY_WORKER_MAX_BUFFER = 1024 * 1024;
 
+export const SQLITE_READONLY_TYPED_FAILURES_ARG =
+  "--conditions=openclaw-sqlite-readonly-typed-failures";
+
 export const SQLITE_READONLY_SESSION_READY_ARG = "--openclaw-sqlite-readonly-ready";
 
 export type SqliteReadOnlyWorkerMode =
@@ -63,14 +66,40 @@ export type SqliteReadOnlyWorkerResult =
   | { ok: true; contentVersion: string }
   | { ok: true; generation: string }
   | { ok: true; taskDeliveryRecovery: PreservedOrphanTaskDelivery }
-  | { ok: false; message: string; errcode?: number; cleanup?: { messages: string[] } };
+  | {
+      ok: false;
+      message: string;
+      errcode?: number;
+      cleanup?: { messages: string[] };
+      diagnostic?: true;
+      capacity?: true;
+      contention?: true;
+      allocationRefused?: true;
+    };
+
+const capacityPrefix = "SQLite snapshot capacity unavailable: ";
+const contentionPrefix = "Retryable SQLite inspection contention: ";
+const refusalPrefix = "SQLite snapshot directory creation refused: ";
+
+export function projectSqliteReadOnlyWorkerResult(
+  result: SqliteReadOnlyWorkerResult,
+  typedFailures: boolean,
+): SqliteReadOnlyWorkerResult {
+  if (result.ok || result.cleanup) {
+    return result;
+  }
+  const { capacity, contention, allocationRefused, ...failure } = result;
+  if (typedFailures) {
+    return capacity || contention || allocationRefused ? result : { ...failure, diagnostic: true };
+  }
+  const prefix =
+    (capacity ? capacityPrefix : "") +
+    (contention ? contentionPrefix : "") +
+    (allocationRefused ? refusalPrefix : "");
+  return { ...failure, message: prefix + failure.message };
+}
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}
-
-export const SQLITE_INSPECTION_CONTENTION_PREFIX = "Retryable SQLite inspection contention: ";
-export const SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX =
-  "SQLite snapshot directory creation refused: ";
-export const SQLITE_SNAPSHOT_CAPACITY_PREFIX = "SQLite snapshot capacity unavailable: ";
 
 export type SqliteAuthProfileRows = { store: unknown; state: unknown; cacheable: boolean };
 export type SqliteAuthProfileReadOptions = {
@@ -234,13 +263,28 @@ export function isSqliteReadOnlyWorkerResult(value: unknown): value is SqliteRea
     return (
       Object.hasOwn(value, "ok") &&
       Object.hasOwn(value, "message") &&
-      Object.keys(value).every((key) => ["ok", "message", "errcode", "cleanup"].includes(key)) &&
+      Object.keys(value).every((key) =>
+        [
+          "ok",
+          "message",
+          "errcode",
+          "cleanup",
+          "diagnostic",
+          "capacity",
+          "contention",
+          "allocationRefused",
+        ].includes(key),
+      ) &&
       (!("errcode" in value) ||
         (typeof value.errcode === "number" &&
           Number.isInteger(value.errcode) &&
           value.errcode >= 0 &&
           value.errcode <= 0x7fff_ffff)) &&
-      (!("cleanup" in value) || isCleanupFailure(value.cleanup))
+      (!("cleanup" in value) || isCleanupFailure(value.cleanup)) &&
+      (!("diagnostic" in value) || value.diagnostic === true) &&
+      (!("capacity" in value) || value.capacity === true) &&
+      (!("contention" in value) || value.contention === true) &&
+      (!("allocationRefused" in value) || value.allocationRefused === true)
     );
   }
   if (Object.keys(value).length !== 2 || !("ok" in value)) {
@@ -363,29 +407,38 @@ export function readSqliteReadOnlyWorkerValue(
     throw error;
   }
   if (params.status !== 0 || params.failure || !result.ok) {
+    let message = !result.ok
+      ? result.message
+      : (params.failure ?? `exited with code ${params.status}`);
+    const legacy =
+      mode !== "auth-profile-rows" &&
+      !result.ok &&
+      !result.diagnostic &&
+      !result.cleanup &&
+      !result.capacity &&
+      !result.contention &&
+      !result.allocationRefused;
+    const consume = (prefix: string) => {
+      if (!legacy || !message.startsWith(prefix)) {
+        return false;
+      }
+      message = message.slice(prefix.length);
+      return true;
+    };
     const capacity =
       !result.ok &&
       (params.status === 0 || params.status === 1) &&
-      result.message.startsWith(SQLITE_SNAPSHOT_CAPACITY_PREFIX);
-    const failureMessage = !result.ok
-      ? capacity
-        ? result.message.slice(SQLITE_SNAPSHOT_CAPACITY_PREFIX.length)
-        : result.message
-      : (params.failure ?? `exited with code ${params.status}`);
-    const contention = !result.ok && failureMessage.startsWith(SQLITE_INSPECTION_CONTENTION_PREFIX);
-    const message = contention
-      ? failureMessage.slice(SQLITE_INSPECTION_CONTENTION_PREFIX.length)
-      : failureMessage;
-    const allocationRefused =
-      params.failure === undefined &&
+      (result.capacity || consume(capacityPrefix));
+    const contention =
       !result.ok &&
+      (!result.capacity || capacity) &&
+      (result.contention || consume(contentionPrefix));
+    const allocationRefused =
+      !result.ok &&
+      params.failure === undefined &&
       (mode === "staging-create" || mode === "staging-create-legacy") &&
-      message.startsWith(SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX);
-    const error = createSqliteReadOnlyWorkerError(
-      allocationRefused ? message.slice(SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX.length) : message,
-      params.stderr,
-      { cause: params.cause },
-    );
+      (result.allocationRefused || consume(refusalPrefix));
+    const error = createSqliteReadOnlyWorkerError(message, params.stderr, { cause: params.cause });
     if (
       !result.ok &&
       result.errcode !== undefined &&

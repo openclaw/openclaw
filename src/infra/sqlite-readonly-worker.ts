@@ -41,6 +41,7 @@ import {
 import { createSqliteReadOnlyWorkerPool } from "./sqlite-readonly-worker-pool.js";
 import {
   SQLITE_READONLY_WORKER_MAX_BUFFER,
+  SQLITE_READONLY_TYPED_FAILURES_ARG,
   readSqliteReadOnlyWorkerValue,
   sqliteReadOnlyWorkerRequestArgs,
   type SqliteReadOnlyWorkerOptions,
@@ -219,6 +220,7 @@ function sqliteReadOnlyWorkerArgv(args: string[]) {
     runtimeGeneration,
     argv: [
       ...resolveForwardedNodeCompilerArgs(),
+      SQLITE_READONLY_TYPED_FAILURES_ARG,
       ...resolveRuntimeWorkerArgv(moduleUrl),
       SQLITE_READONLY_CHILD_ARG,
       ...args,

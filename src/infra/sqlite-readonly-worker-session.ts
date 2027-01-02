@@ -31,6 +31,7 @@ import {
   isSqliteSnapshotStagingMode,
   readSqliteReadOnlyWorkerValue,
   SQLITE_READONLY_SESSION_READY_ARG,
+  SQLITE_READONLY_TYPED_FAILURES_ARG,
   SQLITE_READONLY_STDERR_TAIL_CHARS,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   type SqliteReadOnlyWorkerMode,
@@ -91,9 +92,10 @@ export function createSqliteReadOnlyWorkerSession(
       ? { kind: "broker", owner: host.transport.owner }
       : { kind: "native" };
   const capturedLaunch = { env, cwd, transport, runtimeGeneration: host.runtimeGeneration };
-  const argv = host.argv.includes(SQLITE_READONLY_SESSION_READY_ARG)
-    ? [...host.argv]
-    : [...host.argv, SQLITE_READONLY_SESSION_READY_ARG];
+  const argv = [SQLITE_READONLY_TYPED_FAILURES_ARG, ...host.argv];
+  if (!argv.includes(SQLITE_READONLY_SESSION_READY_ARG)) {
+    argv.push(SQLITE_READONLY_SESSION_READY_ARG);
+  }
   const spawnOptions: SpawnOptions = {
     env,
     ...(transport.kind === "native" && cwd === tryProcessCwd() ? {} : { cwd }),

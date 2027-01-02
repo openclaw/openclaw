@@ -61,7 +61,7 @@ beforeEach(() => {
   owners.inspection.mockImplementation((run: () => unknown) => run());
 });
 
-async function openSession(ready = true) {
+async function openSession(ready = true, typed = true) {
   const events = new EventEmitter();
   const disconnected = once(events, "disconnect");
   const retired = once(events, "retired");
@@ -75,6 +75,7 @@ async function openSession(ready = true) {
       "session",
       ...(ready ? [SQLITE_READONLY_SESSION_READY_ARG] : []),
     ],
+    execArgv: typed ? ["--conditions=openclaw-sqlite-readonly-typed-failures"] : [],
     exitCode: undefined,
     exit: vi.fn(() => {
       throw new Error("unexpected forced process exit");
@@ -230,6 +231,7 @@ it.each(["close", "busy", "disconnect", "replacement", "rejection"] as const)(
           id: 1,
           result: {
             ok: false,
+            diagnostic: true,
             message:
               boundary === "replacement"
                 ? "source replaced during operation"
@@ -322,3 +324,74 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  ["capacity", "SQLite snapshot capacity unavailable: ordinary"],
+  ["contention", "Retryable SQLite inspection contention: ordinary"],
+] as const)(
+  "does not classify diagnostic text as %s through session IPC",
+  async (_kind, message) => {
+    owners.prepareCopy.mockRejectedValueOnce(new Error(message));
+    const session = await openSession();
+    session.events.emit("message", { id: 1, args: ["sync", "/source.sqlite"] });
+    const [reply] = await session.sent;
+    expect(reply.result).toEqual({ ok: false, message, diagnostic: true });
+    await session.disconnected;
+  },
+);
+
+it.each(["capacity", "contention", "allocation-refusal"] as const)(
+  "preserves %s classification through session IPC",
+  async (kind) => {
+    const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+    const { markPrivateDirectoryCreationRefused } = await import("./private-directory-creation.js");
+    const mode = kind === "allocation-refusal" ? "staging-create" : "sync";
+    const error =
+      kind === "capacity"
+        ? new SqliteSnapshotCapacityError("failure")
+        : Object.assign(new Error("failure"), { errcode: 5 });
+    if (kind === "allocation-refusal") {
+      markPrivateDirectoryCreationRefused(error);
+      owners.createToken.mockImplementationOnce(() => {
+        throw error;
+      });
+    } else {
+      owners.prepareCopy.mockRejectedValueOnce(error);
+    }
+    const session = await openSession();
+    session.events.emit("message", { id: 1, args: [mode, "/source.sqlite"] });
+    const [reply] = await session.sent;
+    expect(reply.result).toMatchObject(
+      kind === "capacity" ? { capacity: true } : { contention: true },
+    );
+    expect(reply.result).toHaveProperty("ok", false);
+    if (kind === "allocation-refusal") {
+      expect(reply.result).toHaveProperty("allocationRefused", true);
+    }
+    session.events.emit("message", "close");
+    await session.disconnected;
+  },
+);
+
+it.each([-1, 0, 1])("bounds the legacy IPC envelope at the byte limit (%s)", async (delta) => {
+  const { SqliteSnapshotCapacityError } = await import("./sqlite-snapshot-capacity-error.js");
+  const limit = 1024 * 1024;
+  const overhead = Buffer.byteLength(
+    JSON.stringify({
+      id: 1,
+      result: { ok: false, message: "SQLite snapshot capacity unavailable: " },
+    }),
+  );
+  const message = "é" + "x".repeat(limit + delta - overhead - 2);
+  owners.prepareCopy.mockRejectedValueOnce(new SqliteSnapshotCapacityError(message));
+  const session = await openSession(true, false);
+  session.events.emit("message", { id: 1, args: ["sync", "/db"] });
+  const [reply] = await session.sent;
+  expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(limit);
+  expect(reply.result).toEqual({
+    ok: false,
+    message:
+      delta > 0 ? "exceeded its output buffer" : `SQLite snapshot capacity unavailable: ${message}`,
+  });
+  await session.disconnected;
+});
