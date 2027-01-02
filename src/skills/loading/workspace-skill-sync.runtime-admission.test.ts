@@ -1175,7 +1175,9 @@ it("relocates a released Python report after interrupted guest uploads without r
   const publish = vi.fn<
     NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>
   >(async ({ destination }) => {
-    if (preserved.has(destination)) return "occupied";
+    if (preserved.has(destination)) {
+      return "occupied";
+    }
     if (!restored) {
       preserved.set(destination, "partial");
       throw new Error("upload interrupted after directory creation");

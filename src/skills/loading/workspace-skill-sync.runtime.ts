@@ -1105,18 +1105,19 @@ export async function syncWorkspaceSkills(params: {
           return "failed" as const;
         }
       });
-    // One delivery per path and revision in this sync. Discovery may select the same runtime
-    // we just checked, including a guest directory that was already occupied.
-    const deliveries = new Map<string, Awaited<ReturnType<NonNullable<typeof deliver>>>>();
+    const deliveriesByPathAndRevision = new Map<
+      string,
+      Awaited<ReturnType<NonNullable<typeof deliver>>>
+    >();
     const publish =
       deliver &&
       (async (choice: RuntimeChoice) => {
         const { usage, generation } = choice;
         const key = JSON.stringify([usage.readPath, generation?.revision ?? usage.sourceRevision]);
-        let result = deliveries.get(key);
+        let result = deliveriesByPathAndRevision.get(key);
         if (!result) {
           result = await deliver(choice);
-          deliveries.set(key, result);
+          deliveriesByPathAndRevision.set(key, result);
         }
         if (typeof result === "object" && "created" in result) {
           if (generation?.destination === path.basename(path.dirname(usage.readPath))) {
@@ -1126,14 +1127,14 @@ export async function syncWorkspaceSkills(params: {
         }
         return result;
       });
-    const verifiedChoices = new Map<string, RuntimeChoice>();
+    const verifiedIncumbents = new Map<string, RuntimeChoice>();
     const retainAvailable = async (
       plan: Plan,
       source: BundledSandboxSkillSource,
       rejected?: ReadonlySet<string>,
     ) => {
       const choice =
-        verifiedChoices.get(plan.identity) ??
+        verifiedIncumbents.get(plan.identity) ??
         (sharedBudget?.signal.aborted
           ? undefined
           : ((await resolveGeneration(plan, source, rejected)) ??
@@ -1145,8 +1146,6 @@ export async function syncWorkspaceSkills(params: {
       return true;
     };
     if (sandboxRuntime && runtimeSources.size > 0) {
-      // Discovery can time out even for an unchanged package when the interpreter changes.
-      // Check the live selection first, including host-backed read-only mounts.
       if (sandboxRuntime.backend && packagedSource) {
         for (const plan of plans) {
           const { identity } = plan;
@@ -1165,7 +1164,7 @@ export async function syncWorkspaceSkills(params: {
             path.basename(path.dirname(choice.usage.readPath)) === destination &&
             (!publish || (await publish(choice)) === "verified")
           ) {
-            verifiedChoices.set(identity, choice);
+            verifiedIncumbents.set(identity, choice);
           }
         }
       }
@@ -1705,7 +1704,7 @@ export async function syncWorkspaceSkills(params: {
           const { identity, entry } = plan;
           const usage = retainedUsage.get(identity);
           const source = runtimeSources.get(entry);
-          if (!usage || !source || verifiedChoices.get(identity)?.usage === usage) {
+          if (!usage || !source || verifiedIncumbents.get(identity)?.usage === usage) {
             continue;
           }
           const destination = path.basename(path.dirname(usage.readPath));
@@ -1718,15 +1717,13 @@ export async function syncWorkspaceSkills(params: {
           if (typeof result === "object") {
             try {
               admissionBudget().signal.throwIfAborted();
-              // Interrupted uploads can leave a guest-only directory without a receipt.
-              // Give each attempt a new name and never remove the unverified directory.
-              const suffix = `-${randomUUID()}`;
+              const relocationSuffix = `-${randomUUID()}`;
               const base = (runtimeCopies.get(identity)?.base ?? destination).slice(
                 0,
-                255 - suffix.length,
+                255 - relocationSuffix.length,
               );
               const { relative, resolved: nextPath } = await allocateDestination(
-                base + suffix,
+                base + relocationSuffix,
                 true,
               );
               const written = await writeGeneration(nextPath, result.files, result.revision);
@@ -1759,7 +1756,7 @@ export async function syncWorkspaceSkills(params: {
           if (await retainAvailable(plan, source, rejected)) {
             const previous = retainedUsage.get(identity)!;
             if (
-              verifiedChoices.get(identity)?.usage === previous ||
+              verifiedIncumbents.get(identity)?.usage === previous ||
               (!admissionBudget().signal.aborted &&
                 (await publish({ usage: previous, generation: selectedRuntime.get(identity) })) ===
                   "verified")
