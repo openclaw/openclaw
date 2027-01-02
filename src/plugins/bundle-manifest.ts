@@ -9,7 +9,7 @@ import { matchRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isRecord } from "../utils.js";
-import type { PluginBundleFormat } from "./manifest-types.js";
+import type { PluginBundleFormat, PluginDiagnosticCode } from "./manifest-types.js";
 import type { PluginManifestActivation } from "./manifest.js";
 import {
   DEFAULT_PLUGIN_ENTRY_CANDIDATES,
@@ -77,6 +77,13 @@ function slugifyPluginId(raw: string | undefined, rootDir: string): string {
   return slug || "bundle-plugin";
 }
 
+type BundleManifestFailure = {
+  ok: false;
+  error: string;
+  manifestPath: string;
+  diagnosticCode?: PluginDiagnosticCode;
+};
+
 function loadBundleManifestFile(params: {
   rootDir: string;
   rootRealPath?: string;
@@ -84,9 +91,7 @@ function loadBundleManifestFile(params: {
   rejectHardlinks: boolean;
   allowMissing?: boolean;
   strictJson?: boolean;
-}):
-  | { ok: true; raw: Record<string, unknown>; manifestPath: string }
-  | { ok: false; error: string; manifestPath: string } {
+}): { ok: true; raw: Record<string, unknown>; manifestPath: string } | BundleManifestFailure {
   const manifestPath = path.join(params.rootDir, params.manifestRelativePath);
   const file = readPluginCacheFile({
     rootDir: params.rootDir,
@@ -114,6 +119,7 @@ function loadBundleManifestFile(params: {
   if (!result.ok) {
     return {
       ok: false,
+      diagnosticCode: "bundle-manifest-parse-failed",
       error: `failed to parse plugin manifest: ${formatErrorMessage(result.error)}`,
       manifestPath,
     };
@@ -278,9 +284,7 @@ export function loadBundleManifest(params: {
   rootRealPath?: string;
   bundleFormat: PluginBundleFormat;
   rejectHardlinks?: boolean;
-}):
-  | { ok: true; manifest: BundlePluginManifest; manifestPath: string }
-  | { ok: false; error: string; manifestPath: string } {
+}): { ok: true; manifest: BundlePluginManifest; manifestPath: string } | BundleManifestFailure {
   const rejectHardlinks = params.rejectHardlinks ?? true;
   const manifestRelativePath =
     params.bundleFormat === "codex" ||

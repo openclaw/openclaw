@@ -79,6 +79,17 @@ export function createPluginRegistryConfigValidator(params: {
           ? "plugins.load.paths"
           : (explicitPath ?? "plugins");
       const pluginLabel = diagnostic.pluginId ? `plugin ${diagnostic.pluginId}` : "plugin";
+      if (
+        diagnostic.pluginId &&
+        diagnostic.source &&
+        diagnostic.code === "bundle-manifest-parse-failed"
+      ) {
+        params.warnings.push({
+          ...pluginDiagnosticToConfigWarning(diagnostic, issuePath),
+          message: `${pluginLabel}: ${diagnostic.message} (${diagnostic.source})`,
+        });
+        continue;
+      }
       const issue = { path: issuePath, message: `${pluginLabel}: ${diagnostic.message}` };
       const deferred =
         diagnostic.pluginId && params.deferredPluginIds.has(normalizePluginId(diagnostic.pluginId));
