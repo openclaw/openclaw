@@ -561,14 +561,22 @@ describe("config write recovery", () => {
     let hash = "before";
     let sends = 0;
     const answer = deferred<unknown>();
-    const { runtimeConfig, publish, state } = createHarness(async (method) => {
+    const { runtimeConfig, publish, state } = createHarness(async (method, params) => {
       if (method === "config.get") {
         const raw = JSON.stringify(config);
         return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
       }
       if (method === "config.set") {
         sends += 1;
-        return answer.promise;
+        if (sends === 1) {
+          return answer.promise;
+        }
+        const next = params as { raw: string; baseHash: string };
+        if (next.baseHash !== hash) {
+          throw new Error("config changed since last load; re-run config.get and retry");
+        }
+        config = JSON.parse(next.raw) as Record<string, unknown>;
+        return { config, hash };
       }
       return {};
     });
@@ -582,9 +590,9 @@ describe("config write recovery", () => {
     publish(false);
     publish(true);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
-    expect(state.configAutoSaveStatus).toBe("conflict");
     await expect(runtimeConfig.save()).resolves.toBe(false);
-    expect(sends).toBe(1);
+    expect(config).toEqual({ logging: { level: "error", consoleLevel: "warn" } });
+    expect(state.configAutoSaveStatus).toBe("conflict");
   });
   it("keeps a newer edit in conflict when someone else changed the same setting", async () => {
     let config: Record<string, unknown> = { level: "info", consoleLevel: "error" };
