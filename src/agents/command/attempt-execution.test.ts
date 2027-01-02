@@ -403,6 +403,13 @@ describe("createAcpVisibleTextAccumulator", () => {
     },
   );
 
+  it("holds a split CRLF after the leading NO_REPLY line", () => {
+    const acc = createAcpVisibleTextAccumulator();
+    expect(acc.consume("NO_REPLY\r")).toBeNull();
+    expect(acc.consume("\nanswer")).toEqual(visible("answer"));
+    expect(acc.finalize()).toBe("answer");
+  });
+
   it("releases an unfinished control prefix at ACP finalization", () => {
     const acc = createAcpVisibleTextAccumulator();
     acc.consume("NO_RE");
