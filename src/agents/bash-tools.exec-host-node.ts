@@ -180,12 +180,12 @@ async function reviewNodeHostCommand(
       durableApprovalSatisfied,
     }) ||
     inlineEvalHit !== null ||
-    (prepared.unconfirmedCwd === true &&
+    (prepared.legacyCwd === "unconfirmed" &&
       effectiveSecurity === "allowlist" &&
       effectiveAsk === "on-miss" &&
       !params.nonInteractiveApproval);
   if (
-    prepared.unconfirmedCwd &&
+    prepared.legacyCwd === "unconfirmed" &&
     !requiresAsk &&
     (effectiveSecurity !== "full" || nodeSecurity === undefined || prepared.plan.mutableFileOperand)
   ) {
@@ -329,7 +329,7 @@ async function reviewNodeHostCommand(
     const autoReviewBlockedByNodePolicy =
       params.autoReview === true &&
       hostAsk !== "always" &&
-      (prepared.unconfirmedCwd ||
+      (prepared.legacyCwd !== undefined ||
         !nodeApprovalPolicyKnown ||
         nodeAsk === "always" ||
         (nodeSecurity !== undefined && minSecurity(hostSecurity, nodeSecurity) !== hostSecurity));
@@ -441,7 +441,7 @@ async function reviewNodeHostCommand(
           fallback: Awaited<ReturnType<typeof resolveCurrentTimeoutFallback>> | undefined,
         ) =>
           Boolean(target.machine) ||
-          prepared.unconfirmedCwd === true ||
+          prepared.legacyCwd !== undefined ||
           (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };

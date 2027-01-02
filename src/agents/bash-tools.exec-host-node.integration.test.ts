@@ -2480,6 +2480,39 @@ it("runs a legacy relative directory without a prompt under full access with ask
   expect(invokeCount).toBe(1);
 });
 
+it.each(["off", "on-miss"] as const)(
+  "uses a manual rule for a normalized legacy absolute directory with ask %s until revoked",
+  async (ask) => {
+    const policy = { security: "allowlist", ask } as const;
+    const pattern = await fs.realpath("/bin/pwd");
+    saveRules([{ pattern }], policy);
+    afterPrepare = async (payload) => {
+      delete payload.cwdResolution;
+    };
+    const job = {
+      command: "/bin/pwd -P",
+      workdir: request.workdir + "/absent/..",
+      nonInteractiveApproval: true,
+      ask,
+    };
+    expect((await execute(job)).details).toMatchObject({
+      status: "completed",
+      aggregated: request.workdir + "\n",
+    });
+    expect(readExecApprovalsSnapshot().file.agents?.main?.allowlist).toMatchObject([
+      { pattern, lastUsedAt: expect.any(Number) },
+    ]);
+    saveRules([], policy);
+    if (ask === "off") {
+      await expect(execute(job)).rejects.toThrow("allowlist miss");
+    } else {
+      expect((await execute(job)).details).toMatchObject({ failureKind: "approval_required" });
+    }
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(1);
+  },
+);
+
 it("does not use a saved match to accept an unverified relative directory", async () => {
   saveRules([{ pattern: await fs.realpath("/bin/pwd") }]);
   const command = { command: "/bin/pwd -P", workdir: "src/agents", nonInteractiveApproval: true };

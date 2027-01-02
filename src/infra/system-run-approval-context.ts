@@ -106,9 +106,9 @@ export type NodeAllowAlwaysCoverage = {
   dispatch?: { invocation: string; target: string; binding: string }[];
 };
 
-type PreparedRunPayload = {
+export type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
-  unconfirmedCwd?: boolean;
+  legacyCwd?: "normalized" | "unconfirmed";
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
   appSupportsCallerAllowlist?: boolean;
@@ -212,13 +212,9 @@ function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | n
   return result;
 }
 
-function matchesLegacyWorkdir(
-  requested: string,
-  prepared: string,
-  platform?: string | null,
-): boolean {
+function resolveLegacyWorkdir(requested: string, platform?: string | null): string | undefined {
   if (requested.includes("\0")) {
-    return false;
+    return undefined;
   }
   if (isWindowsNodePlatform(platform)) {
     const parts = requested.split(/[\\/]/u);
@@ -228,20 +224,11 @@ function matchesLegacyWorkdir(
       [parts[2], parts[3]].every(
         (part) => part && part !== "." && part !== ".." && !/[<>:"|?*]/u.test(part),
       );
-    return (
-      (unc || /^[A-Za-z]:[\\/]/u.test(requested)) && path.win32.resolve(requested) === prepared
-    );
+    return unc || /^[A-Za-z]:[\\/]/u.test(requested) ? path.win32.resolve(requested) : undefined;
   }
-  if (!requested.startsWith("/") || requested.startsWith("//")) {
-    return false;
-  }
-  const resolved = path.posix.resolve(requested);
-  return (
-    resolved === prepared ||
-    ((platform === "darwin" || platform === "macos") &&
-      /^\/(?:tmp|var|etc)\//u.test(resolved) &&
-      `/private${resolved}` === prepared)
-  );
+  return requested.startsWith("/") && !requested.startsWith("//")
+    ? path.posix.resolve(requested)
+    : undefined;
 }
 
 function matchesRelativeWorkdir(
@@ -260,8 +247,7 @@ function matchesRelativeWorkdir(
     .split(target.sep)
     .filter((part) => part && part !== ".");
   return (
-    !prepared.includes("\0") &&
-    matchesLegacyWorkdir(prepared, prepared, platform) &&
+    resolveLegacyWorkdir(prepared, platform) === prepared &&
     !parts.includes("..") &&
     (parts.length === 0 || prepared.endsWith(target.sep + parts.join(target.sep)))
   );
@@ -288,69 +274,83 @@ export function parsePreparedSystemRunPayload(
   if (!plan || allowAlwaysCoverage === null) {
     return null;
   }
-  let unconfirmedCwd = false;
+  let legacyCwd: PreparedRunPayload["legacyCwd"];
   if (request?.workdir) {
     const { workdir, platform } = request;
+    const { cwd } = plan;
     const skill = workdir.startsWith("node://");
     if (
-      skill &&
-      (!nodeSkillDirectoryName(workdir, request.nodeId) ||
-        !plan.cwd ||
-        plan.cwd.includes("\0") ||
-        !matchesLegacyWorkdir(plan.cwd, plan.cwd, platform))
+      !cwd ||
+      (skill &&
+        (!nodeSkillDirectoryName(workdir, request.nodeId) ||
+          resolveLegacyWorkdir(cwd, platform) !== cwd))
     ) {
       return null;
     }
     const resolution = raw.cwdResolution;
-    const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
-    const absoluteParent =
-      resolution === undefined &&
-      target.isAbsolute(workdir) &&
-      workdir.split(target === path.win32 ? /[\\/]/u : "/").includes("..");
-    const canReview =
-      request.ask !== "off" || (execPolicy !== undefined && execPolicy.ask !== "off");
-    if (resolution === undefined && !skill && canReview) {
-      if (target === path.win32 && /^[\\/](?![\\/])/u.test(workdir)) {
-        const drive = plan.cwd?.match(/^[A-Za-z]:/u)?.[0];
-        if (
-          !plan.cwd ||
-          !drive ||
-          plan.cwd.includes("\0") ||
-          !matchesLegacyWorkdir(drive + workdir, plan.cwd, platform)
-        ) {
+    if (resolution !== undefined) {
+      if (
+        !isRecord(resolution) ||
+        resolution.requested !== workdir ||
+        resolution.resolved !== cwd
+      ) {
+        return null;
+      }
+    } else if (!skill) {
+      const target = isWindowsNodePlatform(platform) ? path.win32 : path.posix;
+      const canReview =
+        request.ask !== "off" || (execPolicy !== undefined && execPolicy.ask !== "off");
+      const resolved = resolveLegacyWorkdir(workdir, platform);
+      const absoluteParent =
+        target.isAbsolute(workdir) &&
+        workdir.split(target === path.win32 ? /[\\/]/u : "/").includes("..");
+      if (resolved === cwd) {
+        if (absoluteParent) {
+          legacyCwd = "normalized";
+        }
+      } else if (canReview && target === path.win32 && /^[\\/](?![\\/])/u.test(workdir)) {
+        const drive = cwd.match(/^[A-Za-z]:/u)?.[0];
+        if (!drive || resolveLegacyWorkdir(drive + workdir, platform) !== cwd) {
           return null;
         }
-        unconfirmedCwd = true;
-      } else if (!target.isAbsolute(workdir)) {
-        if (!plan.cwd || !matchesRelativeWorkdir(workdir, plan.cwd, platform)) {
+        legacyCwd = "unconfirmed";
+      } else if (canReview && !target.isAbsolute(workdir)) {
+        if (!matchesRelativeWorkdir(workdir, cwd, platform)) {
           return null;
         }
-        unconfirmedCwd = true;
-      } else if (platform === "linux" && plan.cwd?.startsWith("/run/")) {
-        unconfirmedCwd = matchesLegacyWorkdir(workdir, `/var${plan.cwd}`, platform);
+        legacyCwd = "unconfirmed";
+      } else if (
+        canReview &&
+        platform === "linux" &&
+        cwd.startsWith("/run/") &&
+        resolved === `/var${cwd}`
+      ) {
+        legacyCwd = "unconfirmed";
+      } else if (
+        (!absoluteParent || canReview) &&
+        (platform === "darwin" || platform === "macos") &&
+        resolved &&
+        /^\/(?:tmp|var|etc)\//u.test(resolved) &&
+        `/private${resolved}` === cwd
+      ) {
+        if (absoluteParent) {
+          legacyCwd = "unconfirmed";
+        }
+      } else if (
+        (absoluteParent || workdir !== cwd) &&
+        !(
+          request.security === "full" &&
+          request.ask === "off" &&
+          !request.strictInlineEval &&
+          execPolicy?.security === "full" &&
+          execPolicy.ask === "off" &&
+          !plan.mutableFileOperand &&
+          (path.posix.isAbsolute(cwd) || path.win32.isAbsolute(cwd))
+        )
+      ) {
+        return null;
       }
     }
-    const canonical =
-      unconfirmedCwd ||
-      (resolution === undefined && !absoluteParent && workdir === plan.cwd) ||
-      (plan.cwd &&
-        (resolution === undefined
-          ? skill ||
-            ((!absoluteParent || canReview) && matchesLegacyWorkdir(workdir, plan.cwd, platform)) ||
-            (request.security === "full" &&
-              request.ask === "off" &&
-              !request.strictInlineEval &&
-              execPolicy?.security === "full" &&
-              execPolicy.ask === "off" &&
-              !plan.mutableFileOperand &&
-              (path.posix.isAbsolute(plan.cwd) || path.win32.isAbsolute(plan.cwd)))
-          : isRecord(resolution) &&
-            resolution.requested === workdir &&
-            resolution.resolved === plan.cwd));
-    if (!canonical) {
-      return null;
-    }
-    unconfirmedCwd ||= absoluteParent && canReview;
   }
   if (
     requestedArgv &&
@@ -362,7 +362,7 @@ export function parsePreparedSystemRunPayload(
   }
   return {
     plan,
-    ...(unconfirmedCwd ? { unconfirmedCwd } : {}),
+    ...(legacyCwd ? { legacyCwd } : {}),
     ...(raw.execHost === "app" ? { execHost: raw.execHost, ...parseMacCompanionSupport(raw) } : {}),
     ...(execPolicy ? { execPolicy } : {}),
     ...(allowAlwaysCoverage ? { allowAlwaysCoverage } : {}),

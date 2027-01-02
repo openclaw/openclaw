@@ -441,14 +441,23 @@ describe("direct node run", () => {
     ["win32", "C:\\link\\..\\reports", "D:\\reports", false],
     ["win32", "/reports/", "/reports", false],
     ["linux", "//host/reports/", "/host/reports", false],
+    ["linux", "/srv/jobs/../reports", "/srv/reports", true, "off"],
+    ["linux", "/srv/jobs/../reports", "/other/reports", false, "off"],
+    ["linux", "/srv/jobs/../reports", "/srv/jobs/../reports", false, "off"],
+    ["linux", "/var/run/../run/lock", "/run/lock", false, "off"],
+    ["darwin", "/var/tmp/old/../team", "/private/var/tmp/team", false, "off"],
+    ["win32", "C:/jobs/../reports", "C:\\reports", true, "off"],
+    ["win32", "//files/data/old/../team", "\\\\files\\data\\team", true, "off"],
+    ["win32", "/jobs/../reports", "C:\\reports", false, "off"],
+    ["win32", "C:jobs/../reports", "C:\\reports", false, "off"],
   ] as const)(
     "checks a restrictive legacy %s workdir %s against %s",
-    async (platform, workdir, cwd, accepted) => {
+    async (platform, workdir, cwd, accepted, ask?: "off") => {
       const { request, target } = createDirectNodeRun();
       callGatewayToolMock.mockResolvedValueOnce({
         payload: {
           plan: { argv: target.argv, commandText: request.command, cwd },
-          execPolicy: { security: "full", ask: "always" },
+          execPolicy: ask ? { security: "allowlist", ask } : { security: "full", ask: "always" },
         },
       });
       const result = prepareNodeSystemRun({

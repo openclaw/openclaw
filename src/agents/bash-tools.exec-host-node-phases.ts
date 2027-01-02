@@ -26,7 +26,6 @@ import {
   type ExecCommandSegment,
   type AllowAlwaysPersistenceDecision,
   type ExecSecurity,
-  type SystemRunApprovalPlan,
   buildCwdBoundHashedArgPattern,
   countObsoleteGeneratedExecApprovalRules,
   evaluateShellAllowlistWithAuthorization,
@@ -62,8 +61,7 @@ import {
   isReusableMacTarget,
   isStaticMacShellPayload,
   parsePreparedSystemRunPayload,
-  type NodeAllowAlwaysCoverage,
-  type PreparedRunExecPolicy,
+  type PreparedRunPayload,
 } from "../infra/system-run-approval-context.js";
 import {
   extractShellCommandFromArgv,
@@ -99,20 +97,13 @@ type NodeExecutionTarget = {
   supportsNodeAllowlist?: boolean;
 };
 
-type PreparedNodeRun = {
-  plan: SystemRunApprovalPlan;
-  unconfirmedCwd?: boolean;
+type PreparedNodeRun = PreparedRunPayload & {
   argv: string[];
   rawCommand: string;
   cwd: string | undefined;
   agentId: string | undefined;
   sessionKey: string | undefined;
-  execPolicy?: PreparedRunExecPolicy;
-  allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
-  execHost?: "app";
   unverifiedCompanion?: boolean;
-  appSupportsCallerAllowlist?: boolean;
-  companionRetryHint?: string;
   companionProbeMs?: number;
 };
 
@@ -687,20 +678,14 @@ export async function prepareNodeSystemRun(params: {
     throw new Error(INVALID_NODE_PREPARE_RESPONSE);
   }
   return {
-    execHost: prepared.execHost,
+    ...prepared,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
-    appSupportsCallerAllowlist: prepared.appSupportsCallerAllowlist,
-    companionRetryHint: prepared.companionRetryHint,
     companionProbeMs: prepared.execHost === "app" ? prepareTimeoutMs : undefined,
-    plan: prepared.plan,
-    unconfirmedCwd: prepared.unconfirmedCwd,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
     cwd: prepared.plan.cwd ?? params.request.workdir,
     agentId: prepared.plan.agentId ?? params.request.agentId,
     sessionKey: prepared.plan.sessionKey ?? params.request.sessionKey,
-    ...(prepared.execPolicy ? { execPolicy: prepared.execPolicy } : {}),
-    allowAlwaysCoverage: prepared.allowAlwaysCoverage,
   };
 }
 
@@ -1113,7 +1098,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
     allowAlwaysPersistence:
-      params.prepared.unconfirmedCwd ||
+      params.prepared.legacyCwd ||
       oneShotLauncher ||
       ((launcherSatisfied !== undefined ||
         params.prepared.execHost === "app" ||
