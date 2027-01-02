@@ -91,7 +91,8 @@ openclaw gateway status --url wss://openclaw.example.com --token <token>
 
 In the `gateway probe` output, look under `URL (explicit)`. `Connect: ok` means
 your server was reached. `gateway token mismatch` means your token didn't match
-the server's. For other failures, follow the reason shown after `Read check`.
+the server's. For other failures, follow the reason shown on that target’s
+`Connect` or `Read check` line.
 
 From the EasyRunner host, `GET /healthz` (liveness) and `GET /readyz`
 (readiness) need no auth and back the image's built-in container health
