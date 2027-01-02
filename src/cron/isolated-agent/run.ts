@@ -52,8 +52,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isCronWithinActiveHours } from "../active-hours.js";
 import { shouldResolveCronChatTarget } from "../delivery-target-validation.js";
 import { isCronExecutionIdle } from "../execution-idle.js";
-import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
-import { cronCreatorChannelRefusal, CronOperatorSourceError } from "../operator-source-error.js";
+import { resolveCronOwnerTransferError } from "../human-owner.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -63,6 +62,7 @@ import {
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
 import {
+  cronCreatorChannelRefusal,
   MissingCronCreatorChannelError,
   normalizeCronScheduledToolCallerOrigin,
 } from "../scheduled-tool-policy.js";
@@ -124,9 +124,9 @@ async function runCronIsolatedAgentTurnInTrace(
   params: RunCronAgentTurnParams,
 ): Promise<RunCronAgentTurnResult> {
   params.assertCurrent?.();
-  const ownerTransferError = resolveCronOwnerTransferRecoveryError(params.job);
-  if (ownerTransferError) {
-    return { status: "error", error: ownerTransferError };
+  const transferError = resolveCronOwnerTransferError(params.job);
+  if (transferError) {
+    return { status: "error", error: transferError };
   }
   const admittedLifecycleGeneration = getAgentEventLifecycleGeneration();
   const upstreamAbortSignal = params.abortSignal ?? params.signal;
@@ -169,15 +169,6 @@ async function runCronIsolatedAgentTurnInTrace(
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
-    if (err instanceof CronOperatorSourceError) {
-      return {
-        status: "error",
-        error: err.message,
-        errorClassification: { kind: "permanent" },
-        executionStarted: false,
-        admissionDisposition: "rejected",
-      };
-    }
     if (
       isOperatorAuthorityUnavailable(err) ||
       (err instanceof GatewayDispatchUnavailableError && err.retryable)
@@ -610,7 +601,6 @@ async function runCronIsolatedAgentTurnInTrace(
               }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
               if (finalized.status === "ok" && params.onRunCompleted) {
-                const { operatorAuthority } = prepared.context;
                 try {
                   params.onRunCompleted({
                     job: params.job,
@@ -618,8 +608,7 @@ async function runCronIsolatedAgentTurnInTrace(
                     agentId: prepared.context.agentId,
                     agentSessionKey: prepared.context.agentSessionKey,
                     runSessionKey: prepared.context.runSessionKey,
-                    operatorAuthority,
-                    release: operatorAuthority?.retain?.() ?? (() => {}),
+                    senderIsOwner: execution.senderIsOwner === true,
                   });
                 } catch (error) {
                   logWarn(`[cron:${params.job.id}] automation review skipped: ${String(error)}`);
@@ -659,15 +648,18 @@ async function runCronIsolatedAgentTurnInTrace(
               if (admissionDeferredReason && !executionStarted) {
                 return deferredResult(admissionDeferredReason);
               }
-              const isCronLaneTimeout =
-                isAborted() || isCommandLaneTaskTimeoutError(err, CommandLane.CronNested);
+              const isNestedLaneTimeout = isCommandLaneTaskTimeoutError(
+                err,
+                CommandLane.CronNested,
+              );
+              const isCronLaneTimeout = isAborted() || isNestedLaneTimeout;
               const recoveryClassification = resolveRecoveryClassification();
               const channelRefusal =
                 !executionStarted &&
                 !isCronLaneTimeout &&
                 !interruptedByRestart &&
                 !lifecycleAbortController.signal.aborted
-                  ? cronCreatorChannelRefusal(err, params.job)
+                  ? cronCreatorChannelRefusal(err)
                   : undefined;
               const missingCreatorChannel = channelRefusal?.errorClassification;
               const budgetReached = interruptedByRestart ? undefined : tokenBudgetReached();
@@ -702,17 +694,19 @@ async function runCronIsolatedAgentTurnInTrace(
               }
               const errorClassification: CronRunErrorClassification | undefined = budgetReached
                 ? budgetReached.errorClassification
-                : err instanceof CronOperatorSourceError
-                  ? { kind: "permanent" }
-                  : err instanceof CronSessionLifecycleClaimError
-                    ? { kind: "session-conflict" }
-                    : interruptedByRestart || lifecycleAbortController.signal.aborted
-                      ? { kind: "aborted" }
-                      : resolveCronAgentErrorClassification(
-                          terminalOutcome,
-                          failover?.reason,
-                          missingCreatorChannel,
-                        );
+                : err instanceof CronSessionLifecycleClaimError
+                  ? { kind: "session-conflict" }
+                  : interruptedByRestart || lifecycleAbortController.signal.aborted
+                    ? { kind: "aborted" }
+                    : resolveCronAgentErrorClassification(
+                        terminalOutcome,
+                        failover?.reason,
+                        missingCreatorChannel,
+                      );
+              const useLaneDiagnostic =
+                isNestedLaneTimeout &&
+                errorClassification?.kind === "reason" &&
+                errorClassification.reason === "timeout";
               const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
                 (errorClassification.reason === "auth" ||
@@ -731,6 +725,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 ...(missingCreatorChannel || routeFailure
                   ? { delivered: false, deliveryAttempted: false }
                   : {}),
+                deliveryError: routeFailure?.message,
                 failureNotificationDetail: budgetReached
                   ? budgetReached.failureNotificationDetail
                   : interruptedByRestart
@@ -761,7 +756,10 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
-                    isCronLaneTimeout || (failover && !recoveryClassification) ? error : err,
+                    (isCronLaneTimeout && !useLaneDiagnostic) ||
+                      (failover && !recoveryClassification)
+                      ? error
+                      : err,
                   ),
                 ),
               });

@@ -1,10 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import type { CronServiceContract } from "./service-contract.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
-import type { CronJob, CronStoredJob } from "./types.js";
+import type { CronStoredJob } from "./types.js";
 
 type CronJobSessionBinding = Pick<
   CronStoredJob,
@@ -98,67 +100,124 @@ export function resolveCronJobSessionBindings(
   return bindings;
 }
 
-class CronJobBindingStaleError extends Error {
-  constructor() {
-    super("cron job binding changed concurrently");
-  }
+export type CronSessionLifecycleTarget = {
+  sessionId: string;
+  lifecycleRevision?: string;
+  agentId: string;
+};
+
+export function matchesAutomationCreator(
+  source: CronStoredJob["sourceConversation"],
+  sessionKey: string,
+  session: Pick<CronSessionLifecycleTarget, "sessionId" | "lifecycleRevision"> | undefined,
+) {
+  return Boolean(
+    source &&
+    session &&
+    source.sessionKey === sessionKey &&
+    source.sessionId &&
+    isSameSessionOccurrence(source, session),
+  );
 }
 
 export async function disableCronJobsBoundToSessions(params: {
   cron: Pick<CronServiceContract, "list" | "updateWithPrecondition" | "getDefaultAgentId">;
   cfg: OpenClawConfig;
-  sessionKeys: readonly string[];
-}): Promise<Map<string, string[]>> {
-  const sessionKeys = [...new Set(params.sessionKeys.map((key) => key.trim()).filter(Boolean))];
-  const disabledBySession = new Map(sessionKeys.map((sessionKey) => [sessionKey, [] as string[]]));
-  if (sessionKeys.length === 0) {
-    return disabledBySession;
-  }
-  const targetKeys = new Set(sessionKeys);
-  const jobs = await params.cron.list();
-  const defaultAgentId = params.cron.getDefaultAgentId();
-  const matchingSessionKeys = (job: CronJobSessionBinding & Pick<CronJob, "enabled">) => {
-    if (!job.enabled) {
-      return [];
+  sessions: ReadonlyMap<string, CronSessionLifecycleTarget>;
+  action?: "archive" | "delete";
+  prepareGuard: (sessionKey: string) => Promise<() => void>;
+}): Promise<{
+  paused: number;
+  retired?: number;
+  failures?: { enabled: number; disabled: number; unknown: number };
+}> {
+  let paused = 0;
+  let retired = 0;
+  const read = (): Promise<CronStoredJob[]> => params.cron.list({ includeDisabled: true });
+  const plan = (job: CronStoredJob) => {
+    if (job.state?.retiredAtMs !== undefined || (!job.enabled && job.lifetime !== "temporary")) {
+      return undefined;
     }
-    const boundKeys = resolveCronJobSessionBindings(job, {
+    const bindings = resolveCronJobSessionBindings(job, {
       cfg: params.cfg,
-      defaultAgentId,
+      defaultAgentId: params.cron.getDefaultAgentId(),
     });
-    return [...boundKeys.keys()].filter((sessionKey) => targetKeys.has(sessionKey));
-  };
-  const failures: unknown[] = [];
-  for (const job of jobs) {
-    if (matchingSessionKeys(job).length === 0) {
-      continue;
+    const source = job.sourceConversation;
+    const creator = source && params.sessions.get(source.sessionKey);
+    if (
+      job.lifetime === "temporary" &&
+      source &&
+      creator &&
+      matchesAutomationCreator(source, source.sessionKey, creator) &&
+      bindings.get(source.sessionKey) === creator.agentId
+    ) {
+      return { retire: true, keys: [source.sessionKey] };
     }
-    try {
-      let lockedMatches: string[] = [];
-      await params.cron.updateWithPrecondition(job.id, { enabled: false }, (currentJob) => {
-        lockedMatches = matchingSessionKeys(currentJob);
-        if (lockedMatches.length === 0) {
-          throw new CronJobBindingStaleError();
+    const keys =
+      params.action !== "delete" && job.enabled
+        ? [...bindings].flatMap(([key, agentId]) =>
+            params.sessions.get(key)?.agentId === agentId ? [key] : [],
+          )
+        : [];
+    return keys.length ? { retire: false, keys } : undefined;
+  };
+  const apply = async (id: string, change: NonNullable<ReturnType<typeof plan>>) => {
+    const guards: Array<() => void> = [];
+    for (const key of change.keys) {
+      guards.push(await params.prepareGuard(key));
+    }
+    const commitGuard = () => guards.forEach((check) => check());
+    commitGuard();
+    await params.cron.updateWithPrecondition(
+      id,
+      { enabled: false },
+      (current) => {
+        if (!isDeepStrictEqual(plan(current), change)) {
+          throw new Error("cron job binding changed concurrently");
         }
-      });
-      for (const sessionKey of lockedMatches) {
-        disabledBySession.get(sessionKey)?.push(job.id);
-      }
-    } catch (error) {
-      if (error instanceof CronJobBindingStaleError) {
+      },
+      { commitGuard, ...(change.retire ? { retireTemporary: true } : {}) },
+    );
+    if (change.retire) {
+      retired++;
+    } else {
+      paused++;
+    }
+  };
+  let jobs = await read().catch(read);
+  let pending = new Set(jobs.filter(plan).map((job) => job.id));
+  const failures = { enabled: 0, disabled: 0, unknown: 0 };
+  for (let round = 0; ; round++) {
+    const retry = round < 2;
+    const unsettled = new Set<string>();
+    for (const job of jobs) {
+      if (!pending.has(job.id)) {
         continue;
       }
-      failures.push(error);
+      const change = plan(job);
+      if (change && retry) {
+        await apply(job.id, change).catch(() => unsettled.add(job.id));
+      } else if (change) {
+        failures[job.enabled ? "enabled" : "disabled"]++;
+      } else if (job.state?.retiredAtMs !== undefined) {
+        retired++;
+      } else if (!job.enabled) {
+        paused++;
+      } else if (params.action === "delete") {
+        failures.enabled++;
+      }
     }
+    const counts = { paused, ...(retired ? { retired } : {}) };
+    if (!unsettled.size) {
+      return failures.enabled || failures.disabled ? { ...counts, failures } : counts;
+    }
+    pending = unsettled;
+    const latest = await read()
+      .catch(read)
+      .catch(() => undefined);
+    if (!latest) {
+      return { ...counts, failures: { ...failures, unknown: pending.size } };
+    }
+    jobs = latest;
   }
-  if (failures.length > 0) {
-    const subject =
-      sessionKeys.length === 1
-        ? `bound to ${sessionKeys[0]}`
-        : `bound to ${sessionKeys.length} archived sessions`;
-    throw new AggregateError(
-      failures,
-      `failed to disable ${failures.length} cron job(s) ${subject}`,
-    );
-  }
-  return disabledBySession;
 }

@@ -5,7 +5,7 @@ import { Check } from "typebox/value";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_DOWNLOAD_CHUNK_BYTES } from "./attachment-contract.js";
 import { claimCard } from "./claim-card.js";
-import { EvidenceInspector, inspectEvidence, withEvidenceFile } from "./evidence-files.js";
+import { EvidenceInspector, verifyEvidenceFileHandle, withEvidenceFile } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { readEvidence } from "./evidence-read.js";
 import { mergeDetail } from "./merge-view.js";
@@ -112,61 +112,6 @@ export class SampleVault extends VaultScanner {
       result = candidate;
     }
     return result;
-  }
-  async inspectOntology() {
-    const data = await this.scan(),
-      o = data.ontology;
-    return {
-      available: Boolean(o),
-      name: o?.name ?? "",
-      version: o?.version ?? "",
-      fingerprint: o?.fingerprint ?? "",
-      chain: o?.chain ?? [],
-      definitions: (o?.definitions ?? []).map((d) => ({
-        name: d.definition.name,
-        label: d.definition.label,
-        kind: d.definition.kind,
-        primitive: d.definition.primitive ?? "",
-        description: d.definition.description,
-        fields: d.definition.fields,
-        fromTypes: d.definition.from_types ?? [],
-        toTypes: d.definition.to_types ?? [],
-        directory: d.definition.directory,
-        aliases: d.definition.aliases ?? [],
-        source: d.source,
-        ontology: d.ontology,
-        version: d.version,
-        effective: JSON.stringify(d.definition, null, 2),
-        affectedRecords: eligible(data, undefined, false)
-          .filter((r) => r.kind === d.definition.kind && r.type === d.definition.name)
-          .map(summary),
-      })),
-      sources: data.sources.map((s) => ({
-        path: s.path,
-        raw: s.raw,
-        valid: s.valid,
-        name: s.manifest?.name ?? "",
-        version: s.manifest?.version ?? "",
-      })),
-      affectedRecords: data.records
-        .filter((r) =>
-          data.issues.some(
-            (i) =>
-              i.path === r.path &&
-              [
-                "ontology-unavailable",
-                "required-field",
-                "field-type",
-                "endpoint-type",
-                "filing",
-              ].includes(i.code),
-          ),
-        )
-        .map(summary),
-      issues: data.issues.slice(0, 1000),
-      totalIssues: data.issues.length,
-      truncated: data.issues.length > 1000,
-    };
   }
   async detail(id: string, evidenceOffset = 0, evidenceLimit = 20) {
     const data = await this.scan(),
@@ -327,12 +272,13 @@ export class SampleVault extends VaultScanner {
       throw new Error("Attachment unavailable in this record and scope");
     }
     const offset = input.offset ?? 0;
-    return withEvidenceFile(this.root, evidence.path, (fd, size) => {
-      inspectEvidence(this.root, evidence);
+    const verified = this.cache ? (this.cache.evidence ??= new Map()) : undefined;
+    return withEvidenceFile(this.root, evidence.path, (fd, size, stamp) => {
+      verifyEvidenceFileHandle(fd, size, stamp, evidence, verified);
       if (offset > size) {
         throw new Error("Attachment offset exceeds file size");
       }
-      const bytes = Buffer.alloc(Math.min(ATTACHMENT_DOWNLOAD_CHUNK_BYTES, size - offset));
+      const bytes = Buffer.allocUnsafe(Math.min(ATTACHMENT_DOWNLOAD_CHUNK_BYTES, size - offset));
       let used = 0;
       while (used < bytes.length) {
         const n = fs.readSync(fd, bytes, used, bytes.length - used, offset + used);

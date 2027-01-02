@@ -38,7 +38,6 @@ const loadTalkAgentExecution = createLazyRuntimeModule(async () => {
     admissionFacts,
     runtime,
     { withTalkConsultPublishedRuntime },
-    { createAgentRunMediaCustody, resolveAgentRunMediaRequesterContext },
     { isIncognitoAgentRun },
   ] = await Promise.all([
     import("../../agents/agent-command.js"),
@@ -46,14 +45,11 @@ const loadTalkAgentExecution = createLazyRuntimeModule(async () => {
     import("../../agents/agent-command-admission-facts.js"),
     import("../../runtime.js"),
     import("./client-agent-runtime-dispatch.js"),
-    import("../agent-turn/agent-run-media.js"),
     import("../agent-turn/agent-run-diagnostics.js"),
   ]);
   return {
     agentCommandFromGatewayIngress: agentCommand.agentCommandFromGatewayIngress,
-    createAgentRunMediaCustody,
     isIncognitoAgentRun,
-    resolveAgentRunMediaRequesterContext,
     attachAgentCommandAdmissionFacts: admissionFacts.attachAgentCommandAdmissionFacts,
     closeAdmittedRunDelegatedAuthority: admission.closeAdmittedRunDelegatedAuthority,
     createOperationalRunInstanceRef: admission.createOperationalRunInstanceRef,
@@ -286,12 +282,25 @@ export function createTalkClientAgentRuntime(params: {
                 return false;
               }
             };
-            const media = execution.isIncognitoAgentRun(
+            const incognito = execution.isIncognitoAgentRun(
               sessionKey,
               params.getPreparedSessionEntry?.()?.incognito,
-            )
-              ? undefined
-              : await execution.createAgentRunMediaCustody({
+            );
+            let media:
+              | ReturnType<
+                  typeof import("../agent-turn/agent-run-media.js").createAgentRunFinalMedia
+                >
+              | undefined;
+            const finalizeMedia: NonNullable<
+              AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]
+            > = async (reply) => {
+              if (!reply) {
+                return;
+              }
+              try {
+                const { createAgentRunFinalMedia, resolveAgentRunMediaRequesterContext } =
+                  await import("../agent-turn/agent-run-media.js");
+                media ??= createAgentRunFinalMedia({
                   options: commandOptions,
                   incognito: false,
                   session: {
@@ -301,7 +310,7 @@ export function createTalkClientAgentRuntime(params: {
                     sessionKey,
                     sessionLoadOptions: { agentId },
                   },
-                  requesterContext: execution.resolveAgentRunMediaRequesterContext({
+                  requesterContext: resolveAgentRunMediaRequesterContext({
                     operatorAuthority: commandOptions.operatorAuthority,
                     runContext: {
                       ...runContext,
@@ -318,9 +327,7 @@ export function createTalkClientAgentRuntime(params: {
                   abortSignal: runParams.abortSignal,
                   logGateway: talkLog,
                 });
-            const finalizeMedia: NonNullable<typeof media>["finalize"] = async (reply) => {
-              try {
-                await media?.finalize(reply);
+                await media.finalize(reply);
               } catch (error) {
                 if (losesTalkMediaAuthority(error) || !isMediaCurrent()) {
                   throw error;
@@ -340,9 +347,9 @@ export function createTalkClientAgentRuntime(params: {
               },
               (runtimeContext) =>
                 execution.agentCommandFromGatewayIngress(
-                  media
-                    ? { ...commandOptions, beforeTerminalDelivery: finalizeMedia }
-                    : commandOptions,
+                  incognito
+                    ? commandOptions
+                    : { ...commandOptions, beforeTerminalDelivery: finalizeMedia },
                   execution.defaultRuntime,
                   undefined,
                   runtimeContext,

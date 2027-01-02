@@ -987,7 +987,24 @@ describe("capability cli", () => {
     await runCapability("tts", "status", "--json");
 
     expect(firstGatewayCall()?.method).toBe("tts.status");
-    expect(firstJsonOutput()?.transport).toBe("gateway");
+    expect(firstJsonOutput()).toEqual({ transport: "gateway", enabled: true, provider: "openai" });
+  });
+
+  it("preserves disabled TTS status", async () => {
+    mocks.callGateway.mockResolvedValueOnce({ enabled: false, provider: "openai" });
+    await runCap("infer", "tts", "status", "--json");
+    expect(firstJsonOutput()).toEqual({ transport: "gateway", enabled: false, provider: "openai" });
+  });
+
+  it.each([null, undefined, {}, [], { enabled: "false" }])("bad tts.status %#", async (reply) => {
+    const { callGateway } = await import("../gateway/call.js");
+    vi.mocked(callGateway).mockResolvedValueOnce(reply);
+    const run = runCap("infer", "tts", "status", "--json");
+    const message =
+      "Gateway tts.status reply did not include a boolean enabled field. Try again, or contact the Gateway admin if the problem persists.";
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toMatchObject({ message, machineOutput: message });
+    expect(mocks.runtime.writeJson).not.toHaveBeenCalled();
   });
 
   it("rejects conflicting TTS persona selectors before dispatch", async () => {
@@ -1226,6 +1243,22 @@ describe("capability cli", () => {
       }
     },
   );
+
+  it.each([
+    ["without --model", []],
+    ["with --model", ["--model", "openai/gpt-4o"]],
+  ])("rejects image describe when image understanding is disabled %s", async (_label, extra) => {
+    mocks.loadConfig.mockReturnValue({ tools: { media: { image: { enabled: false } } } });
+    await expect(
+      runCapability("image", "describe", "--file", "photo.jpg", ...extra, "--json"),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains(
+      "Image understanding is disabled (tools.media.image.enabled is false). Set tools.media.image.enabled to true, or ask the person who manages this installation to enable it.",
+    );
+    expect(mocks.describeImageFile).not.toHaveBeenCalled();
+    expect(mocks.prepareImageDescriptionInput).not.toHaveBeenCalled();
+    expect(mocks.describePreparedImageWithModel).not.toHaveBeenCalled();
+  });
 
   it("rewrites mismatched explicit image output extensions to the detected file type", async () => {
     const jpegBase64 =
@@ -2197,6 +2230,35 @@ describe("capability cli", () => {
     ]);
   });
 
+  it("does not offer a local fallback when audio transcription is disabled", async () => {
+    mocks.loadConfig.mockReturnValue({ tools: { media: { audio: { enabled: false } } } });
+    mocks.inspectLocalAudioSelection.mockResolvedValueOnce({
+      candidates: [
+        {
+          id: "whisper",
+          command: "whisper",
+          available: true,
+          ready: true,
+          selected: true,
+          evidence: "on PATH",
+        },
+      ],
+      entries: [],
+    });
+
+    await runCapability("audio", "providers", "--json");
+
+    expect(firstJsonOutput()).toMatchObject([
+      {
+        id: "local/whisper",
+        available: false,
+        configured: false,
+        localFallbackSelected: false,
+        reason: "Audio transcription is disabled",
+      },
+    ]);
+  });
+
   it("lists audio providers in the order automatic transcription tries them", async () => {
     mocks.buildMediaUnderstandingRegistry.mockReturnValueOnce(
       new Map([
@@ -2336,5 +2398,38 @@ describe("capability cli", () => {
       expect.objectContaining({ id: "alpha", available: true, selected: true }),
       expect.objectContaining({ id: "zeta", available: true, selected: false }),
     ]);
+  });
+
+  it.each(["", "help"])("prints help for infer web %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    const argv = ["node", "openclaw", "infer", "web", ...(subcommand ? [subcommand] : [])];
+    await registerCapabilityCli(program, argv);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(
+        subcommand ? ["infer", "web", subcommand] : ["infer", "web"],
+        { from: "user" },
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw infer web [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 });

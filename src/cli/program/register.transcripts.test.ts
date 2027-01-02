@@ -91,6 +91,21 @@ describe("transcripts CLI", () => {
     setVerbose(originalVerbose);
   });
 
+  it("prints help successfully on stdout for bare transcripts", async () => {
+    const previousExitCode = process.exitCode;
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      process.exitCode = 1;
+      const output = await runCli([]);
+      expect(output).toContain("Usage: openclaw transcripts [options] [command]");
+      expect(output).toMatch(/^\s+help\b/m);
+      expect(process.exitCode).toBe(0);
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
   it("keeps transcript output clean after a successful update with warnings", async () => {
     await writeSession("design-review");
     const outputs = [];

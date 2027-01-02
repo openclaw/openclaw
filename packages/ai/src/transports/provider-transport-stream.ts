@@ -242,7 +242,9 @@ export function resolveTransportAwareSimpleApi(api: Api): Api | undefined {
     const alias = `openclaw-${api}-transport` as Api;
     return OPENAI_RESPONSES_APIS.has(alias) ? alias : undefined;
   }
-  return SIMPLE_TRANSPORT_API_ALIAS[api];
+  return Object.hasOwn(SIMPLE_TRANSPORT_API_ALIAS, api)
+    ? SIMPLE_TRANSPORT_API_ALIAS[api]
+    : undefined;
 }
 
 export function createTransportAwareStreamFnForModel(

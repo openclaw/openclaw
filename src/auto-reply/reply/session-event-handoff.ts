@@ -30,14 +30,28 @@ import { SessionWorkStartChangedError } from "../../config/sessions/work-start-e
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { setReplyOperationVisibleGatewayOwners } from "../../gateway/session-runtime-scope.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import {
+  hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
+} from "../../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   hasUnansweredUserReplyExecRequestOwner,
   setExecRequestOwnersUnansweredUserReply,
 } from "../../infra/exec-request-context.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import {
+  isOperatorAuthorityUnavailable,
+  OperatorAccessProgramDeniedError,
+} from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
 import {
@@ -76,6 +90,7 @@ import type { ReplyPayload } from "../types.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
+import { endsResultRetries } from "./result-retry-policy.js";
 import {
   prepareCronRunContinuationCleanup,
   prepareScheduledAutomationStart,
@@ -111,6 +126,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
@@ -287,6 +303,7 @@ export function enqueueSessionEventForHost(
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
   let sourceReplyDelivery: ReplyDeliveryState = "missing";
+  let sentBeforeFailure: ReplyDeliveryState = "missing";
   let answerOwed = false;
   let reportFinished = false;
   let automationResult: SessionEventOutcome["automationResult"];
@@ -445,7 +462,7 @@ export function enqueueSessionEventForHost(
     try {
       assertEffectCurrent();
       void progress
-        .sendNotice({
+        .sendNotice?.({
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
@@ -586,6 +603,11 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      const refusedStoredResult =
+        options.execResultStored &&
+        startedAtMs === undefined &&
+        status === "failed" &&
+        failure instanceof OperatorAccessProgramDeniedError;
       if (answerOwed && delivery.answerConfirmed === false) {
         setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, true);
       }
@@ -610,7 +632,20 @@ export function enqueueSessionEventForHost(
         !answered &&
         (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
       waitProgress?.leave(
-        status === "failed" || unconfirmed ? "failed" : answered ? "answered" : undefined,
+        (delivery.deliveryAmbiguous && delivery.answerMayArrive) ||
+          sentBeforeFailure === "pending" ||
+          (status === "failed" && !answered && delivery.answerMayArrive) ||
+          (unconfirmed && sourceReplyDelivery === "pending")
+          ? "unclear"
+          : sentBeforeFailure === "delivered"
+            ? "answered"
+            : status === "failed" || unconfirmed
+              ? startedAtMs === undefined || endsResultRetries(errorReason)
+                ? "blocked"
+                : "failed"
+              : answered
+                ? "answered"
+                : undefined,
       );
       if (
         options.scheduledAutomation &&
@@ -638,6 +673,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
+        answered: answered || sentBeforeFailure !== "missing" || delivery.answerMayArrive,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -655,7 +691,9 @@ export function enqueueSessionEventForHost(
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,
-        ...(failure ? { error: String(failure) } : {}),
+        ...(failure
+          ? { error: (failure instanceof Error && failure.message) || String(failure) }
+          : {}),
         ...(failure instanceof SessionWorkStartError
           ? {
               retryable:
@@ -663,6 +701,7 @@ export function enqueueSessionEventForHost(
                 (options.execResultStored === true && failure.reason === "provider_review"),
             }
           : {}),
+        ...(refusedStoredResult ? { retryable: false } : {}),
         ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
@@ -690,11 +729,19 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
-    sourceReplyDelivered: () =>
+    errorReason: () => errorReason,
+    shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
-        !hasUnansweredSteeredUserInput(operation)),
+        !hasUnansweredSteeredUserInput(operation)) ||
+      (options.source === "cron" &&
+        options.scheduledAutomation !== undefined &&
+        !hasUnansweredSteeredUserInput(operation) &&
+        ((terminalOutcome !== undefined && terminalOutcome.status !== "ok") ||
+          (payload.isError === true &&
+            (terminalOutcome === undefined ||
+              !getReplyPayloadMetadata(payload)?.toolErrorWarning)))),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliveredReplies: ReplyPayload[] = [];
@@ -712,7 +759,6 @@ export function enqueueSessionEventForHost(
   const deliverReply = async (payload: ReplyPayload, kind: "block" | "final") => {
     await deliver(payload, kind);
     deliveredReplies.push(payload);
-    await attachDeliveredMedia();
   };
   const deliver: typeof delivery.deliver = async (payload, kind) => {
     if (
@@ -745,6 +791,7 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
       recoveringScriptWake: recovery ? true : undefined,
+      scheduledRun: options.scheduledAutomation !== undefined,
       recoveryGrant: recovery?.origin.gatewayAccessGrant,
     });
     leaseTarget = target;
@@ -791,7 +838,10 @@ export function enqueueSessionEventForHost(
         }),
       ),
     };
-    if (recovery && (!scriptOrigin || scriptOrigin.policy !== recovery.origin.policy)) {
+    if (
+      recovery &&
+      (!scriptOrigin || (!recovery.converted && scriptOrigin.policy !== recovery.origin.policy))
+    ) {
       throw new Error("The automation follow-up's original conversation or permissions changed.");
     }
     if (
@@ -842,7 +892,7 @@ export function enqueueSessionEventForHost(
     const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
-      resolveSessionKeyConversationScope(sessionKey) &&
+      (options.source === "restart" || resolveSessionKeyConversationScope(sessionKey)) &&
       (await resolveCurrentSessionPrimaryConversation(scope));
     const sameChat =
       stored &&
@@ -857,10 +907,14 @@ export function enqueueSessionEventForHost(
           },
         ));
     const facts = sameChat ? stored.routeContext : undefined;
+    const threadId = sameChat ? stored.threadId : undefined;
     const room = facts && {
       groupSpace: facts.guildId ?? facts.teamId,
       groupParentId: facts.parentPeerId,
-      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+      groupChannel:
+        facts.parentPeerId || (threadId && facts.peerId === threadId)
+          ? undefined
+          : target.groupChannel,
     };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
@@ -901,12 +955,26 @@ export function enqueueSessionEventForHost(
         : undefined;
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
-    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
-      requesterGateway
-        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
-            dispatchInboundMessageWithRoutedChannelDispatcher(params),
-          )
-        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
+      const dispatch = () => dispatchInboundMessageWithRoutedChannelDispatcher(params);
+      const run = requesterGateway
+        ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
+        : dispatch;
+      if (!hasDiagnosticTracePropagationConsumer()) {
+        return run();
+      }
+      if (automationJob) {
+        const { id, displayName } = automationJob;
+        const trace = createDiagnosticTraceContextFromActiveScope();
+        noteCronAttemptTrace(trace, id);
+        return runWithDiagnosticTraceContext(trace, () =>
+          runWithCronJobDiagnostics({ id, name: displayName }, () => false, run),
+        );
+      }
+      return getActiveDiagnosticTraceContext()?.spanId
+        ? run()
+        : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
+    };
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -949,7 +1017,7 @@ export function enqueueSessionEventForHost(
         ),
         ...resolveSessionEventReplyOptions(options),
         disableBlockStreaming: exec.marked ? true : undefined,
-        operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
+        operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: permissionCeiling,
         ...projectToolGrant(toolsAllow),
@@ -971,23 +1039,32 @@ export function enqueueSessionEventForHost(
           ? () => prepareCurrent("rotation-only")
           : undefined,
         onReplyOperationOwned: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           ownedSignal = owned.abortSignal;
         },
         onReplyOperationAdmitted: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           operation = owned;
         },
         internalEventExecution: {
           ...interactionExecution,
+          isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
+          suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
+          restartTraceparent:
+            options.source === "restart" || options.source === "exec"
+              ? options.restartTraceparent
+              : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
           replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          turnSender: readSessionEventTargetTurnSender(target),
           ...(requesterOrigin
             ? {
                 requesterOrigin,
@@ -996,6 +1073,7 @@ export function enqueueSessionEventForHost(
             : {}),
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
+          onDelivered: attachDeliveredMedia,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
             queuedInputSignal = sourceSignal;
@@ -1090,6 +1168,8 @@ export function enqueueSessionEventForHost(
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
               reportFinished = options.execDelivery?.reportRoute !== undefined;
+            } else if (outcome === "failed" && deliveryEvidence) {
+              sentBeforeFailure = resolveSourceReplyDelivery(deliveryEvidence);
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
@@ -1153,7 +1233,6 @@ export function enqueueSessionEventForHost(
                   signal,
                   assertCurrent: assertEffectCurrent,
                 });
-              await attachDeliveredMedia();
             }
             if (
               conversationResultCommitted &&
@@ -1191,13 +1270,16 @@ export function enqueueSessionEventForHost(
           try {
             for (const payload of batch.payloads) {
               if (batch.completion.kind === "progress" && batch.completion.toolResult) {
-                await deliver(payload, "block");
+                await deliver(payload, "tool");
               } else {
                 await deliverReply(
                   payload,
                   batch.completion.kind === "progress" ? "block" : "final",
                 );
               }
+            }
+            if (batch.completion.kind !== "progress") {
+              await attachDeliveredMedia();
             }
           } catch (error) {
             failure ??= error instanceof Error ? error : String(error);
@@ -1250,7 +1332,11 @@ export function enqueueSessionEventForHost(
     if (result.deferredToActiveRun) {
       accept();
     } else {
-      if (startedAtMs === undefined && waitingProvider === undefined) {
+      if (
+        startedAtMs === undefined &&
+        waitingProvider === undefined &&
+        terminalOutcome?.status !== "ok"
+      ) {
         genericFailure ??= result.sessionEventFinalDispatchRefusal
           ? `Session event was not admitted. Final reply dispatch was ${result.sessionEventFinalDispatchRefusal}. Retry against the current session.`
           : "Session event was not admitted; retry against the current session";

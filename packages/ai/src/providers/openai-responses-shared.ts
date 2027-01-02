@@ -5,6 +5,8 @@ import type {
 } from "openai/resources/responses/responses.js";
 import {
   codeModeToolSurfaceObserver,
+  providerRequestObservation,
+  providerSnapshotText,
   providerToolResultObserver,
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
@@ -253,6 +255,8 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     itemRecovery = createResponsesItemConflictRecovery(output, model, options);
     const recovery = itemRecovery;
     const client = await params.createClient(model);
+    const requestObservation = providerRequestObservation.get(options);
+    requestObservation?.onEndpoint?.(client.baseURL);
     const encodeBody = prepareModelRequestBody(options, undefined, "service_tier");
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
       let request = await params.buildParams(model, replayMode);
@@ -333,10 +337,12 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             signal: options?.signal,
           }
         : undefined;
-    await processResponsesStream(hookedOpenAIStream, output, stream, model, {
+    const { terminalAt } = await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       getResponseHeaders: () => responseHeaders,
       onProviderToolResult: providerToolResultObserver.get(options),
+      requestObservation,
+      projectSnapshotText: providerSnapshotText.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier) =>
         responseTier ?? resolveOpenAIRequestTierForPricing(requestedTier, model, client.baseURL),
@@ -347,7 +353,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         sessionId: options?.sessionId,
       }),
     });
-    finalizeTransportStream({ stream, output, signal: options?.signal });
+    finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
   } catch (error) {
     itemRecovery?.reject(error);
     const response = error instanceof ResponsesStreamFailure ? error.response : error;

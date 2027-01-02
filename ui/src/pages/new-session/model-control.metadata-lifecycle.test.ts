@@ -1,5 +1,5 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayAgentRow, ModelCatalogEntry, ModelCatalogResult } from "../../api/types.ts";
 import { createGatewayMetadataObserver } from "../../app/gateway-observers.ts";
@@ -26,6 +26,10 @@ import type { NewSessionModelControl } from "./model-control.ts";
 import { loadNewSessionPreference } from "./preferences.ts";
 
 const managed = managedModelControls();
+beforeAll(async () => {
+  await import("../chat/components/chat-model-picker-panel.tsx");
+});
+
 afterEach(() => {
   managed.reset();
   resetWorktreeMocks();
@@ -330,6 +334,39 @@ it.each(["agent", "client", "identity", "handshake", "disconnect"])(
     expect(modelOption(draw(), "fixture/late")).toBeNull();
   },
 );
+
+it("uses the models the Gateway sends when the same connection returns", async () => {
+  const model = testModel("fixture", "before", { name: "Before", available: true });
+  const agent = { id: "main", model: { primary: "fixture/before" } };
+  const { control, context, request, load, draw } = setupModel([model], agent);
+  load();
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/before")).not.toBeNull());
+  request.mockClear();
+  const { snapshot } = context.gateway;
+  const observer = createGatewayMetadataObserver(() => true);
+  for (const phase of ["reconnecting", "connected"] as const) {
+    const previous = { ...snapshot };
+    observer.captureTarget({ agentId: "main" });
+    Object.assign(snapshot, { phase, hello: { ...snapshot.hello } });
+    observer.synchronize(previous, snapshot);
+    control.invalidate(false);
+  }
+  load();
+  observer.receive(
+    {
+      type: "event",
+      event: "models.snapshot",
+      payload: {
+        target: { agentId: "main" },
+        scope: { agentId: "main" },
+        catalog: { models: [{ ...model, id: "after", name: "After" }] },
+      },
+    },
+    snapshot,
+  );
+  await vi.waitFor(() => expect(modelOption(draw(), "fixture/after")).not.toBeNull());
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("enables a cooled-down model on reopen without a catalog event", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
@@ -747,6 +784,7 @@ describe("model selection policy", () => {
       const writes = vi.spyOn(first.gateway, "persistModelPreference");
 
       catalog = restricted;
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       first.place.adoptAgentDefaults();
@@ -764,6 +802,7 @@ describe("model selection policy", () => {
       expect(writes).not.toHaveBeenCalled();
 
       catalog = { ...restricted, models: [...models, savedModel] };
+      invalidateModelCatalogCache(client);
       control.invalidate();
       await loadModelCatalog(client, scope);
       const next = prefs.make(first.context.gateway);
@@ -774,6 +813,7 @@ describe("model selection policy", () => {
       const repairs = vi.spyOn(next.gateway, "persistModelPreference");
       first.request.mockClear();
       catalog = { models };
+      invalidateModelCatalogCache(client);
       next.place.modelControl.invalidate();
       await loadModelCatalog(client, scope);
       next.place.adoptAgentDefaults();

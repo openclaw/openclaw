@@ -254,17 +254,24 @@ export async function stopSessionExecProcesses(
   startedBy = Number.POSITIVE_INFINITY,
 ): Promise<void> {
   const keys = new Set(scopeKeys);
-  await drainExecSessions(
-    listExecSessionsForCancellation().filter(
+  const selected = new WeakSet<ProcessSession>();
+  for (;;) {
+    const sessions = listExecSessionsForCancellation().filter(
       (session) =>
+        !selected.has(session) &&
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
         (!session.exited || session.finalizing),
-    ),
-    assertCurrent,
-    "Session",
-  );
+    );
+    if (sessions.length === 0) {
+      return;
+    }
+    for (const session of sessions) {
+      selected.add(session);
+    }
+    await drainExecSessions(sessions, assertCurrent, "Session");
+  }
 }
 
 type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
@@ -431,7 +438,6 @@ export function captureExecRequestCancellation(
       if (cancelled || owners.size === 0) {
         return false;
       }
-      cancelled = true;
       for (const owner of owners) {
         if (!select(owner.identity)) {
           owners.delete(owner);
@@ -444,6 +450,7 @@ export function captureExecRequestCancellation(
         session.wakeOwners?.some((owner) => owners.has(owner)),
       );
       const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
+      cancelled = true;
       cancelExecRequestOwners([...owners], reason);
       if (wakes.length) {
         wakeSettlement = Promise.allSettled(retireExecExitWakes(wakes));
@@ -498,10 +505,12 @@ export function captureExecRequestCancellation(
         await Promise.all(pending);
       }
       // Last, because a command that is still finishing can add its result until here.
-      throwIfSettledRejected(
-        await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
-        "Could not cancel waiting command results",
-      );
+      if (cancelled) {
+        throwIfSettledRejected(
+          await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
+          "Could not cancel waiting command results",
+        );
+      }
       if (wakeSettlement) {
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }

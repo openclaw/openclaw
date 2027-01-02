@@ -131,16 +131,21 @@ type AgentRunMediaCustodyParams = Parameters<
   incognito: boolean;
 };
 
-export async function createAgentRunMediaCustody(mediaParams: AgentRunMediaCustodyParams) {
+async function createAgentRunMediaCustody(mediaParams: AgentRunMediaCustodyParams) {
   const { createAssistantCommentaryMediaCustody } =
     await import("../server-methods/chat-send-commentary-media.js");
-  const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
-  const { options } = mediaParams;
   const commentary = createAssistantCommentaryMediaCustody(mediaParams);
-  let finalMediaDelivery: AgentRunFinalMediaDelivery | undefined;
   return {
     run: commentary.run,
     prepareAssistantTranscriptMessage: commentary.prepareAssistantTranscriptMessage,
+    ...createAgentRunFinalMedia(mediaParams),
+  };
+}
+
+export function createAgentRunFinalMedia(mediaParams: AgentRunMediaCustodyParams) {
+  const { options } = mediaParams;
+  let finalMediaDelivery: AgentRunFinalMediaDelivery | undefined;
+  return {
     finalMediaDelivery: () => finalMediaDelivery,
     finalize: async (
       reply: Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0],
@@ -158,6 +163,7 @@ export async function createAgentRunMediaCustody(mediaParams: AgentRunMediaCusto
       ) {
         return;
       }
+      const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
       const plan = createOutboundPayloadPlan(reply.payloads).filter(
         ({ payload }) => payload.sensitiveMedia !== true,
       );
