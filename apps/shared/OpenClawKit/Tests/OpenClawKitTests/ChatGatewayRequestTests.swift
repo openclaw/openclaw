@@ -1356,4 +1356,26 @@ struct ChatGatewayPayloadCodecTests {
         #expect(object["lastRunErrorPresent"] == nil)
         #expect(try JSONDecoder().decode(OpenClawChatSessionsChangedEvent.self, from: data) == event)
     }
+
+    @Test func `send request omits inherited thinking sentinel and keeps explicit off`() {
+        let inherited = OpenClawChatGatewayRequests.sendMessage(
+            sessionKey: "agent:main:main",
+            agentID: "main",
+            expectedSessionRoutingContract: nil,
+            message: "hello",
+            thinking: OpenClawChatViewModel.inheritedThinkingLevelForSend,
+            idempotencyKey: "req-inherited",
+            attachments: [])
+        #expect(inherited.params["thinking"] == nil)
+
+        let explicitOff = OpenClawChatGatewayRequests.sendMessage(
+            sessionKey: "agent:main:main",
+            agentID: "main",
+            expectedSessionRoutingContract: nil,
+            message: "hello",
+            thinking: "off",
+            idempotencyKey: "req-off",
+            attachments: [])
+        #expect(explicitOff.params["thinking"]?.stringValue == "off")
+    }
 }

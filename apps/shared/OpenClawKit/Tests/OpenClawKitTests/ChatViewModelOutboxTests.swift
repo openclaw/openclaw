@@ -4234,4 +4234,81 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadCommands().first?.lastError == nil)
         #expect(await MainActor.run { !vm.healthOK })
     }
+
+    @Test func `offline queue omits thinking on replay when sessions list omits the queued chat`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false, sessions: [])
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+
+        await MainActor.run { vm.load() }
+        try await sendWhileOffline(vm, text: "cold queued without row")
+        #expect(await store.loadCommands().map(\.thinking) == [OpenClawChatViewModel.inheritedThinkingLevelForSend])
+
+        let sendGate = OutboxTestGate()
+        await transport.state.update { $0.sendGate = sendGate }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: sendGate)
+
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.sentThinkingLevels == [OpenClawChatViewModel.inheritedThinkingLevelForSend])
+    }
+
+    @Test func `offline queue resolves inherited thinking to session default when matching row arrives`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        var opusRow = outboxSessionEntry(
+            key: "main",
+            thinkingLevels: ["low", "medium", "high", "xhigh", "max", "ultra"])
+        opusRow.thinkingDefault = "medium"
+        let transport = OutboxTestTransport(healthy: false, sessions: [opusRow])
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+
+        await MainActor.run { vm.load() }
+        try await sendWhileOffline(vm, text: "cold queued before metadata")
+        #expect(await store.loadCommands().map(\.thinking) == [OpenClawChatViewModel.inheritedThinkingLevelForSend])
+
+        let sendGate = OutboxTestGate()
+        await transport.state.update { $0.sendGate = sendGate }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: sendGate)
+
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.sentThinkingLevels == ["medium"])
+    }
+
+    @Test(arguments: ["off", "high"])
+    func `offline queue preserves explicit thinking choice when sessions list omits the queued chat`(
+        explicitLevel: String) async throws
+    {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false, sessions: [])
+        let vm = await MainActor.run {
+            let model = OpenClawChatViewModel(
+                sessionKey: "main",
+                transport: transport,
+                activeAgentId: "main",
+                sessionRoutingContract: "per-sender|main|main",
+                outbox: store,
+                modelPickerStore: ChatModelPickerStore(
+                    defaults: UserDefaults(
+                        suiteName: "ChatViewModelOutboxTests.\(UUID().uuidString)") ?? .standard),
+                initialThinkingLevel: explicitLevel)
+            model.outboxRetryDelaysMs = [1, 1]
+            return model
+        }
+
+        await MainActor.run { vm.load() }
+        try await sendWhileOffline(vm, text: "explicit \(explicitLevel)")
+        #expect(await store.loadCommands().map(\.thinking) == [explicitLevel])
+
+        let sendGate = OutboxTestGate()
+        await transport.state.update { $0.sendGate = sendGate }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: sendGate)
+
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.sentThinkingLevels == [explicitLevel])
+    }
 }

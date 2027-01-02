@@ -206,6 +206,23 @@ extension OpenClawChatViewModel {
         sessions[index].thinkingLevel = thinkingLevel
     }
 
+    nonisolated static let inheritedThinkingLevelForSend = ""
+
+    /// Thinking level captured for a live send or durable outbox row.
+    /// Keeps an explicit user choice (including deliberate `"off"`) and any
+    /// gateway-applied non-off level, while representing an unchosen cold `"off"`
+    /// seed as `inheritedThinkingLevelForSend` (`""`) so capture and replay
+    /// without a matching session row omit `thinking` instead of forcing `"off"`.
+    var storedThinkingLevelForSend: String {
+        if self.prefersExplicitThinkingLevel {
+            return self.preferredThinkingLevel
+        }
+        if Self.normalizedThinkingLevel(self.preferredThinkingLevel) != "off" {
+            return self.preferredThinkingLevel
+        }
+        return Self.inheritedThinkingLevelForSend
+    }
+
     func effectiveThinkingLevelForSend(
         _ storedLevel: String,
         sessionKey: String? = nil,
@@ -213,6 +230,7 @@ extension OpenClawChatViewModel {
         agentID: String? = nil,
         sessionRoutingContract: String? = nil) -> String
     {
+        let normalizedStored = Self.normalizedThinkingLevel(storedLevel)
         let usesCurrentSession = sessionKey == nil ||
             (sessionKey == self.sessionKey && canonicalSessionKey == nil && agentID == nil)
         let session: OpenClawChatSessionEntry?
@@ -225,18 +243,23 @@ extension OpenClawChatViewModel {
                 agentID: agentID,
                 sessionRoutingContract: sessionRoutingContract)
             // Sessions absent from the loaded list resolve to no metadata and fail
-            // open for existing levels. Ultra is new enough that an older or
-            // truncated list must use its shipped High meaning until advertised.
+            // open for existing levels. An inherited capture stays empty so the
+            // Gateway applies its own default instead of rejecting an unchosen Off.
+            // Ultra is new enough that an older or truncated list must use its
+            // shipped High meaning until advertised.
             session = sessionEntryForThinking(
                 sessionKey: sessionKey,
                 canonicalSessionKey: canonicalSessionKey,
                 agentID: agentID)
             guard session != nil else {
+                guard let normalizedStored else {
+                    return Self.inheritedThinkingLevelForSend
+                }
                 let fallback = self.thinkingLevelWithoutGatewayMetadata(
-                    storedLevel,
+                    normalizedStored,
                     target: target,
                     session: nil)
-                return fallback == "ultra" ? "high" : (fallback ?? storedLevel)
+                return fallback == "ultra" ? "high" : (fallback ?? normalizedStored)
             }
             modelChoice = self.sessionModelChoice(for: session)
         } else {
@@ -253,16 +276,26 @@ extension OpenClawChatViewModel {
             return "off"
         }
         guard profile != nil else {
+            guard let normalizedStored else {
+                return Self.inheritedThinkingLevelForSend
+            }
             return self.thinkingLevelWithoutGatewayMetadata(
-                storedLevel,
+                normalizedStored,
                 target: target,
-                session: session) ?? storedLevel
+                session: session) ?? normalizedStored
+        }
+        guard let normalizedStored else {
+            return Self.normalizedThinkingLevel(
+                session?.effectiveThinkingLevel ?? session?.thinkingLevel ?? profile?.defaultLevel,
+                options: options,
+                fallback: session?.effectiveThinkingLevel ?? session?.thinkingLevel,
+                defaultLevel: profile?.defaultLevel) ?? Self.inheritedThinkingLevelForSend
         }
         return Self.normalizedThinkingLevel(
-            storedLevel,
+            normalizedStored,
             options: options,
             fallback: session?.effectiveThinkingLevel ?? session?.thinkingLevel,
-            defaultLevel: profile?.defaultLevel) ?? storedLevel
+            defaultLevel: profile?.defaultLevel) ?? normalizedStored
     }
 
     func syncThinkingLevelOptions() {

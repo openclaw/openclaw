@@ -10830,7 +10830,7 @@ struct ChatViewModelTests {
 
         await send?.value
         #expect(await transport.calls.sentRunIds.last != nil)
-        #expect(await transport.calls.sentThinkingLevels == ["off"])
+        #expect(await transport.calls.sentThinkingLevels == [OpenClawChatViewModel.inheritedThinkingLevelForSend])
     }
 
     @Test func `failed latest model selection restores earlier success without replay`() async throws {
