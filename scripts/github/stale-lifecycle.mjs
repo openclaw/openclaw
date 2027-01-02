@@ -230,7 +230,7 @@ function reviewAssignment(line, version, state, decision) {
   const ownership =
     REVIEW_STATUS.get(verdict.incoming) ??
     (decision && verdict.hold === "maintainer_decision" ? "legacy" : "unassigned");
-  return { ownership, handback, prior, assignmentStart };
+  return { ownership, handback, prior, assignmentStart, hold: verdict.hold };
 }
 
 function reviewMarker(snapshot) {
@@ -294,6 +294,7 @@ function reviewMarker(snapshot) {
   }
   return {
     ...assignment,
+    commentId: latest.id,
     reviews: history.reviews,
     previousHeadAt: history.previousHeadAt ?? assignment.priorHeadAt,
     publishedAt: time(latest.updated_at),
@@ -862,12 +863,11 @@ function removedInterval(
   return UNKNOWN_HANDOFF;
 }
 
-function labelHandoff(snapshot, witnesses) {
+function labelHandoff(snapshot, witnesses, marker = snapshot.pr.head && reviewMarker(snapshot)) {
   const { pr } = snapshot;
   if (!pr.head) {
     return issueHandoff(snapshot);
   }
-  const marker = reviewMarker(snapshot);
   const handoff = prLabelHandoff(snapshot, witnesses, marker);
   if (!handoff.released) {
     return handoff;
@@ -1026,9 +1026,8 @@ function overlappingReviewStart(snapshot, marker, handoff) {
   return Math.min(handoff.since, currentHeadWait(snapshot, marker, applied, status, before));
 }
 
-function reminderStart(snapshot, ci, handoff) {
-  const marker = reviewMarker(snapshot);
-  const reviewStart = overlappingReviewStart(snapshot, marker, handoff);
+function waitTimes(snapshot, ci, handoff, marker) {
+  let reviewStart = overlappingReviewStart(snapshot, marker, handoff);
   let since = reviewStart ?? Infinity;
   const intervals = [
     ...(ci.approvalIntervals ?? []),
@@ -1037,18 +1036,20 @@ function reminderStart(snapshot, ci, handoff) {
   ].filter((interval) => interval.since > 0 && interval.through >= interval.since);
   for (const interval of intervals.toSorted((a, b) => b.since - a.since)) {
     if (interval.through >= since && interval.since < since) {
-      since = reviewAtApproval(snapshot, marker, handoff, interval.since);
+      const priorReview = reviewAtApproval(snapshot, marker, handoff, interval.since);
+      since = priorReview ?? interval.since;
+      reviewStart = priorReview ?? reviewStart;
     }
   }
-  return since;
+  return { since, reviewStart };
 }
 
 function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   if (!handoff.task && (handoff.released ? handoff.released < approvalStart : !marker?.handback)) {
-    return approvalStart;
+    return undefined;
   }
   if (!marker || marker.head !== snapshot.pr.head.sha) {
-    return approvalStart;
+    return undefined;
   }
   const changeRequests = (snapshot.changeRequests ?? []).filter(({ at }) => at <= approvalStart);
   const changeRequestedAt = Math.max(
@@ -1073,7 +1074,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   if (marker.at > approvalStart) {
     const active = PR_HANDOFFS.filter((name) => labels.includes(name));
     if (active.length !== 1) {
-      return approvalStart;
+      return undefined;
     }
     const applied = timeline.findLast(
       (event) => event.event === "labeled" && event.label?.name?.toLowerCase() === active[0],
@@ -1081,7 +1082,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     const since = time(applied?.created_at);
     const outgoing = typedOutgoing(historical, marker, active[0], since, approvalStart);
     if (!handoff.task && !handoff.released && !outgoing) {
-      return approvalStart;
+      return undefined;
     }
     const pushed = time(latestForcePush(historical)?.created_at);
     const reviewed = outgoing
@@ -1103,18 +1104,19 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     const authorAt = labelTime({ timeline }, AUTHOR_STATUSES, "labeled");
     if (
       !since ||
+      (start === approvalStart && !reviewed && !confirmed) ||
       (!outgoing && !confirmed && applied.actor?.id !== CLAWSWEEPER) ||
       !Number.isFinite(authorAt) ||
       (author.length && !authorAt) ||
       (authorAt && authorAt >= assigned) ||
       changeRequestedAt > (reviewed ?? (confirmed ? marker.assignmentStart : assigned))
     ) {
-      return approvalStart;
+      return undefined;
     }
     return start;
   }
   const prior = labelHandoff(historical, []);
-  return prior.task ? prior.since : approvalStart;
+  return prior.task ? prior.since : undefined;
 }
 
 function activityAt(snapshot, witnesses, released, ignoredComment) {
@@ -1193,6 +1195,7 @@ export function verifiedReadyHandoff(snapshot, now = Date.now()) {
   const handoff = labelHandoff(
     snapshot,
     headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
+    marker,
   );
   if (
     handoff.task !== "review" ||
@@ -1204,6 +1207,115 @@ export function verifiedReadyHandoff(snapshot, now = Date.now()) {
     return { state: "unknown", reason: "no verified ready handoff" };
   }
   return { state: "ready", since: handoff.since };
+}
+
+function pendingHandoff(snapshot, witnesses) {
+  const ci = snapshot.ci ?? ciHandoff(snapshot);
+  const marker = snapshot.pr.head ? reviewMarker(snapshot) : null;
+  const handoff = labelHandoff(snapshot, witnesses, marker);
+  const { task } = ci.task ? ci : handoff;
+  return {
+    ci,
+    handoff,
+    marker,
+    task,
+    ...(task && waitTimes(snapshot, ci, handoff, marker)),
+  };
+}
+
+export function verifiedMaintainerWait(snapshot, now) {
+  const { pr } = snapshot;
+  if (
+    snapshot.unstable ||
+    snapshot.historyProtection ||
+    snapshot.activityProtection ||
+    snapshot.unknownReviewer
+  ) {
+    return { state: "unknown" };
+  }
+  if (
+    pr.state !== "open" ||
+    pr.merged ||
+    pr.draft ||
+    snapshot.changeRequestedAt ||
+    securityProtection(snapshot.comments, pr)
+  ) {
+    return { state: "not-ready" };
+  }
+  const observed = pendingHandoff(
+    snapshot,
+    headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
+  );
+  const { ci, handoff, marker, task, reviewStart } = observed;
+  let { since } = observed;
+  if (ci.protection) {
+    return { state: "unknown" };
+  }
+  if (!task) {
+    return { state: handoff.protection ? "unknown" : "not-ready" };
+  }
+  const authorAt = labelTime(snapshot, AUTHOR_STATUSES, "labeled");
+  const activeAuthor = labelsOf(pr).some((label) => AUTHOR_STATUSES.includes(label));
+  let renewed = reviewStart > authorAt ? reviewStart : handoff.since;
+  if (!renewed && authorAt && handoff.released > Math.max(authorAt, ci.since)) {
+    renewed = reviewAtApproval(snapshot, marker, handoff, handoff.released - 1);
+    if (!renewed) {
+      return { state: "unknown" };
+    }
+  }
+  if (activeAuthor && !(authorAt && renewed > authorAt)) {
+    return { state: "not-ready" };
+  }
+  if (ci.task || since < handoff.since) {
+    const current = marker?.head === pr.head.sha ? marker : null;
+    if (current?.state === "needs-changes") {
+      return { state: "not-ready" };
+    }
+    const cleared = activeAuthor ? renewed : labelTime(snapshot, AUTHOR_STATUSES, "unlabeled");
+    if (
+      !Number.isFinite(authorAt) ||
+      !Number.isFinite(cleared) ||
+      (authorAt && cleared <= authorAt)
+    ) {
+      return { state: "unknown" };
+    }
+    if (authorAt) {
+      const resumed = renewed > authorAt ? Math.min(renewed, cleared) : cleared;
+      since = Math.max(since, resumed);
+    }
+    for (const request of snapshot.changeRequests) {
+      if (request.resumed) {
+        since = Math.max(since, request.until);
+      }
+    }
+    const returned = current?.reviews.find((review) => review.returned)?.at;
+    if (returned >= since) {
+      since = Math.min(...[ci.since, handoff.since].filter((start) => start > returned));
+      if (!Number.isFinite(since)) {
+        return { state: "not-ready" };
+      }
+    }
+  }
+  if (!since || since < time(pr.created_at) || since > now || ci.since > now || marker?.at > now) {
+    return { state: "unknown" };
+  }
+  for (const event of snapshot.timeline) {
+    if (event.event === "reopened" || event.event === "ready_for_review") {
+      const resumed = time(event.created_at);
+      if (!resumed || resumed > now) {
+        return { state: "unknown" };
+      }
+      since = Math.max(since, resumed);
+    }
+  }
+  return {
+    state: "ready",
+    task:
+      task === "review" && marker?.hold === "maintainer_decision" ? "maintainer decision" : task,
+    since,
+    runId: ci.runId,
+    commentId: (reviewStart || renewed) && marker?.commentId,
+  };
 }
 
 export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) {
@@ -1233,12 +1345,9 @@ export function evaluateItem(snapshot, now = Date.now(), ignoredComment = null) 
     return result("preserve", protectedReason);
   }
   const witnesses = head ? headWitnesses(snapshot).toSorted((a, b) => a.at - b.at) : [];
-  const ci = snapshot.ci ?? ciHandoff(snapshot);
-  const handoff = labelHandoff(snapshot, witnesses);
-  const pending = ci.task ? ci : handoff;
-  if (pending.task) {
-    const since = reminderStart(snapshot, ci, handoff);
-    return result("preserve", "maintainer-handoff", { task: pending.task, since });
+  const { ci, handoff, task, since } = pendingHandoff(snapshot, witnesses);
+  if (task) {
+    return result("preserve", "maintainer-handoff", { task, since });
   }
   if (ci.protection || handoff.protection) {
     return result("preserve", ci.protection || handoff.protection);
