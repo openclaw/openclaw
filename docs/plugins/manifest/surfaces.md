@@ -296,6 +296,8 @@ The server runs only while the plugin is enabled. Relative `command`, `args`, `c
 
 User configuration always wins. MCP App rendering and tool calls still need the MCP Apps setting and tool policy.
 
+Native MCP `headers` string values resolve `${VAR}` and `${VAR:-fallback}` from the Gateway environment when the enabled plugin configuration is loaded. `$${VAR}` preserves a literal reference; substituted values are not expanded again. Missing or empty required variables skip that server with a generic diagnostic, without exposing credentials or variable names. Other servers remain available. This does not expand URLs or arbitrary manifest fields, and does not change third-party bundle formats. Enable only plugins whose declared endpoints you trust: resolved headers are sent to those endpoints.
+
 ## UI capabilities
 
 `uiCapabilities` lists the kinds of UI the plugin adds. The plugin detail page shows them under **Capabilities**, before installation and whether or not the plugin is enabled.
