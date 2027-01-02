@@ -627,6 +627,7 @@ final class NodeAppModel {
     // that destination cannot replay a request that the prior view already handled.
     @ObservationIgnored private var consumedNewChatRequestID: Int = 0
     var dashboardNavigationRequestID: Int = 0
+    private(set) var archivedOpenChatCount = 0
     @ObservationIgnored private var consumedDashboardNavigationRequestID: Int = 0
     var gatewaySetupRequestID: Int = 0
     private(set) var pendingAgentDeepLinkPrompt: AgentDeepLinkPrompt?
@@ -4009,6 +4010,11 @@ extension NodeAppModel {
                 kind: .error,
                 action: .tryAgain { [weak self] in self?.requestLiveVoiceStart() }))
         }
+    }
+
+    func openChatWasArchived() {
+        guard self.chatPresentation.viewModel?.isAttachmentOwnerPinned != true else { return }
+        self.archivedOpenChatCount &+= 1
     }
 
     func requestNewChat() {
