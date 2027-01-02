@@ -8,6 +8,8 @@ read_when:
 
 Install a plugin with `openclaw plugins install`, and turn it on or off.
 
+If an agent asks you to approve a local archive, [check which format it needs](/cli/plugins/authoring#choose-how-to-install-a-local-plugin) before you build it.
+
 ## Install
 
 ```bash
