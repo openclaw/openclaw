@@ -111,6 +111,7 @@ export function HeaderSearchToggle(props: {
 
 type HeaderSearchProps = {
   leading?: JSX.Element;
+  trailing?: JSX.Element;
   label: string;
   placeholder?: string;
   query: string;
@@ -191,7 +192,7 @@ export function HeaderSearch(props: HeaderSearchProps) {
       ref={[
         (element) => (root = element),
         nativeListener("click", (event) => {
-          if (!(event.target instanceof Element && event.target.closest("button, input"))) {
+          if (!(event.target instanceof Element && event.target.closest("button, input, select"))) {
             focusInput();
           }
         }),
@@ -248,6 +249,7 @@ export function HeaderSearch(props: HeaderSearchProps) {
           <Icon name="x" />
         </button>
       </Show>
+      {props.trailing}
     </div>
   );
 }

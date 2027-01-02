@@ -6,8 +6,12 @@ import type {
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { isMissingFolderError } from "./folder-validation.ts";
-import { isAbsolutePath, sameAbsolutePath } from "./path.ts";
-import { resolvePlaceBrowserView, splitBrowserDraft } from "./place-browser-view.ts";
+import { isAbsolutePath } from "./path.ts";
+import {
+  matchesListedDirectory,
+  resolvePlaceBrowserView,
+  splitBrowserDraft,
+} from "./place-browser-view.ts";
 
 registerNewSessionSetupEnglish();
 
@@ -20,6 +24,7 @@ export class PlaceBrowserState {
   readCompletion: Promise<string | null> | null = null;
   error: string | null = null;
   activeIndex = -1;
+  private requestedDirectory?: string;
   private token = 0;
   private timer: ReturnType<typeof globalThis.setTimeout> | undefined;
 
@@ -68,8 +73,8 @@ export class PlaceBrowserState {
     const split = splitBrowserDraft(draft);
     return (
       !split ||
-      sameAbsolutePath(draft, this.listing.path) ||
-      sameAbsolutePath(split.directory, this.listing.path)
+      matchesListedDirectory(draft, this.listing.path, this.requestedDirectory) ||
+      matchesListedDirectory(split.directory, this.listing.path, this.requestedDirectory)
     );
   }
 
@@ -116,6 +121,7 @@ export class PlaceBrowserState {
   reset() {
     this.cancelPending();
     this.listing = null;
+    this.requestedDirectory = undefined;
     this.draft = "";
     this.loading = false;
     this.error = null;
@@ -124,7 +130,12 @@ export class PlaceBrowserState {
 
   view() {
     const draft = this.draft.trim();
-    return resolvePlaceBrowserView({ listing: this.listing, draft, loading: this.loading });
+    return resolvePlaceBrowserView({
+      listing: this.listing,
+      requestedDirectory: this.requestedDirectory,
+      draft,
+      loading: this.loading,
+    });
   }
 
   private cancelPending() {
@@ -146,6 +157,7 @@ export class PlaceBrowserState {
         return null;
       }
       this.listing = listing;
+      this.requestedDirectory = path;
       if (mode !== "typing" && this.draft === draftAtRequest) {
         this.draft = listing.path;
       }

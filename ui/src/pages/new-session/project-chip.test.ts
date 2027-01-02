@@ -26,22 +26,43 @@ describe("What chip state", () => {
       recents: [],
       projectQuery: query,
     });
-    expect(state.recents).toHaveLength(expectedRecents);
-    expect(state.showWorkspace).toBe(showWorkspace);
+    expect(state.recentItems()).toHaveLength(expectedRecents);
+    expect(
+      state.recentItems().some((row) => row.kind === "folder" && row.folder === "/workspace"),
+    ).toBe(showWorkspace);
   });
 
-  it("matches canonically equivalent Unicode in the workspace row", () => {
-    const nfcQuery = "Caf\u00e9";
-    const nfdWorkspace = "/workspace/Cafe\u0301";
-    expect(pathDisplayName(nfdWorkspace)).not.toBe(nfcQuery);
+  it.each([
+    ["/workspace/Cafe\u0301", "Caf\u00e9"],
+    ["/workspace/J\u030c", "\u01f0"],
+  ])("matches canonically equivalent Unicode in workspace %s", (workspace, projectQuery) => {
+    expect(pathDisplayName(workspace)).not.toBe(projectQuery);
     const state = resolveProjectChip({
       folder: "",
-      workspace: nfdWorkspace,
+      workspace,
       selectedRemoteProject: null,
       recents: [],
-      projectQuery: nfcQuery,
+      projectQuery,
     });
-    expect(state.showWorkspace).toBe(true);
+    expect(state.recentItems()).toMatchObject([{ kind: "folder", folder: workspace }]);
+  });
+
+  it("keeps one workspace in its recent position across equivalent paths", () => {
+    const workspace = "C:\\Work\\Console";
+    const folder = { kind: "folder" as const, folder: "C:/work/app", displayName: "app" };
+    const alias = "c:/work/console/";
+    const params = {
+      folder: workspace,
+      workspace,
+      selectedRemoteProject: null,
+      recents: [folder, { ...folder, folder: alias, displayName: "console" }],
+    };
+    const row = { kind: "folder", folder: workspace, displayName: "Console" };
+    expect(resolveProjectChip({ ...params, projectQuery: "work" }).recentItems()).toEqual([
+      folder,
+      row,
+    ]);
+    expect(resolveProjectChip({ ...params, projectQuery: alias }).recentItems()).toEqual([row]);
   });
 
   it("omits project recents already shown in the project list", () => {
@@ -68,27 +89,42 @@ describe("What chip state", () => {
       projectQuery: "",
     });
 
-    expect(state.recents).toEqual([folderRecent, repositoryRecent]);
+    expect(state.recentItems()).toEqual([
+      { kind: "folder", folder: "/workspace", displayName: "workspace" },
+      folderRecent,
+      repositoryRecent,
+    ]);
     expect(state.label).toBe("acme-labs/console");
   });
 
   it.each([
-    { name: "beside the workspace row", workspace: "/workspace", expected: 4 },
-    { name: "without a workspace row", workspace: "", expected: 5 },
+    { name: "beside the workspace row", workspace: "/workspace", expected: [0, 1, 2, 3] },
+    { name: "without a workspace row", workspace: "", expected: [0, 1, 2, 3, 4] },
+    {
+      name: "with a workspace already second in Recent",
+      workspace: "/work/folder-1",
+      expected: [0, 1, 2, 3, 4],
+    },
+    {
+      name: "with the workspace outside the preview",
+      workspace: "/work/folder-6",
+      expected: [0, 1, 2, 3, 6],
+    },
   ])("keeps Recent to five rows $name", ({ workspace, expected }) => {
     const recents = Array.from({ length: 8 }, (_, index) => ({
       kind: "folder" as const,
       folder: `/work/folder-${index}`,
       displayName: `folder-${index}`,
     }));
-    const state = resolveProjectChip({
-      folder: "",
-      workspace,
-      selectedRemoteProject: null,
-      recents,
-      projectQuery: "",
-    });
-    expect(state.recents).toEqual(recents.slice(0, expected));
+    const params = { folder: "", workspace, selectedRemoteProject: null, recents };
+    const state = resolveProjectChip({ ...params, projectQuery: "" });
+    const expectedRows = expected.map((index) => recents[index]);
+    if (workspace === "/workspace") {
+      expectedRows.unshift({ kind: "folder", folder: workspace, displayName: "workspace" });
+    }
+    expect(state.recentItems()).toEqual(expectedRows);
+    const filtered = resolveProjectChip({ ...params, projectQuery: "FOLDER-7" });
+    expect(filtered.recentItems()).toEqual([recents[7]]);
   });
 
   it.each([

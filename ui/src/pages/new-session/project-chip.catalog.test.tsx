@@ -225,7 +225,8 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
         repositoryIdentity: "acme-labs/cafe",
         source: "registered" as const,
       },
-      ...Array.from({ length: 5 }, (_, index) => ({
+      { id: "caron", displayName: "\u01f0", source: "registered" as const },
+      ...Array.from({ length: 4 }, (_, index) => ({
         id: `other-${index}`,
         displayName: `Other ${index}`,
         source: "registered" as const,
@@ -267,7 +268,80 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
   flush();
   expect(rows()).toHaveLength(1);
   expect(rows()[0]?.textContent).toContain("Cafe");
+  input.value = "J\u030c";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(rows().map((row) => row.dataset.value)).toEqual(["project:caron"]);
   view.unmount();
+});
+
+it("sorts without dropping the search or changing the selected project", async () => {
+  const fixture = createRepositoryFixture();
+  const projects = ["Alpha", "Bravo", "Charlie"].map((displayName) => ({
+    id: displayName.toLowerCase(),
+    displayName,
+    source: "registered" as const,
+  }));
+  fixture.request.mockResolvedValue({
+    projects,
+    recents: [{ kind: "project", projectId: "bravo", displayName: "Bravo" }],
+  });
+  prepareCatalog(fixture, true);
+  fixture.browser.selectProject({ kind: "local", project: projects[0]! });
+  const view = mountCatalog(fixture);
+  const rows = () =>
+    Array.from(view.container.querySelectorAll('[data-value^="project:"]'), (row) =>
+      row.textContent?.trim(),
+    );
+  await waitForSolid(() => expect(rows()).toEqual(["Bravo", "Alpha", "Charlie"]));
+  const input = view.getByRole<HTMLInputElement>("searchbox");
+  input.value = "l";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const order = view.getByRole<HTMLSelectElement>("combobox", {
+    name: "Sort projects and folders",
+  });
+  for (const value of ["reverse", "name"]) {
+    order.value = value;
+    order.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    expect(rows()).toEqual(value === "reverse" ? ["Charlie", "Alpha"] : ["Alpha", "Charlie"]);
+    expect(fixture.browser.projectId).toBe("alpha");
+  }
+});
+
+it("marks a selected workspace even when its saved path uses different separators", async () => {
+  const fixture = createRepositoryFixture();
+  fixture.request.mockResolvedValue({ projects: [] });
+  prepareCatalog(fixture, true);
+  const workspace = "C:\\Work\\Console";
+  vi.spyOn(fixture.state, "workspacePath").mockReturnValue(workspace);
+  vi.spyOn(fixture.state, "folder", "get").mockReturnValue("c:/work/console/");
+  const view = mountCatalog(fixture, undefined, workspace);
+  await waitForSolid(() =>
+    expect(view.getByRole("button", { name: "Console" }).getAttribute("aria-pressed")).toBe("true"),
+  );
+});
+
+it("distinguishes same-root workspaces when only their path matches", async () => {
+  const fixture = createRepositoryFixture();
+  const projects = ["main", "work"].map((agentId) => ({
+    id: `workspace:${agentId}`,
+    agentId,
+    displayName: "beacon",
+    repoRoot: "/work/studio/beacon",
+    source: "workspace" as const,
+  }));
+  fixture.request.mockResolvedValue({ projects });
+  prepareCatalog(fixture, true);
+  const view = mountCatalog(fixture);
+  await waitForSolid(() => expect(view.getByText("workspace:main")).not.toBeNull());
+  const input = view.getByRole<HTMLInputElement>("searchbox");
+  input.value = "/work/studio";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(view.getByText("workspace:main · /work/studio/beacon")).not.toBeNull();
+  view.getByRole("button", { name: /workspace:work · \/work\/studio\/beacon/ }).click();
+  expect(fixture.browser.projectId).toBe("workspace:work");
 });
 
 it("distinguishes saved checkouts of the same repository when selecting a project", async () => {
@@ -286,6 +360,11 @@ it("distinguishes saved checkouts of the same repository when selecting a projec
   await waitForSolid(() =>
     expect(view.getByText("acme/atlas · /checkouts/primary/atlas")).not.toBeNull(),
   );
+  const input = view.getByRole<HTMLInputElement>("searchbox");
+  input.value = "/checkouts/release";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(view.queryByText(/primary\/atlas/)).toBeNull();
   view.getByRole("button", { name: /release\/atlas/ }).click();
   expect(browser.projectId).toBe("release");
 });
