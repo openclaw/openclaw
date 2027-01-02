@@ -719,6 +719,12 @@ describe("application approval overlays", () => {
 
   it.each([
     ["approved", record("lost", "allowed", "allow-once"), "Allowed: echo lost", []],
+    [
+      "always approved by someone else",
+      record("lost", "allowed", "allow-always"),
+      "Always allowed: echo lost",
+      [],
+    ],
     ["denied by someone else", record("lost", "denied", "deny"), "Denied: echo lost", []],
     ["expired", record("lost", "expired"), "Expired: echo lost", []],
     ["gone", null, "Expired or no longer available: echo lost", []],
@@ -967,6 +973,74 @@ describe("application approval overlays", () => {
     },
   );
 
+  it.each(["after the lost answer", "before the lost answer", "before the decision is sent"])(
+    "settles an unknown result from the chat's record that arrives %s",
+    async (order) => {
+      vi.useFakeTimers();
+      vi.mocked(showToast).mockClear();
+      const answer = deferred<unknown>();
+      const request = vi.fn<RequestFn>(async (method) => {
+        if (method === "approval.resolve") {
+          return answer.promise;
+        }
+        if (method === "approval.get") {
+          throw new Error("gateway unavailable");
+        }
+        return [];
+      });
+      const { harness, overlays } = fixture(request);
+      await flushMicrotasks();
+      harness.emitApproval("saved", Date.now());
+      const decision = overlays.decideApproval("allow-once", "saved");
+      const sent = order !== "before the decision is sent";
+      if (sent) {
+        await vi.waitFor(() => expect(decisionsSent(request)).toBe(1));
+      }
+      const showInChat = () =>
+        overlays.reconcileApprovalTerminals(harness.gateway.snapshot.client!, [
+          {
+            sessionKey: "agent:main:main",
+            phase: "terminal",
+            updatedAtMs: 2,
+            approval: {
+              id: "saved",
+              status: "denied",
+              decision: "deny",
+              reason: "user",
+              presentation: {
+                kind: "exec",
+                commandText: "echo saved",
+                allowedDecisions: ["allow-once", "deny"],
+              },
+              urlPath: "/approve/saved",
+              createdAtMs: 1,
+              expiresAtMs: 10_000,
+              resolvedAtMs: 2,
+            },
+          },
+        ]);
+      if (order !== "after the lost answer") {
+        showInChat();
+      }
+      if (sent) {
+        answer.reject(new Error("request timed out"));
+      }
+      await vi.advanceTimersByTimeAsync(30_000);
+      await decision;
+      if (order === "after the lost answer") {
+        expectError(overlays, "saved", unconfirmed);
+        expectQueue(overlays, "saved");
+        showInChat();
+      }
+      expectQueue(overlays);
+      expectError(overlays, "saved", undefined);
+      expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
+        "Denied: echo saved",
+      ]);
+      expect(decisionsSent(request)).toBe(sent ? 1 : 0);
+    },
+  );
+
   it("drops an unknown result when the person changes", async () => {
     vi.useFakeTimers();
     const request = vi.fn<RequestFn>(async (method) => {
@@ -1111,6 +1185,50 @@ describe("application approval overlays", () => {
     expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([
       "Denied: echo late",
     ]);
+  });
+
+  it.each([
+    [
+      "the tool for the session",
+      "plugin",
+      { kind: "participant-session-grant", participant: "Carol", tool: "write" },
+      "Allowed for this session: echo late",
+    ],
+    [
+      "an automation's command for a limited time",
+      "exec",
+      {
+        kind: "standing-grant",
+        automation: "Nightly backup",
+        command: "echo late",
+        expiresInDays: 7,
+      },
+      "Allowed for later runs too: echo late",
+    ],
+    ["a command for good", "exec", undefined, "Always allowed: echo late"],
+    ["a plugin request without a saved grant", "plugin", undefined, "Allowed: echo late"],
+  ] as const)("says that someone else allowed %s", async (_name, kind, scope, text) => {
+    vi.mocked(showToast).mockClear();
+    const { approval: saved } = record("late", "allowed", "allow-always");
+    const allowedDecisions = ["allow-once", "allow-always", "deny"] as const;
+    const presentation =
+      kind === "exec"
+        ? { ...saved.presentation, allowedDecisions }
+        : {
+            kind,
+            title: "echo late",
+            description: "",
+            severity: "warning",
+            allowedDecisions,
+            scope: scope ?? null,
+          };
+    const { overlays } = fixture(
+      replyRequest(Promise.resolve({ applied: false, approval: { ...saved, presentation } })),
+    );
+    const pending = approval("late", 1_000);
+    const projected = { ...pending, kind, request: { ...pending.request, scope } };
+    await overlays.decideApproval("allow-once", "late", projected);
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual([text]);
   });
 
   it.each([

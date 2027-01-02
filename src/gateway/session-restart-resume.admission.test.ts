@@ -223,6 +223,87 @@ it("records a refusal when a saved Gateway requester has no snapshot", () =>
     expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
 
+it.each([
+  {
+    name: "channel",
+    route: { channel: "telegram", to: "telegram:123", accountId: "default", threadId: 42 },
+    expected: {
+      deliver: undefined,
+      deliveryContext: {
+        channel: "telegram",
+        to: "telegram:123",
+        accountId: "default",
+        threadId: 42,
+      },
+    },
+  },
+  {
+    name: "internal",
+    route: { channel: "webchat" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "channel without a recipient",
+    route: { channel: "telegram", accountId: "default" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "recipient without a channel",
+    route: { to: "telegram:123" },
+    expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
+  },
+  {
+    name: "older marker",
+    route: undefined,
+    expected: { deliver: undefined, deliveryContext: undefined },
+  },
+])("picks the reply target of a crashed turn from its saved route: $name", ({ route, expected }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:main" };
+    replaceSessionEntrySync(target, {
+      sessionId: "crashed-main",
+      updatedAt: 110,
+      startedAt: 110,
+      lifecycleRunId: "crashed-run",
+      delivery: {
+        kind: "external",
+        context: { channel: "telegram", to: "telegram:456", accountId: "default" },
+        origin: { provider: "telegram" },
+        route: { channel: "telegram", target: { to: "telegram:456" } },
+      },
+    });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {
+        sourceRunId: "crashed-run",
+        admittedSource: recordedRestartSource,
+        route,
+      },
+    });
+    const { resume } = spyOnResumeSources("crashed-route-resume");
+    const warn = vi.fn();
+    try {
+      const context = createContext([], () => cfg);
+      context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
+      await resumeMarkedSessions({
+        context,
+        signal: new AbortController().signal,
+        log: { warn },
+      });
+      expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
+      const options = resume.mock.calls[0]![1];
+      expect(options.expectedTarget?.deliveryContext).toMatchObject({ to: "telegram:456" });
+      expect({ deliver: options.deliver, deliveryContext: options.deliveryContext }).toEqual(
+        expected,
+      );
+    } finally {
+      resume.mockRestore();
+    }
+  }),
+);
+
 it.each(["interrupted", "earlier"] as const)(
   "resumes a crashed independent session beside an older registry row of its %s run",
   (rowRun) =>
@@ -643,6 +724,31 @@ it.each([
       { retained, parked: undefined, skip: "subagent", windows: undefined },
     ).marker,
   ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
+});
+
+it.each([
+  ["its own run", "child", true],
+  ["an unnamed run", undefined, true],
+  ["another run", "other", false],
+])("keeps a helper's tool list for a saved turn of %s", (_label, sourceRunId, limited) => {
+  const marker = {
+    sourceRunId,
+    operatorSource: recordedRestartSource,
+    sourcePolicy: { sender: { senderId: "111" }, toolsAllow: ["exec"] },
+  };
+  const { marker: resolved } = resolveStartupRestartMarker(
+    { sessionId: "child-session", updatedAt: 1, status: "killed", resumeAfterRestart: marker },
+    true,
+    {
+      retained: createSubagentRunRecord({ runId: "child", toolsAllow: [] }),
+      parked: undefined,
+      skip: "subagent",
+      windows: undefined,
+    },
+  );
+  expect(resolved).toEqual(
+    limited ? { ...marker, sourcePolicy: { sender: { senderId: "111" }, toolsAllow: [] } } : marker,
+  );
 });
 
 it("records one refusal and ends a yielded run whose requester was not saved", () =>

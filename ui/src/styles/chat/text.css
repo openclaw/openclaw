@@ -460,7 +460,7 @@
     margin-block-start: var(--chat-leading-table-clearance, 0px);
   }
 
-  .chat-virtual-row {
+  .chat-thread-inner {
     --chat-table-outset: clamp(
       0px,
       calc(
@@ -474,7 +474,7 @@
     );
   }
 
-  .chat--bubbles .chat-virtual-row {
+  .chat--bubbles .chat-thread-inner {
     --chat-table-outset: 0px;
   }
 
@@ -831,7 +831,7 @@
   outline-color: var(--text-strong);
 }
 
-.chat-composer-editor span.markdown-session-link,
+.chat-composer-link,
 :is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
   a.markdown-session-link {
   position: relative;
@@ -860,6 +860,7 @@
   }
 
   &::before,
+  &:where(button) > svg,
   &:where(.chat-reply-attribution *) > .session-link-icon {
     position: absolute;
     inset-inline-start: 0.2em;
@@ -896,15 +897,10 @@
   text-overflow: ellipsis;
 }
 
-.chat-composer-editor span.markdown-session-link,
 .chat-text a.markdown-session-link,
 .chat-text a.markdown-template-link {
   background: color-mix(in srgb, var(--github-item-bg) 60%, var(--bg));
   font-weight: 400;
-}
-
-.chat-composer-editor span.markdown-session-link {
-  cursor: text;
 }
 
 .chat-text a.markdown-template-link {

@@ -179,20 +179,27 @@ export async function disposeMcpClient(
     }
   };
   try {
-    const graceful = (async () => {
+    const remote = (async () => {
       if (session.transportType === "streamable-http") {
         try {
-          await session.transport.terminateSession?.();
+          const termination = session.transport.terminateSession?.();
+          if (termination && !(await settlesWithin(termination, timeoutMs))) {
+            logWarn(
+              "bundle-mcp: remote session termination did not settle in time; continuing local cleanup",
+            );
+          }
         } catch {
           logWarn(
             "bundle-mcp: remote session termination was not confirmed; continuing local cleanup",
           );
         }
       }
+    })();
+    const graceful = (async () => {
       await ignoreCloseFailure(() => session.transport.close());
       await ignoreCloseFailure(() => session.client.close());
     })();
-    const closed = await settlesWithin(graceful, timeoutMs);
+    const [closed] = await Promise.all([settlesWithin(graceful, timeoutMs), remote]);
     if (closed) {
       return failed ? "uncertain" : "closed";
     }

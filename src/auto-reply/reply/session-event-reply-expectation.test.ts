@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { withinTest } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support.js";
 import {
   createClaudeCliBackends,
@@ -17,9 +17,12 @@ import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-suppor
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import {
   type DiagnosticEventPayload,
+  type DiagnosticExporterPrivateData,
+  onTrustedInternalDiagnosticEvent,
   waitForDiagnosticEventsDrained,
   onInternalDiagnosticEvent,
 } from "../../infra/diagnostic-events.js";
+import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
 import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
@@ -29,6 +32,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
+import { admitReplyTurn } from "./reply-turn-admission.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -51,6 +55,8 @@ await Promise.all([
 
 it.for([
   { trigger: "cron", trace: "new" },
+  { trigger: "cron", trace: "inherited" },
+  { trigger: "cron", trace: "queued" },
   { trigger: "event", trace: "new" },
   { trigger: "event", trace: "inherited" },
   { trigger: "event", trace: "off" },
@@ -72,7 +78,20 @@ it.for([
         },
       });
       const target = { agentId: "main", sessionKey: "agent:main:dashboard:trace-test" };
-      await replaceSessionEntry(target, { sessionId: randomUUID(), updatedAt: Date.now() });
+      const sessionId = randomUUID();
+      await replaceSessionEntry(target, { sessionId, updatedAt: Date.now() });
+      const queued = Promise.withResolvers<void>();
+      const active =
+        trace === "queued"
+          ? await admitReplyTurn({
+              ...target,
+              sessionId,
+              storePath: (await captureSessionEventTargetForHost(target.agentId, target.sessionKey))
+                .storePath,
+              kind: "visible",
+              resetTriggered: false,
+            })
+          : undefined;
       using reply = vi.spyOn(cli, "runCliBeforeAgentReply").mockImplementation(async (params) => {
         params.onExecutionPhase?.({
           phase: "before_agent_reply",
@@ -98,14 +117,34 @@ it.for([
           include: ["message.dispatch.started", "message.processed", "harness.run.started"],
         }),
       );
-      const inherited = trace === "inherited" ? createDiagnosticTraceContext() : undefined;
-      const result = await runWithDiagnosticTraceContext(inherited, async () =>
+      const jobs: unknown[] = [];
+      onTestFinished(
+        onTrustedInternalDiagnosticEvent(
+          markTrustedOtelDiagnosticListener(
+            (event, _metadata, data: DiagnosticExporterPrivateData) => {
+              if (event.type === "message.processed" || event.type === "harness.run.started") {
+                jobs.push(data.cronJob);
+              }
+            },
+          ),
+        ),
+      );
+      const inherited =
+        trace === "inherited" || trace === "queued" ? createDiagnosticTraceContext() : undefined;
+      const pending = runWithDiagnosticTraceContext(inherited, async () =>
         trigger === "cron"
           ? runCronSessionTurn({
               ...TEST_SCHEDULED_TURN,
+              onLaneWait: (info) => {
+                if (info?.waiting) {
+                  queued.resolve();
+                }
+              },
               cfg,
               ...target,
               job: makeCronJob({
+                id: "scheduled-report",
+                displayName: "Daily report",
                 sessionTarget: `session:${target.sessionKey}`,
                 payload: { kind: "systemEvent", text: "check" },
               }),
@@ -120,22 +159,45 @@ it.for([
               abortSignal: signal,
             }).settled,
       );
+      if (active) {
+        if (active.status !== "owned") {
+          throw new Error("Expected an active foreground turn");
+        }
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(queued.promise, pending, "Scheduled turn never queued"),
+            signal,
+          );
+        } finally {
+          active.operation.complete();
+        }
+      }
+      const result = await pending;
       await waitForDiagnosticEventsDrained();
       expect(result.status).toBe(trigger === "cron" ? "ok" : "completed");
       expect(reply).toHaveBeenCalledOnce();
-      const [start, harness, processed] = events;
-      expect(events.map((event) => event.type)).toEqual([
-        "message.dispatch.started",
-        "harness.run.started",
-        "message.processed",
-      ]);
+      const start = events[0];
+      const harness = events.find((event) => event.type === "harness.run.started");
+      const processed = events.find((event) => event.type === "message.processed");
+      expect(events.map((event) => event.type)).toEqual(
+        trace === "queued"
+          ? ["message.dispatch.started", "message.processed", "harness.run.started"]
+          : ["message.dispatch.started", "harness.run.started", "message.processed"],
+      );
       expect(processed?.trace).toEqual(start?.trace);
       if (trace === "off") {
         expect(start?.trace).toBeUndefined();
         return;
       }
       expect(start?.trace?.spanId).toBeTruthy();
-      if (inherited) {
+      const job = trigger === "cron" ? { id: "scheduled-report", name: "Daily report" } : undefined;
+      expect(jobs).toEqual([job, job]);
+      if (inherited && trigger === "cron") {
+        expect(start?.trace).toMatchObject({
+          traceId: inherited.traceId,
+          parentSpanId: inherited.spanId,
+        });
+      } else if (inherited) {
         expect(start?.trace).toEqual(inherited);
       }
       expect(harness).toMatchObject({

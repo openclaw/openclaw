@@ -378,6 +378,29 @@ describe("origin warnings", () => {
     expectContains(warnings[0], fragments);
   });
 
+  it.each([
+    [{ work: { appId: "2" } }, 1],
+    [{}, 0],
+    [{ work: { appId: "2", enabled: false } }, 0],
+  ])("names cron settings that send to QQ without a bot for %j", async (accounts, count) => {
+    const to = "qqbot:c2c:M9";
+    const warnings = await collectWarnings({
+      channels: { qqbot: { appId: "1", accounts } },
+      cron: {
+        delivery: { to },
+        failureAlert: { channel: "qqbot", to, accountId: "default" },
+        agents: { main: { failureAlert: { channel: "qqbot", to } } },
+      },
+    });
+    expect(warnings).toHaveLength(count);
+    if (count > 0) {
+      expectContains(warnings[0], [
+        "naming a bot: cron.delivery, cron.agents.main.failureAlert.",
+        "one of: default, work.",
+      ]);
+    }
+  });
+
   it("names QQBot groups whose restricted policy leaves their tools available", async () => {
     const restricted = { toolPolicy: "restricted" };
     const none = { toolPolicy: "none" };
@@ -605,13 +628,16 @@ describe("origin warnings", () => {
     [{ "*": ["M9"] }, "qqbot", true],
     [{ "*": ["M9"], qqbot: [] }, "none", true],
     [{ "*": ["M9"] }, "openclaw-qqbot", false],
-  ])("says when Doctor removes added people: %j with %s", async (allowFrom, plugin, removes) => {
-    installed.records = { [plugin]: { version: "2.0.5" } };
-    const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
-    const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
-    expect(text).toContain("channels.qqbot.allowFrom names no one");
-    expect(text?.includes("Doctor removes them again if commands.allowFrom")).toBe(removes);
-  });
+  ])(
+    "says when Doctor keeps added people from approving: %j with %s",
+    async (allowFrom, plugin, moves) => {
+      installed.records = { [plugin]: { version: "2.0.5" } };
+      const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
+      const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
+      expect(text).toContain("channels.qqbot.allowFrom names no one");
+      expect(text?.includes("so they can't approve requests")).toBe(moves);
+    },
+  );
 
   it.each([
     [undefined, "openclaw-qqbot", undefined],

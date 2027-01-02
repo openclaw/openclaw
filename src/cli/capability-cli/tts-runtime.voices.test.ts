@@ -1,9 +1,26 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { runTtsVoices } from "./tts-runtime.js";
+import { ExpectedCliError } from "../expected-cli-error.js";
+import { runTtsProviders, runTtsVoices } from "./tts-runtime.js";
+
+it("distinguishes malformed Gateway TTS provider lists from empty and populated lists", async () => {
+  using rpc = vi.spyOn(await import("../../gateway/call.js"), "callGateway");
+  const message =
+    "Gateway tts.providers reply did not include a providers array. Try again, or contact the Gateway administrator if the problem persists.";
+  for (const payload of [{}, null, undefined, [], { providers: null }, { providers: {} }]) {
+    rpc.mockResolvedValueOnce(payload);
+    const run = runTtsProviders("gateway");
+    await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+    await expect(run).rejects.toMatchObject({ message, machineOutput: message });
+  }
+  rpc.mockResolvedValueOnce({ providers: [] });
+  await expect(runTtsProviders("gateway")).resolves.toEqual({ providers: [] });
+  rpc.mockResolvedValueOnce({ active: "test", providers: [{ id: "test", configured: true }] });
+  expect((await runTtsProviders("gateway")).providers).toMatchObject([{ selected: true }]);
+});
 
 it("lists voices with a saved API key while preserving an explicit TTS key", async () =>
   withOpenClawTestState(

@@ -497,6 +497,14 @@ function isReferenceableSkill(command: SlashCommandDef): boolean {
   return command.source === "skill" && command.skillReferenceable === true;
 }
 
+export function resolveSkillReference(name: string, commands: readonly SlashCommandDef[]) {
+  const lookup = name.toLowerCase().replaceAll("_", "-");
+  return (
+    commands.find((item) => isReferenceableSkill(item) && item.name === name) ??
+    commands.find((item) => isReferenceableSkill(item) && item.name.replaceAll("_", "-") === lookup)
+  );
+}
+
 export function getSkillCommandCompletions(
   filter: string,
   commands: readonly SlashCommandDef[] = SLASH_COMMANDS,

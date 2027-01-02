@@ -524,7 +524,10 @@ export function createProcessTool(
           );
         }
       };
-      const selected = session ?? finished;
+      const selected =
+        session?.durable?.restoredResult && !session.backgrounded
+          ? undefined
+          : (session ?? finished);
       if (!selected) {
         resetPollRetrySuggestion(sessionId);
         const matches = await findProcessesByShortId(
@@ -747,6 +750,7 @@ export function createProcessTool(
               request,
               cursorKeyMode,
               stdin.terminalName,
+              stdin.terminalName === undefined ? "\n" : "\r",
             );
             if (data.length === 0) {
               return failText("No key data provided.");

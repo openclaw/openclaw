@@ -1674,7 +1674,6 @@ const enSettings = {
       channel: "Release channel",
       checkForUpdates: "Check for updates",
       automaticUpdates: "Automatic updates",
-      automaticUpdatesDescription: "Automatic Dev updates require a Git checkout.",
       schedule: "Update schedule",
       scheduleDescription:
         "Times use the Gateway host's timezone, not this browser's. This controls when an update starts; rollout delays, idle checks, and the countdown still apply.",
@@ -2232,7 +2231,7 @@ const enSettings = {
       theme: "Theme",
       chooseTheme: "Choosing a different theme resets its fonts and accent colors.",
       nativeIOSThemeHint:
-        "Theme, color, and font choices customize the web Dashboard. This app follows Device → Appearance instead. Choosing a different theme resets its fonts and accent colors.",
+        "This app and the web Dashboard use the theme, accent, and fonts you choose. Light or dark follows Appearance in the app's Settings. Choosing a different theme resets its fonts and accent colors.",
       themeUnavailable: "{id} is unavailable. Using Claw for now.",
       background: {
         title: "Background",

@@ -156,11 +156,13 @@ function persistRequesterRecovery(
     {
       ...entry,
       ...lifecycle,
-      resumeAfterRestart: createRestartResumeMarker({
-        sourceRunId: runId,
-        admittedSource,
-        sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
-      }),
+      resumeAfterRestart:
+        recovery.deferredChatRecovery ??
+        createRestartResumeMarker({
+          sourceRunId: runId,
+          admittedSource,
+          sourcePolicy: (saved?.sourceRunId === runId && saved.sourcePolicy) || sourcePolicy,
+        }),
     },
     { canonicalPreviousEntry: entry, canonicalPreviousRow: selected?.row },
   );

@@ -16,17 +16,36 @@ export function isTemporaryStorageFailure(error: unknown): boolean {
   );
 }
 
+export function isDiskFull(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (cause) => classifyStorageFailure(cause) === "SQLITE_FULL",
+  );
+}
+
+export type StorageWait = {
+  signal: AbortSignal;
+  onWait?: (error: unknown) => void;
+  onDone?: () => void;
+};
+
 export async function saveWhenStorageAllows<T>(
   save: () => Promise<T>,
   signal: AbortSignal | undefined,
+  options: { mayHaveSaved?: (error: unknown) => boolean; onWait?: (error: unknown) => void } = {},
 ): Promise<T> {
   for (let delay = FIRST_RETRY_MS; ; delay = Math.min(delay * 2, LONGEST_RETRY_MS)) {
     try {
       return await save();
     } catch (error) {
-      if (!signal || signal.aborted || !isTemporaryStorageFailure(error)) {
+      if (
+        !signal ||
+        signal.aborted ||
+        options.mayHaveSaved?.(error) ||
+        !isTemporaryStorageFailure(error)
+      ) {
         throw error;
       }
+      options.onWait?.(error);
       await sleep(delay, undefined, { signal }).catch(() => {});
       if (signal.aborted) {
         throw error;

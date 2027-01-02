@@ -261,6 +261,7 @@ export async function admitChatSend(
   let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localInputAdmission = false;
+  let pendingInputBarrier: Promise<void> | undefined;
   let remotePlacement = false;
   let commitInitialInput = false;
   let initialSessionEntry: InternalSessionEntry | undefined;
@@ -515,6 +516,8 @@ export async function admitChatSend(
           acpMeta,
         );
         const idleForInput =
+          !pendingInputBarrier &&
+          !p.replacesQueued &&
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
@@ -586,6 +589,17 @@ export async function admitChatSend(
       beginSessionEffect({
         signal,
         producer: "chat-send",
+        deferInputUntil:
+          backingSessionId &&
+          request.ordinaryChat &&
+          !p.requireIdle &&
+          !request.activeSteer &&
+          !request.systemInputProvenance &&
+          (!p.queueMode || p.queueMode === "followup")
+            ? (ready) => {
+                pendingInputBarrier = ready;
+              }
+            : undefined,
         agentId,
         sourceInput: admittedRunAbort.entry?.input,
         inspectAwaitedOperation: () => {
@@ -941,6 +955,7 @@ export async function admitChatSend(
           sourceRef,
         }),
       localInputAdmission,
+      pendingInputBarrier,
       commitInitialInput,
       ...(handler?.resolvedWorktreeBase
         ? { resolvedWorktreeBase: handler.resolvedWorktreeBase }
