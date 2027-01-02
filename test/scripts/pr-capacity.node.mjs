@@ -362,12 +362,36 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).active, 10);
     assert.deepEqual(reads, [10]);
   });
-  for (const phase of ["during inventory", "before notice", "after notice", "during final read"]) {
-    it(`keeps the opening decision across a size label ${phase}`, async () => {
+  for (const action of ["synchronize", "edited"]) {
+    it(`skips quota inventory on ${action} unless a stale label needs cleanup`, async () => {
+      const h = harness(10, 0, 10, action);
+      let reads = 0;
+      const query = h.github.graphql;
+      h.github.graphql = (...args) => {
+        reads++;
+        return query(...args);
+      };
+      await h.label();
+      assert.equal(reads, 0);
+      h.rows.get(10).pr.labels.push({ name: LIMIT });
+      select(h, 10, action);
+      await h.label();
+      assert.deepEqual(h.rows.get(10).pr.labels, []);
+    });
+  }
+  for (const [phase, name] of [
+    ["during inventory", "size: M"],
+    ["before notice", "size: M"],
+    ["after notice", "size: M"],
+    ["during final read", "size: M"],
+    ["before notice", "beta-blocker"],
+    ["after notice", "docs"],
+  ]) {
+    it(`keeps the opening decision across ${name} ${phase}`, async () => {
       const h = harness(21);
       const row = h.rows.get(21);
       const label = () => {
-        row.pr.labels.push({ name: "size: M" });
+        row.pr.labels.push({ name });
         row.pr.updated_at = now;
       };
       if (phase === "after notice") {
@@ -391,7 +415,7 @@ describe("protected contributor capacity", () => {
       await h.run();
       assert.deepEqual(h.closed(), [21]);
       assert.equal(row.comments.length, 1);
-      assert.ok(row.pr.labels.some(({ name }) => name === "size: M"));
+      assert.ok(row.pr.labels.some((item) => item.name === name));
     });
   }
   it("still withholds closure when a hold arrives with a size label", async () => {

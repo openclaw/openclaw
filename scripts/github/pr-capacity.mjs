@@ -149,11 +149,25 @@ async function authorInventory(io, context, author) {
   throw new Error("Author inventory exceeds the bounded reader");
 }
 
+const advisoryLabels = new Set([
+  LIMIT_LABEL,
+  "beta-blocker",
+  "gateway",
+  "docs",
+  "cli",
+  "commands",
+  "scripts",
+  "docker",
+  "deploy: cloudflare",
+  "agents",
+]);
+
 export function capacityKey(pr) {
   return admissionKey({
     ...pr,
     labels: labelsOf(pr).filter(
-      (label) => label !== LIMIT_LABEL && !/^(?:size|plugin|channel|extensions): /.test(label),
+      (label) =>
+        !advisoryLabels.has(label) && !/^(?:size|plugin|channel|extensions|app): /.test(label),
     ),
   });
 }
@@ -378,15 +392,15 @@ export async function syncContributorCapacityLabel({
   context,
   core = console,
 }) {
-  if (!context.payload.pull_request) {
+  const candidate = context.payload.pull_request;
+  if (
+    !candidate ||
+    (!["opened", "reopened"].includes(context.payload.action) &&
+      !labelsOf(candidate).includes(LIMIT_LABEL))
+  ) {
     return;
   }
-  const result = await readContributorCapacity({
-    github,
-    checksGithub,
-    context,
-    candidate: context.payload.pull_request,
-  });
+  const result = await readContributorCapacity({ github, checksGithub, context, candidate });
   core.info(capacityMessage(result));
   if (!["admit", "restrict", "exempt"].includes(result.status)) {
     return;
