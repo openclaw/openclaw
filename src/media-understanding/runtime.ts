@@ -1,5 +1,9 @@
 import path from "node:path";
-import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import {
+  isTextMistakenForMedia,
+  kindFromMime,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
@@ -12,7 +16,6 @@ import { resolveAgentDir, resolveDefaultAgentDir } from "../agents/agent-scope.j
 import { resolveImageCompressionModelPolicy } from "../agents/image-compression-policy.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
-import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -229,8 +232,8 @@ async function runFileInScope(
         });
         if (
           media.classification.class === "image" &&
-          ((media.mime !== "image/bmp" && media.mime !== "image/gif") ||
-            readImageMetadataFromHeader(media.buffer))
+          media.mime &&
+          !isTextMistakenForMedia(media.buffer, media.mime)
         ) {
           attachment.mime = media.mime;
         }
