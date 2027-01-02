@@ -118,6 +118,12 @@ describe("check-workflows", () => {
     { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
     { store: "different-revision", expected: ["fallback"], status: 0 },
     { store: "missing-hook", expected: ["fallback"], status: 0 },
+    { store: "no-repos", expected: ["fallback"], status: 0 },
+    { store: "missing-checkout-marker", expected: ["fallback"], status: 0 },
+    { store: "partial-checkout-marker", expected: ["fallback"], status: 0 },
+    { store: "wrong-checkout", expected: ["fallback"], status: 0 },
+    { store: "wrong-repository", expected: ["fallback"], status: 0 },
+    { store: "missing-manifest", expected: ["fallback"], status: 0 },
     { store: "shared", expected: ["fallback"], status: 0 },
   ])(
     "chooses the offline prek runner only with a matching protected hook ($store)",
@@ -126,6 +132,26 @@ describe("check-workflows", () => {
       const base = realpathSync(temp);
       const bin = path.join(base, "bin");
       const home = path.join(base, "prek");
+      const repo = "https://github.com/rhysd/actionlint";
+      const rev = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
+      if (store !== "no-repos") {
+        const checkout = path.join(home, "repos", "checkout");
+        mkdirSync(checkout, { recursive: true });
+        if (store !== "missing-checkout-marker") {
+          writeFileSync(
+            path.join(checkout, ".prek-repo.json"),
+            store === "partial-checkout-marker"
+              ? "{"
+              : JSON.stringify({
+                  repo: store === "wrong-repository" ? "https://example.org/another" : repo,
+                  rev: store === "wrong-checkout" ? "previous" : rev,
+                }),
+          );
+        }
+        if (store !== "missing-manifest") {
+          writeFileSync(path.join(checkout, ".pre-commit-hooks.yaml"), "- id: actionlint\n");
+        }
+      }
       const hook = path.join(home, "hooks", "go-hook");
       const tools = path.join(hook, "bin");
       mkdirSync(bin);
@@ -155,11 +181,8 @@ describe("check-workflows", () => {
           schema_version: 1,
           language: "golang",
           repo: {
-            url: "https://github.com/rhysd/actionlint",
-            rev:
-              store === "different-revision"
-                ? "previous"
-                : "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
+            url: repo,
+            rev: store === "different-revision" ? "previous" : rev,
           },
           dependencies: [],
           env_path: hook,

@@ -1237,6 +1237,40 @@ function nearestCacheParent(dir: string) {
   return parent;
 }
 
+// Prek resolves the repository before it reuses an installed hook. Its
+// checkout marker and the compiled Go environment can be restored separately.
+function hasPrekCheckout(home: string, hook: GoHook) {
+  const repos = join(home, "repos");
+  if (!lstatSync(repos, { throwIfNoEntry: false })?.isDirectory()) {
+    return false;
+  }
+  return readdirSync(repos, { withFileTypes: true }).some((entry) => {
+    if (!entry.isDirectory()) {
+      return false;
+    }
+    const dir = join(repos, entry.name);
+    const marker = join(dir, ".prek-repo.json");
+    if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) {
+      return false;
+    }
+    try {
+      const source: { repo?: unknown; rev?: unknown } | null = JSON.parse(
+        readFileSync(marker, "utf8"),
+      );
+      return (
+        source?.repo === hook.repo &&
+        source.rev === hook.revision &&
+        lstatSync(join(dir, ".pre-commit-hooks.yaml"), { throwIfNoEntry: false })?.isFile() === true
+      );
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        return false;
+      }
+      throw error;
+    }
+  });
+}
+
 function protectedPrekHome(dir: string, hook: GoHook, cachedOnly: boolean) {
   if (cachedOnly && !existsSync(join(dir, "hooks"))) {
     return undefined;
@@ -1297,7 +1331,7 @@ function protectedPrekHome(dir: string, hook: GoHook, cachedOnly: boolean) {
       ready ||= state === "ready";
     }
   }
-  if (cachedOnly && !ready) {
+  if (cachedOnly && (!ready || !hasPrekCheckout(home, hook))) {
     return undefined;
   }
   accessSync(home, constants.W_OK);
