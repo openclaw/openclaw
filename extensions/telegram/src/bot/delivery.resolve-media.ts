@@ -8,7 +8,7 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isTelegramCloudApiRoot } from "../api-root.js";
+import { isTelegramCloudApiRoot, usesLocalTelegramMedia } from "../api-root.js";
 import {
   TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB,
   TelegramBotApiFileTooLargeError,
@@ -20,7 +20,15 @@ import {
   type TelegramTransport,
 } from "../fetch.js";
 import type { TelegramResolvedMedia } from "../message-cache-persistence.js";
-import { isRetryableTelegramApiError, readTelegramRetryAfterMs } from "../network-errors.js";
+import {
+  hasTelegramLocalGetFileDeadline,
+  isRetryableTelegramApiError,
+  readTelegramRetryAfterMs,
+} from "../network-errors.js";
+import {
+  type TelegramGetFileHeartbeat,
+  withTelegramGetFileHeartbeat,
+} from "../request-timeouts.js";
 import { cacheSticker, getCachedSticker } from "../sticker-cache.js";
 import { resolveTelegramPrimaryMedia } from "./helpers.js";
 import type { TelegramContext } from "./types.js";
@@ -102,14 +110,22 @@ function resolveMediaMetadata(msg: TelegramMediaContext["message"]) {
 async function resolveTelegramFileWithRetry(
   ctx: Pick<TelegramContext, "getFile">,
   signal: AbortSignal,
+  localBotApi: boolean,
+  localBackendHeartbeat?: TelegramGetFileHeartbeat,
 ): Promise<{ file_path?: string }> {
   const getFileSignal = signal as Parameters<TelegramContext["getFile"]>[0];
   try {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await ctx.getFile(getFileSignal);
+        return await withTelegramGetFileHeartbeat(localBackendHeartbeat, () =>
+          ctx.getFile(getFileSignal),
+        );
       } catch (err) {
-        if (attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS || !isRetryableGetFileError(err)) {
+        if (
+          (localBotApi && hasTelegramLocalGetFileDeadline(err)) ||
+          attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS ||
+          !isRetryableGetFileError(err)
+        ) {
           throw err;
         }
         logVerbose(`telegram: getFile retry ${attempt}/${TELEGRAM_GET_FILE_RETRY_ATTEMPTS}`);
@@ -222,6 +238,7 @@ export async function resolveMedia(params: {
   dangerouslyAllowPrivateNetwork?: boolean;
   abortSignal?: AbortSignal;
   budget: AbortSignal;
+  localBackendHeartbeat?: TelegramGetFileHeartbeat;
 }): Promise<(TelegramResolvedMedia & { path: string; fileName?: string }) | null> {
   const { ctx, ...downloadOptions } = params;
   const msg = ctx.message;
@@ -252,7 +269,17 @@ export async function resolveMedia(params: {
   const telegramFileName = metadata.fileName;
   const mimeType = metadata.mimeType;
   const saved = await (async (): Promise<Awaited<ReturnType<typeof saveRemoteMedia>>> => {
-    const file = await resolveTelegramFileWithRetry(ctx, signal);
+    const localBotApi = usesLocalTelegramMedia(
+      downloadOptions.apiRoot,
+      downloadOptions.trustedLocalFileRoots,
+    );
+    const localBackendHeartbeat = localBotApi ? downloadOptions.localBackendHeartbeat : undefined;
+    const file = await resolveTelegramFileWithRetry(
+      ctx,
+      signal,
+      localBotApi,
+      localBackendHeartbeat,
+    );
     if (!file.file_path) {
       throw new Error(`Telegram getFile returned no file_path${sticker ? " for sticker" : ""}`);
     }
@@ -309,8 +336,22 @@ export async function resolveMedia(params: {
     // The alternative-IP route pins api.telegram.org; the media guard rejects it for any
     // other apiRoot host, so a custom Bot API server downloads over the other routes only.
     const downloadHost = new URL(url).hostname;
+    let lastProgressAt: number | undefined;
     return await saveRemoteMedia({
       url,
+      onBodyProgress:
+        localBackendHeartbeat && localBackendHeartbeat.intervalMs > 0
+          ? () => {
+              const now = Date.now();
+              if (
+                lastProgressAt === undefined ||
+                now - lastProgressAt >= localBackendHeartbeat.intervalMs
+              ) {
+                lastProgressAt = now;
+                localBackendHeartbeat.heartbeat();
+              }
+            }
+          : undefined,
       fetchImpl,
       dispatcherAttempts: transport?.dispatcherAttempts?.filter(
         ({ dispatcherPolicy }) =>

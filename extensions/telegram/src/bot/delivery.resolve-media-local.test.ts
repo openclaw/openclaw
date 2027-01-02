@@ -10,6 +10,7 @@ import {
 } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { telegramBotInfoForTest } from "../bot.create-telegram-bot.test-support.js";
+import { asTelegramClientFetch, createTelegramClientFetch } from "../client-fetch.js";
 import { useTelegramHttpFixture } from "../send.telegram-http.test-support.js";
 import { resolveMedia } from "./delivery.resolve-media.js";
 import type { TelegramContext } from "./types.js";
@@ -364,6 +365,62 @@ describe("Telegram media acquisition through grammY and the media store", () => 
         expect(await outcome).toMatchObject({ error: { code: "http_error", status: 429 } });
         expect(fixture.requests).toHaveLength(1);
       }
+    },
+  );
+
+  it.each([true, false])(
+    "renews the claim on slow HTTP progress only for trusted local media (trusted=%s)",
+    async (trusted) => {
+      const bytes = await readFile(fixture.photoPath);
+      expect(bytes.length).toBeGreaterThan(18);
+      const start = Date.now();
+      let now = start;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      api = new Bot(fixture.cfg.channels.telegram.botToken, {
+        client: {
+          apiRoot: fixture.cfg.channels.telegram.apiRoot,
+          fetch: asTelegramClientFetch(
+            createTelegramClientFetch({
+              fetchImpl: asTelegramClientFetch(fetch),
+              localBotApi: trusted,
+            }),
+          ),
+        },
+      }).api;
+      const beats: number[] = [];
+      const sourceFetch = async () => {
+        let offset = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                now += 20_000;
+                const end = offset === 17 ? bytes.length : offset + 1;
+                controller.enqueue(bytes.subarray(offset, end));
+                offset = end;
+                if (offset === bytes.length) {
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { headers: { "content-type": "image/png" } },
+        );
+      };
+      const saved = await resolveMedia({
+        budget: new AbortController().signal,
+        ctx: context(),
+        token: fixture.cfg.channels.telegram.botToken,
+        apiRoot: fixture.cfg.channels.telegram.apiRoot,
+        trustedLocalFileRoots: trusted ? [state.stateDir] : undefined,
+        maxBytes: 1024,
+        localBackendHeartbeat: { heartbeat: () => beats.push(now - start), intervalMs: 100_000 },
+        transport: { fetch: sourceFetch, sourceFetch, close: async () => {} },
+      });
+      expect(saved?.contentType).toBe("image/png");
+      expect(now - start).toBe(360_000);
+      expect(beats).toEqual(trusted ? [0, 20_000, 120_000, 220_000, 320_000] : []);
     },
   );
 

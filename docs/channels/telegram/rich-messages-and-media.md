@@ -299,4 +299,12 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
 ### Inbound attachments that fail to download
 
-A message's attachments share two minutes for lookup and download, and replied-to media gets two more. If one fails, OpenClaw still delivers the message: the agent sees `[media unavailable: download failed]`, and the chat gets "⚠️ Failed to download media. Please try again." Other photos of an album still arrive. Send the failed attachment again to retry.
+By default, each Telegram `getFile` lookup has 30 seconds. Attachments in one message, album, or forwarded burst share two minutes for lookups and downloads. Replied-to media gets a separate two minutes.
+
+With a loopback HTTP or HTTPS `apiRoot` and configured `trustedLocalFileRoots`, each lookup has 150 seconds. Attachments and replied-to media each get a separate 630-second budget. Public endpoints and loopback URLs without trusted roots keep the defaults. OpenClaw can retry early connection failures. Once a lookup uses the full 150 seconds, OpenClaw skips that file. Later messages in the same chat or topic may wait longer.
+
+- **Single attachment.** The agent receives the text with `[media unavailable: download failed]`. OpenClaw normally warns the chat that the download failed.
+- **Album.** The agent receives the available files. The chat warning reports how many arrived and how many OpenClaw skipped.
+- **Quoted media.** The agent still receives the quoted text without the missing file. If only the quoted file fails, OpenClaw adds no unavailable-media marker and sends no chat warning.
+
+Resend a missing attachment to retry. If the Gateway stops during media processing before it hands the message to the agent, the queued update can be retried after restart.

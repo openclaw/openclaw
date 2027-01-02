@@ -282,6 +282,91 @@ describe("readRemoteMediaBuffer", () => {
     },
   );
 
+  it("reports each nonempty read without changing the saved bytes", async () => {
+    const onBodyProgress = vi.fn();
+    const saved = await saveMedia({
+      fetchImpl: makeResponseFetch([new Uint8Array(), new Uint8Array([1]), new Uint8Array([2])]),
+      onBodyProgress,
+    });
+
+    expect(onBodyProgress.mock.calls).toEqual([[], []]);
+    await expect(fs.readFile(saved.path)).resolves.toEqual(Buffer.from([1, 2]));
+  });
+
+  it.each([
+    {
+      kind: "fulfillment",
+      report: () => Promise.resolve(),
+      cause: new TypeError("onBodyProgress must be synchronous."),
+    },
+    {
+      kind: "rejection",
+      report: () => Promise.reject(new Error("progress failed")),
+      cause: new TypeError("onBodyProgress must be synchronous."),
+    },
+    {
+      kind: "throw",
+      report: () => {
+        throw new Error("progress failed");
+      },
+      cause: new Error("progress failed"),
+    },
+  ])(
+    "cancels a remote save on progress callback $kind without publishing partial bytes",
+    async ({ kind, report, cause }) => {
+      const body = makeCancelableStream([new Uint8Array([1]), new Uint8Array([2])]);
+      const onBodyProgress = vi
+        .fn<() => unknown>()
+        .mockReturnValueOnce(undefined)
+        .mockImplementationOnce(report);
+      const fetchImpl = vi.fn(async () => new Response(body.stream));
+      const subdir = `progress-${kind}`;
+
+      await expect(
+        saveMedia({ fetchImpl, onBodyProgress, subdir, readIdleTimeoutMs: 1_000 }),
+      ).rejects.toMatchObject({
+        name: "MediaFetchError",
+        code: "fetch_failed",
+        cause: { name: cause.name, message: cause.message },
+      });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(onBodyProgress).toHaveBeenCalledTimes(2);
+      expect(body.wasCanceled()).toBe(true);
+      await expect(
+        listFiles(path.join(tempHome.home, ".openclaw", "media", subdir)),
+      ).resolves.toEqual([]);
+    },
+  );
+
+  it("reports body progress without extending the whole-download deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const onBodyProgress = vi.fn();
+      let canceled = false;
+      const result = saveMedia({
+        fetchImpl: tricklingBodyFetch(20, () => {
+          canceled = true;
+        }),
+        readIdleTimeoutMs: 50,
+        bodyTimeoutMs: 200,
+        onBodyProgress,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(150);
+      expect(onBodyProgress).toHaveBeenCalled();
+      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(result).resolves.toMatchObject({
+        name: "MediaFetchError",
+        code: "fetch_failed",
+        cause: { name: "TimeoutError" },
+      });
+      expect(canceled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an unbounded body read when no caller budget is set", async () => {
     vi.useFakeTimers();
     try {

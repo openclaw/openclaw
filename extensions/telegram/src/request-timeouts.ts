@@ -6,6 +6,11 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 
 export const TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS = 45_000;
+export const TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS = 150_000;
+
+export class TelegramLocalGetFileDeadlineError extends Error {
+  readonly code = "ETIMEDOUT";
+}
 const TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const TELEGRAM_DEFAULT_LONG_POLL_TIMEOUT_SECONDS = 30;
 const TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS = 5;
@@ -63,12 +68,16 @@ export function resolveTelegramRequestTimeoutMs(
   method: string | null,
   timeoutSeconds?: unknown,
   uploadBytes?: number,
+  localBotApi = false,
 ): number | undefined {
   if (!method) {
     return undefined;
   }
   if (method === "getupdates") {
     return TELEGRAM_REQUEST_TIMEOUTS_MS.getupdates;
+  }
+  if (method === "getfile" && localBotApi) {
+    return TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS;
   }
   const baseTimeoutMs =
     TELEGRAM_REQUEST_TIMEOUTS_MS[method as keyof typeof TELEGRAM_REQUEST_TIMEOUTS_MS] ??
@@ -77,6 +86,32 @@ export function resolveTelegramRequestTimeoutMs(
     timeoutSeconds,
     Math.max(baseTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes)),
   );
+}
+
+export type TelegramGetFileHeartbeat = { heartbeat: () => void; intervalMs: number };
+const getFileHeartbeat = new AsyncLocalStorage<TelegramGetFileHeartbeat>();
+
+export function withTelegramGetFileHeartbeat<T>(
+  renewal: TelegramGetFileHeartbeat | undefined,
+  run: () => T,
+): T {
+  return renewal ? getFileHeartbeat.run(renewal, run) : run();
+}
+
+export function startTelegramGetFileHeartbeat(signal: AbortSignal) {
+  const renewal = getFileHeartbeat.getStore();
+  if (!renewal || !(renewal.intervalMs > 0)) {
+    return undefined;
+  }
+  renewal.heartbeat();
+  const timer = setInterval(renewal.heartbeat, renewal.intervalMs);
+  timer.unref?.();
+  const stop = () => clearInterval(timer);
+  signal.addEventListener("abort", stop, { once: true });
+  return () => {
+    signal.removeEventListener("abort", stop);
+    stop();
+  };
 }
 
 const telegramUploadBytesByFile = new WeakMap<object, number>();
