@@ -306,9 +306,7 @@ it("keeps single-line prose edits local and reparses combined indentation", asyn
         state.update({ changes: { from: doc.length, insert: "x" }, userEvent: "input.type" }).state
           .doc.length,
       ).toBe(doc.length + 1);
-      expect(
-        (stringify.mock.contexts as Text[]).some((text) => text.length >= 65_536),
-      ).toBe(false);
+      expect((stringify.mock.contexts as Text[]).some((text) => text.length >= 65_536)).toBe(false);
       expect(read.mock.calls.length).toBeLessThanOrEqual(8);
       expect(read.mock.calls.every(([from, to]) => (to ?? doc.length) - from < 100)).toBe(true);
     } finally {
