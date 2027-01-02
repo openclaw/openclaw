@@ -60,6 +60,7 @@ public final class OpenClawChatViewModel {
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
     public var openNewChat: (@MainActor () -> Void)?
+    public var onCurrentSessionArchived: (@MainActor () -> Void)?
     @ObservationIgnored var openingNewChatMessage = ""
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
@@ -198,6 +199,50 @@ public final class OpenClawChatViewModel {
     /// refetch; catalog-only changes (e.g. creating an empty group) alter no
     /// session rows and would otherwise stay stale until reconnect.
     public internal(set) var sessionGroupsRevision = 0
+    public internal(set) var sessionAccessRevision: UInt64 = 0
+
+    #if os(iOS)
+    private struct MediaAccess: Equatable {
+        let session: SessionSnapshot
+        let key: String
+        let sessionID: String
+        let lifecycle: String?
+        let revision: UInt64
+        let role: SessionSharingRole
+    }
+
+    private var confirmedMediaAccess: MediaAccess?
+
+    private func mediaAccess(for row: OpenClawChatSessionEntry) -> MediaAccess? {
+        guard row.invitedAccess == nil, let role = row.sharingRole, role == .owner || role == .admin,
+              let id = row.sessionId, !id.isEmpty else { return nil }
+        return MediaAccess(
+            session: self.currentSessionSnapshot(),
+            key: row.key,
+            sessionID: id,
+            lifecycle: row.lifecycleRevision,
+            revision: self.sessionAccessRevision,
+            role: role)
+    }
+
+    func confirmMediaAccess(from rows: [OpenClawChatSessionEntry]) {
+        guard let row = self.currentSessionEntry(),
+              let fresh = rows.first(where: { $0.key == row.key && $0.agentId == row.agentId }) else { return }
+        self.confirmedMediaAccess = self.mediaAccess(for: fresh)
+    }
+
+    public var allowsSavedSessionMedia: Bool {
+        guard let confirmedMediaAccess, let row = self.currentSessionEntry(),
+              self.sessionId == nil || self.sessionId == confirmedMediaAccess.sessionID else { return false }
+        return self.mediaAccess(for: row) == confirmedMediaAccess
+    }
+
+    public func refreshUnlistedMediaSession() async {
+        guard self.currentSessionEntry() == nil, self.openChatRowKey != nil else { return }
+        await self.fetchSessions(limit: 50, sessionSnapshot: self.currentSessionSnapshot(), openChatOnly: true)
+    }
+    #endif
+
     public internal(set) var sessionBranches: [OpenClawChatSessionBranch] = []
     public internal(set) var isLoadingSessionBranches = false
     @ObservationIgnored
@@ -403,8 +448,7 @@ public final class OpenClawChatViewModel {
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
     var sessionDisplayNamesRevision = 0
-    @ObservationIgnored var observedLegacyAddressedNames: [String: String?] = [:]
-    @ObservationIgnored var observedLegacyAddressedNamesOverflowed = false
+    @ObservationIgnored var observedLegacyAddressedNames = ObservedChatNames<String>()
     var unobservedLegacySessions: [OpenClawChatSessionEntry] {
         self._legacySessions
     }
@@ -488,6 +532,7 @@ public final class OpenClawChatViewModel {
 
     let haptics: OpenClawChatHaptics
     let transcriptCache: (any OpenClawChatTranscriptCache)?
+    let projectCatalog: ChatProjectCatalog
     @ObservationIgnored
     var transcriptCacheReadTask: Task<Void, Never>?
     @ObservationIgnored
@@ -649,8 +694,8 @@ public final class OpenClawChatViewModel {
     var lastIssuedHistoryRequestID: UInt64 = 0
     var latestAppliedHistoryRequestID: UInt64 = 0
     var historyMutationGeneration: UInt64 = 0
-    private var nextSessionsFetchRequestID: UInt64 = 0
-    private var latestAppliedSessionsFetchRequestID: UInt64 = 0
+    private(set) var nextSessionsFetchRequestID: UInt64 = 0
+    private(set) var latestAppliedSessionsFetchRequestID: UInt64 = 0
     /// Outbox replay waits for a sessions list from the current connection generation.
     var sessionMetadataGeneration: UInt64 = 0
     var readySessionMetadataGeneration: UInt64?
@@ -904,6 +949,8 @@ public final class OpenClawChatViewModel {
         self.displayProfileID = displayProfileID
         self.haptics = haptics
         self.transcriptCache = transcriptCache
+        self.projectCatalog = (transcriptCache as? OpenClawChatSQLiteTranscriptCache)?
+            .projectCatalog ?? ChatProjectCatalog()
         self.loadCachedSessions = loadCachedSessions
         self.modelPickerStore = modelPickerStore
         self.modelPickerFavorites = modelPickerStore.favorites
@@ -1511,6 +1558,7 @@ extension OpenClawChatViewModel {
                 return
             }
             let metadataGeneration = self.sessionMetadataGeneration
+            let accessRevision = self.sessionAccessRevision
             let settingsPatchRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
             let successfulSettingsPatchRequestID = self.lastSuccessfulSettingsPatchRequestIDsByTarget[target]
             let sidebarRead = self.sidebarData?.beginRead()
@@ -1536,7 +1584,9 @@ extension OpenClawChatViewModel {
             guard sessionsFetchRequestID > self.latestAppliedSessionsFetchRequestID else { return }
             // A list that straddles a patch or reconnect is stale. Retry in this
             // owner so bootstrap cannot discard its only authoritative refresh.
-            guard metadataGeneration == self.sessionMetadataGeneration else {
+            guard metadataGeneration == self.sessionMetadataGeneration,
+                  accessRevision == self.sessionAccessRevision
+            else {
                 overlappingSuccessfulSettingsPatchRequestID = nil
                 pendingSettingsPatchOverlapBaseline = nil
                 continue
@@ -1594,6 +1644,9 @@ extension OpenClawChatViewModel {
                 self.hasWholeRoster = true
             }
             self.readySessionMetadataGeneration = metadataGeneration
+            #if os(iOS)
+            self.confirmMediaAccess(from: res.sessions)
+            #endif
             self.syncSessionReactions()
             if self.healthOK {
                 reconcilePendingOutboxBranchScopes()
@@ -1828,6 +1881,14 @@ extension OpenClawChatViewModel {
         clearPendingRuns()
     }
 
+    func clearPreviousTranscriptState() {
+        self.replyTarget = nil
+        self.runMessageScopesByRunID.removeAll()
+        self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
+        self.narration = ChatNarration()
+    }
+
     func performReset() async {
         let session = self.currentSessionSnapshot()
         self.isLoading = true
@@ -1843,12 +1904,8 @@ extension OpenClawChatViewModel {
         }
 
         guard self.isCurrentSession(session) else { return }
-        self.replyTarget = nil
-        self.runMessageScopesByRunID.removeAll()
-        self.provisionalFinalMessagesByID.removeAll()
+        self.clearPreviousTranscriptState()
         self.shownReply = nil
-        self.sideQuestionIDsByReplyID.removeAll()
-        self.narration = ChatNarration()
         self.invalidateHistoryCursor(replacingCanonicalHistory: true)
         self.startBootstrap()
     }

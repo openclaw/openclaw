@@ -3,6 +3,7 @@ import {
   readScheduledIngressAutomationsScope,
   readScheduledOccurrenceAutomationsScope,
 } from "../cron/execution-context-registry.js";
+import { readCronReport } from "../infra/agent-run-registry.automation.js";
 import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 
 type AutomationsRunScope = Readonly<{
@@ -17,7 +18,10 @@ export function resolveAutomationsRunScope(
     readScheduledOccurrenceAutomationsScope(options) ??
     readScheduledIngressAutomationsScope(options);
   if (!scope) {
-    return { denied: false };
+    return {
+      selfJobId: readCronReport(options?.operationalRunInstance?.runId)?.jobId,
+      denied: false,
+    };
   }
   const selfJobId = readScheduledAutomationsSelfJobId(scope);
   return selfJobId ? { selfJobId, denied: false } : { denied: true };

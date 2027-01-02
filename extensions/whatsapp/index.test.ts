@@ -12,6 +12,8 @@ describe("whatsapp bundled entries", () => {
       noopPrefixes: [
         "channels.whatsapp",
         "channels.whatsapp.accounts.*.allowFrom",
+        "channels.whatsapp.accounts.*.groups",
+        "channels.whatsapp.accounts.*.direct",
         "messages.inbound",
         "messages.ackReactionScope",
       ],

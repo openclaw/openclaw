@@ -32,7 +32,10 @@ export async function readSelectedGatewayModelCatalog(
     method: "models.list",
     ...(params.preparedOnly ? { sharedStateMode: "read-only" as const } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
-    ...(params.refresh ? { caps: [GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REFRESH_WAIT] } : {}),
+    caps: [
+      ...(params.refresh ? [GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REFRESH_WAIT] : []),
+      GATEWAY_CLIENT_CAPS.MODEL_LISTING_EXPIRY,
+    ],
     requiredCapabilities: [GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG],
     ...(owner ? { localPortOverride: owner.port } : {}),
     params,

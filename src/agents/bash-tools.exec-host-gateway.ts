@@ -85,13 +85,15 @@ import {
   resolveExecHostApprovalContext,
   sendExecApprovalFollowupResult,
 } from "./bash-tools.exec-host-shared.js";
-import type { GatewayShellBinding } from "./bash-tools.exec-host-spawn.js";
+import {
+  resolveGatewayShellArgv,
+  type GatewayShellSelection,
+} from "./bash-tools.exec-host-spawn.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
-import { getShellConfig } from "./shell-utils.js";
 import { GatewayShellError } from "./workspace-write-scope.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
@@ -101,7 +103,7 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
 export async function processGatewayAllowlist(
-  params: ProcessGatewayAllowlistParams & { shellBinding?: GatewayShellBinding },
+  params: ProcessGatewayAllowlistParams & GatewayShellSelection,
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
@@ -124,15 +126,13 @@ export async function processGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
-  const shell =
-    params.shellBinding?.config ??
-    (process.platform === "win32" ? undefined : await getShellConfig());
   const shouldPrepareAllowlistExecution =
     hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
+  const shellArgv = await resolveGatewayShellArgv(params);
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
     enforcePlannedArgv: shouldPrepareAllowlistExecution,
-    shellArgv: shell && [shell.shell, ...shell.args],
+    shellArgv,
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,
@@ -1076,6 +1076,7 @@ export async function processGatewayAllowlist(
               title: params.title,
               execCommand: approvalDecision.execCommandOverride,
               shellBinding: params.shellBinding,
+              shellArgv: process.platform === "win32" ? shellArgv : undefined,
               settleShell: async (refused) => {
                 shellRefused = await refused;
               },

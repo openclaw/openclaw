@@ -56,6 +56,39 @@ describe("DevicesPage gateway lifecycle", () => {
     expect(page.container.textContent).toContain(t("devices.binding.execNodeBinding"));
   });
 
+  it("keeps the initial loading state when the route arrives before the connection", async () => {
+    const inventory = createDeferred<unknown>();
+    const pairing = createDeferred<unknown>();
+    const refresh = createDeferred<unknown>();
+    let reads = 0;
+    const { client } = clientFor(
+      vi.fn(async (method: string) => {
+        if (method === "device.pair.list") {
+          return ++reads === 1 ? pairing.promise : refresh.promise;
+        }
+        return method === "node.list" ? inventory.promise : responseFor(method);
+      }),
+    );
+    const snapshot = gatewaySnapshot(client);
+    const fixture = gatewayFixture({ ...snapshot, phase: "connecting", hello: null });
+    const page = mountPage(fixture);
+    expect(page.container.textContent).not.toContain(t("devices.binding.execNodeBinding"));
+    fixture.emitSnapshot(snapshot);
+    flush();
+    expect(page.container.textContent).not.toContain(t("devices.binding.execNodeBinding"));
+    inventory.resolve({ nodes: [{ nodeId: "studio", displayName: "Office Mac" }] });
+    await inventory.promise;
+    fixture.emitEvent("device.pair.requested", {});
+    flush();
+    expect(page.container.textContent).not.toContain(t("devices.binding.execNodeBinding"));
+    pairing.resolve({ paired: [], pending: [] });
+    await waitForSolid(() =>
+      expect(page.container.textContent).toContain(t("devices.binding.execNodeBinding")),
+    );
+    expect(reads).toBe(2);
+    refresh.resolve({ paired: [], pending: [] });
+  });
+
   it("keeps inventory usable and retires a held approval read on Gateway replacement", async () => {
     const policyMethod = "exec.approvals.get";
     const pending = createDeferred<unknown>();

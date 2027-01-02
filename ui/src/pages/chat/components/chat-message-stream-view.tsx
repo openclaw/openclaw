@@ -9,11 +9,9 @@ import type { ChatSubagentWait } from "../chat-subagent-wait.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { MessageRenderOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import {
-  prepareChatStreamRender,
-  resolveMessageActionDetails,
-} from "./chat-message-markdown-view.tsx";
+import { resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
 import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
+import { prepareChatStreamRender } from "./chat-position-projection.ts";
 import { resolveGroupReplyLine } from "./chat-reply-attribution.ts";
 import { ReplyLineView, ReplyLineConnector } from "./chat-reply-attribution.tsx";
 import type { ReplyConnectorElements } from "./chat-reply-connector.tsx";
@@ -217,7 +215,7 @@ export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGr
         {
           "chat-group--reply": hasReply(),
           "chat-group--working": !source(),
-          "chat-group--with-footer": startedAt() !== null,
+          "chat-group--with-footer": startedAt() !== null && !active(),
         },
       ]}
       data-chat-row-key={props.parts[0]?.key}
@@ -238,16 +236,14 @@ export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGr
       <Show when={hasAvatar()}>
         <ReplyLineConnector line={replyLine()} avatar={true} elements={replyElements} />
       </Show>
-      <Show when={startedAt() !== null}>
-        <div class="chat-group-footer" aria-hidden={active() ? "true" : undefined}>
-          <Show when={!active()}>
-            <div class="chat-group-footer__meta">
-              <span class="chat-sender-name">
-                {props.options.assistant?.name ?? t("sessionsView.assistant")}
-              </span>
-              <ChatTimestamp timestamp={startedAt()!} />
-            </div>
-          </Show>
+      <Show when={startedAt() !== null && !active()}>
+        <div class="chat-group-footer">
+          <div class="chat-group-footer__meta">
+            <span class="chat-sender-name">
+              {props.options.assistant?.name ?? t("sessionsView.assistant")}
+            </span>
+            <ChatTimestamp timestamp={startedAt()!} />
+          </div>
         </div>
       </Show>
     </div>

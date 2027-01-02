@@ -57,7 +57,7 @@ import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-di
 import {
   prepareHostExecSpawn,
   resolveExecLaunchEnv,
-  type GatewayShellBinding,
+  type GatewayShellSelection,
 } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
@@ -208,14 +208,13 @@ export async function runExecProcess({
   releaseSpawn: initialReleaseSpawn,
   onSettledBeforeNotify: initialOnSettledBeforeNotify,
   ...opts
-}: {
+}: GatewayShellSelection & {
   command: string;
   title?: string;
   spillOwner?: SpillOwner;
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
-  shellBinding?: GatewayShellBinding;
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;

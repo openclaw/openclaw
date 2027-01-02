@@ -124,7 +124,7 @@ it(
       };
 
       const failure = await agentCliCommand(
-        { message: "prove accepted-run transport-loss handling" },
+        { message: "prove accepted-run transport-loss handling", timeout: "5" },
         runtime,
       ).then(
         () => undefined,

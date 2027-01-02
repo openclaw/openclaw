@@ -1,6 +1,6 @@
 import { sql } from "kysely";
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
-import { hashText, type MemorySource } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
+import type { MemorySource } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import { isPostgresSqlConnection } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
   executeSqliteQuerySync,
@@ -8,6 +8,7 @@ import {
   getNodeSqliteKysely,
   runSqliteImmediateTransactionSync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { memoryChunkRowId } from "./manager-chunk-row-id.js";
 import {
   writeMemoryChunks,
   type IndexedMemoryChunk,
@@ -19,6 +20,8 @@ import {
   resolveMemoryVectorIndexState,
   VECTOR_REBUILD_META_KEY,
 } from "./manager-vector-rebuild-state.js";
+
+export * from "./manager-chunk-row-id.js";
 
 const SOURCE_WRITE_BATCH_SIZE = 128;
 const SOURCE_HEADER_BATCH_BYTES = 64 * 1024;
@@ -85,17 +88,6 @@ type SourceIndexState = {
   fts: { enabled: boolean; available: boolean };
   hasVectorTable?: boolean;
 };
-
-export function memoryChunkRowId(
-  source: MemorySource,
-  pathname: string,
-  chunk: Pick<IndexedMemoryChunk, "startLine" | "endLine" | "hash">,
-  model: string,
-): string {
-  return hashText(
-    `${source}:${pathname}:${chunk.startLine}:${chunk.endLine}:${chunk.hash}:${model}`,
-  );
-}
 
 export function readMemorySourceChunks(db: EngineConnection, source: MemorySource, path: string) {
   return executeSqliteQuerySync(

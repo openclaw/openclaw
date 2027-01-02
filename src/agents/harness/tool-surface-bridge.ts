@@ -31,6 +31,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     input.exactToolGrant
       ? {
           ...plan,
+          editorPreference: undefined,
           codeModeControlsEnabled: false,
           toolSearchControlsEnabled: false,
           exactGrantDisabledControls:

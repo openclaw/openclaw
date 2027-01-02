@@ -80,6 +80,7 @@ Each run checks the owner's current sign-in, role, and access-policy plugin:
 - If the owner's role allows less than before, the next run has less access too.
 - Without roles, a job keeps its access even if you change or remove its owner's `gateway.auth.identityScopes` entry later. Its access changes only when its owner changes the task itself (its prompt, tools, or command) or takes over the job; it then gets the access they are signed in with. A new schedule or description, or turning the job on or off, changes nothing. To stop it for certain, turn it off or delete it. With [roles](/concepts/multi-user), access is checked at every run.
 - If the owner can no longer sign in, the run is skipped and the job stays on. It works again when their sign-in returns.
+- If you create a job in a direct chat and OpenClaw confirms that no bot account on that channel accepts your messages any more, the job waits. It continues by itself when one does again.
 - If the owner can sign in but their role no longer includes `operator.write`, repeating jobs that run commands or scripts on the host stay on but do not run. They continue by themselves when access returns.
 - To stop a person's jobs, lower their role, delete their profile, or disable the jobs. Removing only their device is not enough.
 - If a role limits which models a person may use, that also applies to the jobs they saved while signed in. To choose an allowed model, use `--model`.

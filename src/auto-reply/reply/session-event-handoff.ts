@@ -70,7 +70,10 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
-import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import {
+  hasUnansweredSteeredUserInput,
+  owesJoinedChannelReply,
+} from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
@@ -90,6 +93,7 @@ import type { ReplyPayload } from "../types.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
+import { endsResultRetries } from "./result-retry-policy.js";
 import {
   prepareCronRunContinuationCleanup,
   prepareScheduledAutomationStart,
@@ -125,6 +129,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetMcpRequesterProfileId,
   readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
@@ -172,6 +177,9 @@ function wakeRouteMatchesOrigin(
     channel === "telegram" && value ? /^(.+):(?:direct-)?topic:([^:]+)$/i.exec(value) : null;
   const routeThread = stringifyRouteThreadId(route.threadId);
   const originThread = stringifyRouteThreadId(origin.messageThreadId);
+  if (channel === "discord" && peer === originThread && (routeThread ?? peer) === peer) {
+    return true;
+  }
   const originPeer = norm(origin.conversationId);
   const routeTopic = parseTelegramTopic(peer);
   const originTopic = parseTelegramTopic(originPeer);
@@ -461,7 +469,7 @@ export function enqueueSessionEventForHost(
     try {
       assertEffectCurrent();
       void progress
-        .sendNotice({
+        .sendNotice?.({
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
@@ -473,7 +481,7 @@ export function enqueueSessionEventForHost(
       log.warn("Restart progress unavailable; continuing the resumed turn");
     }
   };
-  const prepareStart = async (runId?: string, source?: "transport") => {
+  const prepareStart = async (runId?: string, source?: "transport", readerSignal?: AbortSignal) => {
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
@@ -488,14 +496,17 @@ export function enqueueSessionEventForHost(
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,
-      signal: startSignal,
+      signal: readerSignal ? AbortSignal.any([startSignal, readerSignal]) : startSignal,
       prepareCurrent,
       admission: automationAdmission,
       onReady: handoff ? undefined : bootstrapStart,
     });
     if (handoff) {
-      assertCurrent();
-      await handoff(assertCurrent, source);
+      const assertReaderCurrent = readerSignal
+        ? composeSessionSourceAssertion([assertCurrent, () => readerSignal.throwIfAborted()])
+        : assertCurrent;
+      assertReaderCurrent();
+      await handoff(assertReaderCurrent, source);
       if (source !== "transport") {
         start(runId);
       }
@@ -639,7 +650,9 @@ export function enqueueSessionEventForHost(
           : sentBeforeFailure === "delivered"
             ? "answered"
             : status === "failed" || unconfirmed
-              ? "failed"
+              ? startedAtMs === undefined || endsResultRetries(errorReason)
+                ? "blocked"
+                : "failed"
               : answered
                 ? "answered"
                 : undefined,
@@ -661,6 +674,17 @@ export function enqueueSessionEventForHost(
             terminalAuthRecovery: resolveCronAuthRecovery(failover),
           };
         }
+      }
+      const onlyPersonalReplyFailed =
+        status === "completed" &&
+        (delivery.deliveryError !== undefined || delivery.deliveryAmbiguous) &&
+        automationResult?.result?.outcome === "no_change" &&
+        owesJoinedChannelReply(operation);
+      if (onlyPersonalReplyFailed) {
+        deliverySuppressionReason = "silent";
+        delivery.deliveryError ??= "The chat did not confirm the answer to a joined message.";
+      } else if (delivery.deliveryAmbiguous) {
+        deliverySuppressionReason = undefined;
       }
       resolve({
         status,
@@ -727,8 +751,10 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     errorReason: () => errorReason,
+    joinedReplyOwed: () => owesJoinedChannelReply(operation),
     shouldSuppressFinal: (payload) =>
-      sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
+      (sourceDeliveryOutcome?.satisfiesSourceDelivery === true &&
+        !owesJoinedChannelReply(operation)) ||
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
         !hasUnansweredSteeredUserInput(operation)) ||
@@ -1007,7 +1033,10 @@ export function enqueueSessionEventForHost(
           options.source !== "device" &&
           !hasSessionEventOriginatingCaller(target),
         scheduledAutomation: withScheduledSessionProviderAdmission(
-          options.scheduledAutomation,
+          options.scheduledAutomation && {
+            ...options.scheduledAutomation,
+            readReplyRoute: () => delivery.channelRoute,
+          },
           (provider) => {
             waitingProvider = provider;
           },
@@ -1048,7 +1077,11 @@ export function enqueueSessionEventForHost(
           isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
-            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            ? {
+                execCompletion: true as const,
+                execSourceRunId: options.sourceRunId,
+                mcpRequesterProfileId: readSessionEventTargetMcpRequesterProfileId(target),
+              }
             : {}),
           suppressErrorNotice: options.execResultStored && options.suppressErrorDelivery,
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
@@ -1197,6 +1230,7 @@ export function enqueueSessionEventForHost(
               deliveryEvidence,
               prepareCurrent,
               outcome,
+              joinedReplyOwed: owesJoinedChannelReply(operation),
             });
             delivery.summary = terminal.summary ?? delivery.summary;
             nextCheckMs = terminal.nextCheckMs;

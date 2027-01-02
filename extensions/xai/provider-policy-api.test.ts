@@ -77,6 +77,19 @@ describe("xai provider thinking policy", () => {
     },
   );
 
+  it.each([{ efforts: ["low", "medium", "high", "max"] }, { efforts: ["low", "medium", "high"] }])(
+    "keeps the beta default within $efforts",
+    ({ efforts }) => {
+      const profile = resolveThinkingProfile({
+        provider: "xai",
+        modelId: "grok-5-beta",
+        compat: { supportedReasoningEfforts: efforts },
+      });
+      expect(profile.defaultLevel).toBe("medium");
+      expect(profile.levels.map(({ id }) => id)).toEqual(efforts);
+    },
+  );
+
   it.each([["xai", "grok-4.8"]])("exposes xhigh reasoning for %s/%s", (provider, modelId) => {
     expect(resolveThinkingProfile({ provider, modelId })).toEqual({
       levels: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }],

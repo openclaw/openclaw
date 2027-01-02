@@ -41,6 +41,22 @@ function prepareShellPath(params: HostShellRequest) {
 
 export type GatewayShellBinding = Awaited<ReturnType<typeof bindHostExecShell>>;
 
+export type GatewayShellSelection = {
+  shellBinding?: GatewayShellBinding;
+  shellArgv?: readonly [string, ...string[]];
+};
+
+export async function resolveGatewayShellArgv({
+  shellBinding,
+  shellArgv,
+}: GatewayShellSelection = {}): Promise<readonly [string, ...string[]]> {
+  if (shellArgv && !shellBinding) {
+    return shellArgv;
+  }
+  const { shell, args } = shellBinding?.config ?? (await getShellConfig());
+  return [shell, ...args];
+}
+
 export async function bindHostExecShell(request: HostShellRequest & { defaultCwd?: string }) {
   const expected = prepareShellPath({
     ...request,
@@ -70,16 +86,16 @@ export async function bindHostExecShell(request: HostShellRequest & { defaultCwd
 }
 
 export async function prepareHostExecSpawn(
-  params: HostShellRequest & {
-    execCommand?: string;
-    shellBinding?: GatewayShellBinding;
-    usePty: boolean;
-    durable?: boolean;
-    shellCheck?: string;
-  },
+  params: HostShellRequest &
+    GatewayShellSelection & {
+      execCommand?: string;
+      usePty: boolean;
+      durable?: boolean;
+      shellCheck?: string;
+    },
 ) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
-    const { shell, args: shellArgs } = params.shellBinding?.config ?? (await getShellConfig());
+    const [shell, ...shellArgs] = await resolveGatewayShellArgv(params);
     const prepared = prepareShellPath(params);
     await params.shellBinding?.assertRequest(params, prepared);
     const { env, shellPathBaseline, pathPrepend, githubBinDir } = prepared;

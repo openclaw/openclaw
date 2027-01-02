@@ -23,6 +23,28 @@ vi.mock("./shell-snapshot.js", async (original) => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
 
+it.each([false, true])("launches the inspected shell with pty=%s", async (usePty) => {
+  const { maybeWrapCommandWithShellSnapshot } = await import("./shell-snapshot.js");
+  vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementationOnce(
+    async ({ command }) => command,
+  );
+  const shellArgv = [
+    "C:\\PowerShell\\7\\pwsh.exe",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+  ] as const;
+  const command = "Write-Output 'two words'";
+  const prepared = await prepareHostExecSpawn({
+    command,
+    shellArgv,
+    workdir: tempDirs.make("openclaw-selected-shell-"),
+    env: {},
+    usePty,
+  });
+  expect(prepared.argv).toEqual([...shellArgv, command]);
+});
+
 it.skipIf(process.platform === "win32")(
   "allows only the newly required credential removal from a pending shell request",
   async () => {

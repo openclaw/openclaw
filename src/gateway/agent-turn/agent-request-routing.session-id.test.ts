@@ -23,6 +23,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import type { RespondFn } from "../server-methods/response-types.js";
 import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { prepareAgentRequestRouting } from "./agent-request-routing.js";
 import { createAgentTurnIo } from "./io.js";
@@ -30,8 +31,9 @@ import { createAgentTurnIo } from "./io.js";
 async function route(
   cfg: OpenClawConfig,
   request: Parameters<typeof prepareAgentRequestRouting>[0]["request"],
+  refused?: RespondFn,
 ) {
-  const respond = vi.fn();
+  const respond = refused ?? vi.fn<RespondFn>();
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
   const preflight = expectDefined(
     await prepareAgentRequestPreflight({
@@ -53,9 +55,62 @@ async function route(
     clearDedupe: vi.fn(),
     authorizeSession: async () => null,
   });
-  expect(respond).not.toHaveBeenCalled();
+  if (!refused) {
+    expect(respond).not.toHaveBeenCalled();
+  }
   return routing;
 }
+
+it.each([
+  { chat: "existing", create: false, sessionId: "first", runs: true },
+  { chat: "missing", create: false, sessionId: undefined, runs: false },
+  { chat: "missing", create: undefined, sessionId: undefined, runs: true },
+])(
+  "routes to a $chat chat with createSessionIfMissing=$create",
+  async ({ create, sessionId, runs }) => {
+    await withOpenClawTestState({ label: "missing-session" }, async (state) => {
+      const storePath = state.statePath("sessions.json");
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        session: { store: storePath },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      try {
+        const sessionKey = "agent:main:resend";
+        if (sessionId) {
+          await replaceSessionEntry(
+            { agentId: "main", storePath, sessionKey },
+            { sessionId, updatedAt: 1 },
+          );
+        }
+        const respond = vi.fn<RespondFn>();
+        const routing = await route(
+          cfg,
+          {
+            message: "hello",
+            sessionKey,
+            createSessionIfMissing: create,
+            idempotencyKey: "resend",
+          },
+          respond,
+        );
+        expect(Boolean(routing)).toBe(runs);
+        if (!runs) {
+          expect(respond).toHaveBeenCalledExactlyOnceWith(
+            false,
+            undefined,
+            expect.objectContaining({
+              message: expect.stringContaining("did not start a turn."),
+            }),
+          );
+        }
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    });
+  },
+);
 
 it("checks access to a chat found by session ID before waking recovery", async () => {
   await withOpenClawTestState({ label: "session-id-recovery" }, async (state) => {

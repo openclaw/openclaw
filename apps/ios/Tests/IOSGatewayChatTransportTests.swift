@@ -530,6 +530,12 @@ struct IOSGatewayChatTransportTests {
                     try String(decoding: JSONEncoder().encode(AgentIdentityResult(
                         agentid: #require(request.params["agentId"]?.value as? String),
                         name: "Assistant", namesource: "default", avatar: "A")), as: UTF8.self)
+                case "sessions.create" where request.params["projectId"] != nil:
+                    try String(decoding: JSONSerialization.data(withJSONObject: [
+                        "key": #require(request.params["key"]?.value as? String),
+                        "entry": ["projectId": "atlas"],
+                        "worktree": ["branch": "openclaw/plan"],
+                    ] as [String: Any]), as: UTF8.self)
                 case "sessions.create": #"{"key":"forked"}"#
                 case "talk.config": #"{"config":{"talk":{"resolved":{"provider":"elevenlabs","config":{}}}}}"#
                 case "chat.send":
@@ -1104,6 +1110,48 @@ struct IOSGatewayChatTransportTests {
                 OpenClawChatReactionIdentity(id: "profile-viewer", label: "Alex"),
                 OpenClawChatReactionIdentity(id: "profile-other"),
             ])]))
+    }
+
+    @Test @MainActor func `a queued chat retains the chosen project and worktree base`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "project-test")
+        try await self.withSessionTransport { transport, recorder in
+            let model = OpenClawChatViewModel(
+                sessionKey: "agent:reviewer:main", transport: transport,
+                sessionRoutingContract: "per-sender|main|system", outbox: store)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft())
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            let options = ChatProject(
+                id: "atlas", name: "Atlas", repository: nil, current: false, worktree: true,
+                head: "feature", defaultBranch: "main", branches: ["main", "develop"], isFolder: false)
+            model.chooseProject(.init(id: "atlas", name: "Atlas", worktree: false, branch: "feature"))
+            model.chooseProject(options.refreshedDestination(model.selectedProject))
+            #expect(model.selectedProject?.worktree == true)
+            #expect(model.selectedProject?.branch == "main")
+            model.chooseProject(.init(id: "atlas", name: "Atlas", worktree: true, branch: "develop"))
+            model.chooseProject(options.refreshedDestination(model.selectedProject))
+            model.input = "Plan the release"
+            model.applyTransportHealth(false)
+            await model.send()?.value
+            let queued = try #require(await store.loadCommands().first)
+            let settings = try #require(queued.newChatSettings)
+            #expect(settings.project?.id == "atlas")
+            #expect(queued.text == "Plan the release")
+            try await model.applyInitialSettings(settings, key: queued.deliverySessionKey, agentID: queued.agentID)
+            let requests = await recorder.all().filter { $0.method == "sessions.create" }
+            let params = try #require(requests.first?.params)
+            #expect(requests.count == 1)
+            #expect(params["key"]?.value as? String == queued.deliverySessionKey)
+            #expect(params["projectId"]?.value as? String == "atlas")
+            #expect(params["worktreeBaseRef"]?.value as? String == "develop")
+            #expect(params["worktree"]?.value as? Bool == true)
+            #expect(!model.canPickProject)
+        }
     }
 
     @Test func `new session roster preserves selectable choices on its captured connection`() async throws {

@@ -6,6 +6,7 @@ import { createServiceRuntimeInspectionFailure } from "../../daemon/service-runt
 import type { GatewayServiceCommandConfig } from "../../daemon/service-types.js";
 import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
 import { classifyPortListener } from "../../infra/ports-format.js";
+import { isFileLoggingSuppressed } from "../../logging/state.js";
 import { withTestDir } from "../../test-helpers/temp-dir.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
@@ -1121,8 +1122,21 @@ describe("printDaemonStatus", () => {
       signal: "SIGSEGV",
       version: "2026.11.6",
     };
-    printDaemonStatus({ service: runningService, gateway: { ...gateway, recentCrashes: [crash] } });
+    const loggedErrors: string[] = [];
+    runtime.error.mockImplementation((line) => {
+      if (!isFileLoggingSuppressed()) {
+        loggedErrors.push(line);
+      }
+    });
+    const scopeWarning = "Gateway service scopes disagree";
+    printDaemonStatus({
+      service: runningService,
+      gateway: { ...gateway, recentCrashes: [crash], duelingScopesWarning: scopeWarning },
+    });
     expect(output(runtime.error)).toContain("Previous Gateway run ended unexpectedly");
+    expect(output(runtime.error)).toContain(scopeWarning);
+    expect(loggedErrors).toContain(scopeWarning);
+    expect(loggedErrors.join("\n")).not.toContain("Previous Gateway run ended unexpectedly");
     expect(output(runtime.error)).toContain("SIGSEGV");
     expect(output(runtime.error)).toContain("2026.11.6");
     printDaemonStatus(

@@ -40,7 +40,7 @@ import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { buildGatewayExecApprovalDeniedToolResult } from "./bash-tools.exec-host-gateway.output.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
-import { bindHostExecShell } from "./bash-tools.exec-host-spawn.js";
+import { bindHostExecShell, resolveGatewayShellArgv } from "./bash-tools.exec-host-spawn.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import {
   buildExecRuntimeErrorOutcome,
@@ -383,7 +383,14 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       if (!params.command) {
         throw new Error("Provide a command to start.");
       }
-      await rejectUnsafeExecControlShellCommand(params.command, host);
+      const shellArgv =
+        host === "gateway" && process.platform === "win32"
+          ? await resolveGatewayShellArgv()
+          : undefined;
+      await rejectUnsafeExecControlShellCommand(
+        params.command,
+        shellArgv ? { platform: process.platform, shellArgv } : host,
+      );
       if (host === "gateway") {
         await defaults?.sandbox?.settleWorkspace?.();
         signal?.throwIfAborted();
@@ -625,6 +632,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           gatewayApproval = await processGatewayAllowlist({
             shellBinding,
             ...hostApprovalParams(),
+            shellArgv,
             shellPathBaseline,
             title,
             legacyScratchRequestedEnv,
@@ -730,6 +738,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
           shellBinding,
+          shellArgv,
           workdir,
           env,
           shellPathBaseline,

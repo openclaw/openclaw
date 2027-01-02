@@ -3,26 +3,35 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createRunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
+import { mutateSessionGoal } from "../../config/sessions/goals-operations.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { loadSessionEntryForAdmission as admit } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { persistSessionTranscriptTurn } from "../../config/sessions/session-accessor.transcript-turn.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
+import { captureSessionEntryCurrentCheckAsyncInternal } from "../../config/sessions/session-entry-current-check.js";
 import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-patch.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
+import { setSessionReactionAsync } from "../../config/sessions/session-reaction-store.js";
 import { initializeSessionTranscriptInWorker } from "../../config/sessions/session-transcript-initialization.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
+import { createSessionTranscriptHistoryPool } from "../../config/sessions/session-transcript-read-pools.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
 import {
   flushAgentToolUsage,
@@ -47,7 +56,21 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as cpu from "../../infra/worker-cpu.js";
+import {
+  getWorkerMemoryBudgetSnapshot,
+  initializeWorkerMemoryBudget,
+} from "../../infra/worker-memory-budget.js";
+import {
+  captureSessionEntryCurrentCheckAsync,
+  composeSessionEntryCommitGuards,
+} from "../../plugin-sdk/session-binding-runtime.js";
+import {
+  applySessionEntryPatch,
+  getSessionEntryAsync,
+} from "../../plugin-sdk/session-store-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -57,18 +80,24 @@ import * as native from "../../state/openclaw-agent-execution-native.js";
 import { prepareOpenClawAgentDatabaseIdentity as prepareIdentity } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState as state } from "../../state/openclaw-agent-write-admission-state.js";
 import * as admission from "../../state/openclaw-agent-write-admission.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createSqliteTrajectoryRuntimeSink as sink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
+import { handleGatewayRequest } from "../server-methods.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import * as backfill from "../session-row-transcript-backfill.js";
+import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
+import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
 } from "./sessions-mutations.native-consent.test-support.js";
+import { createSessionMutationTestClient } from "./sessions-mutations.owner.test-support.js";
 const { connection, client } = usePostgresTestHarness("chat_writers");
 describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const fixture = useMixedAgentPair("postgres", "postgres");
@@ -667,6 +696,633 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
+  async function captureSource({ scope }: Chat, kind?: string) {
+    const { agentId, sessionKey, storePath } = scope;
+    const check = await captureSessionEntryCurrentCheckAsync({
+      agentId,
+      sessionKey,
+      storePath,
+      fields: ["archivedAt"],
+      isActive: kind === "guarded" ? () => true : undefined,
+      alternatives:
+        kind === "conversation"
+          ? [
+              {
+                conversations: [
+                  {
+                    channel: "slack",
+                    accountId: "default",
+                    kind: "channel",
+                    peerId: "channel:C_SYNTHETIC",
+                    sessionKey: null,
+                  },
+                ],
+              },
+            ]
+          : undefined,
+      errorMessage: "Source changed during the patch",
+    });
+    onTestFinished(check.release);
+    return kind === "opaque"
+      ? composeSessionEntryCommitGuards([check.source], (assertSource) => assertSource())
+      : check.source;
+  }
+  it("saves a plugin title with two source checks while another chat is blocked", async () => {
+    const [a, b] = pair();
+    const [c, d] = pair();
+    const source = composeSessionEntryCommitGuards([
+      await captureSource(c),
+      await captureSource(d),
+    ]);
+    const blocked = await block(a);
+    await gate!.query("SAVEPOINT target");
+    await gate!.query(
+      `select session_key from ${b.schema}.session_nodes where current_session_id=$1 for update`,
+      [b.scope.sessionId],
+    );
+    const queued = pending(b.scope.storePath);
+    const patch = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        expected: { sessionId: b.scope.sessionId },
+        patch: { label: "Trip notes" },
+        authority: { kind: "source", source },
+        preserveActivity: true,
+        skipMaintenance: true,
+      }),
+    );
+    await poll(blocked).toBe(2);
+    for (const { key, scope } of [b, c, d]) {
+      const hash = createHash("sha256").update(`${key}:${scope.sessionKey}`).digest();
+      const probe = await client.query("select pg_try_advisory_xact_lock($1,$2) as free", [
+        hash.readInt32BE(0),
+        hash.readInt32BE(4),
+      ]);
+      expect(probe.rows).toEqual([{ free: false }]);
+    }
+    const later = track(
+      applySessionEntryPatch({
+        ...c.scope,
+        patch: { label: "Later" },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(queued).toBe(1);
+    await gate!.query("ROLLBACK TO target");
+    expect(await inTime(patch)).toMatchObject({ label: "Trip notes" });
+    expect(await inTime(later)).toMatchObject({ label: "Later" });
+    expect(await inTime(getSessionEntryAsync(b.scope))).toMatchObject({
+      label: "Trip notes",
+    });
+    expect(await blocked()).toBe(1);
+  });
+  it.each(["rename", "revision"])(
+    "applies a checked plugin title after a held same-chat %s",
+    async (kind) => {
+      const { a: target, to } = sharedConversation("Old label");
+      const { scope, schema } = target;
+      const source = await captureSource(chat());
+      const revision = kind === "revision" ? { lifecycleRevision: randomUUID() } : {};
+      const blocked = await hold();
+      await gate!.query(
+        `select session_key from ${schema}.session_nodes where current_session_id=$1 for update`,
+        [scope.sessionId],
+      );
+      const earlier = track(
+        applySessionEntryPatch({
+          ...scope,
+          patch: { label: "New label", ...revision },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(blocked).toBe(1);
+      const later = track(
+        applySessionEntryPatch({
+          ...scope,
+          expected: { sessionId: scope.sessionId, ...revision },
+          patch: { label: "Old label" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(() => {
+        const queued = state.queues.get(scope.storePath)?.pending[0];
+        return queued && !queued.resolveKeys;
+      }).toBe(true);
+      await gate!.query("ROLLBACK");
+      expect(await earlier).toMatchObject({ label: "New label", ...revision });
+      expect(await later).toMatchObject({ label: "Old label", ...revision });
+      expect(await getSessionEntryAsync(scope)).toMatchObject({ label: "Old label", ...revision });
+      const sql = `select label from ${schema}.conversations where delivery_target=$1`;
+      expect((await client.query(sql, [to])).rows).toEqual([{ label: "Old label" }]);
+    },
+  );
+  it("waits for an unrelated blocked chat when a checked source is contended", async () => {
+    const [a, b] = pair();
+    const d = chat();
+    const source = await captureSource(d);
+    const blocked = await block(a);
+    using earlier = await reserve(d);
+    const patch = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        patch: { label: "Ordered" },
+        authority: { kind: "source", source },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(() => {
+      const queued = state.queues.get(b.scope.storePath)?.pending[0];
+      return queued && !queued.resolveKeys;
+    }).toBe(true);
+    earlier.release();
+    await earlier.done;
+    expect(await blocked()).toBe(1);
+    expect(storeWriteQueued(b)).toBe(true);
+    await gate!.query("ROLLBACK");
+    expect(await patch).toMatchObject({ label: "Ordered" });
+    expect(await getSessionEntryAsync(b.scope)).toMatchObject({ label: "Ordered" });
+  });
+  it("saves a checked title and the next chat write when lean memory denies reader growth", async () => {
+    const [target, other] = pair();
+    const source = await captureSource(chat());
+    using blocker = await reserve(chat());
+    const original = sessionStoreLane.pool;
+    const pool = createSessionTranscriptHistoryPool(2);
+    const memoryProfile = (profile: "lean" | "standard") => ({
+      profile,
+      configured: profile,
+      reason: "explicit" as const,
+      memoryLimitSource: "host" as const,
+      memoryLimitBytes: 1024 ** 3,
+      cpus: 4,
+    });
+    const held = Promise.withResolvers<never>();
+    expect(getWorkerMemoryBudgetSnapshot()).toBeUndefined();
+    initializeWorkerMemoryBudget(memoryProfile("lean"), { memoryBudgetMiB: 1 });
+    sessionStoreLane.pool = pool;
+    const reader = pool.run(() => held.promise, { inputBytes: 1 });
+    const cleanup = Promise.allSettled([reader]);
+    try {
+      expect(pool.getSnapshot()).toMatchObject({ maxWorkers: 2, activeTasks: 1 });
+      const patch = track(
+        applySessionEntryPatch({
+          ...target.scope,
+          patch: { label: "Budgeted" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(() => getWorkerMemoryBudgetSnapshot()?.refusals).toBeGreaterThan(0);
+      const later = track(
+        applySessionEntryPatch({
+          ...other.scope,
+          patch: { label: "Independent" },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(pending(target.scope.storePath)).toBe(2);
+      await poll(() => storeWriteQueued(target)).toBe(true);
+      blocker.release();
+      expect(await inTime(Promise.all([patch, later]))).toMatchObject([
+        { label: "Budgeted" },
+        { label: "Independent" },
+      ]);
+    } finally {
+      held.reject(new Error("release reader"));
+      await cleanup;
+      sessionStoreLane.pool = original;
+      initializeWorkerMemoryBudget(memoryProfile("standard"), undefined);
+      await pool.close();
+    }
+    expect(await getSessionEntryAsync(target.scope)).toMatchObject({ label: "Budgeted" });
+    expect(await getSessionEntryAsync(other.scope)).toMatchObject({ label: "Independent" });
+  });
+  it.each(["workers", "bytes"])(
+    "saves a checked plugin title with a saturated store reader (%s)",
+    async (limit) => {
+      const [target, other] = pair();
+      const source = await captureSource(other);
+      const { pool } = sessionStoreLane;
+      const count = limit === "workers" ? pool.getSnapshot().maxWorkers : 1;
+      const inputBytes = limit === "bytes" ? DEFAULT_WORKER_PENDING_BYTES : 1;
+      const held = Promise.withResolvers<never>();
+      const readers = Array.from({ length: count }, () =>
+        pool.run(() => held.promise, { inputBytes }),
+      );
+      const cleanup = Promise.allSettled(readers);
+      try {
+        if (limit === "bytes") {
+          await expect(pool.run(() => held.promise, { inputBytes: 1 })).rejects.toMatchObject({
+            code: "overloaded",
+          });
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        } else {
+          await poll(() => pool.getSnapshot().activeTasks).toBe(count);
+        }
+        const patch = applySessionEntryPatch({
+          ...target.scope,
+          patch: { label: "Still saved" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        });
+        expect(await inTime(patch)).toMatchObject({ label: "Still saved" });
+      } finally {
+        if (limit === "bytes") {
+          vi.useRealTimers();
+        }
+        held.reject(new Error("release readers"));
+        await cleanup;
+      }
+      expect(await getSessionEntryAsync(target.scope)).toMatchObject({ label: "Still saved" });
+    },
+  );
+  it("honors abort during an advisory binding read", async () => {
+    const [target, other] = pair();
+    const source = await captureSource(other);
+    const { pool } = sessionStoreLane;
+    const abort = new AbortController();
+    const reason = new Error("patch canceled");
+    const read = pool.runDatabaseRead.bind(pool);
+    using attempt = vi.spyOn(pool, "runDatabaseRead").mockImplementationOnce(async (...args) => {
+      try {
+        return await read(...args);
+      } finally {
+        abort.abort(reason);
+      }
+    });
+    await expect(
+      applySessionEntryOperation(
+        target.scope,
+        { kind: "public-fields", patch: { label: "Canceled" } },
+        { workerGuard: { source }, signal: abort.signal, skipMaintenance: true },
+      ),
+    ).rejects.toBe(reason);
+    expect(attempt).toHaveBeenCalledOnce();
+    expect((await getSessionEntryAsync(target.scope))?.label).toBeUndefined();
+  });
+  it("refuses an entry patch if the source changed after preparation", async () => {
+    const [target, source] = pair();
+    const blocked = await hold();
+    await gate!.query("select pg_advisory_xact_lock($1)", [target.key]);
+    const patch = applySessionEntryPatch({
+      ...target.scope,
+      patch: { label: "stale" },
+      authority: { kind: "source", source: await captureSource(source) },
+      skipMaintenance: true,
+    });
+    const refused = track(expect(patch).rejects.toThrow("Source changed during the patch"));
+    await poll(blocked).toBe(1);
+    const sql = `update ${source.schema}.session_nodes set archived_at=123, entry_json=(entry_json::jsonb || '{"archivedAt":123}')::text where current_session_id=$1`;
+    expect((await gate!.query(sql, [source.scope.sessionId])).rowCount).toBe(1);
+    await gate!.query("COMMIT");
+    await refused;
+    expect((await getSessionEntryAsync(target.scope))?.label).toBeUndefined();
+  });
+  it.each(["opaque", "guarded", "conversation", "cross-store", "lifecycle"])(
+    "keeps %s entry predicates exclusive",
+    async (kind) => {
+      const [a, b] = pair();
+      const c = chat(undefined, kind === "cross-store" ? "secondary" : "main");
+      const source = await captureSource(c, kind);
+      const runId = randomUUID();
+      const ts = Date.now();
+      const blocked = await hold();
+      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+      const patch = track(
+        applySessionEntryOperation(
+          b.scope,
+          kind === "lifecycle"
+            ? {
+                kind: "lifecycle",
+                lifecycle: {
+                  canonicalKey: b.scope.sessionKey,
+                  exactCronRun: false,
+                  currentLifecycleGeneration: "current",
+                  event: {
+                    runId,
+                    ts,
+                    sessionId: b.scope.sessionId,
+                    lifecycleGeneration: "current",
+                    data: { phase: "start", startedAt: ts },
+                  },
+                },
+              }
+            : { kind: "fields", patch: { label: "checked" } },
+          {
+            workerGuard: { source },
+            skipMaintenance: true,
+          },
+        ),
+      );
+      await poll(blocked).toBe(1);
+      const later = send(a, "later");
+      await poll(pending(a.scope.storePath)).toBe(1);
+      await gate!.query("ROLLBACK");
+      expect(await patch).toMatchObject(
+        kind === "lifecycle" ? { lifecycleRunId: runId } : { label: "checked" },
+      );
+      await later;
+    },
+  );
+  async function goalSource({ scope }: Chat, field: "goal" | "pluginOwnerId") {
+    const { agentId, sessionKey, storePath } = scope;
+    const source = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId,
+      sessionKey,
+      storePath,
+      fields: [field],
+      errorMessage: "source changed",
+    });
+    onTestFinished(source.release);
+    return source.source;
+  }
+  function startGoal(
+    { scope }: Chat,
+    assertCurrent?: Parameters<typeof mutateSessionGoal>[0]["assertCurrent"],
+  ) {
+    return mutateSessionGoal({
+      ...scope,
+      expectedSessionId: scope.sessionId,
+      assertCurrent,
+      operation: { action: "start", operationId: "start", goalId: "goal", objective: "Review" },
+    });
+  }
+  function react({ scope }: Chat, messageId: string) {
+    return setSessionReactionAsync(scope, {
+      expectedSessionId: scope.sessionId,
+      messageId,
+      identityId: "reader",
+      emoji: "👍",
+    });
+  }
+  it("commits a reaction and a goal while another chat is blocked", async () => {
+    const [a, b] = pair();
+    const messageId = await send(b, "react here");
+    const source = await goalSource(b, "pluginOwnerId");
+    const blocked = await block(a);
+    const reaction = react(b, messageId);
+    const goal = startGoal(b, source);
+    const results = await Promise.all([inTime(reaction), inTime(goal)]);
+    expect(results).toMatchObject([{ changed: true }, { result: { goalId: "goal" } }]);
+    const sql = `select r.emoji, n.entry_json::jsonb->'goal'->>'objective' as objective
+      from ${b.schema}.session_nodes n join ${b.schema}.session_reactions r
+      on r.session_key=n.session_key and r.session_id=n.current_session_id
+      where n.session_key=$1 and r.message_id=$2`;
+    expect((await client.query(sql, [b.scope.sessionKey, messageId])).rows).toEqual([
+      { emoji: "👍", objective: "Review" },
+    ]);
+    expect(await blocked()).toBe(1);
+  });
+  it.each(["ordinary", "profile", "in-process", "same-chat", "opaque"])(
+    "orders a Gateway goal edit while another chat is blocked (%s)",
+    async (mode) => {
+      const [a, b] = pair();
+      await startGoal(b);
+      const { sessionKey, sessionId } = b.scope;
+      const context = createSessionMutationContext(await captureRuntimeConfigAsyncReader()());
+      const params = {
+        sessionKey,
+        sessionId,
+        action: "edit",
+        goalId: "goal",
+        objective: "Edited",
+        operationId: "edit",
+        issuedAtMs: Date.now(),
+      };
+      const method = "sessions.goal.update";
+      const expectedProfileId =
+        mode === "profile"
+          ? withEngineStoreAdmission(() => ensureProfileForEmail("goal-editor@example.test").id)
+          : undefined;
+      const requestClient = createSessionMutationTestClient(expectedProfileId);
+      delete requestClient.authenticatedUserId;
+      const respond = vi.fn();
+      const guard = mode === "same-chat" ? await goalSource(b, "pluginOwnerId") : undefined;
+      const blocked = await block(a);
+      const request = {
+        req: { type: "req" as const, id: "edit", method, params, expectedProfileId },
+        respond,
+        context,
+        client: requestClient,
+        isWebchatConnect: () => true,
+        sessionMutationCommitGuard: mode === "opaque" ? checkCurrent : guard,
+      };
+      if (mode === "in-process") {
+        bindInProcessRequestMutationAuthority(request, undefined, undefined);
+      }
+      const edit = track(handleGatewayRequest(request));
+      if (mode === "opaque") {
+        await poll(pending(a.scope.storePath)).toBe(1);
+        expect(respond).not.toHaveBeenCalled();
+        await gate!.query("ROLLBACK");
+      }
+      expect(await inTime(edit)).not.toBe("blocked");
+      expect(respond.mock.calls[0]).toMatchObject([
+        true,
+        { goal: { objective: "Edited" } },
+        undefined,
+      ]);
+      expect((await exact(b))?.goal?.objective).toBe("Edited");
+      expect(await blocked()).toBe(mode === "opaque" ? 0 : 1);
+    },
+  );
+  it("queues a reaction behind a keyed goal but admits another chat", async () => {
+    const [a, b] = pair();
+    const messageId = await send(b, "react here");
+    const blocked = await hold();
+    const sql = `select session_key from ${b.schema}.session_nodes where session_key=$1 for update`;
+    expect((await gate!.query(sql, [b.scope.sessionKey])).rowCount).toBe(1);
+    const goal = track(startGoal(b));
+    await poll(blocked).toBe(1);
+    const reaction = track(react(b, messageId));
+    await poll(pending(b.scope.storePath)).toBe(1);
+    expect(await inTime(startGoal(a))).toMatchObject({ result: { goalId: "goal" } });
+    expect(await blocked()).toBe(1);
+    await gate!.query("ROLLBACK");
+    expect((await goal).result.goal?.status).toBe("active");
+    expect((await reaction).changed).toBe(true);
+  });
+  it("orders reactions and goal edits behind a goal that checks another chat", async () => {
+    const [a, b] = pair();
+    const messageId = await send(b, "react here");
+    const source = await goalSource(a, "pluginOwnerId");
+    const blocked = await hold();
+    await gate!.query("select pg_advisory_xact_lock_shared($1)", [a.key]);
+    const start = track(startGoal(b, source));
+    await poll(blocked).toBe(1);
+    const reaction = track(react(b, messageId));
+    const pause = track(
+      mutateSessionGoal({
+        ...b.scope,
+        expectedSessionId: b.scope.sessionId,
+        operation: { action: "pause", operationId: "pause", goalId: "goal" },
+      }),
+    );
+    await poll(pending(b.scope.storePath)).toBe(2);
+    await gate!.query("ROLLBACK");
+    expect((await start).result.goal?.status).toBe("active");
+    expect((await reaction).changed).toBe(true);
+    expect((await pause).result.goal?.status).toBe("paused");
+  });
+  it.each(["prepared", "opaque", "principal"])(
+    "rejects a goal after an earlier queued change to its %s source chat",
+    async (kind) => {
+      const [a, b] = pair();
+      const source = await goalSource(a, "goal");
+      let guard = kind === "opaque" ? () => source() : source;
+      if (kind === "principal") {
+        const { authorization } = await resolveSessionMutationAuthorizationAsync({
+          method: "sessions.goal.update",
+          requestParams: { sessionKey: b.scope.sessionKey, sessionId: b.scope.sessionId },
+          context: createSessionMutationContext(await captureRuntimeConfigAsyncReader()()),
+          client: createSessionMutationTestClient(),
+          assertPrincipalTargetCurrent: () => source(),
+        });
+        assert(authorization);
+        onTestFinished(() => authorization.release?.());
+        guard = authorization.assertCurrent;
+      }
+      using held = await reserve(a);
+      const earlier = track(startGoal(a));
+      const waiting = pending(a.scope.storePath);
+      await poll(waiting).toBe(1);
+      let finished = false;
+      const later = track(
+        startGoal(b, guard)
+          .then(
+            () => "committed",
+            (error: unknown) => error,
+          )
+          .finally(() => {
+            finished = true;
+          }),
+      );
+      await poll(() => waiting() === 2 || finished).toBe(true);
+      held.release();
+      expect((await earlier).result.goal?.status).toBe("active");
+      expect(await later).toMatchObject({ message: "source changed" });
+      expect((await exact(b))?.goal).toBeUndefined();
+    },
+  );
+  it("allows an ordered read during goal source preparation", async () => {
+    const [a, b] = pair();
+    const abort = new AbortController();
+    const source = Object.assign(() => {}, {
+      async prepareSessionSource() {
+        await ordered([dbFor(a)], checkCurrent, abort.signal, [a.scope.sessionKey]);
+        return { checks: [], assertCurrent: checkCurrent };
+      },
+    });
+    try {
+      expect(await inTime(startGoal(b, source))).toMatchObject({ result: { goalId: "goal" } });
+    } finally {
+      abort.abort();
+    }
+  });
+  function storeWriteQueued({ scope }: Chat) {
+    return state.queues
+      .get(scope.storePath)
+      ?.pending.some((task) => !task.keys && !task.sharedKeys);
+  }
+  function sharedConversation(label?: string) {
+    const a = chat({ fresh: true }),
+      b = chat({ fresh: true });
+    const provider = "reef",
+      accountId = "default",
+      to = randomUUID();
+    for (const { scope } of [a, b]) {
+      withEngineStoreAdmission(() =>
+        replaceSessionEntrySync(scope, {
+          sessionId: scope.sessionId,
+          updatedAt: Date.now(),
+          label,
+          chatType: "direct",
+          delivery: {
+            kind: "external",
+            route: { channel: provider, accountId, target: { to } },
+            context: { channel: provider, accountId, to },
+            origin: { provider, accountId, to },
+          },
+        }),
+      );
+    }
+    return { a, b, to };
+  }
+  it("preserves another session's conversation rename when a plugin clears its own title", async () => {
+    const { a, b, to } = sharedConversation("Old label");
+    const source = await captureSource(chat());
+    const blocked = await hold();
+    await gate!.query(
+      `select session_key from ${a.schema}.session_nodes where current_session_id=$1 for update`,
+      [a.scope.sessionId],
+    );
+    const rename = track(
+      applySessionEntryPatch({ ...a.scope, patch: { label: "New label" }, skipMaintenance: true }),
+    );
+    await poll(blocked).toBe(1);
+    const clear = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        patch: { label: undefined },
+        authority: { kind: "source", source },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(() => storeWriteQueued(b)).toBe(true);
+    await gate!.query("ROLLBACK");
+    expect(await rename).toMatchObject({ label: "New label" });
+    expect(await clear).toMatchObject({ sessionId: b.scope.sessionId });
+    expect((await getSessionEntryAsync(b.scope))?.label).toBeUndefined();
+    const sql = `select label from ${a.schema}.conversations where delivery_target=$1`;
+    expect((await client.query(sql, [to])).rows).toEqual([{ label: "New label" }]);
+  });
+  it("saves a goal without replaying a shared conversation label", async () => {
+    const { a, b, to } = sharedConversation();
+    await hold();
+    const table = `${a.schema}.conversations`;
+    const update = `update ${table} set label='new label' where delivery_target=$1`;
+    expect((await gate!.query(update, [to])).rowCount).toBe(1);
+    const goal = startGoal(b);
+    const saved = await inTime(goal);
+    await gate!.query("COMMIT");
+    await goal;
+    const sql = `select label from ${table} where delivery_target=$1`;
+    expect((await client.query(sql, [to])).rows).toEqual([{ label: "new label" }]);
+    expect(saved).toMatchObject({ result: { goal: { objective: "Review" } } });
+  });
+  it.each([null, "group"])(
+    "takes exclusive access before a goal repairs a mismatched conversation scope (window type: %s)",
+    async (chatType) => {
+      const b = chat();
+      const { sessionId } = b.scope;
+      const table = `${b.schema}.session_windows`;
+      const change = `update ${table} set session_scope='group', chat_type=$2 where session_id=$1`;
+      expect((await client.query(change, [sessionId, chatType])).rowCount).toBe(1);
+      const blocked = await hold();
+      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+      let admissions = 0;
+      using _ = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, callback) => {
+        if (
+          request.stage === "transaction" &&
+          isRecord(request.facts) &&
+          request.facts.publication === undefined
+        ) {
+          admissions++;
+        }
+        callback(request, grant);
+      });
+      const goal = track(startGoal(b));
+      await poll(blocked).toBe(1);
+      await gate!.query("ROLLBACK");
+      expect((await goal).result.goal?.objective).toBe("Review");
+      expect(admissions).toBe(1);
+      const sql = `select session_scope from ${table} where session_id=$1`;
+      expect((await client.query(sql, [sessionId])).rows).toEqual([
+        { session_scope: "conversation" },
+      ]);
+    },
+  );
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
     async (mode) => {
@@ -1114,11 +1770,13 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
-  it.each([2, 3])(
+  it.each([1, 2, 3])(
     "replies to Stop and saves the run as killed with %i writers blocked",
     async (count) => {
       const runId = randomUUID();
       const [a, b] = pair();
+      const catalog = count === 1 ? sharedConversation("Old label") : undefined;
+      const source = catalog && (await captureSource(b));
       const d = chat({ runId });
       const { sessionId, sessionKey, agentId } = d.scope;
       const activity = Date.now();
@@ -1143,8 +1801,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       if (c) {
         await send(c, "seed");
       }
-      const blocked = await block(a, b, ...queued);
-      void send(b, "blocked B");
+      const blocked = catalog ? await block(a) : await block(a, b, ...queued);
+      if (!catalog) {
+        void send(b, "blocked B");
+      }
       if (c) {
         await gate!.query("SAVEPOINT release_c");
         await lockWindow(gate!, c);
@@ -1156,6 +1816,17 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const params = createSubscriptionTestFixture().createParams();
       const { toolEventRecipients } = chatRunState;
       const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
+      const reading = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const read = backfill.readVisibleSessionActivityAt;
+      using activityRead =
+        catalog &&
+        vi.spyOn(backfill, "readVisibleSessionActivityAt").mockImplementationOnce(async (input) => {
+          reading.resolve();
+          await resume.promise;
+          return read(input);
+        });
+      let rename: ReturnType<typeof applySessionEntryPatch> | undefined;
       try {
         await poll(blocked).toBe(count);
         for (const target of queued) {
@@ -1176,6 +1847,26 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           replied = mock.calls.some(([ok, r]) => ok && isRecord(r) && Boolean(r.aborted));
         });
         void track(reply);
+        if (catalog && source) {
+          await reading.promise;
+          expect(activityRead).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionKey, sessionId }),
+          );
+          const { rows } = await gate!.query<{ pid: number }>("select pg_backend_pid() as pid");
+          const writer = await client.query<{ pid: number }>(blockerSql, [rows[0]!.pid]);
+          rename = track(
+            applySessionEntryPatch({
+              ...catalog.b.scope,
+              patch: { label: "New label" },
+              authority: { kind: "source", source },
+              skipMaintenance: true,
+            }),
+          );
+          await poll(
+            async () => storeWriteQueued(d) || (await blockedBy(writer.rows[0]!.pid)) === 1,
+          ).toBe(true);
+          resume.resolve();
+        }
         if (c) {
           await poll(waiting).toBe(queued.length + 1);
           await gate!.query("ROLLBACK TO SAVEPOINT release_c");
@@ -1183,11 +1874,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         await poll(async () => {
           return { blockedAtStop, replied, row: await saved(), blocked: await blocked() };
         }).toEqual({ blockedAtStop: count, replied: true, row, blocked: count });
+        if (rename) {
+          expect(storeWriteQueued(d)).toBe(true);
+        }
       } finally {
+        resume.resolve();
         await gate?.query("ROLLBACK");
         await subs.agentUnsub();
         subs.transcriptUnsub();
         subs.lifecycleUnsub();
+      }
+      if (rename) {
+        expect(await rename).toMatchObject({ label: "New label" });
       }
     },
   );

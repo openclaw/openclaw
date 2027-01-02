@@ -9,9 +9,11 @@ import { resolveConfiguredAgentIdSelector } from "../agents/agent-scope.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
 import {
+  isSideChatEntry,
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
+  wasArchivedWithMainChat,
 } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -704,6 +706,11 @@ export function filterSessionEntries(
       (opts.excludeCronKeys === true && selection.isCron) ||
       (opts.excludeSystem === true && selection.isSystem) ||
       (opts.excludeDock === true && selection.isDock) ||
+      (opts.excludeSideChats === true &&
+        isSideChatEntry(entry) &&
+        (entry.archivedAt === undefined ||
+          (wasArchivedWithMainChat(entry) &&
+            params.getTarget(entry.parentSessionKey ?? "")?.entry.archivedAt !== undefined))) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
       (opts.excludeSubagentKeys === true && isSubagentSessionKey(storeKey)) ||
       (!includeGlobal && storeKey === "global") ||

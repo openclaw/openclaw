@@ -9,6 +9,8 @@ import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js"
 
 const SUMMARY_REQUEST = "Write the context checkpoint for this session now.";
 const DENSE_MODEL = "dense-text-model";
+const FALLBACK_PROVIDER = "other-login";
+const FALLBACK_MODEL = "fallback-text-model";
 const WINDOW = 200_000;
 const SIDE_REQUEST_CHARS = 10_000;
 const NOTE = `${"note line ".repeat(600)}NOTE_END`;
@@ -20,6 +22,10 @@ let limit = 0;
 let summaryWorks = false;
 let toolSteps = 0;
 let signInFails = false;
+const rejectedKey = { code: "invalid_api_key", message: "Incorrect API key provided" };
+let signInError: string | typeof rejectedKey = rejectedKey;
+let replyFails = false;
+let fallback = false;
 let unavailableAfterAnswers = -1;
 let compactionEnabled = true;
 let rejection = "";
@@ -36,6 +42,14 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
         ownership: "explicit",
         defaults: {
           ...config.agents?.defaults,
+          ...(fallback
+            ? {
+                model: {
+                  primary: denseModelRef,
+                  fallbacks: [`${FALLBACK_PROVIDER}/${FALLBACK_MODEL}`],
+                },
+              }
+            : {}),
           compaction: { ...config.agents?.defaults?.compaction, enabled: compactionEnabled },
           models: Object.fromEntries(
             [model.modelRef, denseModelRef].map((ref) => [
@@ -57,6 +71,10 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
               buildOpenAiResponsesTestModel(DENSE_MODEL, WINDOW, 4_096),
             ],
           },
+          [FALLBACK_PROVIDER]: {
+            ...model.config,
+            models: [buildOpenAiResponsesTestModel(FALLBACK_MODEL, 1_000_000, 4_096)],
+          },
         },
       },
     };
@@ -64,12 +82,18 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
   respond: async (body, _sessionId, response) => {
     const { model } = JSON.parse(body) as { model: string };
     const summary = body.includes(SUMMARY_REQUEST);
-    if (signInFails && summary) {
-      log.push("summary sign-in failed");
+    if (fallback && summary && model === DENSE_MODEL && signInFails) {
+      log.push("summary unavailable");
+      response.writeHead(503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Service temporarily unavailable" } }));
+      return undefined;
+    }
+    if (signInFails && (summary || replyFails || model === FALLBACK_MODEL)) {
+      log.push(summary ? "summary sign-in failed" : "reply sign-in failed");
       response.writeHead(401, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
-          error: { code: "invalid_api_key", message: "Incorrect API key provided" },
+          error: signInError,
         }),
       );
       return undefined;
@@ -154,14 +178,17 @@ const chat = createChatFixture("rejected-prompt-summary-failure", {
     summaryWorks = false;
     toolSteps = 0;
     signInFails = false;
+    signInError = rejectedKey;
+    replyFails = false;
     unavailableAfterAnswers = -1;
     rejection = "Your input exceeds the context window of this model.";
-    limit = 400_000;
+    limit = fallback ? 1_000_000 : 400_000;
   },
 });
 
 afterEach(async () => {
   compactionEnabled = true;
+  fallback = false;
   await chat.close();
 });
 
@@ -172,13 +199,13 @@ const sendAndFail = async (sessionKey: string, message: string) => {
     deliver: false,
     idempotencyKey: randomUUID(),
   });
-  const ended = await chat.client.request<{ status: string; error?: string }>(
-    "agent.wait",
-    { runId, timeoutMs: 90_000 },
-    { timeoutMs: 95_000 },
-  );
+  const ended = await chat.client.request<{
+    status: string;
+    error?: string;
+    terminalReply?: { text?: string };
+  }>("agent.wait", { runId, timeoutMs: 90_000 }, { timeoutMs: 95_000 });
   expect(ended.status).toBe("error");
-  return ended.error ?? "";
+  return ended.terminalReply?.text ?? ended.error ?? "";
 };
 
 const buildLongChat = async (sessionKey: string, turns = 8) => {
@@ -268,13 +295,91 @@ it("reports a failed sign-in instead of a chat that no longer fits", async () =>
   const sessionKey = "agent:main:rejected-prompt-sign-in";
   await buildLongChat(sessionKey);
   signInFails = true;
+  rejection =
+    "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.";
 
   const error = await sendAndFail(sessionKey, "What changed since the first report?");
 
   expect(log).toContain("summary sign-in failed");
   expect(log.filter((entry) => entry !== "summary sign-in failed")).toEqual(["rejected"]);
-  expect(error).toMatch(/401|api key|auth/iu);
+  expect(error).toContain("Couldn't sign in to mock-openai.");
+  expect(error).toContain("Open Models in the OpenClaw app to sign in again");
   expect(error).not.toMatch(/\/reset|no longer fits|context/iu);
+}, 240_000);
+
+it("says that the key has expired when it fails the summary", async () => {
+  const sessionKey = "agent:main:rejected-prompt-expired-key";
+  await buildLongChat(sessionKey);
+  signInFails = true;
+  signInError = { code: "api_key_expired", message: "Request denied" };
+  rejection =
+    "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.";
+
+  const error = await sendAndFail(sessionKey, "What changed since the first report?");
+
+  expect(log).toContain("summary sign-in failed");
+  expect(log.filter((entry) => entry !== "summary sign-in failed")).toEqual(["rejected"]);
+  expect(error).toContain(
+    "Your API key has expired. Create a new key with mock-openai and replace",
+  );
+  expect(error).not.toMatch(/sign in again|context/iu);
+}, 240_000);
+
+it("names the provider whose key expired in a reply", async () => {
+  await chat.start();
+  signInFails = true;
+  replyFails = true;
+  signInError = { code: "api_key_expired", message: "Request denied" };
+
+  const error = await sendAndFail("agent:main:expired-key-reply", "Hello");
+
+  expect(log).toContain("reply sign-in failed");
+  expect(error).toContain("Create a new key with mock-openai and replace");
+}, 240_000);
+
+it.each(["summary", "reply"])(
+  "points to the credential gateway when it has no key for the %s",
+  async (failing) => {
+    const sessionKey = `agent:main:gateway-key-missing-${failing}`;
+    if (failing === "summary") {
+      await buildLongChat(sessionKey);
+      rejection =
+        "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.";
+    } else {
+      await chat.start();
+    }
+    signInFails = true;
+    replyFails = failing === "reply";
+    signInError = "credential_not_found";
+
+    const error = await sendAndFail(sessionKey, "What changed since the first report?");
+
+    expect(log).toContain(`${failing} sign-in failed`);
+    expect(error).toContain("The credential gateway couldn't find credentials");
+    expect(error).not.toMatch(/sign in again|context/iu);
+  },
+  240_000,
+);
+
+it("names the login of the fallback provider whose summary failed", async () => {
+  const sessionKey = "agent:main:rejected-prompt-fallback-sign-in";
+  fallback = true;
+  await buildLongChat(sessionKey);
+  limit = 400_000;
+  signInFails = true;
+
+  const error = await sendAndFail(sessionKey, "What changed since the first report?");
+
+  expect(log).toEqual(
+    expect.arrayContaining([
+      "summary unavailable",
+      "summary sign-in failed",
+      "reply sign-in failed",
+    ]),
+  );
+  expect(error).toContain(FALLBACK_PROVIDER);
+  expect(error).not.toMatch(/mock.?openai/iu);
+  expect(error).toContain("Open Models in the OpenClaw app to sign in again");
 }, 240_000);
 
 it("fits the shortened copy to a smaller window named by the provider", async () => {
@@ -325,6 +430,8 @@ it.each([
       "unavailable",
       "answer",
     ]);
+    expect(answered.at(-1)).toContain("Read the note, then sum up.");
+    expect(answered.at(-1)!.split("NOTE_END")).toHaveLength(steps + 1);
   },
   240_000,
 );
