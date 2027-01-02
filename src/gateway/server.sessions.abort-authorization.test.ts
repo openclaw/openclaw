@@ -1,5 +1,6 @@
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, beforeAll, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import type { RawData } from "ws";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
@@ -508,12 +509,16 @@ test("confirms embedded Stop after a blocked predecessor and start have committe
       ok: true,
       payload: { status: "aborted", abortedRunId: runId },
     });
-    expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject({
+    const saved = loadExactSessionEntryReadOnly(scope)?.entry;
+    expect(saved).toMatchObject({
       sessionId,
       lastRunId: runId,
       status: "killed",
       abortedLastRun: true,
+      startedAt: 3,
+      endedAt: expect.any(Number),
     });
+    expect(saved?.runtimeMs).toBe(expectDefined(saved?.endedAt, "embedded Stop completion") - 3);
     expect(queue.pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
   } finally {
     clearActiveEmbeddedRun(sessionId, handle, scope.sessionKey);

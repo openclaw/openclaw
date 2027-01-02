@@ -355,7 +355,6 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       agentId: targetAgentId,
       lifecycleRevision,
       lifecycleGeneration,
-      startedAt: sessionEntry?.startedAt,
     });
     const stopHookContext = {
       sessionKey: canonicalKey,

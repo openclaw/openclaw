@@ -608,7 +608,6 @@ export async function handleChatAbortRequestWithLifecycle(
           agentId: abortAgentId,
           lifecycleRevision: abortSessionEntry?.lifecycleRevision,
           lifecycleGeneration: getAgentEventLifecycleGeneration(),
-          startedAt: abortSessionEntry?.startedAt,
         }),
       });
       if (aborted) {

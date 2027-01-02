@@ -286,7 +286,6 @@ export function prepareChatSessionAbort(
     agentId: params.agentId,
     lifecycleRevision: session?.entry?.lifecycleRevision,
     lifecycleGeneration: getAgentEventLifecycleGeneration(),
-    startedAt: session?.entry?.startedAt,
     stopReason: params.stopReason,
     assertCurrent: params.assertCurrent,
   });

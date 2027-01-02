@@ -16,7 +16,6 @@ export function createSessionAbortPersistence(params: {
   stopRequested: boolean;
   agentId?: string;
   lifecycleRevision?: string;
-  startedAt?: number;
   lifecycleGeneration: string;
   stopReason?: string;
   assertCurrent?: () => void;
@@ -37,7 +36,7 @@ export function createSessionAbortPersistence(params: {
         status: "cancelled",
         aborted: true,
         stopReason: params.stopReason ?? "rpc",
-        startedAt: owner.startedAtMs ?? (yielded ? undefined : params.startedAt),
+        startedAt: owner.startedAtMs,
         endedAt,
       },
     };
