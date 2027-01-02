@@ -560,19 +560,16 @@ export async function handleOpenAiHttpRequest(
       run: runAgentCommand,
       failureLabel: "openai-compat: chat completion failed",
       complete: ({ result, stopReason, toolCalls, text, toolChoiceError }) => {
-        const usage = toOpenAiChatCompletionsUsage(resolveAgentRunUsage(result));
-
-        if (toolChoiceError) {
+        if (toolChoiceError || (!text && !toolCalls)) {
           sendJson(res, 502, {
             error: {
-              message: toolChoiceError,
+              message: toolChoiceError ?? "No response from OpenClaw.",
               type: "api_error",
             },
           });
           return;
         }
 
-        const content = text || (toolCalls ? "" : "No response from OpenClaw.");
         sendJson(res, 200, {
           id: runId,
           object: "chat.completion",
@@ -583,7 +580,7 @@ export async function handleOpenAiHttpRequest(
               index: 0,
               message: {
                 role: "assistant",
-                content,
+                content: text,
                 ...(toolCalls
                   ? {
                       tool_calls: toolCalls.map((call) => ({
@@ -597,7 +594,7 @@ export async function handleOpenAiHttpRequest(
               finish_reason: toolCalls ? "tool_calls" : stopReason === "length" ? "length" : "stop",
             },
           ],
-          usage,
+          usage: toOpenAiChatCompletionsUsage(resolveAgentRunUsage(result)),
         });
       },
     });

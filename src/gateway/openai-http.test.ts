@@ -1232,14 +1232,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
       }
 
       {
-        mockAgentResult({ payloads: [{ text: "" }] });
-        const json = await postSyncUserMessage("hi");
-        const choice0 = (json.choices as Array<Record<string, unknown>>)[0] ?? {};
-        const msg = (choice0.message as Record<string, unknown> | undefined) ?? {};
-        expect(msg.content).toBe("No response from OpenClaw.");
-      }
-
-      {
         const res = await postChatCompletions(
           port,
           chatRequest({ messages: [{ role: "system", content: "yo" }] }),
@@ -1336,6 +1328,15 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     for (const stop of [["a", "b", "c", "d", "e"], [""], [123], {}]) {
       await expectRejectedChat(chatRequest({ stop }), /stop/);
     }
+  });
+
+  it("returns an error for a non-streaming completion without text or tool calls", async () => {
+    mockAgentOnce([{ text: "" }]);
+    const res = await postChatCompletions(enabledPort, chatRequest({ stream: false }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({
+      error: { message: "No response from OpenClaw.", type: "api_error" },
+    });
   });
 
   it.each([
