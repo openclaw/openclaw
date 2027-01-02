@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   install: vi.fn(),
   mismatch: vi.fn<() => Promise<string | undefined>>(async () => undefined),
   key: vi.fn(),
+  stateReady: vi.fn(),
 }));
 // mock-isolation: join orchestration only; enrollment, runner, service and state owners have their own suites.
 vi.mock("./config.js", () => ({
@@ -47,7 +48,7 @@ vi.mock("../cli/node-cli/daemon.js", () => ({
 // mock-isolation: keep the host's real OpenClaw config out of this suite.
 vi.mock("../config/config.js", () => ({ captureRuntimeConfigAsyncReader: () => async () => ({}) }));
 // mock-isolation: no real state database is opened.
-vi.mock("./startup-state-readiness.js", () => ({ ensureNodeHostStateReady: vi.fn() }));
+vi.mock("./startup-state-readiness.js", () => ({ ensureNodeHostStateReady: mocks.stateReady }));
 // mock-isolation: deterministic fallback display name.
 vi.mock("../infra/machine-name.js", () => ({ getMachineDisplayName: async () => "machine" }));
 const world = await buildWorld();
@@ -115,11 +116,11 @@ test("signs the actual selected surface, saves after verification, and shares pr
   expect(mocks.install).not.toHaveBeenCalled();
 });
 test("--service connects once then installs the saved target with the selected commands", async () => {
-  await runNodeJoin(link, { service: true, allCommands: true });
+  await runNodeJoin(link, { service: true, allCommands: true, shellIncludeRoots: "~/shared" });
   expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ commands: undefined }));
   expect(mocks.run).toHaveBeenCalledWith(expect.objectContaining({ stopAfterFirstConnect: true }));
   expect(mocks.install).toHaveBeenCalledWith(
-    expect.objectContaining({ force: true, allCommands: true }),
+    expect.objectContaining({ force: true, allCommands: true, shellIncludeRoots: "~/shared" }),
   );
   expect(mocks.install.mock.invocationCallOrder[0]).toBeGreaterThan(
     mocks.run.mock.invocationCallOrder[0]!,
@@ -133,6 +134,18 @@ test("--service stops before enrollment when the service reads another config fi
   expect(mocks.enroll).not.toHaveBeenCalled();
   expect(mocks.run).not.toHaveBeenCalled();
   expect(mocks.install).not.toHaveBeenCalled();
+});
+test("--service rejects unrepresentable include roots before enrollment", async () => {
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  try {
+    await expect(
+      runNodeJoin(link, { service: true, shellIncludeRoots: "/fixture\nshared" }),
+    ).rejects.toThrow(/cannot contain CR or LF/);
+    expect(mocks.stateReady).not.toHaveBeenCalled();
+    expect(mocks.enroll).not.toHaveBeenCalled();
+  } finally {
+    platform.mockRestore();
+  }
 });
 test("failed admission preserves the saved endpoint and never installs", async () => {
   mocks.enroll.mockRejectedValueOnce(new Error("Possible claw substitution"));

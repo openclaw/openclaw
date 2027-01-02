@@ -430,6 +430,30 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
+  it.each([
+    ["saved", "inline", undefined, path.resolve("saved")],
+    ["override", "file", path.resolve("selected"), path.resolve("selected")],
+    ["cleared", "inline", "", undefined],
+    ["file", "file", undefined, undefined],
+  ] as const)(
+    "node reinstall keeps the include selection: %s",
+    async (_case, source, shell, expected) => {
+      useLinuxPlatform();
+      const config = path.resolve("node.json");
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+      mocks.service.readCommand.mockResolvedValue({
+        programArguments: directLaunch,
+        environment: {
+          OPENCLAW_CONFIG_PATH: config,
+          OPENCLAW_INCLUDE_ROOTS: path.resolve("saved"),
+        },
+        environmentValueSources: { OPENCLAW_INCLUDE_ROOTS: source },
+      });
+      await runNodeDaemonInstall({ force: true, shellIncludeRoots: shell });
+      expect(installedPlan().environment?.OPENCLAW_INCLUDE_ROOTS).toBe(expected);
+    },
+  );
+
   it("restores the PowerShell config path even if the node update fails", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const config = path.resolve("custom", "node.json");

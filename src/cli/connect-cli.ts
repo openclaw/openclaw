@@ -11,6 +11,7 @@ import {
 } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader, mutateConfigFileWithRetry } from "../config/config.js";
+import { resolveNodeServiceIncludeRoots } from "../daemon/service-env.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { formatErrorMessage, readErrorCause } from "../infra/errors.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
@@ -230,6 +231,7 @@ async function resolveConnectTarget(
 export function registerConnectCli(program: Command): void {
   const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
   const shellUseSystemCa = resolveEnvironmentValue(shell, "NODE_USE_SYSTEM_CA");
+  const shellIncludeRoots = resolveEnvironmentValue(shell, "OPENCLAW_INCLUDE_ROOTS");
   addNodeCommandOptions(
     program.command("connect").description("Connect this machine to an OpenClaw Gateway as a node"),
   )
@@ -277,6 +279,12 @@ export function registerConnectCli(program: Command): void {
         if (opts.ephemeral && opts.service) {
           throw new Error("--ephemeral cannot be combined with --service.");
         }
+        if (opts.service) {
+          resolveNodeServiceIncludeRoots({
+            ...process.env,
+            OPENCLAW_INCLUDE_ROOTS: shellIncludeRoots,
+          });
+        }
         const configMismatch =
           opts.service && (target || opts.targetFile)
             ? await findNodeServiceConfigMismatch()
@@ -299,6 +307,7 @@ export function registerConnectCli(program: Command): void {
             shellProxyUrl: shell.OPENCLAW_PROXY_URL,
             shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
             shellUseSystemCa,
+            shellIncludeRoots,
             service: opts.service,
             discoveryUrl: opts.discoveryUrl,
             displayName: opts.displayName,
@@ -406,6 +415,7 @@ export function registerConnectCli(program: Command): void {
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
           shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
           shellUseSystemCa,
+          shellIncludeRoots,
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,

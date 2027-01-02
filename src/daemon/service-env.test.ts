@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveIsConfigReadOnly, resolveIsNixMode } from "../config/paths.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveConfigIncludes } from "../config/includes.js";
+import { resolveIncludeRoots, resolveIsConfigReadOnly, resolveIsNixMode } from "../config/paths.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import {
@@ -20,6 +22,7 @@ const paths = (env: NodeJS.ProcessEnv = {}, options: PathOptions = {}) =>
 const serviceEnv = (env: NodeJS.ProcessEnv = {}, options: ServiceOptions = {}) =>
   buildServiceEnvironment({ env: { HOME: home, ...env }, port: 18789, ...options });
 afterEach(() => vi.restoreAllMocks());
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function mockPaths(exists: boolean, cwd?: string) {
   vi.spyOn(fs, "existsSync").mockReturnValue(exists);
   if (cwd) {
@@ -225,6 +228,34 @@ describe("service environment", () => {
       undefined,
       undefined,
     ]);
+  });
+  it("keeps approved node config includes readable from the service working directory", () => {
+    const root = tempDirs.make("node-service-includes-");
+    const configDir = path.join(root, "config");
+    fs.mkdirSync(configDir);
+    fs.writeFileSync(path.join(root, "node.json5"), "{ browserProxy: { enabled: false } }");
+    const environment = buildNodeServiceEnvironment({
+      env: { HOME: root, OPENCLAW_INCLUDE_ROOTS: path.relative(process.cwd(), root) },
+    });
+    vi.spyOn(process, "cwd").mockReturnValue(configDir);
+    const readInclude = (env: NodeJS.ProcessEnv) =>
+      resolveConfigIncludes(
+        { nodeHost: { $include: "../node.json5" } },
+        path.join(configDir, "openclaw.json"),
+        undefined,
+        { allowedRoots: resolveIncludeRoots(env) },
+      );
+    expect(readInclude(environment)).toEqual({ nodeHost: { browserProxy: { enabled: false } } });
+    expect(() => readInclude(buildNodeServiceEnvironment({ env: { HOME: root } }))).toThrow(
+      /Include path escapes config directory/,
+    );
+  });
+  it("refuses node include roots that would authorize another directory after serialization", () => {
+    const cwd = path.resolve(`working${path.delimiter}part`);
+    vi.spyOn(process, "cwd").mockReturnValue(cwd);
+    const env = { HOME: home, OPENCLAW_INCLUDE_ROOTS: "./shared" };
+    expect(resolveIncludeRoots(env)).toEqual([path.join(cwd, "shared")]);
+    expect(() => buildNodeServiceEnvironment({ env })).toThrow(/changing the approved directories/);
   });
   it.each([
     ["node-home", path.resolve("node-home")],

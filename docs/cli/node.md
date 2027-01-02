@@ -202,6 +202,10 @@ to run. The check is skipped for a node that starts through a wrapper, and for a
 the unit doesn't settle its working directory; for those setups, check the path before you
 reinstall.
 
+Set `OPENCLAW_INCLUDE_ROOTS` in the shell before installing or reinstalling a node with config
+includes outside its config directory. To clear a saved shell selection, reinstall with an empty
+value; roots supplied by a file remain controlled by that file.
+
 To move the node to another config file, set the variables in the message again in this shell,
 such as `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1`. If you use [Cloudflare Access](#cloudflare-access),
 set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` before you uninstall. Run

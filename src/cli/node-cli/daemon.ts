@@ -107,6 +107,7 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   shellProxyUrl?: string;
   shellExtraCaCerts?: string;
   shellUseSystemCa?: string;
+  shellIncludeRoots?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -633,10 +634,20 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const configFromDotEnv =
     !installedEnv.OPENCLAW_CONFIG_PATH?.trim() && relative === relativeConfigPath(freshShellEnv);
   const pinConfig = relative && !wrapperPath && configCheck !== "unknown" && !configFromDotEnv;
+  const systemd = process.platform === "linux";
+  const includeRootsFromFile =
+    systemd &&
+    hasEnvironmentFileSource(
+      existingManagedCommand?.environmentValueSources?.OPENCLAW_INCLUDE_ROOTS,
+    );
+  const includeRoots =
+    opts.shellIncludeRoots ??
+    (!wrapperPath && configCheck === "same" && !includeRootsFromFile
+      ? resolveEnvironmentValue(installedEnv, "OPENCLAW_INCLUDE_ROOTS")
+      : undefined);
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
-  const systemd = process.platform === "linux";
   const savedProxy = systemd ? installedEnv.OPENCLAW_PROXY_URL : undefined;
   const explicitProxy =
     systemd &&
@@ -667,6 +678,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     env: {
       ...installEnv,
       OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
+      OPENCLAW_INCLUDE_ROOTS: includeRoots,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA: systemCa,
@@ -791,6 +803,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
             workingDirectory,
             environment,
             environmentValueSources: {
+              ...(environment.OPENCLAW_INCLUDE_ROOTS ? { OPENCLAW_INCLUDE_ROOTS: "inline" } : {}),
               ...(systemCaChoice !== undefined && systemCa?.trim()
                 ? { NODE_USE_SYSTEM_CA: "inline" }
                 : {}),

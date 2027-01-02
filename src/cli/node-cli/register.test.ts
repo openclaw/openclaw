@@ -120,8 +120,9 @@ it.each([
   );
 });
 
-it.each(["linux", "win32"] as const)("passes pre-.env CA on %s", async (platform) => {
+it.each(["linux", "win32"] as const)("passes pre-.env selections on %s", async (platform) => {
   vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  vi.stubEnv("OPENCLAW_INCLUDE_ROOTS", "/srv/dotenv");
   const program = new Command().exitOverride();
   program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
   setProgramContext(
@@ -130,14 +131,21 @@ it.each(["linux", "win32"] as const)("passes pre-.env CA on %s", async (platform
       runtimeRecoveryEnv: {
         NODE_EXTRA_CA_CERTS: "./shell-ca.pem",
         [platform === "win32" ? "node_use_system_ca" : "NODE_USE_SYSTEM_CA"]: "0",
+        ...(platform === "linux" ? { OPENCLAW_INCLUDE_ROOTS: "~/shared" } : {}),
       },
     }),
   );
   registerNodeCli(program);
+  const expected = expect.objectContaining({
+    shellExtraCaCerts: "./shell-ca.pem",
+    shellUseSystemCa: "0",
+    shellIncludeRoots: platform === "linux" ? "~/shared" : undefined,
+  });
   await program.parseAsync(["node", "install"], { from: "user" });
-  expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
-    expect.objectContaining({ shellExtraCaCerts: "./shell-ca.pem", shellUseSystemCa: "0" }),
-  );
+  expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(expected);
+  const link = "openclaw-node://join#synthetic-invitation";
+  await program.parseAsync(["node", "join", link, "--service"], { from: "user" });
+  expect(mocks.runNodeJoin).toHaveBeenLastCalledWith(link, expected);
 });
 
 it("rejects empty command ids instead of silently widening the surface", async () => {
