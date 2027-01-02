@@ -98,12 +98,15 @@ function createOAuthNetwork(
 async function seedAuthorizedStore(
   order?: "discovery-then-tokens" | "tokens-then-discovery",
   expiresIn = 3600,
-  { legacy = false }: { legacy?: boolean } = {},
+  {
+    legacy = false,
+    resourceMetadataUrl = ORIGINAL_METADATA_URL,
+  }: { legacy?: boolean; resourceMetadataUrl?: string | null } = {},
 ) {
   await withMcpOAuthProviderForTest({ identity: IDENTITY }, async (provider) => {
     const discoveryState = {
       authorizationServerUrl: ORIGINAL_ISSUER,
-      resourceMetadataUrl: ORIGINAL_METADATA_URL,
+      ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
     };
     // The SDK stamps every credential it saves; legacy rows predate that stamp.
     const stamp = legacy ? {} : { issuer: ORIGINAL_ISSUER };
@@ -167,6 +170,16 @@ describe("MCP OAuth refresh issuer binding", () => {
       }, "openclaw-mcp-oauth-issuer-switch-");
     },
   );
+  it("rechecks the issuer when a signed-in server advertises a default metadata URL", async () => {
+    await withTempHome(async () => {
+      await seedAuthorizedStore("discovery-then-tokens", 3600, { resourceMetadataUrl: null });
+      const network = createOAuthNetwork({ challengeMetadataUrl: ORIGINAL_METADATA_URL });
+      await expect(request(network)).rejects.toThrow(/requires OAuth authorization/);
+      expect(network.tokenRequests).toEqual([]);
+      expect((await readStore()).tokens).toMatchObject(STORED_TOKENS);
+    }, "openclaw-mcp-oauth-issuer-default-url-");
+  });
+
   it("still refreshes when a new metadata URL resolves to the original issuer", async () => {
     await withTempHome(async () => {
       await seedAuthorizedStore("discovery-then-tokens");

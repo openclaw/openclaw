@@ -50,6 +50,7 @@ export type McpOAuthMutation =
   | { kind: "bindTokensIssuer" }
   | {
       kind: "authorizationChallenge";
+      serverUrl: string;
       resourceMetadataUrl?: string;
       scope?: string;
       requiresAuthorization?: true;
