@@ -305,7 +305,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
   });
   const window = createModelPickerWindow(
     layout,
-    () => search?.highlighted(),
+    () => searchView?.highlighted(),
     () =>
       searchView
         ?.selectable()
@@ -528,7 +528,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
                 type="button"
                 data-chat-model-more-toggle
                 aria-expanded={searchView?.moreOpen(props.provider) ? "true" : "false"}
-                aria-controls={search?.listId(`${props.provider}:more`)}
+                aria-controls={searchView?.listId(`${props.provider}:more`)}
                 hidden={
                   searchView?.filtering() ||
                   searchView?.moreOpen(props.provider) ||

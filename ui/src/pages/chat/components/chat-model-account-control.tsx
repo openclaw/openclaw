@@ -91,7 +91,7 @@ export function ChatModelAccountSectionView(
 export function ChatModelAccountOptions(
   props: ReturnType<ChatModelAccountSection["viewProps"]> & { renderRow?: ModelPickerRowRenderer },
 ) {
-  const search = useContext(ChatModelSearchContext);
+  const search = useContext(ChatModelSearchContext)?.view;
   const renderRow = createMemo(() => props.renderRow);
   const row = (key: string, render: () => JSX.Element) => {
     const renderer = renderRow();

@@ -1,7 +1,6 @@
 import {
   createContext,
   createSignal,
-  createUniqueId,
   onCleanup,
   onSettled,
   type Element as SolidElement,
@@ -35,7 +34,11 @@ export type ChatModelSearchCatalog = {
 
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 export type ChatModelSearchView = {
-  onSearchKeydown(event: KeyboardEvent): void;
+  listId(key: string): string;
+  optionId(key: string): string;
+  activeDescendant(): string | undefined;
+  navigate(keys: readonly string[]): void;
+  resetHighlight(): void;
   status?: () => SolidElement;
   focusOnRowMount(key: string): void;
   onPickerKeydown(event: KeyboardEvent): void;
@@ -68,6 +71,8 @@ type ModelSearchState = {
   input?: HTMLInputElement;
   pendingSearchFocus?: Element | null;
   focusRow?: string;
+  pendingKeys?: string[];
+  selectRow?: string;
   rows: Map<string, HTMLElement>;
   setQuery(value: string): void;
   view?: ChatModelSearchView;
@@ -75,12 +80,9 @@ type ModelSearchState = {
 const pickers = new WeakMap<HTMLDetailsElement, ModelSearchState>();
 
 export function createChatModelSearch() {
-  const prefix = `chat-model-picker-${createUniqueId()}`;
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
   const state: ModelSearchState = { rows: new Map(), setQuery };
-  const optionId = (key: string) => `${prefix}-option-${encodeURIComponent(key)}`;
-  const listId = (key: string) => `${prefix}-list-${encodeURIComponent(key)}`;
   const [inputView, setInputView] = createSignal<ChatModelSearchView>();
   function focusSearch() {
     const details = state.details;
@@ -100,23 +102,33 @@ export function createChatModelSearch() {
   }
   return {
     inputView,
-    activeDescendant() {
-      const key = inputView()?.highlighted();
-      return key ? optionId(key) : undefined;
+    get view() {
+      return state.view;
     },
-    updateQuery(this: void, value: string) {
-      setQuery(value);
-      const view = state.view;
-      if (!view) {
+    onSearchKeydown(this: void, event: KeyboardEvent) {
+      if (
+        event.isComposing ||
+        event.keyCode === 229 ||
+        !["Enter", "ArrowDown", "ArrowUp"].includes(event.key) ||
+        (event.key !== "Enter" &&
+          (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey))
+      ) {
         return;
       }
-      view.highlight(undefined);
-      onSettled(() => {
-        const key = view.highlighted();
-        if (key) {
-          view.reveal(key);
-        }
-      });
+      if (!state.view) {
+        (state.pendingKeys ??= []).push(event.key);
+      } else if (state.view.selectable().length) {
+        state.view.navigate([event.key]);
+      } else {
+        return;
+      }
+      event.preventDefault();
+    },
+    updateQuery(this: void, value: string) {
+      state.pendingKeys = undefined;
+      state.selectRow = undefined;
+      setQuery(value);
+      state.view?.resetHighlight();
     },
     inputRef() {
       return elementRef<HTMLInputElement>((element) => {
@@ -131,8 +143,6 @@ export function createChatModelSearch() {
     },
     query,
     open,
-    optionId,
-    listId,
     setOpen,
     detailsRef: elementRef<HTMLDetailsElement>((element) => {
       state.details = element;
@@ -148,13 +158,6 @@ export function createChatModelSearch() {
         queueMicrotask(focusSearch);
       }
     },
-    rowRef(readKey: () => string) {
-      return state.view?.rowRef(readKey);
-    },
-    row(key: string) {
-      return state.view?.row(key);
-    },
-    highlighted: () => state.view?.highlighted(),
     isHighlighted: (key: string) => state.view?.isHighlighted(key) ?? false,
     bindView(view: ChatModelSearchView) {
       state.view = view;
@@ -188,6 +191,8 @@ export function resetModelSearch(details: HTMLDetailsElement): void {
   const state = pickers.get(details);
   if (state) {
     state.focusRow = undefined;
+    state.selectRow = undefined;
+    state.pendingKeys = undefined;
   }
   state?.view?.highlight(undefined);
   if (!details.open) {

@@ -4,6 +4,7 @@ import {
   Errored,
   lazy,
   Loading,
+  onSettled,
   Show,
   type Element as SolidElement,
 } from "solid-js";
@@ -107,14 +108,34 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
 
 function ModelPickerPopover(params: ChatModelPickerParams) {
   const search = createChatModelSearch();
-  const [choicesMounted, mountChoices] = createSignal(false);
+  const [mounted, mount] = createSignal<"search" | "panel">();
+  let pointerActivation = false;
+  let frame = 0;
+  const cancelPanelMount = () => cancelAnimationFrame(frame);
+  onSettled(() => cancelPanelMount);
+  const showsSearchInput = () =>
+    !params.modelSelectionLocked &&
+    (hasModelPickerOptions(params) ||
+      Boolean(params.accountSection) ||
+      isModelCatalogLoading(params.modelCatalogState));
   const pickerOverlay = createChatPickerOverlay((target) => {
     search.setOpen(target.open);
-    if (target.open) {
-      mountChoices(true);
+    if (target.open && mounted() !== "panel") {
+      if (
+        pointerActivation &&
+        showsSearchInput() &&
+        !globalThis.matchMedia?.("(640px < width <= 932px) and (max-height: 500px)").matches
+      ) {
+        void ChatModelPickerPanel.preload();
+        mount("search");
+        frame = requestAnimationFrame(() => mount("panel"));
+      } else {
+        mount("panel");
+      }
     }
     params.onOpenChange?.(target.open);
     if (!target.open) {
+      cancelPanelMount();
       params.accountSection?.onClose();
       resetModelSearch(target);
       return;
@@ -185,7 +206,11 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           search.detailsRef(element);
           pickerOverlay.details(element);
         }}
-        onClick={pickerOverlay.onClick}
+        onClick={(event) => {
+          pointerActivation = event.detail > 0;
+          pickerOverlay.onClick(event);
+          pointerActivation = false;
+        }}
         onToggle={pickerOverlay.onToggle}
         class="chat-controls__inline-select chat-controls__model-picker"
         data-chat-autotype-shortcuts
@@ -238,7 +263,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           data-anchored-overlay
           popover="manual"
         >
-          <Show when={choicesMounted()}>
+          <Show when={Boolean(mounted())}>
             <div
               class="chat-controls__inline-select-menu chat-controls__model-menu"
               aria-label={search.inputView() ? t("chat.selectors.model") : undefined}
@@ -253,14 +278,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
                   : undefined
               }
             >
-              <Show
-                when={
-                  !params.modelSelectionLocked &&
-                  (hasModelPickerOptions(params) ||
-                    params.accountSection ||
-                    isModelCatalogLoading(params.modelCatalogState))
-                }
-              >
+              <Show when={showsSearchInput()}>
                 <div class="chat-controls__model-search-wrap">
                   <Icon name="search" />
                   <input
@@ -272,7 +290,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
                     aria-autocomplete="list"
                     aria-controls={controls()}
                     aria-expanded={controls() ? "true" : "false"}
-                    aria-activedescendant={search.activeDescendant()}
+                    aria-activedescendant={search.inputView()?.activeDescendant()}
                     value={search.query()}
                     autocomplete="off"
                     spellcheck="false"
@@ -280,7 +298,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
                     aria-label={t("chat.modelControls.searchModels")}
                     disabled={params.disabled}
                     onInput={(event) => search.updateQuery(event.currentTarget.value)}
-                    onKeyDown={(event) => search.inputView()?.onSearchKeydown(event)}
+                    onKeyDown={search.onSearchKeydown}
                   />
                   {search.inputView()?.status?.()}
                 </div>
@@ -302,9 +320,11 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
                   </div>
                 )}
               >
-                <Loading>
-                  <ChatModelPickerPanel params={params} />
-                </Loading>
+                <Show when={mounted() === "panel"}>
+                  <Loading>
+                    <ChatModelPickerPanel params={params} />
+                  </Loading>
+                </Show>
               </Errored>
             </div>
           </Show>
