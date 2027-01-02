@@ -568,3 +568,37 @@ it.each([
     }
   },
 );
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the missing journal repair warning",
+  async (extraEnv, expectedCommand) => {
+    const { stateDir, env } = makeState("doctor-journal-hint-");
+    const cfg = configFor(path.join(stateDir, "workspace"));
+    legacyDatabase("main", env);
+    legacyDatabase("retired", env);
+    closeOpenClawStateDatabaseForTest();
+    const statePath = resolveOpenClawStateSqlitePath(env);
+    const db = new DatabaseSync(statePath);
+    db.exec("DROP TABLE agent_deletion_journal");
+    db.close();
+    const configPath = path.join(stateDir, "openclaw.json");
+    writeJson(configPath, cfg);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    const caseEnv = {
+      ...env,
+      OPENCLAW_CONFIG_PATH: configPath,
+      OPENCLAW_PROFILE: undefined,
+      OPENCLAW_CONTAINER_HINT: undefined,
+      ...extraEnv,
+    };
+    const preflight = await prepareDoctorDatabasePreflight();
+    const preview = await repairJournal(preflight, caseEnv, false);
+    expect(preview.warnings.join("\n")).toContain("deletion journal missing");
+    expect(preview.warnings.join("\n")).toContain(expectedCommand);
+  },
+);
