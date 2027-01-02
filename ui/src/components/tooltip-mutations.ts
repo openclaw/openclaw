@@ -6,7 +6,7 @@ type Registration = {
 };
 const documents = new WeakMap<Document, ReturnType<typeof createContentObserver>>();
 
-export function createMutationTargetLookup(targets: ReadonlyMap<Node, unknown>) {
+function createMutationTargetLookup(targets: ReadonlyMap<Node, unknown>) {
   const nearest = new Map<Node, Node | null>();
   const trail: Node[] = [];
   return (start: Node | null): Node | null => {
@@ -28,19 +28,27 @@ export function createMutationTargetLookup(targets: ReadonlyMap<Node, unknown>) 
   };
 }
 
-function createContentObserver(document: Document) {
-  const targets = new Map<Node, Set<Registration>>();
+export function createMutationBatchObserver<T extends { active: boolean }>(
+  targets: ReadonlyMap<Node, ReadonlySet<T>>,
+  config: {
+    options: (node: Node) => MutationObserverInit;
+    filterRecord?: (record: MutationRecord) => boolean;
+    matches?: (record: MutationRecord, node: Node, registration: T) => boolean;
+    notify: (registration: T) => void;
+  },
+) {
   let rebuildQueued = false;
   const deliver = (records: MutationRecord[]) => {
+    const changes = config.filterRecord ? records.filter(config.filterRecord) : records;
+    if (changes.length === 0) {
+      return;
+    }
     const findTarget = createMutationTargetLookup(targets);
-    const pending = new Set<Registration>();
-    for (const record of records) {
+    const pending = new Set<T>();
+    for (const record of changes) {
       for (let node = findTarget(record.target); node; node = findTarget(node.parentNode)) {
         for (const registration of targets.get(node) ?? []) {
-          if (
-            (record.type === "childList" || registration.characterData) &&
-            (registration.subtree || record.target === node)
-          ) {
+          if (!config.matches || config.matches(record, node, registration)) {
             pending.add(registration);
           }
         }
@@ -49,7 +57,7 @@ function createContentObserver(document: Document) {
     for (const registration of pending) {
       if (registration.active) {
         try {
-          registration.callback();
+          config.notify(registration);
         } catch (error) {
           reportError(error);
         }
@@ -57,15 +65,7 @@ function createContentObserver(document: Document) {
     }
   };
   const observer = new MutationObserver(deliver);
-  const observe = (node: Node) => {
-    let subtree = false;
-    let characterData = false;
-    for (const registration of targets.get(node) ?? []) {
-      subtree ||= registration.subtree;
-      characterData ||= registration.characterData;
-    }
-    observer.observe(node, { childList: true, characterData, subtree });
-  };
+  const observe = (node: Node) => observer.observe(node, config.options(node));
   const rebuild = () => {
     if (rebuildQueued) {
       return;
@@ -78,6 +78,26 @@ function createContentObserver(document: Document) {
       targets.forEach((_registrations, node) => observe(node));
     });
   };
+  return { observe, rebuild, disconnect: () => observer.disconnect() };
+}
+
+function createContentObserver(document: Document) {
+  const targets = new Map<Node, Set<Registration>>();
+  const observer = createMutationBatchObserver(targets, {
+    options(node) {
+      let subtree = false;
+      let characterData = false;
+      for (const registration of targets.get(node) ?? []) {
+        subtree ||= registration.subtree;
+        characterData ||= registration.characterData;
+      }
+      return { childList: true, characterData, subtree };
+    },
+    matches: (record, node, registration) =>
+      (record.type === "childList" || registration.characterData) &&
+      (registration.subtree || record.target === node),
+    notify: (registration) => registration.callback(),
+  });
   return {
     register(
       nodes: readonly Node[],
@@ -93,7 +113,7 @@ function createContentObserver(document: Document) {
           targets.set(node, registrations);
         }
         registrations.add(registration);
-        observe(node);
+        observer.observe(node);
       }
       return () => {
         if (!registration.active) {
@@ -108,14 +128,14 @@ function createContentObserver(document: Document) {
             targets.delete(node);
             removed = true;
           } else if (registrations && (subtree || characterData)) {
-            observe(node);
+            observer.observe(node);
           }
         }
         if (targets.size === 0) {
           observer.disconnect();
           documents.delete(document);
         } else if (removed) {
-          rebuild();
+          observer.rebuild();
         }
       };
     },

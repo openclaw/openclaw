@@ -1,4 +1,4 @@
-import { createMutationTargetLookup } from "./tooltip-mutations.ts";
+import { createMutationBatchObserver } from "./tooltip-mutations.ts";
 
 type Registration = { notify: () => void; active: boolean };
 const documents = new WeakMap<Document, ReturnType<typeof createInlineObserver>>();
@@ -21,46 +21,21 @@ function containsAnchor(nodes: NodeList): boolean {
 
 function createInlineObserver(document: Document) {
   const targets = new Map<Node, Set<Registration>>();
-  let rebuildQueued = false;
-  const deliver = (records: MutationRecord[]) => {
-    const changes = records.filter(
-      (record) =>
-        record.type !== "childList" ||
-        !isElementNode(record.target) ||
-        record.target.localName !== "a" ||
-        containsAnchor(record.addedNodes) ||
-        containsAnchor(record.removedNodes),
-    );
-    if (changes.length === 0) {
-      return;
-    }
-    const findTarget = createMutationTargetLookup(targets);
-    const pending = new Set<Registration>();
-    for (const record of changes) {
-      for (let node = findTarget(record.target); node; node = findTarget(node.parentNode)) {
-        for (const registration of targets.get(node) ?? []) {
-          pending.add(registration);
-        }
-      }
-    }
-    for (const registration of pending) {
-      if (registration.active) {
-        try {
-          registration.notify();
-        } catch (error) {
-          reportError(error);
-        }
-      }
-    }
-  };
-  const observer = new MutationObserver(deliver);
-  const observe = (host: Node) =>
-    observer.observe(host, {
+  const observer = createMutationBatchObserver(targets, {
+    options: () => ({
       childList: true,
       subtree: true,
       attributes: true,
       attributeFilter: ["href"],
-    });
+    }),
+    filterRecord: (record) =>
+      record.type !== "childList" ||
+      !isElementNode(record.target) ||
+      record.target.localName !== "a" ||
+      containsAnchor(record.addedNodes) ||
+      containsAnchor(record.removedNodes),
+    notify: (registration) => registration.notify(),
+  });
   return {
     register(host: HTMLElement, notify: () => void) {
       const registration = { notify, active: true };
@@ -68,7 +43,7 @@ function createInlineObserver(document: Document) {
       if (!registrations) {
         registrations = new Set();
         targets.set(host, registrations);
-        observe(host);
+        observer.observe(host);
       }
       registrations.add(registration);
       return () => {
@@ -84,14 +59,8 @@ function createInlineObserver(document: Document) {
         if (targets.size === 0) {
           observer.disconnect();
           documents.delete(document);
-        } else if (!rebuildQueued) {
-          rebuildQueued = true;
-          queueMicrotask(() => {
-            rebuildQueued = false;
-            deliver(observer.takeRecords());
-            observer.disconnect();
-            targets.forEach((_registrations, target) => observe(target));
-          });
+        } else {
+          observer.rebuild();
         }
       };
     },
