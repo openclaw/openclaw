@@ -22,25 +22,29 @@ import {
 const settingsTab = { pluginId: "fixture", id: "apps", placement: "settings" };
 const pluginLocation = { pathname: "/plugin", search: "?plugin=fixture&id=apps" };
 
+it("ignores an undefined route even when the URL matches a Settings tab", () => {
+  expect(isSettingsTakeover(undefined, [settingsTab], pluginLocation)).toBe(false);
+});
+
 it.each([
-  [undefined, false],
   ["profile", true],
   ["model-setup", true],
   ["settings", false],
   ["chat", false],
   ["plugin", true],
 ] as const)("classifies Settings takeover for %s", (route, expected) => {
-  expect(isSettingsTakeover(route, settingsTab)).toBe(expected);
+  expect(isSettingsNavigationRoute(route, settingsTab)).toBe(expected);
   expect(isSettingsTakeover(route, [settingsTab], pluginLocation)).toBe(expected);
 });
 
 it.each(["route:workboard", undefined])("keeps placement %s outside Settings", (placement) => {
   const tab = { ...settingsTab, placement };
-  expect(isSettingsTakeover("plugin", tab)).toBe(false);
+  expect(isSettingsNavigationRoute("plugin", tab)).toBe(false);
   expect(isSettingsTakeover("plugin", [tab], pluginLocation)).toBe(false);
 });
 
 it("keeps a missing tab outside Settings", () => {
+  expect(isSettingsNavigationRoute("plugin")).toBe(false);
   expect(isSettingsTakeover("plugin")).toBe(false);
 });
 

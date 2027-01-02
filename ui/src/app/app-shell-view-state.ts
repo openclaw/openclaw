@@ -1,4 +1,8 @@
-import { isSettingsTakeover, pageTitleForRoute, sidebarViewForPage } from "../app-navigation.ts";
+import {
+  isSettingsNavigationRoute,
+  pageTitleForRoute,
+  sidebarViewForPage,
+} from "../app-navigation.ts";
 import {
   isSessionRouteId,
   pluginTabKey,
@@ -154,7 +158,7 @@ export function readShellView(host: ShellViewHost) {
   const nativeEmbed = isNativeEmbedHost();
   const initialGatewayConnection = host.initialConnectionPending;
   const embedSettingsRoot = nativeEmbed && activeRoute === "settings";
-  const settingsRoute = isSettingsTakeover(activeRoute, activeTab);
+  const settingsRoute = isSettingsNavigationRoute(activeRoute, activeTab);
   const embedSettings =
     nativeEmbed &&
     (activeRoute === "settings" ||
