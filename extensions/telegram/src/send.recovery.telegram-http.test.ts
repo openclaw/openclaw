@@ -328,6 +328,51 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  it("falls back only for the rich photo page Telegram could not fetch", async () => {
+    const url = "https://example.com/photo.jpg";
+    const first = "a".repeat(4000);
+    const body = "b".repeat(3999);
+    rejections.push("", "Bad Request: failed to get HTTP URL content");
+    const result = await sendThrough(
+      "direct",
+      `${first}${body}\n\n<img src="${url}"/>`,
+      undefined,
+      true,
+      { threadId: 77 },
+    );
+    expectMethods("sendRichMessage", "sendRichMessage", "sendMessage", "sendMessage");
+    expect(requests[0]!.fields.rich_message).toMatchObject({ blocks: [{ text: first }] });
+    expect(requests[1]!.fields.rich_message).toMatchObject({
+      blocks: [
+        { type: "paragraph", text: body },
+        { type: "photo", photo: { media: url } },
+      ],
+    });
+    expectFields({
+      message_thread_id: [77, 77, 77, 77],
+      parse_mode: [undefined, undefined, undefined, undefined],
+      text: [undefined, undefined, `${body}\n`, url],
+    });
+    expect(result.receipt?.platformMessageIds).toEqual(["1", "3", "4"]);
+  });
+
+  it("keeps rich photo captions without exposing private media URLs", async () => {
+    rejections.push("Bad Request: failed to get HTTP URL content");
+    await sendThrough(
+      "public",
+      [
+        "Report",
+        '<figure><img src="https://example.com/p.jpg?token=private"/><figcaption>Chart</figcaption></figure>',
+        '<img src="https://127.0.0.1/p.jpg"/>',
+        '<img src="https://user:pass@example.com/p.jpg"/>',
+      ].join("\n\n"),
+      undefined,
+      true,
+    );
+    expectMethods("sendRichMessage", "sendMessage");
+    expect(requests[1]!.fields.text).toBe("Report\nChart");
+  });
+
   it.each([
     {
       rejection: "can't parse entities",
@@ -349,6 +394,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
 
   it.each([
     { kind: "rich", rejection: "CHAT_WRITE_FORBIDDEN", method: "sendRichMessage" },
+    { kind: "rich", rejection: "failed to get HTTP URL content", method: "sendRichMessage" },
     { kind: "photo", rejection: "message thread not found", method: "sendPhoto" },
   ])(
     "does not retry a $kind send after $rejection",

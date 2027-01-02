@@ -17,6 +17,15 @@ export function isTelegramMessageTooLongError(error: unknown): boolean {
   );
 }
 
+export function isTelegramRichMediaFetchError(error: unknown): boolean {
+  return (
+    isRecord(error) &&
+    error.error_code === 400 &&
+    error.method === "sendRichMessage" &&
+    error.description === "Bad Request: failed to get HTTP URL content"
+  );
+}
+
 export function isTelegramCaptionTooLongError(error: unknown): boolean {
   return /caption is too long/i.test(resolveTelegramErrorDescription(error));
 }

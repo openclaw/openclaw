@@ -205,6 +205,7 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
     kind: page.richMessage ? "rich" : "html",
     context: params.context,
     plainText: page.plainText,
+    richBlocks: page.richMessage?.blocks,
     warn: params.warn,
     ...(page.richMessage ? { limit: params.fallbackLimit } : {}),
     sendFormatted: async () => ({

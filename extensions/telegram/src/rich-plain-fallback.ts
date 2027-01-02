@@ -1,6 +1,12 @@
-import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
+import { formatErrorMessage, isBlockedHostnameOrIp } from "openclaw/plugin-sdk/ssrf-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
-import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
+import {
+  inputRichBlocksToPlainText,
+  type InputRichBlock,
+  type TelegramRichBlocksDegradationReason,
+} from "./rich-block-model.js";
+import { isTelegramRichMediaFetchError } from "./send-error-predicates.js";
 
 const RICH_ENTITY_INVALID_RE = /RICH_MESSAGE_[A-Z_]+_INVALID/i;
 const RICH_CONTENT_REQUIRED_RE = /RICH_MESSAGE_CONTENT_REQUIRED|rich message must be non-empty/i;
@@ -58,10 +64,35 @@ export function splitTelegramPlainTextDeliveryChunks(text: string, limit: number
     .filter(Boolean);
 }
 
+function richMediaFallbackText(blocks: readonly InputRichBlock[]): string {
+  let hasRemoteMedia = false;
+  const text = inputRichBlocksToPlainText(blocks, (media) => {
+    const url = URL.parse(media);
+    if (url?.protocol !== "https:") {
+      return "";
+    }
+    hasRemoteMedia = true;
+    if (
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      !url.hostname.includes(".") ||
+      isBlockedHostnameOrIp(url.hostname) ||
+      redactSensitiveText(url.href, { mode: "tools" }) !== url.href
+    ) {
+      return "";
+    }
+    return url.href;
+  });
+  return hasRemoteMedia ? text : "";
+}
+
 export async function withTelegramPlainFallback<T>(params: {
   kind: "rich" | "html";
   context: string;
   plainText: string;
+  richBlocks?: readonly InputRichBlock[];
   warn: (message: string) => void;
   limit?: number;
   sendFormatted: () => Promise<T>;
@@ -70,21 +101,28 @@ export async function withTelegramPlainFallback<T>(params: {
   try {
     return await params.sendFormatted();
   } catch (err) {
-    const message = formatErrorMessage(err);
-    const trigger = FALLBACK_TRIGGERS[params.kind].find(([pattern]) => pattern.test(message))?.[1];
-    if (!trigger || !params.plainText.trim()) {
+    let { plainText } = params;
+    let reason: string;
+    if (params.kind === "rich" && isTelegramRichMediaFetchError(err)) {
+      plainText = richMediaFallbackText(params.richBlocks ?? []);
+      reason = "rich-media-fetch";
+    } else {
+      const message = formatErrorMessage(err);
+      const trigger = FALLBACK_TRIGGERS[params.kind].find(([pattern]) =>
+        pattern.test(message),
+      )?.[1];
+      if (!trigger) {
+        throw err;
+      }
+      reason = `${trigger}: ${message}`;
+    }
+    if (!plainText.trim()) {
       throw err;
     }
-    params.warn(`telegram ${params.context} degrade=plain-fallback:${trigger}: ${message}`);
+    params.warn(`telegram ${params.context} degrade=plain-fallback:${reason}`);
     const limit = params.limit ?? 4000;
-    const chunks = splitTelegramPlainTextChunks(params.plainText, limit);
-    return await params.sendPlain(
-      {
-        plainText: params.plainText,
-        chunks,
-      },
-      `${params.context}-plain`,
-    );
+    const chunks = splitTelegramPlainTextChunks(plainText, limit);
+    return await params.sendPlain({ plainText, chunks }, `${params.context}-plain`);
   }
 }
 
