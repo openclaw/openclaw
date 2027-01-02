@@ -39,8 +39,10 @@ For Docker and Podman, check which account needs to write to the new folder. Wit
 `none` or `ro` access, the container keeps using `docker.user` if you set it. Otherwise
 it uses the owner and group of `workspaceRoot`. Podman still skips root IDs.
 
-OpenClaw leaves permissions on existing folders alone. On Linux and macOS, if OpenClaw
-can't preserve the parent folder's permissions, have its owner prepare just the new folder.
+OpenClaw leaves permissions on existing folders alone. On Linux, it checks for access
+control lists with the system `getfacl` or Python 3 before creating a shared folder.
+If OpenClaw can't verify or preserve the parent folder's permissions on Linux or macOS,
+have its owner prepare just the new folder.
 For a parent with an access control list, check the effective permissions and inheritance
 on the new folder before opening a chat. If you create the shared folder
 before the first chat, check that both the Gateway and the container account can write

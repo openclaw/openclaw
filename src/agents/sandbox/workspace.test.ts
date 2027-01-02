@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -89,24 +90,80 @@ it.skipIf(process.platform === "win32").each([0o700, 0o755, 0o1770, 0o2775])(
   },
 );
 
+it.skipIf(
+  process.platform !== "darwin" &&
+    (process.platform !== "linux" || !fsSync.existsSync("/usr/bin/setfacl")),
+)("uses an owner-prepared folder when the parent has an access control list", async () => {
+  const { root, sandbox: dir } = await workspaceFixture({}, 0o770);
+  if (process.platform === "darwin") {
+    execFileSync("/bin/chmod", ["+a", "everyone allow readattr", root]);
+  } else {
+    execFileSync("/usr/bin/setfacl", ["-m", "d:g::r-x", root]);
+  }
+  const prepare = () => ensureSandboxWorkspace(dir, undefined, true, undefined, undefined, true);
+  await expect(prepare()).rejects.toThrow("prepare the shared folder");
+  expect(await fs.readdir(root)).toEqual(["seed"]);
+  await fs.mkdir(dir, { mode: 0o700 });
+  const prepared = await fs.stat(dir);
+  await prepare();
+  expect(await fs.stat(dir)).toMatchObject({ ino: prepared.ino, mode: prepared.mode });
+});
+
+async function sharedCreationFixture(mode: number) {
+  const { executeWorkspaceFilesystemOperation } = await import("../workspace-filesystem.worker.js");
+  const { captureWorkspaceFilesystemEvidence } = await import("../workspace-state-guard.js");
+  const { root, sandbox: dir } = await workspaceFixture({}, mode);
+  const filesystem = [await captureWorkspaceFilesystemEvidence(dir)];
+  const prepare = () =>
+    executeWorkspaceFilesystemOperation(
+      {
+        type: "workspace",
+        nativeMode: "auto",
+        operation: { kind: "copy", dir, sharedNative: true },
+        filesystem,
+        decision: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+      },
+      () => {},
+    );
+  return { root, dir, prepare };
+}
+
+function denyOwnershipTransfer(handle: fs.FileHandle) {
+  vi.spyOn(handle, "chown").mockRejectedValueOnce(
+    Object.assign(new Error("denied"), { code: "EPERM" }),
+  );
+  return handle;
+}
+
+it.skipIf(process.platform === "win32").each([
+  { mode: 0o2775, allowed: true },
+  { mode: 0o3775, allowed: false },
+  { mode: 0o2755, allowed: false },
+])(
+  "preserves shared group access when ownership cannot change under mode $mode",
+  async ({ mode, allowed }) => {
+    const { root, dir, prepare } = await sharedCreationFixture(mode);
+    const parent = await fs.stat(root);
+    const open = fs.open.bind(fs);
+    using opening = vi.spyOn(fs, "open");
+    opening.mockImplementationOnce(async (...args) => denyOwnershipTransfer(await open(...args)));
+    using stat = vi.spyOn(fs, "stat");
+    stat.mockResolvedValueOnce(Object.assign(parent, { uid: parent.uid + 1 }));
+    const result = await prepare();
+    if (allowed) {
+      expect(result.type).toBe("workspace");
+      expect(await fs.stat(dir)).toMatchObject({ gid: parent.gid, mode: parent.mode });
+    } else {
+      expect(result.type).toBe("workspace-failed");
+      expect(await fs.readdir(root)).toEqual(["seed"]);
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "does not replace a shared folder restored during creation or publish partial permissions",
   async () => {
-    const { executeWorkspaceFilesystemOperation } =
-      await import("../workspace-filesystem.worker.js");
-    const { captureWorkspaceFilesystemEvidence } = await import("../workspace-state-guard.js");
-    const { root, sandbox: dir } = await workspaceFixture({}, 0o755);
-    const prepare = async () =>
-      executeWorkspaceFilesystemOperation(
-        {
-          type: "workspace",
-          nativeMode: "auto",
-          operation: { kind: "copy", dir, sharedNative: true },
-          filesystem: [await captureWorkspaceFilesystemEvidence(dir)],
-          decision: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
-        },
-        () => {},
-      );
+    const { root, dir, prepare } = await sharedCreationFixture(0o755);
     const open = fs.open.bind(fs);
     const restore = path.join(root, "restore");
     await fs.mkdir(restore, { mode: 0o700 });
@@ -116,10 +173,7 @@ it.skipIf(process.platform === "win32")(
       const handle = await open(...args);
       const info = await handle.stat();
       vi.spyOn(handle, "stat").mockResolvedValueOnce(Object.assign(info, { gid: info.gid + 1 }));
-      vi.spyOn(handle, "chown").mockRejectedValueOnce(
-        Object.assign(new Error("denied"), { code: "EPERM" }),
-      );
-      return handle;
+      return denyOwnershipTransfer(handle);
     });
     expect((await prepare()).type).toBe("workspace-failed");
     expect((await fs.readdir(root)).toSorted()).toEqual(["restore", "seed"]);

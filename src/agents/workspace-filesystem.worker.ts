@@ -80,6 +80,36 @@ function isUnusableStagedInput(error: unknown): boolean {
   );
 }
 
+async function hasPlainWorkspacePermissions(dir: string): Promise<boolean> {
+  const run = promisify(execFile);
+  const options = { env: { LC_ALL: "C" } };
+  if (process.platform === "darwin") {
+    const { stdout, stderr } = await run("/bin/ls", ["-ldne", dir], options);
+    return !stderr && /^d[\w-]{9}[@.]?\s/.test(stdout) && !stdout.trimEnd().includes("\n");
+  }
+  if (process.platform !== "linux") {
+    return true;
+  }
+  if (await statIfExists("/usr/bin/getfacl")) {
+    const { stdout, stderr } = await run("/usr/bin/getfacl", ["-cpEn", "--", dir], options);
+    return (
+      !stderr && /^user::[rwx-]{3}\ngroup::[rwx-]{3}\nother::[rwx-]{3}$/.test(stdout.trimEnd())
+    );
+  }
+  const probe = `import errno, os, sys
+for key in ("system.posix_acl_access", "system.posix_acl_default"):
+    try:
+        os.getxattr(sys.argv[1], key)
+    except OSError as error:
+        if error.errno != errno.ENODATA:
+            raise
+    else:
+        sys.exit(1)
+print("absent")`;
+  const { stdout, stderr } = await run("/usr/bin/python3", ["-IS", "-c", probe, dir], options);
+  return !stderr && stdout === "absent\n";
+}
+
 async function createSharedWorkspace(dir: string, assertCurrent: () => void): Promise<boolean> {
   const parentDir = path.dirname(dir);
   const parent = await statIfExists(parentDir);
@@ -89,16 +119,11 @@ async function createSharedWorkspace(dir: string, assertCurrent: () => void): Pr
   }
   const recovery =
     "Cannot preserve sandbox workspace permissions. Have the owner prepare the shared folder with the same access as the parent, then retry.";
-  if (process.platform === "linux" || process.platform === "darwin") {
-    const flags = process.platform === "darwin" ? "-ldne" : "-ldn";
-    const { stdout } = await promisify(execFile)("/bin/ls", [flags, parentDir], {
-      env: { LC_ALL: "C" },
-    }).catch((cause: unknown) => {
-      throw new Error(recovery, { cause });
-    });
-    if (!/^d[\w-]{9}[@.]?\s/.test(stdout) || stdout.trimEnd().includes("\n")) {
-      throw new Error(recovery);
-    }
+  const plain = await hasPlainWorkspacePermissions(parentDir).catch((cause: unknown) => {
+    throw new Error(recovery, { cause });
+  });
+  if (!plain) {
+    throw new Error(recovery);
   }
   const root = await fsRoot(parentDir);
   assertCurrent();
@@ -115,14 +140,26 @@ async function createSharedWorkspace(dir: string, assertCurrent: () => void): Pr
       assertCurrent();
     };
     const mode = parent.mode & 0o3777;
-    if (child.uid !== parent.uid || child.gid !== parent.gid) {
+    let owner = parent.uid;
+    if (child.uid !== owner || child.gid !== parent.gid) {
       assertStage();
-      await folder.chown(parent.uid, parent.gid);
+      try {
+        await folder.chown(owner, parent.gid);
+      } catch (error) {
+        if (
+          !hasErrnoCode(error, "EPERM") ||
+          child.gid !== parent.gid ||
+          (mode & 0o1770) !== 0o770
+        ) {
+          throw error;
+        }
+        owner = uid;
+      }
     }
     assertStage();
     await folder.chmod(mode);
     const actual = await folder.stat();
-    if (actual.uid !== parent.uid || actual.gid !== parent.gid || (actual.mode & 0o3777) !== mode) {
+    if (actual.uid !== owner || actual.gid !== parent.gid || (actual.mode & 0o3777) !== mode) {
       throw new Error(recovery);
     }
     await root.move(path.basename(stage), path.basename(dir), {
