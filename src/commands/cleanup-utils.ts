@@ -31,11 +31,6 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import {
-  GIT_RELEASE_LAUNCHER,
-  resolveGitReleasePrefix,
-  servingGitReleaseSlot,
-} from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
@@ -756,6 +751,7 @@ async function resolveStateCleanupWorkspaces(
   stateDir: string,
   cleanup: StateCleanupPaths,
   opts?: StateRemovalOptions,
+  assertCurrent?: () => void,
 ) {
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const configuredTargets = new Set(opts?.preservePaths?.map((target) => path.resolve(target)));
@@ -827,15 +823,9 @@ async function resolveStateCleanupWorkspaces(
       paths.add(installation);
     }
     if (process.platform === "linux") {
-      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
-      const prefix = resolveGitReleasePrefix(env);
-      if (
-        await isManagedReleaseLauncher(path.join(prefix, GIT_RELEASE_LAUNCHER), env).catch(
-          () => false,
-        )
-      ) {
-        paths.add(path.join(prefix, GIT_RELEASE_LAUNCHER));
-        paths.add(servingGitReleaseSlot(prefix));
+      const { prepareStateCleanupReleasePaths } = await import("../update/state-cleanup.js");
+      for (const installation of await prepareStateCleanupReleasePaths(env, assertCurrent)) {
+        paths.add(installation);
       }
     }
   }
@@ -1125,7 +1115,9 @@ export async function removeStateAndLinkedPaths(
       prepareOpenClawStateDatabaseRemoval(databasePath, lock.assertCurrent),
     );
     removalAdmission = admission;
-    const workspaces = await resolveStateCleanupWorkspaces(stateDir, cleanup, opts);
+    const workspaces = await resolveStateCleanupWorkspaces(stateDir, cleanup, opts, () =>
+      admission.assertCurrent(),
+    );
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),
     );

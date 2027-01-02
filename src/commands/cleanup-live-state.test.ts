@@ -844,7 +844,13 @@ it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
       'process.send({ type: "openclaw.usage-error", exitCode: 78 }, () => process.exit(78));',
     ].join("\n");
     for (const release of [target, "releases/previous/openclaw"]) {
-      await state.writeText("git-install/" + release + "/dist/index.js", entry);
+      await state.writeText("git-install/" + release + "/package.json", '{"name":"openclaw"}');
+      await state.writeText(
+        "git-install/" + release + "/dist/index.js",
+        phase === "restoring" && release === target
+          ? 'throw new Error("failed candidate");'
+          : entry,
+      );
     }
     await fs.symlink(target, path.join(prefix, "openclaw"));
     const launcher = await writeLauncher(prefix);
@@ -889,6 +895,15 @@ it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
         prefix,
       );
     }
+
+    await uninstallCommand(quietRuntime(), {
+      state: true,
+      yes: true,
+      nonInteractive: true,
+      dryRun: true,
+    });
+    expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(target);
+    expect(await fs.readFile(image, "utf8")).toBe(await fs.readFile(state.configPath, "utf8"));
 
     await runCleanup(true, quietRuntime());
 
