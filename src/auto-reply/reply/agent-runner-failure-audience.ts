@@ -107,8 +107,12 @@ export function resolveSharedProviderFailureText(params: {
     return undefined;
   }
   const requested = summary?.requested;
+  const selected = facts.requestedAttempt;
   const ownCause =
-    !requested || (summary?.provider === facts.provider && summary?.model === facts.model);
+    !requested ||
+    (selected
+      ? selected === summary?.attempts?.at(-1)
+      : summary?.provider === facts.provider && summary?.model === facts.model);
   const transient =
     facts.reason === "timeout" ||
     facts.reason === "server_error" ||
@@ -138,9 +142,6 @@ export function resolveSharedProviderFailureText(params: {
   if (reason === "rate_limit" && allowance) {
     return providerNoticeTitle(allowance);
   }
-  const selected = requested
-    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
-    : undefined;
   const resetAt =
     requested && attempts?.length ? selected?.rateLimitResetAt : facts.rateLimitResetAt;
   const now = Date.now();

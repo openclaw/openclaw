@@ -51,7 +51,7 @@ import { resolveProviderDisplayName } from "../provider-display-name.js";
 import { failoverReasonFromClassification } from "./classification-rules.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
-import { isFailoverError } from "./error.js";
+import { findRequestedFallbackAttempt, isFailoverError } from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
   isServerErrorMessage,
@@ -505,10 +505,7 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
     return text;
   }
-  const { requested, attempts } = error;
-  const attempt = requested
-    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
-    : undefined;
+  const attempt = findRequestedFallbackAttempt(error);
   const useRequested = Boolean(
     attempt &&
     (attempt.errorIsProviderDiagnostic ||

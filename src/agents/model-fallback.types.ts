@@ -44,6 +44,7 @@ export type ModelFallbackCandidate = ModelCandidate & {
 };
 
 export type FallbackAttempt = ModelCandidate & {
+  plannedModel?: ModelCandidate;
   error: string;
   errorIsProviderDiagnostic?: true;
   timeout?: FailoverError["timeout"];
