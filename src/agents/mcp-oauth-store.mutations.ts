@@ -26,14 +26,11 @@ function bindMcpOAuthTokensIssuer(store: McpOAuthStore): McpOAuthStore {
 }
 
 function discoveredResourceMetadataUrls(
-  discovery: McpOAuthStore["discoveryState"],
+  { discoveryState, codeVerifier }: McpOAuthStore,
   serverUrl: string,
-): string[] {
-  if (!discovery) {
-    return [];
-  }
-  if (discovery.resourceMetadataUrl) {
-    return [discovery.resourceMetadataUrl];
+): (string | undefined)[] {
+  if (discoveryState?.resourceMetadataUrl || codeVerifier === undefined) {
+    return [discoveryState?.resourceMetadataUrl];
   }
   const server = new URL(serverUrl);
   const pathAware = new URL(
@@ -78,9 +75,7 @@ function applyMcpOAuthAuthorizationChallenge(
   }
   if (
     params.resourceMetadataUrl &&
-    !discoveredResourceMetadataUrls(current.discoveryState, params.serverUrl).includes(
-      params.resourceMetadataUrl,
-    )
+    !discoveredResourceMetadataUrls(current, params.serverUrl).includes(params.resourceMetadataUrl)
   ) {
     const bound = bindMcpOAuthTokensIssuer(next);
     delete bound.discoveryState;

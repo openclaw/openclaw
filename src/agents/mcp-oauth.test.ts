@@ -104,10 +104,11 @@ async function startAuthorizationServer(inject?: {
 }) {
   const registrations: unknown[] = [];
   const tokenRequests: string[] = [];
+  let accessToken: string | undefined;
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", issuer);
     if (url.pathname === "/mcp" && inject?.resourceMetadataPath) {
-      if (request.headers.authorization) {
+      if (accessToken && request.headers.authorization === `Bearer ${accessToken}`) {
         return sendOAuthJson(response, { jsonrpc: "2.0", id: 1, result: {} });
       }
       response.writeHead(401, {
@@ -156,8 +157,9 @@ async function startAuthorizationServer(inject?: {
       if (form.get("code") !== challenge) {
         return sendOAuthJson(response, { error: "invalid_grant" }, 400);
       }
+      accessToken = `access-${challenge.slice(0, 8)}`;
       return sendOAuthJson(response, {
-        access_token: `access-${challenge.slice(0, 8)}`,
+        access_token: accessToken,
         refresh_token: "fixture-refresh",
         token_type: "Bearer",
         expires_in: 3600,
