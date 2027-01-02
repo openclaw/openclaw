@@ -110,7 +110,6 @@ export async function inspectWorkspaceMigrationSessions(
         await client.query("COMMIT");
       },
       scope.env,
-      { readOnly: true },
     );
   } else {
     const version = assertSupportedAgentSchemaVersion(db, pathname);

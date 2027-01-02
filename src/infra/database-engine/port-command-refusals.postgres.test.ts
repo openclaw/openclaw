@@ -82,7 +82,19 @@ it.skipIf(!connection)(
           postgres: { connection: restricted.href, readConnection: restricted.href },
         },
       };
-      await expect(run({ ...stage, resume: true, config: split })).rejects.toThrow(/reader/i);
+      await expect(
+        run({
+          operation: "inspect",
+          sourcePath: targetPath,
+          config: split,
+          to: "sqlite",
+          dryRun: true,
+        }),
+      ).rejects.toThrow(/reader/i);
+      expect(await hash(targetPath)).toBe(anchor);
+      await expect(run({ ...stage, resume: true, config: split })).resolves.toMatchObject({
+        verification: copied.verification,
+      });
       expect(await hash(targetPath)).toBe(anchor);
       for (const name of ["empty", "no-row"]) {
         const incomplete = path.join(directory, name + ".sqlite");

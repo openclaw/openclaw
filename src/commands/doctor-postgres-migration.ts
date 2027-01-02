@@ -254,7 +254,7 @@ export async function backupDoctorPostgresMigration(
           config,
           async (client) => (await listDoctorPostgresCaptures(client, [prefix])).length > 0,
           env,
-          { signal, deferControl: true, readOnly: true },
+          { signal, deferControl: true },
         );
         if (!hasCaptures) {
           await assertCurrent();

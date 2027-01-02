@@ -6,7 +6,10 @@ import { runEngineStoreReadSnapshot } from "./database-engine/adapters.js";
 import { getDatabaseEngineSelection } from "./database-engine/context.js";
 import { getPostgresPhysicalFacts } from "./database-engine/physical-facts.js";
 import { readBackupEngine } from "./database-engine/physical-store.js";
-import { withPostgresStoreMetadata } from "./database-engine/postgres-store-metadata.js";
+import {
+  withPostgresConnection,
+  readPostgresStoreMetadata,
+} from "./database-engine/postgres-store-metadata.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { prepareSqliteReadOnlyLocationSyncInProcess } from "./sqlite-readonly-location.js";
 import { getAdmittedSqliteSchemaFacts } from "./sqlite-schema-facts.js";
@@ -30,9 +33,9 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
       if (!postgres) {
         throw new Error("PostgreSQL update inspection requires the captured connection.");
       }
-      return withPostgresStoreMetadata(postgres, anchor, async (_client, metadata) => ({
+      return withPostgresConnection(postgres, async (client) => ({
         files: entries,
-        version: { userVersion: metadata.version },
+        version: { userVersion: (await readPostgresStoreMetadata(client, anchor)).version },
       }));
     }
     const shared = path.resolve(input.stateDir, "state", "openclaw.sqlite");
@@ -72,7 +75,7 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
     );
     const { db } = connection.database;
     try {
-      return runEngineStoreReadSnapshot(db, () => {
+      const inspect = () => {
         const files = new Map(entries);
         const registered = collectRegisteredPaths(db, shared, files);
         const held = input.includeRetainedAgentPaths
@@ -87,7 +90,10 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
           pluginIndex: readUpdateCandidatePluginIndex(db),
           files: [...files],
         };
-      });
+      };
+      return getDatabaseEngineSelection()?.postgres?.reader
+        ? db.runTransaction(inspect)
+        : runEngineStoreReadSnapshot(db, inspect);
     } finally {
       connection.close();
     }

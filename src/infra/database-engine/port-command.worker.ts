@@ -44,8 +44,14 @@ type Common = { sourcePath: string; config: OpenClawConfig };
 type Identity = { storeId: string; namespace: string };
 export type DatabasePortTask =
   | ({ operation: "analyze" } & Common)
-  | ({ operation: "inspect"; to: "sqlite" | "postgres" } & Common)
-  | { operation: "preflight"; config: OpenClawConfig; probe: boolean; namespace?: string }
+  | ({ operation: "inspect"; to: "sqlite" | "postgres"; dryRun?: boolean } & Common)
+  | {
+      operation: "preflight";
+      config: OpenClawConfig;
+      probe: boolean;
+      namespace?: string;
+      dryRun?: boolean;
+    }
   | { operation: "migrate"; sourcePath: string; originalPath?: string; config?: OpenClawConfig }
   | ({
       operation: "stage";
@@ -201,7 +207,7 @@ async function preflight(
       }
     },
     undefined,
-    { readOnly: !task.probe },
+    { readOnly: !task.probe && task.dryRun === true },
   );
 }
 function incompletePostgresStage(pathname: string) {
@@ -387,11 +393,8 @@ async function verify(
   const legacyDigest = recordedLegacyDigest(task);
   const actual =
     task.engine === "postgres"
-      ? await withDatabasePortConnection(
-          task.config,
-          (db) => inspectPostgres(db, descriptor, task, true, legacyDigest),
-          undefined,
-          { readOnly: true },
+      ? await withDatabasePortConnection(task.config, (db) =>
+          inspectPostgres(db, descriptor, task, true, legacyDigest),
         )
       : (source?.facts ?? (await inspectSqlite(task.sourcePath, descriptor, legacyDigest)))
           .verification!;
@@ -448,7 +451,7 @@ export async function executeDatabasePortTask(
           engine,
           async (_db, family) => family,
           undefined,
-          { readOnly: true },
+          { readOnly: task.operation === "inspect" && task.dryRun === true },
         );
         return { engine, descriptor, admitted: descriptor, facts: undefined };
       }
@@ -481,7 +484,7 @@ export async function executeDatabasePortTask(
               verification: await inspectPostgres(db, descriptor, engine, false),
             }),
             undefined,
-            { readOnly: true },
+            { readOnly: task.dryRun === true },
           )
         : source.facts!;
     return {

@@ -92,7 +92,7 @@ export async function assertUpdateDatabaseEngineContexts(
     for (const pathname of postgres) {
       let family: string;
       try {
-        family = await readPostgresBackupFamily(pathname, context.config);
+        family = await readPostgresBackupFamily(pathname, context.config, "maintenance");
       } catch (error) {
         const failure = createUpdateErrorFact("database-engine-preflight", error, context.env);
         throw new UpdatePreMutationError(

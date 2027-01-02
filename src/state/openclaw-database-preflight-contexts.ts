@@ -73,9 +73,11 @@ export async function preflightOpenClawDatabaseSchemaContexts(options: {
           ...new Set(group.configuredAgentDatabaseCandidatePaths),
         ],
       });
-    const result = await (group.databaseEngineSelection
-      ? withDatabaseEngineSelection(group.databaseEngineSelection, inspect)
-      : inspect());
+    const selection = group.databaseEngineSelection;
+    const target = selection?.postgres?.reader
+      ? { ...selection, postgres: { ...selection.postgres, reader: undefined } }
+      : selection;
+    const result = await (target ? withDatabaseEngineSelection(target, inspect) : inspect());
     for (const database of result.incompatible) {
       const identity = canonicalDatabaseIdentity(database);
       incompatible.set(identity, incompatible.get(identity) ?? database);

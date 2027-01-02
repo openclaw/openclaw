@@ -58,6 +58,7 @@ import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import * as readOnly from "../sqlite-readonly-location.js";
 import { createSqliteReadOnlyWorkerScope } from "../sqlite-readonly-worker-context.js";
 import * as updateDatabaseBackup from "../update-database-backup.js";
+import { assertUpdateDatabaseEngineContexts } from "../update-database-engine-admission.js";
 import { formatUpdateDatabaseSnapshotReceipt } from "../update-database-snapshot-receipt.js";
 import { runWithDoctorMigrationBackup } from "../update-doctor-migration-attribution.js";
 import {
@@ -66,6 +67,7 @@ import {
   updateDoctorMigrationContext,
 } from "../update-doctor-migration-context.js";
 import { createUpdateDoctorDatabaseWriteCapture } from "../update-doctor-result.js";
+import { readUpdatePostgresDatabaseGenerations } from "../update-physical-database-generations.js";
 import {
   createUpdateRun,
   finishUpdateRun,
@@ -113,6 +115,70 @@ function serverCaptureDatabase(config: OpenClawConfig) {
     postgres: { ...config.database?.postgres, recoveryCaptures: "server" as const },
   };
 }
+
+function offlineReader(config: OpenClawConfig): OpenClawConfig {
+  return {
+    ...config,
+    database: {
+      ...config.database,
+      postgres: {
+        ...config.database?.postgres,
+        readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+      },
+    },
+  };
+}
+
+it.skipIf(!connection)(
+  "keeps protected update admission and fingerprints available without a replica",
+  () =>
+    withSeededWorkboard(async ({ state, anchorPath, config }) => {
+      const split = offlineReader(config);
+      await state.writeConfig(split);
+      await expect
+        .soft(
+          assertUpdateDatabaseEngineContexts(
+            [{ config: split, env: state.env }],
+            ["sqlite", "postgres"],
+            ["workboard"],
+          ),
+        )
+        .resolves.toBeUndefined();
+      await expect
+        .soft(readUpdatePostgresDatabaseGenerations([anchorPath]))
+        .resolves.toMatchObject({ [anchorPath]: expect.any(String) });
+      await expect(
+        databaseBackup.capturePostgresBackup({
+          config: split,
+          sourcePath: anchorPath,
+          directory: state.path("independent-export"),
+          profile: "user-backup",
+          assertCurrent() {},
+        }),
+      ).rejects.toThrow(/reader/i);
+    }),
+);
+
+it.skipIf(!connection)(
+  "keeps protected Doctor retention on the writer with a disconnected replica",
+  () =>
+    withSeededWorkboard(async (seeded) => {
+      const selection = await resolveDatabaseEngineSelection(offlineReader(seeded.config));
+      const old = await captureDoctorServer(seeded);
+      await withDatabaseEngineSelection(selection, () =>
+        withDoctorRetention({ maxEntries: 2 }, async () => {
+          const original = await captureDoctorServer(seeded);
+          const newest = await captureDoctorServer(seeded);
+          expect(newest.cleanupWarnings).toEqual([]);
+          expect(await present(old.directory)).toBe(false);
+          expect(await present(original.directory)).toBe(true);
+          expect(await present(newest.directory)).toBe(true);
+          expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+          expect(await schemaExists(seeded.client, original.schema)).toBe(true);
+        }),
+      );
+    }),
+);
 
 async function readCaptureMarker(client: Client, schema: string) {
   const { rows } = await client.query<{ note: string }>(

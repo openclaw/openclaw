@@ -209,6 +209,31 @@ describe.skipIf(!connection)("mixed-engine update inventory", () => {
     expectArtifactsEqual(await readArtifacts(files), before);
   });
 
+  it("checks protected candidate versions when the configured replica is offline", async () => {
+    const source = fixtures.get("postgres-agents")!;
+    const { config } = source;
+    const fixture = {
+      ...source,
+      config: {
+        ...config,
+        database: {
+          ...config.database,
+          postgres: {
+            ...config.database?.postgres,
+            readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      },
+    };
+    const files = [fixture.shared, fixture.agent];
+    const before = await readArtifacts(files);
+    const versions = await inspect(fixture);
+    expect(versions.find((row) => row.path === fixture.shared)?.userVersion).toBe(STATE_VERSION);
+    expect(versions.find((row) => row.path === fixture.agent)?.userVersion).toBe(AGENT_VERSION);
+    expect(await admit(fixture)).toMatchObject({ indeterminate: [], incompatible: [] });
+    expectArtifactsEqual(await readArtifacts(files), before);
+  });
+
   it.each([AGENT_VERSION - 1, AGENT_VERSION + 1])(
     "admits an older selected PostgreSQL agent and refuses a newer server version: %s",
     async (version) => {

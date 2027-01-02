@@ -129,6 +129,7 @@ async function inventory(
   { stores, live }: StoreInventory,
   block: string | undefined,
   signal: AbortSignal,
+  readOnly: boolean,
 ) {
   if (!stores.length) {
     return [];
@@ -244,7 +245,7 @@ async function inventory(
       return copies;
     },
     undefined,
-    { signal, deferControl: true, readOnly: true },
+    { signal, deferControl: true, readOnly },
   );
 }
 
@@ -478,6 +479,7 @@ export async function backupPostgresCleanupCommand(
         scope,
         serverCaptures ? block?.reason : "server-captures-disabled",
         signal,
+        !authority,
       );
       const selected = copies.filter((copy) => ids.has(copy.captureId));
       const byId = groupCaptures(selected, (copy) => copy.captureId);

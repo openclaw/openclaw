@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -22,6 +24,7 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import { postgresStateReadSnapshot } from "../../state/openclaw-state-postgres-snapshot-context.js";
+import { discoverDatabases } from "../../state/state-upgrade-databases.js";
 import {
   loadBundledPluginFacade,
   resolveBundledPluginPublicModulePath,
@@ -29,7 +32,7 @@ import {
 import { getPostgresPool } from "../postgres-sync/pool.js";
 import { createPluginRuntimeProcessEntrypoint } from "../runtime-process-manifest.js";
 import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
-import { withEngineStoreAdmission } from "./admission-scope.js";
+import { withEngineStoreAdmission, installDatabaseProcessRole } from "./admission-scope.js";
 import { createConformanceWorker, conformanceWorkerResult } from "./conformance.test-support.js";
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
@@ -396,6 +399,58 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
           ),
         );
       expect(read()).toEqual({ found: true, value: { replica: 1, stamp: 123 } });
+    });
+
+    it("discovers persisted sandbox workspaces during startup with an offline reader", async () => {
+      installDatabaseProcessRole("cli-oneshot");
+      const agentId = "keeper";
+      const rawSessionKey = "agent:keeper:inventory";
+      const env = {
+        ...process.env,
+        OPENCLAW_STATE_DIR: root,
+        OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
+      };
+      withEngineStoreAdmission(() => {
+        const { db } = openOpenClawAgentDatabase({ agentId, env });
+        db.prepare(
+          "INSERT INTO session_nodes (session_key,current_session_id,entry_json,updated_at) VALUES (?, 'legacy', '{}', 1)",
+        ).run(rawSessionKey);
+      });
+      await closeOpenClawAgentDatabasesAsync();
+      const workspace = path.join(root, "workspace");
+      const sandbox = {
+        mode: "all",
+        scope: "session",
+        workspaceAccess: "none",
+        workspaceRoot: path.join(root, "sandboxes"),
+      } as const;
+      const { sandboxWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
+        cfg: sandbox,
+        agentId,
+        rawSessionKey,
+        workspaceDir: workspace,
+      });
+      fs.mkdirSync(sandboxWorkspaceDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(sandboxWorkspaceDir, "openclaw-workspace-state.json"),
+        '{"version":1}',
+      );
+      const config = {
+        agents: { entries: { keeper: { workspace, sandbox }, fresh: {} } },
+        database: {
+          engine: "postgres" as const,
+          postgres: {
+            connection: input().connection,
+            schemaPrefix: prefix,
+            readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+          },
+        },
+      };
+      const discovered = await discoverDatabases(root, config, env);
+      expect(discovered.legacySources).toBe(true);
+      expect(discovered.targets).toContainEqual(
+        expect.objectContaining({ agentId: "fresh", version: 0 }),
+      );
     });
 
     async function observeStandbyScans(table: string) {

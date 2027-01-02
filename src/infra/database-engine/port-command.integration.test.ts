@@ -38,6 +38,7 @@ import {
   injected,
   manifest,
   payload,
+  portConfig,
 } from "./port-command.integration.test-support.js";
 import * as tasks from "./port-command.worker.js";
 import metadata from "./workboard-port.generated.json" with { type: "json" };
@@ -54,6 +55,17 @@ function makeLegacy(file: string) {
 function hash(file: string) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
+
+const offlinePortConfig = {
+  ...portConfig,
+  database: {
+    ...portConfig.database,
+    postgres: {
+      ...portConfig.database.postgres,
+      readConnection: "postgresql://localhost/test?host=/nonexistent&sslmode=disable",
+    },
+  },
+};
 
 type PortFixture = Parameters<Parameters<typeof fixture>[0]>[0];
 
@@ -462,6 +474,20 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
     }
   }, 120000);
 
+  it("publishes a verified port while the reader is offline", async () => {
+    await fixture(async ({ state, source, client }) => {
+      assert(client);
+      await state.writeConfig(offlinePortConfig);
+      const before = canonical(source);
+      const result = await doctorDatabasePort({ to: "postgres" });
+      assert("manifest" in result && typeof result.manifest === "string");
+      const anchor = readBackupEngine(source);
+      assert(anchor.engine === "postgres");
+      expect(await canonicalPostgres(client, anchor.namespace)).toEqual(before);
+      expect(result.phase).toBe("complete");
+    }, true);
+  }, 120000);
+
   it("reconnects after a committed PostgreSQL transaction loses its reply before authorizing the anchor", async () => {
     assert(connection);
     const proxy = await loseOneCommittedReply(connection);
@@ -629,11 +655,19 @@ describe.skipIf(!connection)("database port command PostgreSQL conformance", () 
     }, true);
   }, 120_000);
 
-  it.each(["resume", "rollback"])(
-    "recovers the whole registered store set after its second replacement fails (%s)",
-    async (action) => {
+  it.each([
+    ["resume", false],
+    ["rollback", false],
+    ["resume", true],
+    ["rollback", true],
+  ] as const)(
+    "recovers the whole registered store set after its second replacement fails (%s, offline reader: %s)",
+    async (action, offline) => {
       await fixture(async ({ state, source, client }) => {
         assert(client);
+        if (offline) {
+          await state.writeConfig(offlinePortConfig);
+        }
         const second = state.statePath("plugins", "workboard", "z-second.sqlite");
         await fsp.copyFile(source, second);
         const original = canonical(source);

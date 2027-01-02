@@ -313,7 +313,6 @@ export async function verifyPostgresCaptureRows(
     undefined,
     {
       signal,
-      readOnly: true,
       onSingleConnection() {
         throw new PostgresRetirementDeferredError();
       },
@@ -343,8 +342,15 @@ export async function prunePostgresSchemaCaptures(
   );
 }
 
-export function readPostgresBackupFamily(sourcePath: string, config: OpenClawConfig) {
-  return runBackupTask<string>({ operation: "family", params: { sourcePath, config } }, () => {});
+export function readPostgresBackupFamily(
+  sourcePath: string,
+  config: OpenClawConfig,
+  purpose: "inspection" | "maintenance" = "inspection",
+) {
+  return runBackupTask<string>(
+    { operation: "family", params: { sourcePath, config, purpose } },
+    () => {},
+  );
 }
 
 export function fingerprintPostgresBackup(
