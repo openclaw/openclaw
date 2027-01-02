@@ -137,6 +137,7 @@ it("lists the chats of the source chat's agent and searches the older ones", asy
     label: name,
   });
   const lists: Record<string, unknown>[] = [];
+  let answer: (() => Promise<void>) | undefined;
   const gateway = createGatewayHarness(
     createTestGatewayClient(async (method, raw) => {
       if (method !== "sessions.list") {
@@ -144,13 +145,17 @@ it("lists the chats of the source chat's agent and searches the older ones", asy
       }
       const params = raw as Record<string, unknown>;
       lists.push(params);
+      await answer?.();
       if (params.agentId !== "helper") {
         return sessionsResult([row("Main chat", "main")], 1);
       }
       return params.search
-        ? sessionsResult([row("Old supervisor")], 1)
+        ? sessionsResult(params.search === "none" ? [] : [row("Old main supervisor")], 1)
         : {
-            ...sessionsResult([row("Recent 0"), row("Recent 1")], 1),
+            ...sessionsResult(
+              [row("Recent 0"), row("Recent 1"), { ...row("twin"), label: "Recent 1" }],
+              1,
+            ),
             totalCount: 300,
             hasMore: true,
             nextOffset: 200,
@@ -166,22 +171,50 @@ it("lists the chats of the source chat's agent and searches the older ones", asy
   await menu.updateComplete;
   flush();
   const before = lists.length;
+  let release = () => {};
+  answer = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
   menu.querySelector<HTMLButtonElement>('[value="compact:open-hand-over"]')!.click();
   flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("Loading…"));
+  expect(menu.textContent).not.toContain("No matching chats");
+  await vi.waitFor(() => expect(lists).toHaveLength(before + 1));
+  release();
   await waitForSolid(() => expect(menu.textContent).toContain("Recent 1"));
+  expect(menu.querySelectorAll(".oc-menu-item__details")).toHaveLength(2);
   expect(menu.textContent).not.toContain("Main chat");
   expect(lists.slice(before)).toEqual([expect.objectContaining({ agentId: "helper" })]);
 
   const search = menu.querySelector<HTMLInputElement>("input[data-search]")!;
-  for (const query of ["Old", "Old super"]) {
+  const type = (query: string) => {
     search.value = query;
     search.dispatchEvent(new InputEvent("input", { bubbles: true }));
-  }
-  await vi.waitFor(() => expect(menu.textContent).toContain("Old supervisor"));
+    flush();
+  };
+  answer = () => Promise.reject(new Error("Test failure"));
+  type("Old");
+  type("Old super");
+  expect(menu.textContent).toContain("Loading…");
+  await waitForSolid(() => expect(menu.textContent).toContain("Test failure"));
+  expect(menu.textContent).not.toContain("No matching chats");
+  answer = undefined;
+  menu.querySelector<HTMLButtonElement>('[value="chats-retry"]')!.click();
+  flush();
+  await waitForSolid(() => expect(menu.textContent).toContain("Old main supervisor"));
   expect(menu.textContent).not.toContain("Recent 1");
-  expect(lists.slice(before + 1)).toEqual([
-    expect.objectContaining({ agentId: "helper", search: "Old super", searchTitlesOnly: true }),
-  ]);
+  const searched = expect.objectContaining({
+    agentId: "helper",
+    search: "super",
+    searchTitlesOnly: true,
+  });
+  expect(lists.slice(before + 1)).toEqual([searched, searched]);
+  type("none");
+  await waitForSolid(() => expect(menu.textContent).toContain("No matching chats"));
+  type("");
+  await waitForSolid(() => expect(menu.textContent).toContain("Recent 1"));
+  await waitForSolid(() => expect(menu.textContent).not.toContain("Old main supervisor"));
   expect(sessions.state.result?.sessions.map(({ label }) => label)).toEqual(["Main chat"]);
 });
 

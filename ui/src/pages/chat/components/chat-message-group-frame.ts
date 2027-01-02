@@ -172,8 +172,22 @@ export function prepareMessageGroupFrame(
   const last = preparedMessages.at(-1);
   const footerActionDetails = last?.actions ?? null;
   const footerActionMessageKey = last?.item.key;
+  const pendingSend = last?.pendingSend ?? null;
+  const isSteering = pendingSend?.state === "steering";
+  const hasSteering =
+    isSteering || preparedMessages.some((entry) => entry.pendingSend?.state === "steering");
+  const sendNowSteer = isSteering
+    ? preparedMessages.findLast(
+        (entry) => entry.pendingSend?.state === "steering" && entry.pendingSend.sendNow,
+      )?.pendingSend
+    : undefined;
+  const effectivePendingSend =
+    pendingSend && isSteering && !pendingSend.sendNow && sendNowSteer?.steeringRunId
+      ? { ...pendingSend, sendNow: true as const, steeringRunId: sendNowSteer.steeringRunId }
+      : pendingSend;
   const hasUserFooterActions =
     normalizedRole === "user" &&
+    !isSteering &&
     ((opts.onRewind && !opts.rewindDisabled) || hasMessageActionButtons(footerActionDetails, opts));
   const senderHue =
     isForwarded && sourceSessionKey
@@ -181,15 +195,15 @@ export function prepareMessageGroupFrame(
       : isPeerGroup && group.sender
         ? resolveIdentityHue(group.sender)
         : null;
-  const pendingSend = last?.pendingSend ?? null;
   const waitingForPlacement =
     opts.queuedMessageAction?.id === pendingSend?.id &&
     opts.queuedMessageAction?.waitingForPlacement;
   const sendStatus =
-    (pendingSend?.state === "sending" || pendingSend?.state === "waiting-model") &&
+    (effectivePendingSend?.state === "sending" ||
+      effectivePendingSend?.state === "waiting-model") &&
     !waitingForPlacement
       ? null
-      : pendingSend;
+      : effectivePendingSend;
 
   const inlineUserAvatar =
     normalizedRole === "user" &&
@@ -237,6 +251,8 @@ export function prepareMessageGroupFrame(
       !isTurnBlock &&
       opts.frameFooter !== false,
     hasUserFooterActions,
+    isSteering,
+    hasSteering,
     sendStatus,
     inlineUserAvatar,
     hasAvatar,

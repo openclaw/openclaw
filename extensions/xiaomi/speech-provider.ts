@@ -132,6 +132,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
           })
         : undefined,
     parseDirectiveToken,
+    resolveTalkOverrides: ({ params }) => readXiaomiTtsOptions(params),
     listVoices: async () => XIAOMI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

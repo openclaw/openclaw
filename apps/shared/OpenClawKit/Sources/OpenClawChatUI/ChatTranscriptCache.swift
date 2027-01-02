@@ -553,8 +553,8 @@ extension OpenClawChatSQLiteTranscriptCache {
                         gateway_id, client_uuid, session_key, delivery_session_key,
                         routing_contract, agent_id, text, thinking, queue_mode, reply_to_id, expected_settings_json,
                         new_chat_settings_json, created_at, status, attempt_version, branch_epoch, retry_count,
-                        last_error, attachment_bytes, expected_session_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        last_error, attachment_bytes, expected_session_id, mentions_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     arguments: [
                         gatewayID,
@@ -577,6 +577,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.lastError ?? "",
                         attachmentByteCount,
                         command.expectedSessionID,
+                        Self.encodeMentions(command.mentions),
                     ])
                 if let consumption {
                     try Self.consumeComposerDraft(consumption, in: db, gatewayID: gatewayID)
@@ -749,6 +750,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                 command.status = .sending
                 command.expectedLeafEntryID = row["last_active_leaf_id"]
                 command.expectedSessionID = row["expected_session_id"]
+                command.mentions = Self.decodeMentions(row["mentions_json"])
                 return (command, expiredScopes)
             }
             for scope in result.1 {

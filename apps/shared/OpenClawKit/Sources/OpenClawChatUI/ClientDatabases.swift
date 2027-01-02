@@ -619,6 +619,7 @@ extension OpenClawClientDatabases {
         self.registerOutboxReplyMigration(&migrator)
         self.registerOutboxNewChatMigration(&migrator)
         self.registerOutboxExpectedSessionMigration(&migrator)
+        self.registerOutboxMentionsMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }

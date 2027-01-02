@@ -415,7 +415,7 @@ it.each([
   ["ok", "error"],
   ["error", "ok"],
 ] as const)(
-  "settles a restored wait from the follow-up that resumed it (%s), not a later one (%s)",
+  "closes a restored wait quietly after the follow-up that resumed it (%s), not a later one (%s)",
   (resumed, later) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
@@ -457,15 +457,20 @@ it.each([
       const complete = vi.fn<Parameters<typeof settleUnreachableYieldedSubagentRun>[0]["complete"]>(
         async () => {},
       );
+      const detachRequester = vi.fn(async () => {});
       expect(
         await settleUnreachableYieldedSubagentRun({
           runId: entry.runId,
           entry,
           complete,
-          detachRequester: vi.fn(async () => {}),
+          detachRequester,
           processStartedAt: PROCESS_STARTED_AT,
         }),
       ).toBe(true);
-      expect(complete.mock.calls[0]?.[0].outcome.status).toBe(resumed);
+      expect(detachRequester).toHaveBeenCalledOnce();
+      expect(complete.mock.calls[0]?.[0]).toMatchObject({
+        outcome: { status: "ok" },
+        sendFarewell: false,
+      });
     }),
 );

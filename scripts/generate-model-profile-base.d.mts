@@ -90,27 +90,48 @@ type OpenAIProfileRoute = Readonly<{
 type AnthropicOpusProfileRoutes =
   typeof import("../extensions/anthropic/model-profile-routes.ts").ANTHROPIC_OPUS_PROFILE_ROUTES;
 
+type NamedHostProfileSource = Readonly<{
+  profileFile: `extensions/${string}/model-profiles/${string}.yml`;
+  profileName: string;
+}>;
+
+type NamedHostProfileBinding = Readonly<{
+  provider: string;
+  canonicalModelId: string;
+  defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+}>;
+
+type NamedCatalogProfileSource = Readonly<{
+  profileFile: `extensions/${string}/model-profiles/${string}.yml`;
+  pluginId: string;
+  outputBasename?: never;
+}>;
+
 export type ProfileRegistration =
   | ProfileSource
   | readonly [
       exportStem: string,
-      source: Readonly<{
-        profileFile: `extensions/${string}/model-profiles/${string}.yml`;
-        profileName?: never;
-      }>,
+      source: NamedCatalogProfileSource & Readonly<{ profileName?: string }>,
       binding: Readonly<{ provider: string; model: string; scope: "catalog" }>,
     ]
   | readonly [
       exportStem: string,
-      source: Readonly<{
-        profileFile: `extensions/${string}/model-profiles/${string}.yml`;
-        profileName: string;
-      }>,
+      source: NamedCatalogProfileSource & Readonly<{ profileName: string }>,
       binding: Readonly<{
         provider: string;
-        canonicalModelId: string;
-        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        model: readonly [string, ...string[]];
+        scope: "catalog";
       }>,
+    ]
+  | readonly [
+      exportStem: string,
+      source: NamedHostProfileSource & Readonly<{ outputBasename?: never }>,
+      binding: NamedHostProfileBinding & Readonly<{ fallback?: never }>,
+    ]
+  | readonly [
+      exportStem: string,
+      source: NamedHostProfileSource & Readonly<{ outputBasename: string }>,
+      binding: NamedHostProfileBinding & Readonly<{ fallback: "defaultThinkingLevel" }>,
     ]
   | readonly [
       exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",

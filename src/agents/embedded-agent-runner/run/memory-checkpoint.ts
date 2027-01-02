@@ -88,10 +88,10 @@ export function buildAttemptMemoryCheckpoint(
 export async function runCompactionMemoryCheckpoint(params: {
   checkpoint?: () => Promise<string>;
   assertActive: () => void;
-}): Promise<void> {
+}): Promise<string> {
   const checkpoint = params.checkpoint;
   if (!checkpoint) {
-    return;
+    return "skipped";
   }
   let outcome: string;
   try {
@@ -104,4 +104,5 @@ export async function runCompactionMemoryCheckpoint(params: {
   }
   params.assertActive();
   log.info(`[memory-flush] threshold checkpoint ${outcome}`);
+  return outcome;
 }

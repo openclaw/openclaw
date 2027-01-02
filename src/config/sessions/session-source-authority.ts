@@ -200,6 +200,46 @@ export function bindExactSessionEntryCheck(
 }
 
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
+const plainEntryKeys = new WeakMap<
+  SessionSourceAssertion,
+  { databaseKey: string; sessionKey: string }
+>();
+
+export function bindPlainSessionEntrySource(
+  source: PreparedSessionSourceAssertion,
+  databaseKey: string,
+  sessionKey: string,
+) {
+  plainEntryKeys.set(source, { databaseKey, sessionKey });
+}
+
+export function plainSessionEntryKeys(
+  source: SessionSourceAssertion,
+  databaseKey: string,
+): string[] | undefined {
+  const entry = plainEntryKeys.get(source);
+  if (entry) {
+    return entry.databaseKey === databaseKey && entry.sessionKey.trim()
+      ? [entry.sessionKey]
+      : undefined;
+  }
+  const composed = composedSources.get(source);
+  if (!composed?.transparent) {
+    return undefined;
+  }
+  const keys: string[] = [];
+  for (const part of composed.sources) {
+    if (part) {
+      const nested = plainSessionEntryKeys(part, databaseKey);
+      if (!nested) {
+        return undefined;
+      }
+      keys.push(...nested);
+    }
+  }
+  return keys;
+}
+
 const composedSources = new WeakMap<
   SessionSourceAssertion,
   { sources: readonly (SessionSourceAssertion | undefined)[]; transparent: boolean }

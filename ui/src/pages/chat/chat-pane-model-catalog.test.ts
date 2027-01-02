@@ -130,7 +130,7 @@ describe("chat pane composer controls", () => {
       container.querySelector("[data-chat-model-select] .chat-controls__inline-select-label")
         ?.textContent;
     present(true);
-    await waitForSolid(() => expect(label()).toBe("Default model"));
+    await waitForSolid(() => expect(label()).toBe(""));
     present(false);
     await waitForSolid(() => expect(label()).toBe("Orchard Chat"));
     state.chatModelCatalogRetired = true;

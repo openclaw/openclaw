@@ -283,7 +283,7 @@ Chat shows pending Gateway questions as native cards for connections with `opera
 
 ## Agent finished alerts
 
-In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent finished** (off by default). Replies to chats you started on that iPhone then alert you while you are away, with generic text only. If the Gateway has not confirmed the change, tap **Retry**. After a Gateway restart, reconnect the app to register again.
+In **Settings → Notifications**, enable **Allow Notifications**, then **Agent finished** (off by default). Get generic alerts for replies to chats started here while you’re away. For temporary failures, tap **Try Again**. Unsupported builds retain your choice unless you select **Turn Off for Future Versions**. Offline opt-outs sync on reconnect. Reconnect after Gateway restarts.
 
 ## Relay-backed push for official builds
 
