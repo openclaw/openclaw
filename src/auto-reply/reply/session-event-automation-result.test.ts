@@ -1299,6 +1299,7 @@ it.for<{
         }
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
+          expect(params.reasoningLevel).toBe(thinking || report === "reasoning" ? "on" : "off");
           const route = { provider: "telegram", to: "-100001", accountId: "default" };
           const operation = expectDefined(params.replyOperation, "job operation");
           if (reported) {
