@@ -33,7 +33,7 @@ import {
   canOpenCallRecordStore,
   findCallInStore,
   getCallHistoryFromStore,
-  MAX_CALL_RECORD_EVENTS,
+  readRequesterRecovery,
   loadActiveCallsFromStore,
   persistCallRecord,
 } from "./manager/store.js";
@@ -419,7 +419,7 @@ export class CallManager {
         return false;
       }
       const held = { ...pending };
-      const call = await findCallInStore(this.storePath, callId, this.stateRuntime);
+      const [call] = await readRequesterRecovery(this.storePath, [callId], this.stateRuntime);
       assertCurrent?.();
       if (
         !call ||
@@ -826,9 +826,9 @@ export class CallManager {
           .filter((call) => call !== null)
           .map(copyCallRecord);
         if (records.some((call) => !call.providerCallId)) {
-          const history = await getCallHistoryFromStore(
+          const history = await readRequesterRecovery(
             this.storePath,
-            MAX_CALL_RECORD_EVENTS,
+            records.map((call) => call.callId),
             this.stateRuntime,
           );
           const latest = new Map(history.map((call) => [call.callId, call]));

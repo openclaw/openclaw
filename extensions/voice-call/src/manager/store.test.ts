@@ -384,7 +384,7 @@ it("retains requester recovery and callback exclusion when metadata is truncated
   });
 });
 
-it.each(["obsolete", "latest"] as const)(
+it.each(["obsolete", "latest", "completed"] as const)(
   "reads only current requester chunks on restart (%s damage)",
   async (damaged) => {
     const first = await saveCall("recover", {
@@ -392,7 +392,7 @@ it.each(["obsolete", "latest"] as const)(
       state: "initiated",
     });
     const next =
-      damaged === "obsolete"
+      damaged !== "latest"
         ? {
             ...first,
             state: "completed" as const,
@@ -408,7 +408,7 @@ it.each(["obsolete", "latest"] as const)(
     await openStore(CHUNKS, CHUNK_LIMIT).delete(row.key + ":chunk:0000");
     await closeStore();
     const read = restore(storePath, undefined, { requireRecovery: true });
-    if (damaged === "obsolete") {
+    if (damaged !== "latest") {
       expect((await read).activeCalls.size).toBe(0);
     } else {
       await expect(read).rejects.toThrow("Unreadable requester recovery snapshot");

@@ -278,8 +278,13 @@ function readCallRecordEvent(
 async function readCallRecordEvents(
   stores: CallRecordStateStores,
   requireRecovery = false,
+  heldIds?: ReadonlySet<string>,
 ): Promise<CallRecord[]> {
-  const rows = (await stores.events.entries()).filter((entry) => !entry.value?.preparing);
+  const rows = (await stores.events.entries()).filter(
+    (entry) =>
+      !entry.value?.preparing &&
+      (!heldIds || (entry.value?.requesterCallId && heldIds.has(entry.value.requesterCallId))),
+  );
   const latest = new Map<string, CallRecordEventRow>();
   if (requireRecovery) {
     for (const row of rows) {
@@ -328,9 +333,17 @@ async function readCallRecordEvents(
       chunkOffset = 0;
     }
     const records = chunkRecords?.slice(chunkOffset, chunkOffset + entry.value.chunkCount) ?? [];
-    const call = readCallRecordEvent(entry.value, records);
+    const historical =
+      requireRecovery && entry.value.requesterCallId && entry.value.settled === true;
+    const call =
+      historical && records.some((record) => !record.ok)
+        ? null
+        : readCallRecordEvent(entry.value, records);
     if (chunkRecords) {
       chunkOffset += entry.value.chunkCount;
+    }
+    if (historical && !call) {
+      continue;
     }
     if (
       requireRecovery &&
@@ -434,6 +447,12 @@ export async function persistCallRecord(
         console.warn("[voice-call] Could not verify requester snapshot after a write error.");
       }
       if (!committed) {
+        if (options?.prepareRequester) {
+          await stores.events.delete(eventKey);
+          for (let index = 0; index < encoded.meta.chunkCount; index++) {
+            await stores.chunks.delete(buildChunkKey(eventKey, index));
+          }
+        }
         throw error;
       }
     }
@@ -505,6 +524,18 @@ export async function loadActiveCallsFromStore(
   }
 
   return { activeCalls, interruptedDeliveries, processedEventIds };
+}
+
+export async function readRequesterRecovery(
+  storePath: string,
+  callIds: readonly string[],
+  stateRuntime?: VoiceCallStateRuntime["state"],
+) {
+  return readCallRecordEvents(
+    createCallRecordStateStores(storePath, stateRuntime),
+    true,
+    new Set(callIds),
+  );
 }
 
 export async function findCallInStore(

@@ -29,7 +29,7 @@ import { updateCall } from "./mutations.js";
 import { endCall } from "./outbound.js";
 import { appendCallReplayKey, rememberManagerReplayKey } from "./replay-keys.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
-import { findCallInStore, persistCallRecord } from "./store.js";
+import { findCallInStore, persistCallRecord, readRequesterRecovery } from "./store.js";
 import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
 
 const log = createSubsystemLogger("voice-call/events");
@@ -228,9 +228,23 @@ async function processEventInQueue(
   let providerCallId = event.providerCallId;
   let retained: CallRecord | undefined;
   if (!call) {
-    retained = await findCallInStore(ctx.storePath, event.callId, ctx.stateRuntime);
-    if (!retained && providerCallId && providerCallId !== event.callId) {
-      retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
+    const pending =
+      ctx.pendingCallAdmissions.get(event.callId) ??
+      (providerCallId
+        ? [...ctx.pendingCallAdmissions.values()].find(
+            (leg) => leg?.providerCallId === providerCallId,
+          )
+        : undefined);
+    if (pending) {
+      [retained] = await readRequesterRecovery(ctx.storePath, [pending.callId], ctx.stateRuntime);
+      if (!retained) {
+        return { kind: "ignored", replayable: true };
+      }
+    } else {
+      retained = await findCallInStore(ctx.storePath, event.callId, ctx.stateRuntime);
+      if (!retained && providerCallId && providerCallId !== event.callId) {
+        retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
+      }
     }
     if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
       call = ctx.activeCalls.get(retained.callId);

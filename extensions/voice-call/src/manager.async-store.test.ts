@@ -108,6 +108,7 @@ async function createDelayedStore(
   let loseReceipt = false;
   let failReceiptLookup = false;
   let failCompensation = false;
+  let skipPreparation = false;
   let readFault: "events" | "chunks" | undefined;
   let faultsRemaining = 0;
   setVoiceCallStateRuntime({
@@ -167,6 +168,10 @@ async function createDelayedStore(
             }
             await store.register(...args);
             if (options.namespace === "call-record-events" && loseReceipt) {
+              if (skipPreparation) {
+                skipPreparation = false;
+                return;
+              }
               loseReceipt = false;
               throw new Error("Synthetic lost event acknowledgement");
             }
@@ -226,7 +231,8 @@ async function createDelayedStore(
       readFault = kind;
       faultsRemaining = count;
     },
-    loseNextReceipt(failRead = false, failTerminal = false) {
+    loseNextReceipt(failRead = false, failTerminal = false, publish = false) {
+      skipPreparation = publish;
       failCompensation = failTerminal;
       failReceiptLookup = failRead;
       loseReceipt = true;
@@ -447,12 +453,13 @@ it("releases only the matching leg and never grants callback admission retroacti
   expect((await store.read("held"))?.providerCallId).toBe("prov-held");
 });
 
-it.each([true, false])(
-  "does not restore an unsent dial after lost receipt and readback (failed compensation: %s)",
-  async (failTerminal) => {
+it.each(["preparation", "compensation", "publication"] as const)(
+  "does not restore an unsent dial after lost receipt and readback (%s)",
+  async (stage) => {
+    const failTerminal = stage !== "preparation";
     const store = await createDelayedStore({ provider: new FakeProvider("twilio") });
     const dial = vi.spyOn(store.provider, "initiateCall");
-    store.loseNextReceipt(true, failTerminal);
+    store.loseNextReceipt(true, failTerminal, stage === "publication");
     await expect(
       store.manager.initiateCall("+15550000001", undefined, {
         mode: "conversation",
