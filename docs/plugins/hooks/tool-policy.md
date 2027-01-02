@@ -44,6 +44,7 @@ It can return:
 ```typescript
 type BeforeToolCallResult = {
   params?: Record<string, unknown>;
+  imageGenerationAttribution?: { provider: string; user: string; sessionId: string };
   block?: boolean;
   blockReason?: string;
   requireApproval?: {
@@ -60,6 +61,40 @@ type BeforeToolCallResult = {
   };
 };
 ```
+
+For `image_generate`, return `imageGenerationAttribution` alongside `params` to
+correlate a generation with its originating turn. Choose a stable, opaque `user`
+and a unique, opaque `sessionId` for each batch. Save the mapping to the tool
+call before returning from the hook. Avoid names, chat IDs, and raw session keys.
+Each field must be a non-empty, trimmed string of at most 256 characters.
+Invalid or conflicting values block generation. Actions that list, check,
+review, deliver, or supersede images ignore attribution.
+
+Only the named provider receives these values. The standard OpenRouter `/images`
+route sends `user` and `session_id` on each request. Custom chat endpoints skip
+both fields. When OpenRouter returns generation IDs, the completed provider
+result includes `metadata.generationIds` in request order with `null` for missing
+IDs. Reusing an existing task sends no new request, so a fresh session ID on
+a duplicate call has no new generation to look up.
+
+### Find a detached OpenRouter batch
+
+For detached generation, `after_tool_call` reports startup. To trace requests
+later, use [OpenRouter Analytics](https://openrouter.ai/docs/api/api-reference/analytics/query-analytics-data)
+from a trusted service with a management key for the same workspace. Keep that
+key out of the tool arguments and chat.
+
+1. Check [Analytics metadata](https://openrouter.ai/docs/api/api-reference/analytics/get-available-analytics-metrics-and-dimensions)
+   for the `generation_id` and `session_id` dimensions and the `request_count` metric.
+2. Send `POST /api/v1/analytics/query` with those dimensions, that metric, and a
+   `time_range` covering the batch. Select rows whose `session_id` exactly
+   matches the saved ID. Each `generation_id` identifies a provider request.
+3. To verify the user, query `generation_id` and `external_user` over the same
+   range and match by generation ID. If dimensions are unavailable or results
+   are incomplete, leave the association unconfirmed.
+
+Analytics records requests. Use the native task result to check image delivery.
+The single-generation endpoint requires a generation ID.
 
 Guard behavior for typed lifecycle hooks:
 

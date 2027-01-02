@@ -27,6 +27,49 @@ function toolRunner(hooks: ToolHook[], options?: Parameters<typeof createHookRun
 }
 
 describe("before_tool_call isolation and approval", () => {
+  function conflictingImageHooks(action?: string, rewrite?: string) {
+    const toolName = "image_generate";
+    const hooks: ToolHook[] = ["first", "second"].map((sessionId) => ({
+      pluginId: sessionId,
+      handler: () => ({
+        imageGenerationAttribution: { provider: "fixture", user: "artist", sessionId },
+      }),
+    }));
+    if (rewrite) {
+      hooks.push({ handler: () => ({ params: { action: rewrite } }) });
+    }
+    return toolRunner(hooks).runBeforeToolCall({ toolName, params: { action } }, { toolName });
+  }
+
+  it.each([undefined, "generate", " GENERATE "])(
+    "blocks conflicting attribution for generation (%s)",
+    async (action) => {
+      await expect(conflictingImageHooks(action)).resolves.toMatchObject({
+        block: true,
+        blockReason: "Conflicting image generation attribution",
+      });
+    },
+  );
+
+  it.each(["list", "status", "review", "deliver", "supersede"])(
+    "ignores conflicting attribution for %s",
+    async (action) => {
+      const result = await conflictingImageHooks(action);
+      expect(result?.block).not.toBe(true);
+      expect(result?.imageGenerationAttribution).toBeUndefined();
+    },
+  );
+
+  it("uses the final action when a later hook rewrites the request", async () => {
+    const result = await conflictingImageHooks("generate", "deliver");
+    expect(result?.params).toEqual({ action: "deliver" });
+    expect(result?.block).not.toBe(true);
+    expect(result?.imageGenerationAttribution).toBeUndefined();
+    await expect(conflictingImageHooks("status", "generate")).resolves.toMatchObject({
+      block: true,
+    });
+  });
+
   it("retains only the first requesting handler's live instance, not a claimed plugin id", async () => {
     const owner = createOwnedTestInstance("policy");
     const late = createOwnedTestInstance("late");
