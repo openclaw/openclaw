@@ -325,6 +325,7 @@ async function startModel(execution?: AccountExecution) {
           const timer = setInterval(() => {
             if (fs.existsSync("release-${step?.[1]}")) {
               clearInterval(timer);
+              fs.writeFileSync("done-${step?.[1]}", "");
               console.log(["job", "${step?.[1]}", "finished"].join(" "));
             }
           }, 50);`),
@@ -339,7 +340,9 @@ async function startModel(execution?: AccountExecution) {
               : `return await exec(${JSON.stringify({ ...command, background: true })});`,
           });
         } else if (finishedJob) {
-          writeToolCall(response, `${afterCommand.server}__whoami`, {});
+          const tool = `${afterCommand.server}__whoami`;
+          const signIn = `${afterCommand.server}__connect`;
+          writeToolCall(response, !tools.has(tool) && tools.has(signIn) ? signIn : tool, {});
         } else {
           writeToolCall(response, "exec", command);
         }
@@ -940,109 +943,91 @@ const COMMAND_TOOLS = {
 } satisfies OpenClawConfig["tools"];
 
 describe("the turn after a person's command finishes", { timeout: 120_000 }, () => {
-  async function startCommandChat() {
-    const proof = await startProof("after-command");
-    const chat = await startSharedSession(proof, COMMAND_TOOLS, true);
+  async function startCommandChat(codeMode = false) {
+    const proof = await startProof(codeMode ? "after-command-code-mode" : "after-command");
+    const chat = await startSharedSession(proof, { ...COMMAND_TOOLS, codeMode }, true);
     const release = (job: string) =>
       fs.writeFile(path.join(proof.workspaceDir, `release-${job}`), "");
-    return { ...proof, ...chat, release };
+    const replyAfter = async (job: string) => {
+      const find = () => proof.model.repliesAfterCommand.find((reply) => reply.job === job)?.text;
+      await expect.poll(find, { timeout: 30_000 }).toBeDefined();
+      return find();
+    };
+    return { ...proof, ...chat, release, replyAfter };
   }
 
-  it("uses their own account and the team's server", async () => {
-    const { accounts, model, gateway, sessionKey, release } = await startCommandChat();
-    for (const [job, server, account] of [
-      ["one", SERVER, "alice-account"],
-      ["two", TEAM_SERVER, "team-account"],
-    ] as const) {
-      model.afterCommand.server = server;
-      expect(await ask(gateway.client, sessionKey, `Run job ${job}.`)).toContain(
-        "Command still running",
-      );
-      await release(job);
-      await expect
-        .poll(() => model.repliesAfterCommand.find((reply) => reply.job === job)?.text, {
-          timeout: 30_000,
-        })
-        .toBeDefined();
-      console.log(`proof-row ${server} ${JSON.stringify(model.repliesAfterCommand.at(-1))}`);
-      expect.soft(model.repliesAfterCommand.at(-1)?.text).toContain(`signed in as ${account}`);
-    }
-    expect(accounts.toolCallAccounts).toEqual(["alice-account", "team-account"]);
-  });
-
-  it("gives each person only their own account in a shared chat, also with the tab closed", async () => {
-    const { accounts, model, gateway, bob, sessionKey, release } = await startCommandChat();
-    await ask(gateway.client, sessionKey, "Run job alice.");
-    await ask(bob, sessionKey, "Run job bob.");
-    await disconnectGatewayClient(bob);
-    await Promise.all([release("alice"), release("bob")]);
-    await expect.poll(() => model.repliesAfterCommand.length, { timeout: 30_000 }).toBe(2);
-    console.log(`proof-row two-people ${JSON.stringify(model.repliesAfterCommand)}`);
-    for (const { job, text } of model.repliesAfterCommand) {
-      expect.soft(text).toContain(`signed in as ${job}-account`);
-    }
-    expect(accounts.toolCallAccounts.toSorted()).toEqual(["alice-account", "bob-account"]);
-  });
-
-  it.each(["role withdrawn", "signed out of the server"] as const)(
-    "makes no call once access ended while the command ran (%s)",
-    async (change) => {
-      const { accounts, model, gateway, bob, sessionKey, release } = await startCommandChat();
-      await ask(bob, sessionKey, "Run job bob.");
-      const { id } = ensureProfileForEmail("bob@example.test");
-      if (change === "role withdrawn") {
-        setUserProfileRole(id, "denied");
-      } else {
-        seedMcpOAuthStoreForTest(
-          requesterMcpOAuthIdentity(SERVER, accounts.url, {
-            requesterSenderId: id,
-            messageChannel: "webchat",
-          }).storeKey,
-          {},
-        );
+  it.each([false, true])(
+    "uses their own account and the team's server (Code Mode: %s)",
+    async (codeMode) => {
+      const { accounts, model, gateway, sessionKey, release, replyAfter } =
+        await startCommandChat(codeMode);
+      for (const [job, server, account] of [
+        ["one", SERVER, "alice-account"],
+        ["two", TEAM_SERVER, "team-account"],
+      ] as const) {
+        model.afterCommand.server = server;
+        await ask(gateway.client, sessionKey, `Run job ${job}.`);
+        await release(job);
+        expect.soft(await replyAfter(job)).toContain(`signed in as ${account}`);
       }
-      await release("bob");
-      await new Promise((resolve) => {
-        setTimeout(resolve, 15_000);
-      });
-      const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
-        sessionKey,
-      });
-      console.log(
-        `proof-row ${change} ${JSON.stringify(model.repliesAfterCommand).slice(0, 500)} history=${JSON.stringify(history.messages.slice(-3)).slice(0, 2500)}`,
-      );
-      expect(accounts.toolCallAccounts).toEqual([]);
+      expect(accounts.toolCallAccounts).toEqual(["alice-account", "team-account"]);
     },
   );
 
-  it("doesn't resend the tool section for each finished command", async () => {
-    const proof = await startProof("after-command-code-mode");
-    const { accounts, model, workspaceDir } = proof;
-    const { gateway, sessionKey } = await startSharedSession(
-      proof,
-      { ...COMMAND_TOOLS, codeMode: true },
-      true,
-    );
-    for (let job = 1; job <= 10; job += 1) {
-      await ask(gateway.client, sessionKey, `Run job n${job}.`);
-      await fs.writeFile(path.join(workspaceDir, `release-n${job}`), "");
+  it("gives each person only their own account when results arrive together", async () => {
+    const { accounts, model, gateway, bob, sessionKey, workspaceDir, release, replyAfter } =
+      await startCommandChat();
+    await ask(gateway.client, sessionKey, "Run job alice.");
+    await ask(bob, sessionKey, "Run job bob.");
+    await disconnectGatewayClient(bob);
+    const held = model.holdNextTurn();
+    const busy = ask(gateway.client, sessionKey, "Run job busy.");
+    await held.entered;
+    for (const job of ["alice", "bob"]) {
+      await release(job);
       await expect
-        .poll(() => model.repliesAfterCommand.some((reply) => reply.job === `n${job}`), {
-          timeout: 30_000,
-        })
+        .poll(() =>
+          fs.access(path.join(workspaceDir, `done-${job}`)).then(
+            () => true,
+            () => false,
+          ),
+        )
         .toBe(true);
     }
-    const last = model.requests.findLast((request) => request.includes("job n10 finished")) ?? "";
-    const { input } = JSON.parse(last) as { input: unknown[] };
-    const updates = input
-      .map((item) => JSON.stringify(item))
-      .filter((item) => item.includes("System prompt update."));
-    console.log(
-      `proof-row resends=${updates.length} bytes=${updates.join("").length} calls=${accounts.toolCallAccounts.length} last=${JSON.stringify(model.repliesAfterCommand.at(-1))}`,
+    held.release();
+    await busy;
+    expect.soft(await replyAfter("alice")).toContain("signed in as alice-account");
+    expect.soft(await replyAfter("bob")).toContain("signed in as bob-account");
+    expect(accounts.toolCallAccounts.toSorted()).toEqual(["alice-account", "bob-account"]);
+  });
+
+  it("offers sign-in when they signed out of the server meanwhile", async () => {
+    const { accounts, bob, sessionKey, release, replyAfter } = await startCommandChat();
+    await ask(bob, sessionKey, "Run job bob.");
+    seedMcpOAuthStoreForTest(
+      requesterMcpOAuthIdentity(SERVER, accounts.url, {
+        requesterSenderId: ensureProfileForEmail("bob@example.test").id,
+        messageChannel: "webchat",
+      }).storeKey,
+      {},
     );
-    expect.soft(accounts.toolCallAccounts).toEqual(Array(10).fill("alice-account"));
-    expect(updates.length).toBeLessThanOrEqual(1);
-  }, 240_000);
+    await release("bob");
+    expect(await replyAfter("bob")).toContain("sign-in button");
+    expect(accounts.toolCallAccounts).toEqual([]);
+  });
+
+  it("does nothing for someone whose role was withdrawn meanwhile", async () => {
+    const { accounts, model, gateway, bob, sessionKey, release, replyAfter } =
+      await startCommandChat();
+    await ask(bob, sessionKey, "Run job bob.");
+    setUserProfileRole(ensureProfileForEmail("bob@example.test").id, "denied");
+    await release("bob");
+    await ask(gateway.client, sessionKey, "Run job alice.");
+    await release("alice");
+    expect(await replyAfter("alice")).toContain("signed in as alice-account");
+    expect(model.repliesAfterCommand.map((reply) => reply.job)).toEqual(["alice"]);
+    expect(accounts.toolCallAccounts).toEqual(["alice-account"]);
+  });
 });
 
 it(

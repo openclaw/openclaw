@@ -7,6 +7,7 @@ import { readToolGrant, isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
+import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
 import {
   listSessionMcpNamespaces,
   loadSessionMcpConfig,
@@ -363,11 +364,20 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       });
       const schemaProjection = filterRuntimeCompatibleTools(projectedTools);
       const executable = schemaProjection.tools.filter(isAgentToolExecutionAvailable);
+      const usableBundledTools = executable.filter((tool) => bundledToolNames.has(tool.name));
+      const signIn = bundleMcpAcquisition?.runtime.requesterConnect;
+      const signInTools = (signIn?.catalog.tools ?? []).filter(
+        ({ serverName }) =>
+          signIn?.authorizedServerNames.includes(serverName) &&
+          usableBundledTools.some(
+            (tool) => getPluginToolMeta(tool)?.mcp?.serverName === serverName,
+          ),
+      );
       sessionEventToolNamesRef.push(
-        ...executable
-          .filter((tool) => bundledToolNames.has(tool.name))
-          .flatMap(toolPolicyNames)
-          .filter((name) => !sessionEventToolNamesRef.includes(name)),
+        ...[
+          ...usableBundledTools.flatMap(toolPolicyNames),
+          ...signInTools.map((tool) => tool.safeServerName + TOOL_NAME_SEPARATOR + tool.toolName),
+        ].filter((name) => !sessionEventToolNamesRef.includes(name)),
       );
       if (absentMobileUiRoute) {
         absentMobileUiRoute.otherwiseCallable = executable.some(isBuiltInMobileUiTool);
