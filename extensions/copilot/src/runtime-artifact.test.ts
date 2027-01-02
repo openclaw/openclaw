@@ -14,6 +14,7 @@ vi.mock("./sdk-loader.js", async (importOriginal) => ({
   loadCopilotSdkWithIdentity: vi.fn(),
 }));
 
+const reportSettings: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   vi.stubEnv("COPILOT_CLI_PATH", "");
@@ -27,10 +28,12 @@ afterEach(() => {
 async function fixture() {
   const root = tempDirs.make("copilot-runtime-artifact-");
   const sdkRoot = path.join(root, "sdk");
-  // Public platform package names published by @microsoft/copilot-sdk.
-  const { header } = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
-  const libc = process.platform === "linux" && !header.glibcVersionRuntime ? "musl" : "";
-  const platform = `${process.platform}${libc}-${process.arch}`;
+  const report = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
+  const os =
+    process.platform === "linux" && !report.header.glibcVersionRuntime
+      ? "linuxmusl"
+      : process.platform;
+  const platform = `${os}-${process.arch}`;
   const packageName = `@microsoft/copilot-sdk-${platform}`;
   const runtimeRoot = path.join(root, "runtime");
   const prebuild = path.join(runtimeRoot, "prebuilds", platform);
@@ -61,9 +64,18 @@ async function fixture() {
 }
 
 describe("Copilot runtime artifacts", () => {
-  it("preserves native links across equivalent captures and invalidates changed bytes", async () => {
+  it.each([
+    ["glibc", { glibcVersionRuntime: "2.39" }],
+    ["musl", {}],
+  ])("preserves native links and invalidates changed bytes on %s", async (_libc, header) => {
+    reportSettings.excludeNetwork = false;
+    using getReport = vi.spyOn(reportSettings, "getReport").mockReturnValue({ header });
     const files = await fixture();
-    using report = vi.spyOn(process.report, "getReport");
+    const excluded: unknown[] = [];
+    getReport.mockImplementation(() => {
+      excluded.push(reportSettings.excludeNetwork);
+      return { header };
+    });
     const original = await captureCopilotRuntimeArtifact();
     expect(original.connection).toMatchObject({ kind: "spawned-stdio", path: files.executable });
     const nativeCapture = path.join(files.root, "native-capture");
@@ -80,7 +92,12 @@ describe("Copilot runtime artifacts", () => {
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(true);
     await fs.writeFile(nativeCapture, "changed captured runtime");
     await expect(validateCopilotRuntimeArtifact(captured.binding)).resolves.toBe(false);
-    expect(report).not.toHaveBeenCalled();
+    expect(excluded).not.toContain(false);
+    getReport.mockImplementation(() => {
+      throw new Error("report failed");
+    });
+    await expect(validateCopilotRuntimeArtifact(original.binding)).resolves.toBe(false);
+    expect(reportSettings.excludeNetwork).toBe(false);
   });
 
   it("requires restart when the loaded SDK changes on disk", async () => {

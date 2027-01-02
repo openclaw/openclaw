@@ -19,9 +19,9 @@ vi.mock("node:module", async (importOriginal) => {
   });
 });
 
-function resolveTestNativeBindingFilename(): string | null {
-  const { header } = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
-  const isMusl = process.platform === "linux" && !header.glibcVersionRuntime;
+const reportSettings: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+
+function resolveTestNativeBindingFilename(isMusl: boolean): string | null {
   const suffixes: Record<string, string | null> = {
     "darwin-arm64": "darwin-arm64",
     "darwin-x64": "darwin-x64",
@@ -59,10 +59,12 @@ describe("ensureMatrixCryptoRuntime", () => {
 
   afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
-  it.each(["missing", "truncated"] as const)(
+  it.each(["missing", "truncated glibc", "truncated musl"] as const)(
     "bootstraps a %s runtime once, sharing concurrent loads",
     async (mode) => {
-      const filename = mode === "missing" ? "bootstrapped" : resolveTestNativeBindingFilename();
+      const isMusl = mode === "truncated musl";
+      const filename =
+        mode === "missing" ? "bootstrapped" : resolveTestNativeBindingFilename(isMusl);
       if (!filename) {
         return;
       }
@@ -73,15 +75,21 @@ describe("ensureMatrixCryptoRuntime", () => {
         'if (process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT !== "0") process.exit(3);',
         `fs.writeFileSync(${JSON.stringify(artifact)}, Buffer.alloc(${bytes}));`,
       ]);
-      if (mode === "truncated") {
+      if (mode !== "missing") {
         fs.writeFileSync(artifact, Buffer.alloc(16));
       }
-      using report = vi.spyOn(process.report, "getReport");
-      const processReport = Object.assign(process.report, { excludeNetwork: false });
-      const loads: string[] = [];
+      reportSettings.excludeNetwork = false;
+      const excluded: unknown[] = [];
+      using getReport = vi.spyOn(reportSettings, "getReport");
+      getReport.mockImplementation(() => {
+        excluded.push(reportSettings.excludeNetwork);
+        return { header: isMusl ? {} : { glibcVersionRuntime: "2.39" } };
+      });
+      const bindingSizes: number[] = [];
       cryptoRequire.mockImplementation(() => {
         const size = fs.existsSync(artifact) ? fs.statSync(artifact).size : 0;
-        loads.push(`${size}:${processReport.excludeNetwork}`);
+        bindingSizes.push(size);
+        excluded.push(reportSettings.excludeNetwork);
         if (size !== bytes) {
           throw new Error(
             "Cannot find module '@matrix-org/matrix-sdk-crypto-nodejs-linux-x64-gnu' (required by matrix sdk)",
@@ -89,14 +97,19 @@ describe("ensureMatrixCryptoRuntime", () => {
         }
         return {};
       });
-      await Promise.all([ensureMatrixCryptoRuntime(), ensureMatrixCryptoRuntime()]);
+      const firstLoad = ensureMatrixCryptoRuntime();
+      expect(reportSettings.excludeNetwork).toBe(false);
+      await Promise.all([firstLoad, ensureMatrixCryptoRuntime()]);
       await ensureMatrixCryptoRuntime();
-      expect(loads).toEqual(["0:true", `${bytes}:true`]);
-      expect([report.mock.calls.length, processReport.excludeNetwork]).toEqual([0, false]);
+      expect(fs.readFileSync(artifact)).toEqual(Buffer.alloc(bytes));
+      expect(bindingSizes).toEqual([0, bytes]);
+      expect(excluded).not.toContain(false);
+      expect(reportSettings.excludeNetwork).toBe(false);
     },
   );
 
   it("rethrows non-crypto module errors and allows a later load to retry", async () => {
+    reportSettings.excludeNetwork = true;
     cryptoRequire.mockImplementationOnce(() => {
       throw new Error("Cannot find module 'not-the-matrix-crypto-runtime'");
     });
@@ -107,6 +120,7 @@ describe("ensureMatrixCryptoRuntime", () => {
     await ensureMatrixCryptoRuntime();
 
     expect(cryptoRequire).toHaveBeenCalledTimes(2);
+    expect(reportSettings.excludeNetwork).toBe(true);
   });
 });
 

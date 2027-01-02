@@ -47,13 +47,23 @@ function isMissingMatrixCryptoRuntimeError(error: unknown): boolean {
   );
 }
 
-function isMuslRuntime(): boolean {
-  // A diagnostic report reverse-resolves every open socket and can stall the
-  // Gateway for seconds per socket on a slow resolver. Read the loaded libc instead.
+function withoutReportNetwork<T>(run: () => T): T {
+  const report: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+  const { excludeNetwork } = report;
+  report.excludeNetwork = true;
   try {
-    return !/\/libc(?:\.so\.6|-\d[\d.]*\.so)(?:\s|$)/mu.test(
-      fs.readFileSync("/proc/self/maps", "utf8"),
-    );
+    return run();
+  } finally {
+    report.excludeNetwork = excludeNetwork;
+  }
+}
+
+function isMuslRuntime(): boolean {
+  try {
+    const report = withoutReportNetwork(() => process.report.getReport()) as
+      | { header?: { glibcVersionRuntime?: string } }
+      | undefined;
+    return !report?.header?.glibcVersionRuntime;
   } catch {
     return true;
   }
@@ -134,29 +144,15 @@ export async function ensureMatrixCryptoRuntime(): Promise<void> {
   await defaultMatrixCryptoRuntimeEnsurePromise;
 }
 
-// The package's native loader detects musl with process.report.getReport(); without
-// excludeNetwork that report reverse-resolves every open socket on the main thread.
-function requireMatrixCryptoRuntime(): void {
-  // @types/node does not declare excludeNetwork; runtimes without process.report skip it.
-  const report: (NodeJS.ProcessReport & { excludeNetwork?: boolean }) | undefined = process.report;
-  const excludeNetwork = report?.excludeNetwork;
-  if (report) {
-    report.excludeNetwork = true;
-  }
-  try {
-    defaultRequireFn("@matrix-org/matrix-sdk-crypto-nodejs");
-  } finally {
-    if (report) {
-      report.excludeNetwork = excludeNetwork;
-    }
-  }
+function loadMatrixCryptoRuntime(): void {
+  withoutReportNetwork(() => defaultRequireFn("@matrix-org/matrix-sdk-crypto-nodejs"));
 }
 
 async function ensureMatrixCryptoRuntimeOnce(): Promise<void> {
   const nativeBindingPath = resolveMatrixCryptoNativeBindingPath();
   removeIncompleteMatrixCryptoNativeBinding(nativeBindingPath);
   try {
-    requireMatrixCryptoRuntime();
+    loadMatrixCryptoRuntime();
     return;
   } catch (err) {
     if (!isMissingMatrixCryptoRuntimeError(err)) {
@@ -189,7 +185,7 @@ async function ensureMatrixCryptoRuntimeOnce(): Promise<void> {
   if (failure !== undefined) {
     throw new Error(failure || "Matrix crypto runtime bootstrap failed.");
   }
-  requireMatrixCryptoRuntime();
+  loadMatrixCryptoRuntime();
 }
 
 export async function ensureMatrixSdkInstalled(params?: {

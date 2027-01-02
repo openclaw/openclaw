@@ -106,6 +106,27 @@ describe("createCopilotClientPool", () => {
     expect(sdk.stops.toSorted((left, right) => left - right)).toEqual([1, 2]);
   });
 
+  it.runIf(process.platform === "linux").each(["start", "createSession"] as const)(
+    "keeps the SDK runtime lookup off DNS when %s launches it",
+    async (method) => {
+      const report: NodeJS.ProcessReport & { excludeNetwork?: boolean } = process.report;
+      report.excludeNetwork = false;
+      const excluded: unknown[] = [];
+      vi.spyOn(report, "getReport").mockImplementation(() => {
+        excluded.push(report.excludeNetwork);
+        throw new Error("stop before launch");
+      });
+      const pool = createCopilotClientPool();
+      const { client } = await pool.acquire(makeKey(), makeOptions());
+      const launch = method === "start" ? client.start() : client.createSession({});
+      expect(report.excludeNetwork).toBe(false);
+      await expect(launch).rejects.toThrow("stop before launch");
+      expect(excluded).toEqual([true]);
+      expect(report.excludeNetwork).toBe(false);
+      await pool.dispose();
+    },
+  );
+
   it("stops a client whose runtime changes during awaited startup", async () => {
     const startup = createDeferred<void>();
     const started = createDeferred<void>();
