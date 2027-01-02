@@ -643,6 +643,67 @@ it.each<[name: string, frames: unknown[], expected: string[]]>([
   expect(commentaryTexts).toEqual(expected);
 });
 
+it.each([
+  ["MEDIA:/tmp/orders.png\nDone.", "Reading back."],
+  ["[[audio_as_voice]]\nMEDIA:/tmp/orders.ogg\nDone.", ""],
+])(
+  "carries pre-tool media directives through commentary into the answer (%j)",
+  (expected, preview) => {
+    const commentaryTexts: string[] = [];
+    const parser = createClaudeParser({
+      onCommentaryText: (text) => commentaryTexts.push(text),
+    });
+    const directive = expected.split("\nDone.")[0];
+    finishFrames(
+      parser,
+      init("session-commentary-media"),
+      ...message(`${preview ? `${preview}\n` : ""}${directive}`),
+      toolStart("toolu_1", 1),
+      messageStop,
+      ...message("Done."),
+      messageStop,
+      result("Done."),
+    );
+    expect(commentaryTexts).toEqual(preview ? [preview] : []);
+    expect(parser.getOutput()?.text).toBe(expected);
+  },
+);
+
+it("does not duplicate pre-tool media the final answer repeats", () => {
+  const parser = createClaudeParser({ onCommentaryText: () => undefined });
+  finishFrames(
+    parser,
+    init("session-commentary-media-dedup"),
+    ...message("MEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("MEDIA:/tmp/orders.png\nDone."),
+    messageStop,
+    result("MEDIA:/tmp/orders.png\nDone."),
+  );
+  expect(parser.getOutput()?.text).toBe("MEDIA:/tmp/orders.png\nDone.");
+});
+
+it("leaves media with durably delivered commentary", () => {
+  const commentaryTexts: string[] = [];
+  const parser = createClaudeParser({
+    carryCommentaryMedia: false,
+    onCommentaryText: (text) => commentaryTexts.push(text),
+  });
+  finishFrames(
+    parser,
+    init("session-commentary-media-durable"),
+    ...message("Reading back.\nMEDIA:/tmp/orders.png"),
+    toolStart("toolu_1", 1),
+    messageStop,
+    ...message("Done."),
+    messageStop,
+    result("Done."),
+  );
+  expect(commentaryTexts).toEqual(["Reading back.\nMEDIA:/tmp/orders.png"]);
+  expect(parser.getOutput()?.text).toBe("Done.");
+});
+
 it("delivers completed shared-prefix results before settlement and retains retry boundaries", () => {
   const results = ["Hi", "History matters.", "Final answer."];
   const completed: string[] = [];

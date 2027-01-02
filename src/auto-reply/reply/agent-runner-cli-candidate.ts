@@ -572,7 +572,11 @@ export async function runCliFallbackCandidate(
               }),
             omitPreToolText:
               !turn.blockStreamingEnabled &&
-              !turn.opts?.onPartialReply &&
+              turn.opts?.commentaryPayloadsEnabled !== true &&
+              !isInternalMessageChannel(hookMessageProvider),
+            carryCommentaryMedia:
+              !turn.blockStreamingEnabled &&
+              turn.opts?.commentaryPayloadsEnabled !== true &&
               !isInternalMessageChannel(hookMessageProvider),
             onExecutionPhase: params.signalExecutionPhaseForTyping,
           },

@@ -46,9 +46,12 @@ import {
 } from "./cli-output-records.js";
 import {
   appendCliResultText,
+  extractCliMediaDirectives,
   omitCliPreToolText,
+  prependCliMediaDirectives,
   recordItemText,
   withCliRawFinalText,
+  type CliMediaDirectives,
 } from "./cli-output-results.js";
 import {
   chargeClaudeStreamJsonLine,
@@ -80,6 +83,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentMessageStart = 0;
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
+  const commentaryMedia: CliMediaDirectives = { mediaUrls: [], audioAsVoice: false };
   let lastAnswerText: string | undefined;
   let segmentStart = 0;
   let preserveFrom = 0;
@@ -139,8 +143,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       appendAssistantText(text);
     } else {
       nativeReplies.flushCommentary(assistantText.length);
-      if (text) {
+      if (params.carryCommentaryMedia === false) {
         params.onCommentaryText?.(text);
+      } else {
+        const directives = extractCliMediaDirectives(text);
+        commentaryMedia.mediaUrls.push(...directives.mediaUrls);
+        commentaryMedia.audioAsVoice ||= directives.audioAsVoice;
+        if (directives.text) {
+          params.onCommentaryText?.(directives.text);
+        }
       }
     }
   };
@@ -474,10 +485,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const candidate = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
       ).trim();
-      const nextText =
+      const carriedText =
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
+      const nextText = prependCliMediaDirectives(commentaryMedia, carriedText);
+      commentaryMedia.mediaUrls.length = 0;
+      commentaryMedia.audioAsVoice = false;
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         nextText,

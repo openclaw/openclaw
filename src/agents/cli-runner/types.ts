@@ -164,6 +164,7 @@ export type RunCliAgentParams = Pick<
   }) => void;
   emitCommentaryText?: boolean;
   omitPreToolText?: boolean;
+  carryCommentaryMedia?: boolean;
   cleanupCliLiveSessionOnRunEnd?: boolean;
 } & AgentRunExecutionContext;
 

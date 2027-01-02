@@ -100,17 +100,34 @@ export function appendCliResultText(
   };
 }
 
-export function omitCliPreToolText(streamedText: string, answer: string): string {
-  const notes = splitMediaFromOutput(streamedText.slice(0, streamedText.length - answer.length));
+export type CliMediaDirectives = { mediaUrls: string[]; audioAsVoice: boolean };
+
+export function extractCliMediaDirectives(text: string): CliMediaDirectives & { text: string } {
+  const split = splitMediaFromOutput(text);
+  return {
+    text: split.text.trim(),
+    mediaUrls: split.mediaUrls ?? [],
+    audioAsVoice: Boolean(split.audioAsVoice),
+  };
+}
+
+export function prependCliMediaDirectives(directives: CliMediaDirectives, answer: string): string {
   const answerMedia = new Set(splitMediaFromOutput(answer).mediaUrls);
-  const mediaUrls = [...new Set(notes.mediaUrls)].filter((url) => !answerMedia.has(url));
-  return mediaUrls.length || (notes.audioAsVoice && answerMedia.size)
+  const mediaUrls = [...new Set(directives.mediaUrls)].filter((url) => !answerMedia.has(url));
+  return mediaUrls.length || (directives.audioAsVoice && answerMedia.size)
     ? [
-        ...(notes.audioAsVoice ? ["[[audio_as_voice]]"] : []),
+        ...(directives.audioAsVoice ? ["[[audio_as_voice]]"] : []),
         ...mediaUrls.map((url) => `MEDIA:${url}`),
         answer,
       ].join("\n")
     : answer;
+}
+
+export function omitCliPreToolText(streamedText: string, answer: string): string {
+  const notes = extractCliMediaDirectives(
+    streamedText.slice(0, streamedText.length - answer.length),
+  );
+  return prependCliMediaDirectives(notes, answer);
 }
 
 export function recordItemText(
