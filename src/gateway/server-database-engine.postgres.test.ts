@@ -646,6 +646,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     };
     await service.start(ctx);
     resources.defer(() => service.stop?.(ctx));
+    let blockedPid: number | undefined;
     await client.query("BEGIN");
     try {
       await client.query("SELECT pg_advisory_xact_lock($1::bigint)", [
@@ -660,12 +661,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       await awaitGateBeforeSettlement(
         expect
           .poll(
-            async () =>
-              (
-                await client.query(
-                  "SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
-                )
-              ).rowCount,
+            async () => {
+              const { rows } = await client.query<{ pid: number }>(
+                "SELECT pid FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+              );
+              blockedPid = rows[0]?.pid;
+              return rows.length;
+            },
             { timeout: 10000 },
           )
           .toBeGreaterThan(0),
@@ -697,6 +699,16 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     );
     for (const phase of ["lock_wait_ms", "statement_ms", "commit_ms"]) {
       expect(request?.attributes["openclaw.postgresql." + phase], phase).toBeGreaterThan(0);
+    }
+    expect(request?.attributes["openclaw.postgresql.backend_pid"]).toBe(blockedPid);
+    const statements = receiver.capturedSpans.filter(
+      (span) =>
+        span.parentSpanId === request?.spanId && span.attributes["db.system.name"] === "postgresql",
+    );
+    expect(statements.length).toBeGreaterThan(0);
+    for (const statement of statements) {
+      expect(statement.attributes["openclaw.postgresql.backend_pid"]).toBe(blockedPid);
+      expect(statement.attributes["db.query.text"]).toBeUndefined();
     }
   }, 90_000);
 
