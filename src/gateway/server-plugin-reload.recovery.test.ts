@@ -1,5 +1,6 @@
 import "./server-startup-module-mocks.test-support.js";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -8,7 +9,11 @@ import { clearRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
 import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
-import { createPluginCommandRuntime } from "../plugins/plugin-command-runtime.js";
+import { recordPluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
+import {
+  createPluginCommandRuntime,
+  isActiveRunSafePluginCommand,
+} from "../plugins/plugin-command-runtime.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -57,6 +62,7 @@ import {
   verifyDecisionEarlyReloadRecovery,
 } from "./server-plugin-reload.decisions.test-support.js";
 import {
+  heldWork,
   pluginInstance,
   rejectWith,
   observeSettlement,
@@ -79,6 +85,7 @@ import {
 } from "./server-plugin-reload.memory.test-support.js";
 import {
   createRecoveryChannelManager,
+  invokeReloadMethod,
   observeRetainedWork,
   waitForChannelAbort,
   createPluginReloadRecoveryFixture,
@@ -717,7 +724,7 @@ it.each(["retry", "shutdown"] as const)(
 it("replaces channel command provenance while keeping webhook ingress retryable", () =>
   verifyChannelReplacementContracts(createRecoveryFixture));
 
-it("refreshes only native command channels when an unrelated plugin reloads", async () => {
+it("restarts a third-party adapter that keeps a prepared command when an unrelated plugin reloads", async () => {
   const starts: string[] = [];
   const context = { channel: "native", isAuthorizedSender: true, commandBody: "/go", config: {} };
   let runRetained = async (): Promise<unknown> => undefined;
@@ -812,6 +819,273 @@ it.each([
 ])("adds no advice for a channel plugin that $state", async ({ plugins, installedBefore }) => {
   expect(await reloadWithChatPlugin(plugins, installedBefore)).toEqual([]);
 });
+
+const bundled = { origin: "bundled" as const };
+const official = {
+  origin: "global" as const,
+  trustedOfficialInstall: true,
+  packageName: "@openclaw/chat",
+};
+it.each([
+  { reload: "a plugin without skills", adapter: bundled, restarts: [] },
+  {
+    reload: "a plugin without skills (official install)",
+    adapter: official,
+    restarts: [],
+  },
+  {
+    reload: "a plugin without skills (unlisted official adapter)",
+    adapterId: "new-chat",
+    adapter: official,
+    restarts: ["native"],
+  },
+  {
+    reload: "a plugin without skills (install that is not official)",
+    adapter: { origin: "global" as const },
+    restarts: ["native"],
+  },
+  { reload: "a plugin with skills", adapter: bundled, skills: ["a", "a"], restarts: ["native"] },
+  { reload: "a plugin that drops skills", adapter: bundled, skills: ["a"], restarts: ["native"] },
+  {
+    reload: "a plugin without skills after another plugin's skills moved",
+    adapter: bundled,
+    skillOwner: "other",
+    skills: ["a", "b"],
+    restarts: ["native"],
+  },
+  {
+    reload: "a plugin without skills beside unchanged skills",
+    adapter: bundled,
+    skillOwner: "other",
+    skills: ["a", "a"],
+    restarts: [],
+  },
+  {
+    reload: "a plugin without skills after a skill plugin was installed",
+    adapter: bundled,
+    skillOwner: "other",
+    skills: [undefined, "a"],
+    restarts: ["native"],
+  },
+  {
+    reload: "a plugin without skills after a skill plugin was reinstalled",
+    adapter: bundled,
+    skillOwner: "other",
+    skills: ["a", "a"],
+    installedAt: ["2026-01-01", "2026-01-02"],
+    restarts: ["native"],
+  },
+  {
+    reload: "a plugin without skills after bundle commands were reinstalled",
+    adapter: bundled,
+    skillOwner: "other",
+    bundleCapabilities: ["commands"],
+    installedAt: ["2026-01-01", "2026-01-02"],
+    restarts: ["native"],
+  },
+  {
+    reload: "a plugin without skills beside an unchanged installed skill plugin",
+    adapter: bundled,
+    skillOwner: "other",
+    skills: ["a", "a"],
+    installedAt: ["2026-01-01", "2026-01-01"],
+    restarts: [],
+  },
+  {
+    reload: "a plugin without skills after a skill plugin's install record lost its version pin",
+    adapter: bundled,
+    skillOwner: "other",
+    skills: ["a", "a"],
+    installedAt: ["2026-01-01", "2026-01-01"],
+    installSpec: ["clawhub:other@1.0.0", "clawhub:other"],
+    restarts: [],
+  },
+  {
+    reload: "plugin config",
+    adapter: bundled,
+    changedPaths: ["plugins.entries.first.config"],
+    restarts: ["native"],
+  },
+  {
+    reload: "a plugin that adds a command",
+    adapter: bundled,
+    addsCommand: true,
+    restarts: ["native", "plain"],
+  },
+  {
+    reload: "an overlapping plugin beside another plugin's command",
+    adapter: bundled,
+    overlap: true,
+    restarts: ["native"],
+  },
+  {
+    reload: "an overlapping plugin that adds a command beside another plugin's command",
+    adapter: bundled,
+    overlap: true,
+    addsCommand: true,
+    restarts: ["native", "plain"],
+  },
+])("restarts $restarts when reloading $reload", async (row) => {
+  const adapterId = row.adapterId ?? "slack";
+  const starts: string[] = [];
+  let firstLoads = 0;
+  let runRetained = async (): Promise<unknown> => undefined;
+  const makeSnapshot = (generation: 0 | 1) => {
+    const skill = row.skills?.[generation];
+    const installedAt = row.installedAt?.[generation];
+    const contributor = {
+      id: row.skillOwner ?? "first",
+      skills: skill ? [skill] : [],
+      bundleCapabilities: row.bundleCapabilities,
+    };
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        ...["first", adapterId].filter((id) => id !== contributor.id).map((id) => ({ id })),
+        ...(contributor.id === "first" || skill || installedAt
+          ? [
+              installedAt
+                ? recordPluginManifestInstallOwner(contributor, contributor.id)
+                : contributor,
+            ]
+          : []),
+      ],
+    });
+    return Object.assign(snapshot, {
+      index: {
+        ...snapshot.index,
+        installRecords: installedAt
+          ? {
+              [contributor.id]: {
+                source: "clawhub" as const,
+                clawhubPackage: contributor.id,
+                version: "1.0.0",
+                spec: row.installSpec?.[generation],
+                installedAt,
+              },
+            }
+          : {},
+      },
+      discovery: { candidates: [], diagnostics: [] },
+    });
+  };
+  mocks.resolveConfigWidePluginMetadataSnapshot.mockImplementation(() => makeSnapshot(1));
+  const fixture = await createRecoveryFixture({
+    siblingPluginId: adapterId,
+    pluginMetadataSnapshot: makeSnapshot(0),
+    abortOnCandidateStart: false,
+    generationOverlap: row.overlap,
+    register(api, owner, record) {
+      const handler = async () => ({ text: "ok" });
+      if (owner === "first") {
+        firstLoads += 1;
+        if (row.addsCommand && firstLoads > 1) {
+          api.registerCommand({ name: "added", description: "k", handler });
+        }
+        return;
+      }
+      Object.assign(record, row.adapter);
+      api.registerCommand({ name: "go", description: "k", activeRunSafe: true, handler });
+      for (const id of ["native", "plain"]) {
+        const capabilities = { chatTypes: ["direct" as const], nativeCommands: id === "native" };
+        const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+          starts.push(id);
+          const candidate = createPluginCommandRuntime().listNativeCandidates(id)[0];
+          const inStartupScope = AsyncLocalStorage.snapshot();
+          runRetained = () =>
+            inStartupScope(async () => {
+              expect(abortSignal.aborted).toBe(false);
+              expect(isActiveRunSafePluginCommand("/go", { channel: id })).toBe(true);
+              const dispatch = candidate?.prepareDispatch();
+              assert(dispatch?.kind === "plugin");
+              return dispatch.execute({
+                channel: id,
+                isAuthorizedSender: true,
+                commandBody: "/go",
+                config: {},
+              });
+            });
+          await waitForChannelAbort(abortSignal);
+        };
+        const base = createChannelTestPluginBase({ id, capabilities });
+        api.registerChannel({ plugin: { ...base, gateway: { startAccount } } });
+      }
+    },
+  });
+  const manager = createRecoveryChannelManager(fixture);
+  fixture.runtime.channelManager = manager;
+  try {
+    await manager.startChannel("plain");
+    await manager.startChannel("native");
+    await fixture.reload(undefined, undefined, row.changedPaths);
+    expect(starts.slice(2).toSorted()).toEqual(row.restarts);
+    await expect(runRetained()).resolves.toEqual({ text: "ok" });
+  } finally {
+    await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+  }
+});
+
+it.each([
+  { cleanup: "succeeds", cleanupFails: false },
+  { cleanup: "fails", cleanupFails: true },
+])(
+  "keeps replies and the published plugin when an overlapping plugin adds the first command (cleanup $cleanup)",
+  async (row) => {
+    const work = heldWork();
+    const cleanupFailure = new Error("candidate cleanup failed");
+    const replies: Promise<string>[] = [];
+    let loads = 0;
+    const fixture = await createRecoveryFixture({
+      siblingPluginId: "slack",
+      generationOverlap: true,
+      abortOnCandidateStart: false,
+      candidateStart: () => assert.fail("candidate start failed"),
+      expectedMetadataCloseError: row.cleanupFails ? cleanupFailure : undefined,
+      register(api, owner, record) {
+        if (owner === "first") {
+          const load = ++loads;
+          api.registerGatewayMethod("first.answer", ({ respond }) => respond(true, { load }));
+          if (load > 1) {
+            api.registerCommand({ name: "added", description: "k", handler: async () => ({}) });
+            assert(api.lifecycle.onDispose);
+            api.lifecycle.onDispose(() => {
+              if (row.cleanupFails) {
+                throw cleanupFailure;
+              }
+            });
+          }
+          return;
+        }
+        Object.assign(record, bundled);
+        const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+          const answer = work.run();
+          const cancelled = waitForChannelAbort(abortSignal);
+          replies.push(
+            Promise.race([answer.then(() => "delivered"), cancelled.then(() => "cancelled")]),
+          );
+          await cancelled;
+        };
+        const capabilities = { chatTypes: ["direct" as const], nativeCommands: true };
+        const base = createChannelTestPluginBase({ id: "chat", capabilities });
+        api.registerChannel({ plugin: { ...base, gateway: { startAccount } } });
+      },
+    });
+    const manager = createRecoveryChannelManager(fixture);
+    fixture.runtime.channelManager = manager;
+    try {
+      await manager.startChannel("chat");
+      await work.entered;
+      const failure = await fixture.reload().catch((error: unknown) => error);
+      const answer = await invokeReloadMethod(fixture.registryOwner.registry, "first.answer");
+      expect(answer.mock.calls[0]?.slice(0, 2)).toEqual([true, { load: 1 }]);
+      work.release();
+      await expect(Promise.all(replies)).resolves.toEqual(["delivered"]);
+      expect(String(failure)).toContain("remove generationOverlap from its manifest");
+    } finally {
+      work.release();
+      await manager.stopChannel("chat");
+    }
+  },
+);
 
 it("keeps cold accounts isolated while replacing their plugin and healthy accounts", () =>
   verifyColdAccountReplacement(createRecoveryFixture));

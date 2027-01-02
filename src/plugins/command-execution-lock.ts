@@ -1,5 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getPluginRegistryResourceOwner, isPluginRegistryRetired } from "./registry-lifecycle.js";
+import {
+  getPluginRegistryResourceOwner,
+  getPluginRegistrySuccessor,
+  isPluginRegistryRetired,
+} from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 
 type PluginCommandExecutionState = {
@@ -39,7 +43,7 @@ export async function withPluginCommandExecution<T>(
   run: () => T | Promise<T>,
 ): Promise<{ admitted: true; value: T } | { admitted: false }> {
   const registry = getPluginRegistryResourceOwner(registryView);
-  if (isPluginRegistryRetired(registry)) {
+  if (isPluginRegistryRetired(registry) || getPluginRegistrySuccessor(registry)) {
     return { admitted: false };
   }
   const state = getExecutionState(registry);

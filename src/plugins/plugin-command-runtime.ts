@@ -14,7 +14,13 @@ import {
   projectPluginCommandNativeMetadata,
 } from "./plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
-import { isPluginRegistryRetired } from "./registry-lifecycle.js";
+import { createEmptyPluginRegistry } from "./registry-empty.js";
+import {
+  capturePluginRegistrySelection,
+  getPluginRegistrySuccessor,
+  isPluginRegistryRetired,
+  markPluginRegistryRetired,
+} from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
@@ -83,11 +89,15 @@ export type PluginCommandDispatch = Readonly<{
 
 export type PluginCommandCatalogDecision = PluginCommandDispatch | Readonly<{ kind: "non-plugin" }>;
 
+function resolveCurrentRegistry(registry = getPluginRegistryForContext()) {
+  return registry && (getPluginRegistrySuccessor(registry) ?? registry);
+}
+
 export function isActiveRunSafePluginCommand(
   commandBody: string,
   options: { channel: string; provider?: string },
 ): boolean {
-  const registry = getPluginRegistryForContext();
+  const registry = resolveCurrentRegistry();
   if (!registry || isPluginRegistryRetired(registry)) {
     return false;
   }
@@ -175,6 +185,8 @@ export async function takeContinuedPluginCommandResult(
   return refusal ? { text: refusal } : result;
 }
 
+const supersededRegistry = createEmptyPluginRegistry();
+markPluginRegistryRetired(supersededRegistry);
 const runtimeStates = new WeakMap<PluginCommandRuntime, PluginCommandRuntimeState>();
 
 const INVALID_SELECTION_REPLY = {
@@ -185,7 +197,7 @@ const RETIRED_SELECTION_REPLY = {
 } as const;
 
 function createSelectedPluginCommandDispatch(
-  state: PluginCommandRuntimeState,
+  state: Pick<PluginCommandRuntimeState, "registry">,
   selection: SelectedCommand["selection"],
   channel: string,
 ): PluginCommandDispatch {
@@ -284,8 +296,31 @@ export async function executeScheduledPluginCommandDispatch(
   );
 }
 
+function createNativeCandidate(
+  selectRegistry: () => PluginRegistry | undefined,
+  registration: PluginRegistry["commands"][number],
+  command: RegisteredPluginCommand,
+  channel: string,
+): PluginCommandNativeCandidate {
+  return Object.freeze({
+    ...projectPluginCommandNativeMetadata(command, channel),
+    prepareDispatch(rawArgs?: string): PluginCommandCatalogDecision {
+      const args = rawArgs?.trim();
+      if (args && !command.acceptsArgs) {
+        return Object.freeze({ kind: "non-plugin" as const });
+      }
+      const current = selectRegistry();
+      return createSelectedPluginCommandDispatch(
+        { registry: current?.commands.includes(registration) ? current : supersededRegistry },
+        { availability: "loaded", command, args },
+        channel,
+      );
+    },
+  });
+}
+
 export function createPluginCommandRuntime(): PluginCommandRuntime {
-  const registry = getPluginRegistryForContext();
+  const registry = resolveCurrentRegistry();
   if (!registry) {
     throw new Error("Plugin command runtime requires an active or request-scoped registry.");
   }
@@ -293,6 +328,8 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
     registry,
     commands: listRegisteredPluginCommands(registry),
   };
+  const registrations = [...registry.commands];
+  const selectRegistry = capturePluginRegistrySelection(registry);
 
   const assertCurrent = () => {
     if (isPluginRegistryRetired(state.registry)) {
@@ -306,24 +343,11 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
       const channel = normalizeOptionalLowercaseString(provider) ?? "";
       return Object.freeze(
         state.commands
-          .filter((command) => pluginCommandSupportsChannel(command, channel))
-          .map((command) => {
-            const metadata = projectPluginCommandNativeMetadata(command, channel);
-            return Object.freeze({
-              ...metadata,
-              prepareDispatch(rawArgs?: string): PluginCommandCatalogDecision {
-                const args = rawArgs?.trim();
-                if (args && !command.acceptsArgs) {
-                  return Object.freeze({ kind: "non-plugin" as const });
-                }
-                return createSelectedPluginCommandDispatch(
-                  state,
-                  { availability: "loaded", command, args },
-                  channel,
-                );
-              },
-            });
-          }),
+          .map((command, index) => ({ command, registration: registrations[index]! }))
+          .filter(({ command }) => pluginCommandSupportsChannel(command, channel))
+          .map(({ command, registration }) =>
+            createNativeCandidate(selectRegistry, registration, command, channel),
+          ),
       );
     },
     retainNativeCatalog: assertCurrent,

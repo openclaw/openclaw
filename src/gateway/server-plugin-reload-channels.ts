@@ -1,17 +1,24 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { listAmbientOnlyConfiguredChannelIds } from "../plugins/channel-presence-policy.js";
+import { artifactKey } from "../plugins/installs.js";
+import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import { pluginCommandSupportsChannel } from "../plugins/plugin-command-metadata.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
+
+const PER_INVOCATION_COMMAND_ADAPTERS = new Set(["discord", "mattermost", "slack", "telegram"]);
 
 type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["channelManager"];
 
 export function createPluginReloadChannels({
   channelManager,
   previousRegistry,
+  previousMetadata,
   skipChannels,
   previousStopStarted,
   reloadParams,
@@ -19,11 +26,12 @@ export function createPluginReloadChannels({
 }: {
   channelManager: ChannelManager;
   previousRegistry: PluginRegistry;
+  previousMetadata: PluginMetadataSnapshot | undefined;
   skipChannels: boolean;
   previousStopStarted: () => boolean;
   reloadParams: Pick<
     Parameters<GatewayReloadHandlerParams["reloadPlugins"]>[0],
-    "nextConfig" | "sourceConfig" | "env"
+    "nextConfig" | "sourceConfig" | "env" | "changedPaths"
   >;
   ambientEnvTriggers: AmbientEnvTriggerPolicy;
 }) {
@@ -94,7 +102,48 @@ export function createPluginReloadChannels({
       await attempt(errors, () => channelManager.releaseChannelRouteHandoffs(channelId));
     }
   };
-  const collectTargets = (nextRegistry: PluginRegistry, changedPluginIds: ReadonlySet<string>) => {
+  const nativeCommandChannels = previousRegistry.channels.filter(
+    ({ plugin }) =>
+      plugin.capabilities?.nativeCommands === true &&
+      previousRegistry.commands.some(({ command }) =>
+        pluginCommandSupportsChannel(command, plugin.id),
+      ),
+  );
+  const preparesCommandsPerInvocation = (pluginId: string) => {
+    const record = previousRegistry.plugins.find((entry) => entry.id === pluginId);
+    return (
+      PER_INVOCATION_COMMAND_ADAPTERS.has(pluginId) &&
+      (record?.origin === "bundled" || record?.trustedOfficialInstall === true)
+    );
+  };
+  const readSkillSource = (metadata: PluginMetadataSnapshot, pluginId: string) => {
+    const record = metadata.byPluginId.get(pluginId);
+    const owner = record && resolvePluginManifestInstallOwner(record);
+    const install = owner ? metadata.index.installRecords[owner] : undefined;
+    const { rootDir, skills, agentSkillsDir, bundleCapabilities } = record ?? {};
+    const contents = [rootDir, skills, agentSkillsDir, bundleCapabilities];
+    return [contents, artifactKey(install), install?.installedAt];
+  };
+  const canChangeSkillCommands = (
+    nextMetadata: PluginMetadataSnapshot,
+    changedPluginIds: ReadonlySet<string>,
+  ) =>
+    reloadParams.changedPaths.length > 0 ||
+    !previousMetadata ||
+    [...previousMetadata.plugins, ...nextMetadata.plugins].some(
+      ({ id, skills, agentSkillsDir, bundleCapabilities }) =>
+        (skills.length > 0 || agentSkillsDir || bundleCapabilities?.includes("commands")) &&
+        (changedPluginIds.has(id) ||
+          !isDeepStrictEqual(
+            readSkillSource(previousMetadata, id),
+            readSkillSource(nextMetadata, id),
+          )),
+    );
+  const collectTargets = (
+    nextRegistry: PluginRegistry,
+    nextMetadata: PluginMetadataSnapshot,
+    changedPluginIds: ReadonlySet<string>,
+  ) => {
     if (
       previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
       nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry))
@@ -108,13 +157,12 @@ export function createPluginReloadChannels({
         channelTargets.add(channel.plugin.id);
       }
     }
-    for (const { plugin } of previousRegistry.channels) {
-      if (
-        plugin.capabilities?.nativeCommands === true &&
-        previousRegistry.commands.some(({ command }) =>
-          pluginCommandSupportsChannel(command, plugin.id),
-        )
-      ) {
+    const canOverlap = [...previousRegistry.plugins, ...nextRegistry.plugins].some(
+      ({ id, generationOverlap }) => generationOverlap === true && changedPluginIds.has(id),
+    );
+    const mustRestart = canOverlap || canChangeSkillCommands(nextMetadata, changedPluginIds);
+    for (const { plugin, pluginId } of nativeCommandChannels) {
+      if (mustRestart || !preparesCommandsPerInvocation(pluginId)) {
         channelTargets.add(plugin.id);
       }
     }
