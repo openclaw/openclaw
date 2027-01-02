@@ -4,10 +4,7 @@ import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-ag
 import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import {
-  prepareChildSessionPublication,
-  retryChildSessionPublication,
-} from "../../channels/message-access/child-session-publication.js";
+import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -387,16 +384,11 @@ export async function prepareReplyAgentTurn<TConfigured>(
       const prepare = queuedSource?.userTurnTranscriptRecorder?.prepareQueuedMessage;
       if (queuedSource && prepare) {
         const refresh = await prepare(operation.abortSignal);
-        if (refresh === null) {
-          try {
-            await admitFollowupRunLifecycle(queuedSource);
-          } catch (error) {
-            retryChildSessionPublication(queuedSource.run);
-            throw error;
-          }
+        finishQueuedRead = refresh?.finish;
+        if (refresh?.deleted) {
+          await admitFollowupRunLifecycle(queuedSource);
           return { kind: "skipped", reason: "aborted", operation } as const;
         }
-        finishQueuedRead = refresh?.finish;
         if (operation.abortSignal.aborted) {
           const cause = readAgentRunAbortCause(operation.abortSignal.reason);
           if (cause === "user-stop" || cause === "rpc" || cause === "stop") {

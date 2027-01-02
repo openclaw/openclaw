@@ -166,10 +166,10 @@ export type UserTurnTranscriptRecorder = {
     batchStartedAt?: number,
   ) => Promise<
     | {
+        deleted?: boolean;
         edited?: { prompt: string; transcriptPrompt?: string; summaryLine: string };
         finish: (accepted: boolean) => void;
       }
-    | null
     | undefined
   >;
   stageApproved?: (options: {

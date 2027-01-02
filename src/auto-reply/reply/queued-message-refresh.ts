@@ -35,6 +35,11 @@ export function bindQueuedMessageRefresh(
     if (recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
       return undefined;
     }
+    const finishRead = (accepted: boolean) => {
+      if (!accepted) {
+        retryChildSessionPublication(source.run);
+      }
+    };
     const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
     let latest: string | undefined;
     if (remaining > 0) {
@@ -44,14 +49,14 @@ export function bindQueuedMessageRefresh(
       latest = await racePromiseWithAbortSignal(async () => {
         await prepareChildSessionPublication(source.run);
         readSignal.throwIfAborted();
-        return await message.read(readSignal);
+        return message.deleted ? undefined : await message.read(readSignal);
       }, readSignal).catch(() => undefined);
     }
     if (signal.aborted || isFollowupRunAborted(source)) {
-      return undefined;
+      return { finish: finishRead };
     }
     if (message.deleted) {
-      return null;
+      return { deleted: true, finish: finishRead };
     }
     const render = (body: string) =>
       normalizeInboundTextNewlines(
@@ -96,7 +101,7 @@ export function bindQueuedMessageRefresh(
         !emptyTranscript &&
         !transcript.startsWith(prefix + transcriptOriginal))
     ) {
-      return undefined;
+      return { finish: finishRead };
     }
     const reply = latest === undefined ? undefined : lifecycle.readQueuedReplyTarget?.();
     const previous = recorder.message?.content;
@@ -169,9 +174,7 @@ export function bindQueuedMessageRefresh(
     return {
       edited: refreshed,
       finish: (accepted: boolean) => {
-        if (!accepted) {
-          retryChildSessionPublication(source.run);
-        }
+        finishRead(accepted);
         if (accepted || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
           Object.assign(source, refreshed);
           recorder.prepareQueuedMessage = undefined;

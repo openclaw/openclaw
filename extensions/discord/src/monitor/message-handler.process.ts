@@ -703,7 +703,6 @@ async function processDiscordMessageWithHistory(
                           return queuedMessageDeleted;
                         },
                         read: async (signal) => {
-                          queuedMessageDeleted = false;
                           const { rest } = createDiscordRestClient({
                             cfg,
                             accountId,
