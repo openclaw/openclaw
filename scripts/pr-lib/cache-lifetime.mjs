@@ -10,6 +10,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -285,15 +286,18 @@ function physicalFile(path) {
   return stat;
 }
 
-function assertLedgerFiles(cache, identity, path, file, fd) {
+function assertLedgerFiles({ cache, cacheIdentity, path, file, fd, inspect }) {
   if (
-    !same(directory(cache), identity) ||
+    !same(directory(cache), cacheIdentity) ||
     !same(physicalFile(path), file) ||
     !same(fstatSync(fd, { bigint: true }), file)
   ) {
     throw new Error("PR dependency ledger identity changed; retain installations");
   }
   for (const name of readdirSync(cache).filter((entry) => entry.startsWith(`${ledgerName}-`))) {
+    if (inspect) {
+      throw new Error("PR anchor inspection requires a sidecar-free ledger");
+    }
     if (name !== `${ledgerName}-journal`) {
       throw new Error(`Unknown PR dependency ledger auxiliary file: ${name}`);
     }
@@ -324,25 +328,41 @@ function transaction(context, operation, initialize = false) {
   }
 }
 
-function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
+function openLedger(cache, cacheIdentity, create, mode) {
   const path = join(cache, ledgerName);
+  const inspect = mode === "inspect";
+  const recovery = mode === "recovery";
+  const readOnly = inspect || mode === "read";
   // Opening a hot journal could repair the database before the sealed preimage
   // is checked. Explicit identity recovery never adopts unfinished SQL work.
   if (recovery && readdirSync(cache).some((name) => name.startsWith(`${ledgerName}-`))) {
     throw new Error("PR dependency recovery requires a journal-free ledger");
   }
+  const existing = inspect ? physicalFile(path) : undefined;
   const fd = openSync(
     path,
     (create ? constants.O_RDWR | constants.O_CREAT | constants.O_EXCL : constants.O_RDONLY) |
-      constants.O_NOFOLLOW,
+      constants.O_NOFOLLOW |
+      (inspect ? constants.O_NONBLOCK : 0),
     0o600,
   );
   let db;
   try {
-    const file = physicalFile(path);
-    assertLedgerFiles(cache, cacheIdentity, path, file, fd);
+    const file = existing ?? physicalFile(path);
+    const physical = { cache, cacheIdentity, path, file, fd, inspect };
+    assertLedgerFiles(physical);
+    if (inspect) {
+      const versions = Buffer.alloc(2);
+      if (
+        readSync(fd, versions, 0, versions.length, 18) !== 2 ||
+        versions[0] !== 1 ||
+        versions[1] !== 1
+      ) {
+        throw new Error("PR anchor inspection requires a rollback-journal SQLite header");
+      }
+    }
     db = new DatabaseSync(path, { timeout: 0, allowExtension: false, readOnly });
-    assertLedgerFiles(cache, cacheIdentity, path, file, fd);
+    assertLedgerFiles(physical);
     if (create) {
       db.exec("PRAGMA journal_mode=DELETE");
     }
@@ -353,7 +373,7 @@ function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
     if (db.prepare("PRAGMA synchronous").get().synchronous !== 3) {
       throw new Error("PR dependency ledger requires EXTRA synchronization");
     }
-    const context = { cache, cacheIdentity, path, file, fd, db };
+    const context = { ...physical, db };
     if (create) {
       transaction(
         context,
@@ -375,7 +395,7 @@ function openLedger(cache, cacheIdentity, create, readOnly, recovery = false) {
         db.exec(lifetimeSchema);
       }
     }
-    assertLedgerFiles(cache, cacheIdentity, path, file, fd);
+    assertLedgerFiles(context);
     return context;
   } catch (error) {
     try {
@@ -392,13 +412,7 @@ function closeLedger(context) {
     context.db.close();
   } finally {
     try {
-      assertLedgerFiles(
-        context.cache,
-        context.cacheIdentity,
-        context.path,
-        context.file,
-        context.fd,
-      );
+      assertLedgerFiles(context);
     } finally {
       closeSync(context.fd);
     }
@@ -414,7 +428,7 @@ function ledger(lock) {
   ) {
     throw new Error("PR cache metadata lock ownership changed");
   }
-  assertLedgerFiles(context.cache, context.cacheIdentity, context.path, context.file, context.fd);
+  assertLedgerFiles(context);
   return context;
 }
 
@@ -564,28 +578,35 @@ function recoverySnapshot(db) {
   };
 }
 
-function assertRecoverySchema(db) {
+function ledgerSchemaMatches(db, requireLifetimes) {
   const schema = (database) =>
     database.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name").all();
   const expected = new DatabaseSync(":memory:");
   try {
     expected.exec(ledgerSchema);
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_lifetimes'").get()) {
+    if (
+      requireLifetimes ||
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_lifetimes'").get()
+    ) {
       expected.exec(lifetimeSchema);
     }
-    const integrity = db.prepare("PRAGMA quick_check").all();
-    if (
-      !isDeepStrictEqual(schema(db), schema(expected)) ||
-      db.prepare("PRAGMA user_version").get().user_version !== 0 ||
-      db.prepare("PRAGMA foreign_keys").get().foreign_keys !== 1 ||
-      integrity.length !== 1 ||
-      integrity[0].quick_check !== "ok" ||
-      db.prepare("PRAGMA foreign_key_check").all().length !== 0
-    ) {
-      throw new Error("PR dependency recovery ledger schema or integrity differs");
-    }
+    return isDeepStrictEqual(schema(db), schema(expected));
   } finally {
     expected.close();
+  }
+}
+
+function assertRecoverySchema(db) {
+  const integrity = db.prepare("PRAGMA quick_check").all();
+  if (
+    !ledgerSchemaMatches(db, false) ||
+    db.prepare("PRAGMA user_version").get().user_version !== 0 ||
+    db.prepare("PRAGMA foreign_keys").get().foreign_keys !== 1 ||
+    integrity.length !== 1 ||
+    integrity[0].quick_check !== "ok" ||
+    db.prepare("PRAGMA foreign_key_check").all().length !== 0
+  ) {
+    throw new Error("PR dependency recovery ledger schema or integrity differs");
   }
 }
 
@@ -867,6 +888,11 @@ function isStorageExhausted(error) {
 }
 
 function withCacheOwner(cache, operation, initialize, readOnly = false, recovery = false) {
+  const mode = recovery ? "recovery" : readOnly ? "read" : "write";
+  return withMetadataOwner(cache, operation, initialize, mode);
+}
+
+function withMetadataOwner(cache, operation, initialize, mode, inspectionWait) {
   let created = false;
   if (initialize) {
     mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
@@ -885,6 +911,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
   const started = performance.now();
   let deadline = started + 1_000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
+  const inspectionDeadline = inspectionWait ? performance.now() + inspectionWait.waitMs : 0;
   const assertCache = () => {
     try {
       if (same(directory(cache), cacheIdentity)) {
@@ -911,6 +938,15 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
           throw error;
         }
       }
+    }
+    if (mode === "inspect") {
+      if (!admissible || !inspectionWait || performance.now() >= inspectionDeadline) {
+        const reason = admissible ? "metadata is busy" : "ledger is missing";
+        throw new Error(`PR dependency cache ${reason}; retain ${path}`);
+      }
+      Atomics.wait(pause, 0, 0, Math.max(0, Math.min(10, inspectionDeadline - performance.now())));
+      inspectionWait.assertStable();
+      continue;
     }
     // Validation or a completed retirement may consume the wait budget without
     // contention. Bound failed acquisition, not the first admissible attempt.
@@ -1022,7 +1058,7 @@ function withCacheOwner(cache, operation, initialize, readOnly = false, recovery
     if (created && readdirSync(cache).some((name) => name !== ".metadata-lock")) {
       throw new Error("New PR dependency namespace changed before initialization");
     }
-    context = openLedger(cache, cacheIdentity, created, readOnly, recovery);
+    context = openLedger(cache, cacheIdentity, created, mode);
     Object.assign(context, {
       lockPath: path,
       lockIdentity: identity,
@@ -1939,6 +1975,118 @@ function settleRetirement(context, anchor, snapshot) {
   });
 }
 
+function inspectAnchor(path, dev, ino, waitMs, waitForPresent) {
+  const decimal = /^(?:0|[1-9][0-9]{0,19})$/;
+  if (
+    !path ||
+    resolve(path) !== path ||
+    dirname(path) === path ||
+    !decimal.test(dev) ||
+    !decimal.test(ino)
+  ) {
+    throw new Error("Expected a normalized absolute anchor path and decimal device/inode");
+  }
+  const cache = dependencyCacheRoot();
+  const cacheDirectories = [dirname(cache), cache].map((cachePath) => ({
+    path: cachePath,
+    identity: lstatSync(cachePath, { bigint: true }),
+  }));
+  const lexicalParent = dirname(path);
+  const parentPath = realpathSync.native(lexicalParent);
+  const physicalPath = join(parentPath, basename(path));
+  const assertOutsideCache = (stat) => {
+    if (
+      cacheDirectories.some(
+        ({ identity }) => identity.dev === stat.dev && identity.ino === stat.ino,
+      )
+    ) {
+      throw new Error("PR anchor inspection requires a path outside the dependency cache");
+    }
+  };
+  const parentFd = openSync(
+    parentPath,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    const parent = fstatSync(parentFd, { bigint: true });
+    const readAnchor = () => {
+      if (
+        realpathSync.native(lexicalParent) !== parentPath ||
+        !same(lstatSync(parentPath, { bigint: true }), parent)
+      ) {
+        throw new Error("PR anchor inspection parent identity changed");
+      }
+      for (const { path: cachePath, identity } of cacheDirectories) {
+        if (!same(lstatSync(cachePath, { bigint: true }), identity)) {
+          throw new Error("PR anchor inspection cache identity changed");
+        }
+      }
+      for (let ancestor = parentPath; ; ancestor = dirname(ancestor)) {
+        assertOutsideCache(lstatSync(ancestor, { bigint: true }));
+        if (dirname(ancestor) === ancestor) {
+          break;
+        }
+      }
+      const present = lstatSync(physicalPath, { bigint: true, throwIfNoEntry: false });
+      if (present) {
+        assertOutsideCache(present);
+        if (!present.isDirectory() || String(present.dev) !== dev || String(present.ino) !== ino) {
+          throw new Error("PR anchor inspection directory identity differs");
+        }
+      }
+      return present;
+    };
+    const before = readAnchor();
+    if (waitMs && Boolean(before) !== waitForPresent) {
+      throw new Error(
+        waitForPresent
+          ? "PR anchor inspection with --wait-present-ms requires a present anchor"
+          : "PR anchor inspection with --wait-ms requires an absent anchor",
+      );
+    }
+    const assertAnchorStable = () => {
+      const after = readAnchor();
+      if (before ? !after || !same(before, after) : after) {
+        throw new Error("PR anchor inspection directory identity changed");
+      }
+    };
+    const receipt = withMetadataOwner(
+      cache,
+      (lock) => {
+        if (waitMs) {
+          assertAnchorStable();
+        }
+        const context = ledger(lock);
+        if (!ledgerSchemaMatches(context.db, true)) {
+          throw new Error("PR anchor inspection ledger schema differs");
+        }
+        const tables = ["holds", ...Object.keys(lifetimeRecoveryTables)];
+        const columns = tables.map(
+          (table) => `EXISTS (SELECT 1 FROM ${table}
+          WHERE anchor_path = :path OR (anchor_dev = :dev AND anchor_ino = :ino)) AS ${table}`,
+        );
+        const rows = context.db.prepare(`SELECT ${columns.join(", ")}`).get({ path, dev, ino });
+        assertAnchorStable();
+        return {
+          version: 1,
+          anchor: { path, dev, ino },
+          anchorPresent: Boolean(before),
+          cache: { path: cache, ...identityRecord(context.cacheIdentity) },
+          ledger: { path: context.path, ...identityRecord(context.file) },
+          references: Object.fromEntries(tables.map((table) => [table, Boolean(rows[table])])),
+        };
+      },
+      false,
+      "inspect",
+      waitMs ? { waitMs, assertStable: assertAnchorStable } : undefined,
+    );
+    assertAnchorStable();
+    return receipt;
+  } finally {
+    closeSync(parentFd);
+  }
+}
+
 export function readDependencyHolds() {
   const cache = dependencyCacheRoot();
   if (!lstatSync(cache, { throwIfNoEntry: false })) {
@@ -2183,6 +2331,8 @@ export function sweepDependencyCaches() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const inspectUsage =
+    "inspect-anchor <path> <dev> <ino> [--wait-ms <ms> | --wait-present-ms <ms>]";
   if (process.argv[2] === "create-lifetime") {
     const creatorPid = Number(process.argv[4]);
     process.stdout.write(
@@ -2194,6 +2344,22 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     );
   } else if (process.argv[2] === "register-lifetime") {
     registerDependencyLifetime(claimCreatedAnchor(process.argv[3], Number(process.argv[4])));
+  } else if (process.argv[2] === "inspect-anchor") {
+    const [path, dev, ino, flag, value] = process.argv.slice(3);
+    const waitMs = value === undefined ? undefined : Number(value);
+    const waitForPresent = flag === "--wait-present-ms";
+    if (
+      process.argv.length !== 6 &&
+      (process.argv.length !== 8 ||
+        (flag !== "--wait-ms" && !waitForPresent) ||
+        !/^[1-9][0-9]{0,4}$/.test(value) ||
+        waitMs > 10_000)
+    ) {
+      throw new Error(`Expected ${inspectUsage} with a wait of 1–10000 ms`);
+    }
+    process.stdout.write(
+      `${JSON.stringify(inspectAnchor(path, dev, ino, waitMs, waitForPresent))}\n`,
+    );
   } else if (process.argv[2] === "collect") {
     try {
       sweepDependencyCaches();
@@ -2201,6 +2367,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       warnCollection(error);
     }
   } else {
-    throw new Error("Expected create-lifetime, register-lifetime or collect");
+    throw new Error(`Expected create-lifetime, register-lifetime, ${inspectUsage}, or collect`);
   }
 }
