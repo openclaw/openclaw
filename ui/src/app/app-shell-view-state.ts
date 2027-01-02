@@ -462,7 +462,6 @@ export function readShellView(host: ShellViewHost) {
     nativeEmbed,
     embedSettings,
     settingsTakeover,
-    // Embedded Settings has no takeover chrome, so setting links need their own owner.
     embedSettingsTargets: settingsPage && nativeEmbed,
     onboarding,
     get navDrawerOpen() {
