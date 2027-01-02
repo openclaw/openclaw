@@ -2,12 +2,11 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal, Show } from "solid-js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
+import { watchCronJobDefinition } from "../../../lib/cron/watch-job-definition.ts";
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import { showToast } from "../../../lib/toast.ts";
-
-export { watchCronJobDefinition } from "../../../lib/cron/watch-job-definition.ts";
 
 type Settled = {
   runId: string;
@@ -16,7 +15,35 @@ type Settled = {
   resent: boolean;
 };
 
-export function watchSentMessage(
+export type AttributionState = {
+  live?: ReturnType<typeof watchSentMessage>;
+  jobId?: string;
+  name?: string;
+};
+
+export function watchAttribution(
+  gateway: ApplicationContext["gateway"] | undefined,
+  message: () => unknown,
+  triggerId: string | undefined,
+  publish: (state: AttributionState) => void,
+) {
+  if (triggerId && gateway) {
+    const watcher = watchCronJobDefinition(
+      gateway,
+      triggerId,
+      ({ job }) => publish({ jobId: job?.id, name: job?.displayName ?? job?.name }),
+      { reuseForChat: true },
+    );
+    return () => watcher.dispose();
+  }
+  const live = watchSentMessage(gateway, message);
+  const stop = gateway?.subscribeEvents(live.onEvent);
+  void live.read();
+  publish({ live });
+  return stop;
+}
+
+function watchSentMessage(
   gateway: ApplicationContext["gateway"] | undefined,
   message: () => unknown,
 ) {

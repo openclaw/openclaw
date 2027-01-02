@@ -1,16 +1,15 @@
 import { createSignal, onSettled } from "solid-js";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
-import type { watchSentMessage } from "./chat-sent-state.runtime.tsx";
+import type { AttributionState } from "./chat-sent-state.runtime.tsx";
 
 export function createAttributionState(
   sent: () => unknown,
-  message: Parameters<typeof watchSentMessage>[1],
+  message: () => unknown,
   triggerId: () => string | undefined,
 ) {
   const gateway = useOptionalApplication()?.gateway;
-  const [live, setLive] = createSignal<ReturnType<typeof watchSentMessage>>();
-  const [automation, setAutomation] = createSignal<{ id: string; name: string }>();
+  const [state, publish] = createSignal<AttributionState>();
   onSettled(() => {
     const id = triggerId();
     if (!sent() && !(id && gateway)) {
@@ -21,21 +20,7 @@ export function createAttributionState(
     void retryControlUiImport(() => import("./chat-sent-state.runtime.tsx")).then(
       (runtime) => {
         if (!disposed) {
-          if (id && gateway) {
-            const watcher = runtime.watchCronJobDefinition(
-              gateway,
-              id,
-              ({ job }) =>
-                setAutomation(job ? { id: job.id, name: job.displayName ?? job.name } : undefined),
-              { reuseForChat: true },
-            );
-            stop = () => watcher.dispose();
-            return;
-          }
-          const watched = runtime.watchSentMessage(gateway, message);
-          stop = gateway?.subscribeEvents(watched.onEvent);
-          void watched.read();
-          setLive(watched);
+          stop = runtime.watchAttribution(gateway, message, id, publish);
         }
       },
       () => undefined,
@@ -46,7 +31,7 @@ export function createAttributionState(
     };
   });
   return {
-    live,
-    automationName: () => (automation()?.id === triggerId() ? automation()?.name : undefined),
+    live: () => state()?.live,
+    automationName: () => (state()?.jobId === triggerId() ? state()?.name : undefined),
   };
 }
