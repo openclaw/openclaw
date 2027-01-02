@@ -58,6 +58,19 @@ import {
 } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
 
+// Text outside this set cannot open or close a tag, fence, code span, directive, or tool markup,
+// finish a Markdown attachment link or MEDIA: token, or change media parsing at a line boundary.
+const BLOCK_MARKUP_RE = /[<>)[\]`~:\r]/;
+// The block preparer holds back a line that may become a MEDIA: directive.
+const MEDIA_LINE_START_RE = /\n\s*m/i;
+const MEDIA_BLANK_LINE_START_RE = /^\s*m|\n\s*m/i;
+const BLANK_RE = /^\s*$/;
+
+function appendedEndsOnBlankLine(wasBlank: boolean, appended: string): boolean {
+  const newline = appended.lastIndexOf("\n");
+  return BLANK_RE.test(appended.slice(newline + 1)) && (newline >= 0 || wasBlank);
+}
+
 export function handleMessageUpdate(
   ctx: EmbeddedAgentSubscribeContext,
   evt: Extract<AgentEvent, { type: "message_update" }>,
@@ -331,6 +344,10 @@ export function handleMessageUpdate(
     extractThinkingFromTaggedStream(ctx.state.deltaBuffer, ctx.state.thinkingTagStream, chunk),
   );
   const wasThinking = ctx.state.partialBlockState.reasoningDepth > 0;
+  const hadPendingBlockFragment = Boolean(
+    ctx.state.partialBlockState.pendingTagFragment ||
+    ctx.state.partialBlockState.pendingFenceFragment,
+  );
   let visibleDelta = "";
   let textIsAppend = false;
   let appendDelta: string | null = null;
@@ -497,14 +514,32 @@ export function handleMessageUpdate(
     const shouldEmit =
       hasAudio || (replace ? cleanedText !== previousCleaned : hasText && Boolean(replyDelta));
 
+    let blockVerbatim: { endsOnBlankLine: boolean } | undefined;
     if (ctx.params.onBlockReply) {
+      // Tagged block text is the tag-stripped source. When the previous frame was verbatim, a delta
+      // that passed the tag stripper unchanged and holds no markup extends it by exactly itself.
+      // Everything else, including each tag, fence, directive, and block boundary, reconciles.
+      const partialBlockState = ctx.state.partialBlockState;
+      const verbatimBlock = ctx.state.assistantStream?.blockVerbatim;
+      const taggedVerbatimAppend =
+        ctx.params.enforceFinalTag === true &&
+        verbatimBlock !== undefined &&
+        !hadPendingBlockFragment &&
+        partialBlockState.final &&
+        partialBlockState.reasoningDepth === 0 &&
+        !partialBlockState.pendingTagFragment &&
+        !partialBlockState.pendingFenceFragment &&
+        !BLOCK_MARKUP_RE.test(chunk) &&
+        !(verbatimBlock.endsOnBlankLine ? MEDIA_BLANK_LINE_START_RE : MEDIA_LINE_START_RE).test(
+          chunk,
+        );
       const sameBlockAppend =
         textDelta &&
         textIsAppend &&
         !snapshot &&
         !reprojectBlockReply &&
         !replace &&
-        !ctx.params.enforceFinalTag &&
+        (!ctx.params.enforceFinalTag || taggedVerbatimAppend) &&
         (priorBlockIndex === streamContentIndex ||
           (priorBlockIndex === undefined && !priorBlockText));
       const unchangedText = previousText === previousCleaned && next === cleanedText;
@@ -519,6 +554,11 @@ export function handleMessageUpdate(
         projection.blockProjector = undefined;
         projection.blockSourceLength = undefined;
         ctx.blockChunker.append(chunk);
+        if (taggedVerbatimAppend && verbatimBlock) {
+          blockVerbatim = {
+            endsOnBlankLine: appendedEndsOnBlankLine(verbatimBlock.endsOnBlankLine, chunk),
+          };
+        }
       } else if (
         sameBlockAppend &&
         unchangedText &&
@@ -553,6 +593,9 @@ export function handleMessageUpdate(
           final: finalText,
         });
         reconcileBlockReplySnapshot(ctx, previousBlock, nextBlock);
+        if (ctx.params.enforceFinalTag === true && nextBlock.verbatim) {
+          blockVerbatim = { endsOnBlankLine: nextBlock.endsOnBlankLine };
+        }
         if (projection?.kind === "final") {
           if (!projection.projector.matchesTrimmedSource && !projection.blockProjector) {
             projection.blockProjector = createAssistantVisibleStreamText("final_answer", {
@@ -573,7 +616,12 @@ export function handleMessageUpdate(
       ctx.state.streamBlockText = content;
     }
 
-    ctx.state.assistantStream = { raw: nextRawStreamText, text: cleanedText, projection };
+    ctx.state.assistantStream = {
+      raw: nextRawStreamText,
+      text: cleanedText,
+      blockVerbatim,
+      projection,
+    };
 
     if (!suppressReply && shouldEmit) {
       const currentSourcePartial =
