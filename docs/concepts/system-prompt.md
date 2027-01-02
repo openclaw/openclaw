@@ -148,7 +148,14 @@ is told to use these docs for questions about OpenClaw, and to check
 `capabilities: true` before it says that something is not possible.
 
 A sandboxed agent sees local docs only when they are already mounted. If it has neither
-local docs nor a web tool, it is told to say that it could not check.
+local docs nor a web tool, it can use `read` on `openclaw-docs://index` and then on a
+listed page. The Gateway serves the [configuration reference](/gateway/configuration-reference)
+and a few pages on sandboxing and tools, without copying or mounting files.
+If the agent can't check a topic, the prompt tells it to mark its answer as unverified.
+
+An unsandboxed agent can read the same pages. When it has no web tool and no `exec`, the
+prompt names `openclaw-docs://index` for the case that `read` refuses the local docs folder,
+such as with `tools.fs.workspaceOnly: true`, or that no local docs are installed.
 
 ## Related
 

@@ -229,6 +229,31 @@ describe("buildAgentSystemPrompt", () => {
       ["## Documentation", "Docs: /tmp/openclaw/docs", "Source: /tmp/openclaw"],
     ],
     [
+      "names the offline docs as a fallback for a host agent without web or shell tools",
+      { docsPath: "/opt/openclaw/docs", toolNames: ["read"] },
+      [
+        "Docs: /opt/openclaw/docs",
+        "If `read` refuses the docs folder, use `read` on openclaw-docs://index",
+      ],
+    ],
+    [
+      "points a host agent without installed docs at the offline docs",
+      { toolNames: ["read"] },
+      ["OpenClaw behavior: use `read` on openclaw-docs://index"],
+    ],
+    [
+      "keeps local docs guidance unchanged for a host agent with a shell",
+      { docsPath: "/opt/openclaw/docs", toolNames: ["read", "exec"] },
+      ["Docs: /opt/openclaw/docs"],
+      ["openclaw-docs://"],
+    ],
+    [
+      "keeps docs guidance unchanged for a host agent with a web tool",
+      { docsPath: "/opt/openclaw/docs", toolNames: ["read", "web_fetch"] },
+      ["Docs: /opt/openclaw/docs"],
+      ["openclaw-docs://"],
+    ],
+    [
       "points can't-do claims at session capabilities and the docs index",
       { toolNames: ["read", "session_status", "web_fetch"] },
       [
@@ -248,8 +273,35 @@ describe("buildAgentSystemPrompt", () => {
       ["llms.txt"],
     ],
     [
-      "acknowledges unavailable capability and docs routes in a sandbox without web tools",
+      "points an offline sandbox at the read tool's documentation index",
       { toolNames: ["read"], sandboxInfo: { enabled: true } },
+      ["`read` on openclaw-docs://index"],
+      ["say the docs could not be checked"],
+    ],
+    [
+      "names the Code Mode call for the documentation index",
+      {
+        codeModeActive: true,
+        toolNames: ["exec", "wait"],
+        capabilityToolNames: ["read"],
+        sandboxInfo: { enabled: true },
+      },
+      ['call `read({ path: "openclaw-docs://index" })` inside `exec`'],
+      ["say the docs could not be checked"],
+    ],
+    [
+      "names the dispatch call for the documentation index when read is deferred",
+      {
+        toolNames: ["dispatch_action"],
+        capabilityToolNames: ["read"],
+        sandboxInfo: { enabled: true },
+      },
+      ['call `dispatch_action` with `{"id":"read","args":{"path":"openclaw-docs://index"}}`'],
+      ["say the docs could not be checked"],
+    ],
+    [
+      "acknowledges unavailable docs in a sandbox without read or web tools",
+      { toolNames: ["ls"], sandboxInfo: { enabled: true } },
       [
         "this session's limit, not OpenClaw's",
         "what could not be checked",
@@ -258,6 +310,7 @@ describe("buildAgentSystemPrompt", () => {
       ],
       [
         "capabilities=true",
+        "openclaw-docs://",
         "llms.txt",
         "read the docs mirror first when a web tool exists",
         "inspect GitHub source",

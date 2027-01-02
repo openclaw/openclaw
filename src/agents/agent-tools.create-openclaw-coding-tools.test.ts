@@ -984,6 +984,33 @@ describe("createOpenClawCodingTools read behavior", () => {
     expect(fsHelpers.getTextContent(result)).toContain("sandbox match");
   });
 
+  it("reads only listed offline docs through sandbox read with normal paging", async () => {
+    const read = sandboxReadTool(tempDirs.make("openclaw-sbx-"));
+    const page = "openclaw-docs://gateway/sandboxing/docker-backend";
+    const index = await read.execute("index", { path: "openclaw-docs://index" });
+    expect(JSON.parse(fsHelpers.getTextContent(index))).toContainEqual({ path: page });
+    const first = await read.execute("page", { path: page, limit: 1 });
+    expect(first.details).toMatchObject({ content: "---", continuation: { offset: 2 } });
+    await expect(read.execute("unlisted", { path: "openclaw-docs://AGENTS" })).rejects.toThrow();
+  });
+
+  it("reads only listed offline docs through workspace-only host read", async () => {
+    const { readTool: read } = fsHelpers.expectReadWriteEditTools(
+      createOpenClawCodingTools({
+        workspaceDir: tempDirs.make("openclaw-host-docs-"),
+        config: { tools: { fs: { workspaceOnly: true } } },
+      }),
+    );
+    const page = "openclaw-docs://gateway/sandboxing/docker-backend";
+    const index = await read.execute("index", { path: "openclaw-docs://index" });
+    expect(JSON.parse(fsHelpers.getTextContent(index))).toContainEqual({ path: page });
+    const first = await read.execute("page", { path: page, limit: 1 });
+    expect(first.details).toMatchObject({ content: "---", continuation: { offset: 2 } });
+    await expect(read.execute("unlisted", { path: "openclaw-docs://AGENTS" })).rejects.toThrow();
+    const installed = path.resolve("docs/gateway/sandboxing.md");
+    await expect(read.execute("installed", { path: installed })).rejects.toThrow();
+  });
+
   it("maps inbound media refs to sandbox-staged media for reads", async () => {
     const { read } = await sandboxReadFixture("media/inbound/upload.txt", "sandbox media");
     const result = await read.execute("read-media-sbx", { path: "media://inbound/upload.txt" });
