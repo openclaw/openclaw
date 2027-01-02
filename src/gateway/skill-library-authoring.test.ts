@@ -15,6 +15,7 @@ import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.work
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { decideTurnGrant } from "./operator-admission.js";
 import type { OperatorScope } from "./operator-scopes.js";
+import { isReplayedUserInput, queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import {
   libraryAuthority,
   type SkillLibraryRequestOwner,
@@ -122,6 +123,34 @@ async function admitted(
 }
 
 describe("human personal namespace authority", () => {
+  it("recognizes only the waiting message itself as its author's replayed input", () => {
+    const operatorAuthority = {};
+    const client = (internal: object) =>
+      ({ internal: { syntheticClient: true, ...internal } }) as never;
+    const waiting = { target: { runId: "waiting" }, recoverQueuedInput: {}, operatorAuthority };
+    queuedChatInputAdmission.run(waiting as never, () => {
+      const own = client({ operatorRunAuthority: operatorAuthority });
+      expect(isReplayedUserInput("waiting", own)).toBe(true);
+      expect(isReplayedUserInput("another-run", own)).toBe(false);
+      expect(isReplayedUserInput("waiting", client({ operatorRunAuthority: {} }))).toBe(false);
+      const relay = client({ operatorRunAuthority: operatorAuthority, agentToolCaller: {} });
+      expect(isReplayedUserInput("waiting", relay)).toBe(false);
+    });
+  });
+
+  it("lets only a person's replayed message use their library after a restart", async () => {
+    const { alice, bob, request } = await setup();
+    const owner = request(alice.id);
+    owner.client!.internal = { syntheticClient: true, approvalRuntime: true };
+    expect(await authoring(owner)).toBeUndefined();
+    using run = await admitted(await authoring({ ...owner, replayedUserInput: true }));
+    const saved = await run.invoke({ action: "create", slug: "replayed", content });
+    expect(saved).toMatchObject({ entry: { ownerProfileId: alice.id } });
+    await expect(listSkillLibrary(libraryAuthority(request(bob.id)))).resolves.toMatchObject({
+      entries: [],
+    });
+  });
+
   it("refuses read-only content mutations while preserving reads and direct operator authoring", async () => {
     const { alice, request } = await setup();
     const owner = request(alice.id);

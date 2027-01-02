@@ -747,7 +747,10 @@ export async function prepareSessionEventTargetForHost(
             throw new GatewayOperatorAccessUnavailableError();
           }
         }
-        if (requester.kind === "profile") {
+        if (
+          requester.kind === "profile" ||
+          (error instanceof OperatorRefusalError && error.refusal === "channel-access-ended")
+        ) {
           throw options.scheduledRun && error instanceof OperatorRefusalError
             ? new Error(error.message, { cause: error })
             : error;
