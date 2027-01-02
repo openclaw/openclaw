@@ -6,6 +6,7 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
+import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -187,11 +188,14 @@ export function prepareChatSessionAbort(
       !(
         keepQueued &&
         queuedSources.some(({ runId, entry }) => {
-          if (runId !== identity.runId || targetByInput.has(entry.input)) {
+          if (targetByInput.has(entry.input)) {
             return false;
           }
           const queued = getRpcSourceIdentity(entry);
-          return queued.sessionId === identity.sessionId && queued.storePath === identity.storePath;
+          return (
+            matchesExecRequestTurn(identity, { runId, sessionId: queued.sessionId }) &&
+            queued.storePath === identity.storePath
+          );
         })
       ),
   );
