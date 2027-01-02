@@ -641,18 +641,7 @@ export function buildUsageOverview(params: {
   const aggregates = accumulator.finish();
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
   if (days.size) {
-    for (const creator of aggregates.byCreator ?? []) {
-      creator.daily = creator.daily.filter((day) => days.has(day.date));
-      creator.totals = createEmptyCostUsageTotals();
-      for (const day of creator.daily) {
-        addCostUsageTotals(creator.totals, day);
-      }
-      creator.sessionCount = creator.sessionActivity.reduce(
-        (count, activity) =>
-          count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
-        0,
-      );
-    }
+    scopeCreatorUsageToDays(aggregates, days);
   }
   return {
     sessions: usageOverviewPage(roster, options).map(toRow),
@@ -660,6 +649,21 @@ export function buildUsageOverview(params: {
     aggregates,
     overview,
   };
+}
+
+function scopeCreatorUsageToDays(aggregates: SessionsUsageAggregates, days: ReadonlySet<string>) {
+  for (const creator of aggregates.byCreator ?? []) {
+    creator.daily = creator.daily.filter((day) => days.has(day.date));
+    creator.totals = createEmptyCostUsageTotals();
+    for (const day of creator.daily) {
+      addCostUsageTotals(creator.totals, day);
+    }
+    creator.sessionCount = creator.sessionActivity.reduce(
+      (count, activity) =>
+        count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
+      0,
+    );
+  }
 }
 
 function addOverviewHours(
@@ -793,18 +797,7 @@ export function buildSummedUsageOverview(params: {
     const totals = scoped.totalsForDays(days);
     const matchedAggregates = scoped.finish();
     view.selectedSessionCount = matchedAggregates.sessionCount ?? 0;
-    for (const creator of matchedAggregates.byCreator ?? []) {
-      creator.daily = creator.daily.filter((day) => days.has(day.date));
-      creator.totals = createEmptyCostUsageTotals();
-      for (const day of creator.daily) {
-        addCostUsageTotals(creator.totals, day);
-      }
-      creator.sessionCount = creator.sessionActivity.reduce(
-        (count, activity) =>
-          count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
-        0,
-      );
-    }
+    scopeCreatorUsageToDays(matchedAggregates, days);
     const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
     return {
       sessions: params.pageKeys.flatMap((key) => {

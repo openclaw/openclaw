@@ -200,6 +200,28 @@ class MainViewModelTest {
   }
 
   @Test
+  fun assistantEntryKeepsWaitingShareAndQuestions() {
+    val (viewModel, _) = createViewModel(resolveShareMimeType = { "application/pdf" })
+    val uri = Uri.parse("content://share/waiting")
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "First question", autoSend = false))
+    assertTrue(viewModel.handleShareLaunchIntent(shareIntent(uri, "Shared caption")))
+    assertTrue(waitUntil { viewModel.chatShareDrafts.value.size == 1 })
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "Second question", autoSend = false))
+
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "assist", prompt = null, autoSend = false))
+
+    assertEquals("First question\n\nSecond question", viewModel.chatDraft.value?.text)
+    assertEquals(
+      uri,
+      viewModel.chatShareDrafts.value
+        .single()
+        .attachments
+        .single()
+        .uri,
+    )
+  }
+
+  @Test
   fun assistantAutoSendCapturesAndMigratesItsProvisionalComposerOwner() {
     val (viewModel, _) = createViewModel()
 

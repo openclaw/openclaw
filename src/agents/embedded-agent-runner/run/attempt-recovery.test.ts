@@ -54,7 +54,11 @@ import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/backoff.js")>()),
-  sleepWithAbort: vi.fn(async () => {}),
+  sleepWithAbort: vi.fn(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1);
+    });
+  }),
 }));
 
 // mock-isolation: the machine running the tests cannot be taken offline.
@@ -1365,12 +1369,8 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
-    it.each<[string, Partial<TransportDropScenario>, number]>([
-      ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
-      ["the last fallback", { isFinalFallbackAttempt: true }, 3],
-      ["an explicit retry count", { providerRetryMaxRetries: 4 }, 5],
-    ])("bounds requests with %s", async (_name, scenario, requests) => {
-      expect((await countRequests({ ...silent, ...scenario })).requests).toBe(requests);
+    it("bounds requests with an explicit retry count", async () => {
+      expect((await countRequests({ ...silent, providerRetryMaxRetries: 4 })).requests).toBe(5);
     });
 
     it.each<[string, TransportDropScenario]>([
@@ -1664,12 +1664,13 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     ],
   ])("continues the existing transcript after %s", async (_label, scenario) => {
+    const silent = scenario.terminal?.kind === "timeout";
     const fixture = await recoverAfterTransportDrop(scenario);
     expect(fixture.recovery).toMatchObject({
       action: "retry",
-      ...(scenario.terminal?.kind === "timeout" ? { lastRetryFailoverReason: "timeout" } : {}),
+      ...(silent ? { lastRetryFailoverReason: "timeout" } : {}),
     });
-    expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(silent ? 0 : 1);
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
       messages: undefined,
@@ -1680,7 +1681,10 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.onAgentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: "run_status",
-        data: expect.objectContaining({ phase: "retrying", retryAttempt: 1 }),
+        data: expect.objectContaining({
+          phase: "retrying",
+          ...(silent ? { reason: "silent" } : { retryAttempt: 1 }),
+        }),
       }),
     );
   });

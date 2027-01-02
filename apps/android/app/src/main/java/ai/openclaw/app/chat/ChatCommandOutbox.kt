@@ -331,6 +331,13 @@ interface ChatCommandOutbox {
   /** Deletes only an undispatched row; false means another lane already claimed or retired it. */
   suspend fun deleteIfQueued(id: String): Boolean
 
+  /** Rewrites a message that has not started leaving the phone; false means it already did. */
+  suspend fun updateQueuedText(
+    id: String,
+    text: String,
+    gatedEpoch: Long?,
+  ): Boolean
+
   /** Retires only the delivery attempts proven by canonical history; returns the removal count. */
   suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int
 
@@ -539,6 +546,13 @@ internal interface ChatOutboxDao {
     id: String,
     retryCount: Int,
     lastError: String?,
+    gatedEpoch: Long?,
+  ): Int
+
+  @Query("UPDATE outbox_commands SET text = :text, gatedEpoch = :gatedEpoch WHERE id = :id AND status = 'queued'")
+  suspend fun updateQueuedText(
+    id: String,
+    text: String,
     gatedEpoch: Long?,
   ): Int
 
@@ -1013,6 +1027,23 @@ class RoomChatCommandOutbox internal constructor(
     }
   }
 
+  override suspend fun updateQueuedText(
+    id: String,
+    text: String,
+    gatedEpoch: Long?,
+  ): Boolean {
+    val database = openDatabase()
+    return database.withOutboxTransaction {
+      val state = readDeliveryStateLocked(id) ?: return@withOutboxTransaction false
+      val dao = database.outboxDao()
+      val previous = dao.command(id)?.text ?: return@withOutboxTransaction false
+      if (dao.updateQueuedText(id, text, gatedEpoch) == 0) return@withOutboxTransaction false
+      // A dispatcher that loaded the old text still holds the old attempt, so its claim fails.
+      insertDeliveryStateLocked(id, state.copy(attemptVersion = state.attemptVersion + 1, mentions = state.mentions.afterEdit(previous, text)))
+      true
+    }
+  }
+
   override suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int {
     val database = openDatabase()
     if (ids.isEmpty()) return 0
@@ -1394,7 +1425,13 @@ class RoomChatCommandOutbox internal constructor(
       statement.bindBoolean(5, state.hadUnacknowledgedSend)
       statement.step()
     }
-    if (state.mentions.isEmpty()) return
+    if (state.mentions.isEmpty()) {
+      usePrepared("DELETE FROM outbox_mentions WHERE commandId = ?") { statement ->
+        statement.bindText(1, commandId)
+        statement.step()
+      }
+      return
+    }
     usePrepared("INSERT OR REPLACE INTO outbox_mentions(commandId, mentions) VALUES (?, ?)") { statement ->
       statement.bindText(1, commandId)
       statement.bindText(2, encodeChatHumanMentions(state.mentions))
