@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Selectable } from "kysely";
+import type { Expression, Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import {
@@ -12,6 +12,7 @@ import {
   resolveCronJobGrantDefinitionGenerationFloor,
 } from "../cron/store/row-codec.js";
 import { readCronRunReceiptCurrentFactsInDatabase } from "../cron/store/run-receipt-read.js";
+import { jsonExtractText, jsonValid } from "../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -106,6 +107,36 @@ export function mintCronStandingGrantLocked(
       .deleteFrom(STANDING_GRANT_TABLE)
       .where("expires_at_ms", "is not", null)
       .where("expires_at_ms", "<=", params.nowMs)
+      .where((eb) => {
+        const invocation = (value: Expression<string>) => {
+          const valid = eb.case().when(jsonValid(database.db, value)).then(value).end();
+          return {
+            login: jsonExtractText(database.db, valid, "loginOperation"),
+            command: jsonExtractText(database.db, valid, "command"),
+            cwd: eb.fn.coalesce(jsonExtractText(database.db, valid, "cwd"), eb.val("")),
+          };
+        };
+        const reviewed = invocation(eb.ref("operator_approval_standing_grants.operation_binding"));
+        const fallback = eb
+          .selectFrom("operator_approval_standing_grants as legacy")
+          .select("legacy.grant_id")
+          .whereRef("legacy.agent_id", "=", "operator_approval_standing_grants.agent_id")
+          .whereRef("legacy.cron_job_id", "=", "operator_approval_standing_grants.cron_job_id")
+          .where("legacy.revoked_at_ms", "is", null)
+          .where((row) => {
+            const legacy = invocation(row.ref("legacy.operation_binding"));
+            return row.and([
+              row(legacy.login, "is", null),
+              row(legacy.command, "=", reviewed.command),
+              row(legacy.cwd, "=", reviewed.cwd),
+              row.or([
+                row("legacy.expires_at_ms", "is", null),
+                row("legacy.expires_at_ms", ">", params.nowMs),
+              ]),
+            ]);
+          });
+        return eb.or([eb(reviewed.login, "is", null), eb.not(eb.exists(fallback))]);
+      })
       .returning("grant_id"),
   );
   operatorStandingGrantPublication.stageDeletions(

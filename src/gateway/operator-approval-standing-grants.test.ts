@@ -602,18 +602,19 @@ describe("cron standing grant consumption", () => {
     const operation = (loginOperation: string, cwd = request.cwd) =>
       buildCronExecOperationBinding({ ...request, cwd, loginOperation });
     const current = operation("a".repeat(64));
+    const lookup = (operationBinding: string) => ({
+      ...grantInput({ databaseOptions, revision, operationBinding }),
+      legacyLoginBindings: [original],
+    });
     const use = (operationBinding: string) =>
-      consumeInWorker(databaseOptions, {
-        ...grantInput({ databaseOptions, revision, operationBinding }),
-        legacyLoginBindings: [original],
-        recordUse: true,
-      });
+      consumeInWorker(databaseOptions, { ...lookup(operationBinding), recordUse: true });
     const job = { databaseOptions, jobConfigRevision: revision };
     await mintGrant({ ...job, operationBinding: original });
     await mintGrant({
       ...job,
       approvalId: "other",
       operationBinding: operation("b".repeat(64), "/other"),
+      expiresAtMs: NOW_MS + 5_000,
     });
     expect(await use(current)).toMatchObject({
       outcome: "consumed",
@@ -632,6 +633,21 @@ describe("cron standing grant consumption", () => {
         ?.map((row) => row.use_count)
         .toSorted(),
     ).toEqual([0, 0, 1]);
+    await mintGrant({ ...job, approvalId: "unrelated", nowMs: NOW_MS + 10_000 });
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+    for (const [binding, expected] of [
+      [current, "expired"],
+      [operation("b".repeat(64)), "no-grant"],
+    ] as const) {
+      const preview = await validateCronStandingGrant({ databaseOptions, ...lookup(binding) });
+      expect(preview.outcome).toBe(expected);
+      expect((await use(binding)).outcome).toBe(expected);
+    }
+    const afterCleanup = readGrantRows(databaseOptions);
+    expect(afterCleanup?.some((row) => row.minted_by_approval_id === "other")).toBe(false);
+    expect(afterCleanup?.find((row) => row.operation_binding === original)?.use_count).toBe(1);
+    expect((await consume({ databaseOptions, revision })).outcome).toBe("consumed");
   });
 
   it("serializes concurrent consumes and records each committed use", async () => {
