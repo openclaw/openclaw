@@ -339,6 +339,7 @@ const recoveryModes = [
   "waiting Stop",
   "unsaved Stop",
   "racing Stop",
+  "clearing before registration",
 ];
 
 it.each(recoveryModes)(
@@ -451,6 +452,43 @@ it.each(recoveryModes)(
     agentCommandMock.mockClear().mockImplementationOnce(async (input) => {
       await input.userTurnTranscriptRecorder?.persistApproved();
     });
+    if (mode === "clearing before registration") {
+      const gate = createEnteredGate();
+      const register = sourceAdmission.registerAgentTurnSourceAdmission;
+      using registration = vi
+        .spyOn(sourceAdmission, "registerAgentTurnSourceAdmission")
+        .mockImplementationOnce(async (args) => {
+          await gate.hold();
+          return register(args);
+        });
+      let clearing = false;
+      const replay = continueSessionQueuedInputs(fixture.context, retained.target, {
+        ...retained,
+        assertCurrent() {
+          if (clearing) {
+            throw new Error("Clearing preserved queue");
+          }
+        },
+      });
+      try {
+        await gate.waitForEntry(replay, "Agent replay did not reach registration");
+        clearing = true;
+      } finally {
+        gate.release();
+        await expect(replay).rejects.toThrow("Clearing preserved queue");
+      }
+      expect(registration).toHaveBeenCalledTimes(1);
+      await continueSessionQueuedInputs(fixture.context, retained.target, {
+        ...retained,
+        endCause: "user-stop",
+      });
+      await fixture.finishDispatch();
+      expect(agentCommandMock).not.toHaveBeenCalled();
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { runId, state: "cancelled", endCause: "user-stop" },
+      ]);
+      return;
+    }
     if (mode === "stopped" || mode.endsWith(" Stop")) {
       const gate = createEnteredGate();
       using cleanup = new DisposableStack();

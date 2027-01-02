@@ -7,10 +7,7 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import {
-  listSessionPendingInputs,
-  readSessionPendingInput,
-} from "../config/sessions/session-pending-input-history.js";
+import * as inputHistory from "../config/sessions/session-pending-input-history.js";
 import * as pendingStore from "../config/sessions/session-pending-input-store.js";
 import * as restartRecovery from "../config/sessions/session-restart-recovery.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -127,7 +124,7 @@ it.for([
               await withinTest(retryStarted.promise, signal);
             }
             const scope = { ...target, sessionId };
-            const saved = (await listSessionPendingInputs(scope)).items.find(
+            const saved = (await inputHistory.listSessionPendingInputs(scope)).items.find(
               (input) =>
                 input.state === "queued" && JSON.stringify(input.message).includes(FOLLOW_UP),
             );
@@ -178,7 +175,9 @@ it.for([
               ).toMatchObject({ ok: true, status: "aborted" });
               expect(marker).toHaveBeenCalledOnce();
               expect(marker.mock.calls[0]?.[4]).toBe(refused);
-              expect((await readSessionPendingInput(scope, saved!.id))?.state).toBe("cancelled");
+              expect((await inputHistory.readSessionPendingInput(scope, saved!.id))?.state).toBe(
+                "cancelled",
+              );
               await send(FRESH);
               const sent = (text: string) =>
                 fixture.requests
@@ -201,7 +200,9 @@ it.for([
             ).rejects.toMatchObject({ code: "UNAVAILABLE" });
             expect(write).toHaveBeenCalled();
             expect(await savedMarker()).toBeUndefined();
-            expect((await readSessionPendingInput(scope, saved!.id))?.state).toBe("queued");
+            expect((await inputHistory.readSessionPendingInput(scope, saved!.id))?.state).toBe(
+              "queued",
+            );
             expect(fixture.requests).toHaveLength(before);
             expect(fixture.errors).toEqual([]);
             return;
@@ -268,8 +269,8 @@ it.for([
     }),
 );
 
-it.for(["clear", "preserve", "clear-after-preserve"])(
-  "stops interrupted chat work before restart admission without stopping other sessions (%s)",
+it.for(["clear", "preserve", "clear-after-preserve", "clear-during-replay"])(
+  "stops interrupted chat work across restart admission without stopping other sessions (%s)",
   { timeout: 240_000 },
   async (scenario, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("restart-stop-admission"), async () => {
@@ -333,11 +334,51 @@ it.for(["clear", "preserve", "clear-after-preserve"])(
             ...stopped,
             sessionId: (await readSessionEntryReadOnlyInWorker(stopped))!.sessionId,
           };
-          const saved = (await listSessionPendingInputs(scope)).items.find((input) =>
+          const saved = (await inputHistory.listSessionPendingInputs(scope)).items.find((input) =>
             JSON.stringify(input.message).includes(FOLLOW_UP),
           );
           expect(saved?.state).toBe("queued");
-          const pendingState = async () => (await readSessionPendingInput(scope, saved!.id))?.state;
+          const pendingState = async () =>
+            (await inputHistory.readSessionPendingInput(scope, saved!.id))?.state;
+          const duringReplay = scenario === "clear-during-replay";
+          const entered = createDeferred();
+          const pageHeld = createDeferred();
+          const releasePage = createDeferred();
+          let afterStop = false;
+          const prepareAuthority = systemTurnAuthority.prepareSessionSystemTurnAuthority;
+          const readPage = inputHistory.readSessionQueuedInputPage;
+          using authority = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
+          using pages = vi.spyOn(inputHistory, "readSessionQueuedInputPage");
+          if (duringReplay) {
+            authority.mockImplementation(async (params) => {
+              if (params.sessionKey === stopped.sessionKey) {
+                entered.resolve();
+                await vi.waitFor(
+                  () =>
+                    expect(() => params.assertCurrent?.()).toThrow(
+                      "The interrupted turn was stopped.",
+                    ),
+                  { timeout: 15_000 },
+                );
+                afterStop = true;
+                params.assertCurrent?.();
+              }
+              return await prepareAuthority(params);
+            });
+            pages.mockImplementation(async (target, options) => {
+              const page = await readPage(target, options);
+              if (
+                afterStop &&
+                target.sessionId === scope.sessionId &&
+                page.rows.some((row) => row.input_id === saved!.id)
+              ) {
+                afterStop = false;
+                pageHeld.resolve();
+                await withinTest(releasePage.promise, signal);
+              }
+              return page;
+            });
+          }
           const createQueue = admission.createRestartAdmissionQueue;
           let requests = 0;
           using queue = vi
@@ -376,6 +417,10 @@ it.for(["clear", "preserve", "clear-after-preserve"])(
             await fixture.restart();
             await withinTest(admitted.promise, signal);
             expect(queue).toHaveBeenCalled();
+            if (duringReplay) {
+              release.resolve();
+              await withinTest(entered.promise, signal);
+            }
             const result = await fixture.client.request("sessions.abort", {
               key: stopped.sessionKey,
               agentId: stopped.agentId,
@@ -385,12 +430,14 @@ it.for(["clear", "preserve", "clear-after-preserve"])(
             expect
               .soft((await readSessionEntryReadOnlyInWorker(stopped))?.resumeAfterRestart)
               .toBeUndefined();
-            if (!clearQueued) {
+            if (duringReplay) {
+              await withinTest(pageHeld.promise, signal);
+            } else if (!clearQueued) {
               await vi.waitFor(() => expect(requests).toBe(3), { timeout: 5_000 });
               expect(restartRequests.some((body) => body.includes(FOLLOW_UP))).toBe(false);
             }
             expect.soft(await pendingState()).toBe(clearQueued ? "cancelled" : "queued");
-            if (scenario === "clear-after-preserve") {
+            if (scenario === "clear-after-preserve" || duringReplay) {
               const abort = (clear: boolean) =>
                 fixture.client.request("sessions.abort", {
                   key: stopped.sessionKey,
@@ -404,6 +451,7 @@ it.for(["clear", "preserve", "clear-after-preserve"])(
               expect.soft(await pendingState()).toBe("cancelled");
               expect(await abort(true)).toMatchObject({ status: "no-active-run" });
             }
+            releasePage.resolve();
             release.resolve();
             await withinTest(completed.promise, signal);
             await vi.waitFor(
@@ -431,6 +479,7 @@ it.for(["clear", "preserve", "clear-after-preserve"])(
             ).not.toBe(`${scenario}-${markers[0]}`);
             expect(fixture.errors).toEqual([]);
           } finally {
+            releasePage.resolve();
             release.resolve();
           }
         },

@@ -360,10 +360,16 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
   }
 }
 
+type PreservedRestartQueue = {
+  clearing?: Promise<boolean>;
+  release: () => void;
+  retire?: () => Promise<void>;
+};
+
 type PendingRestartTurn = RestartStopSelection & {
   stop: AbortController;
   queueClear?: RestartQueueClear;
-  takeQueue?: () => Promise<boolean> | undefined;
+  preservedQueue?: PreservedRestartQueue;
   retryStop?: () => Promise<void>;
   finish: (error?: unknown) => void;
 };
@@ -1365,7 +1371,6 @@ async function resumeRestartStore(
       sessionKey: string,
       turn: PendingRestartTurn | undefined,
       result: Awaited<ReturnType<typeof resumeEntry>>,
-      waitingForReplay = false,
     ) => {
       let cleared = false;
       if (turn?.revokeNamedStop && !turn.namedStopRunId) {
@@ -1377,12 +1382,17 @@ async function resumeRestartStore(
         if (turn.queueClear) {
           cleared = (await clearSavedInputs(sessionKey, sessionId, turn.queueClear)) || !queued;
         } else if (
-          waitingForReplay &&
           turn.stop.signal.aborted &&
           queued &&
           matchesSessionTranscriptRef(queued, sessionKey, sessionId)
         ) {
-          let clearing: Promise<boolean> | undefined;
+          signal.throwIfAborted();
+          const queue: PreservedRestartQueue = {
+            release: () => {
+              unregister();
+              signal.removeEventListener("abort", queue.release);
+            },
+          };
           const clear = async (request: RestartQueueClear) => {
             if (turn.namedStopRunId) {
               await turn.revokeNamedStop?.();
@@ -1398,16 +1408,22 @@ async function resumeRestartStore(
               queueOnly: true,
               stop: async (request) => {
                 if (request.clearQueued) {
-                  await (clearing ??= clear(request).finally(unregister));
+                  await (queue.clearing ??= clear(request)
+                    .catch((error: unknown) => {
+                      deferred.incomplete = true;
+                      throw error;
+                    })
+                    .finally(async () => {
+                      queue.release();
+                      await queue.retire?.();
+                    }));
                 }
               },
             },
             context.resolveGatewayContext,
           );
-          turn.takeQueue = () => {
-            unregister();
-            return clearing;
-          };
+          signal.addEventListener("abort", queue.release, { once: true });
+          turn.preservedQueue = queue;
         }
       }
       turn?.finish();
@@ -1417,6 +1433,7 @@ async function resumeRestartStore(
       session: PreparedRestartStore["orphaned"][number],
       { ownsInput }: RestartCompletionCustody,
       isHuman: () => boolean,
+      queue?: PreservedRestartQueue,
     ) => {
       const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? target.agentId;
       const endCause = ended.has(session.sessionKey) ? "restart-unrecoverable" : undefined;
@@ -1425,12 +1442,29 @@ async function resumeRestartStore(
           return;
         }
         const retry = async () => {
-          await remaining.resume();
+          try {
+            await remaining.resume();
+          } catch (error) {
+            if (!queue?.clearing) {
+              throw error;
+            }
+          }
+          if (queue?.clearing) {
+            await queue.clearing;
+          } else {
+            await retire();
+          }
+        };
+        const retire = async () => {
+          queue?.release();
           if (deferred.get(session.sessionKey) === retry) {
             deferred.delete(session.sessionKey);
             await deferred.finishIfReady();
           }
         };
+        if (queue) {
+          queue.retire = retire;
+        }
         deferred.set(session.sessionKey, retry);
         if (remaining.retryScriptWake) {
           retryInBackground(
@@ -1446,25 +1480,36 @@ async function resumeRestartStore(
         }
       };
       try {
-        defer(
-          await continueSessionQueuedInputs(
-            context,
-            { ...target, ...session, agentId },
-            {
-              signal,
-              assertCurrent: () => signal.throwIfAborted(),
-              endCause,
-              ownsInput: (row) => resumedInputIds.has(row.input_id) || ownsInput(row, agentId),
-              physicalAgentId: target.physicalAgentId,
-              acquireAdmission: () => admissions.acquire(signal, isHuman),
+        const remaining = await continueSessionQueuedInputs(
+          context,
+          { ...target, ...session, agentId },
+          {
+            signal,
+            assertCurrent: () => {
+              signal.throwIfAborted();
+              if (queue?.clearing) {
+                throw new Error("The preserved restart queue is being cleared.");
+              }
             },
-          ),
+            endCause,
+            ownsInput: (row) => resumedInputIds.has(row.input_id) || ownsInput(row, agentId),
+            physicalAgentId: target.physicalAgentId,
+            acquireAdmission: () => admissions.acquire(signal, isHuman),
+          },
         );
+        if (remaining && !queue?.clearing) {
+          defer(remaining);
+          return false;
+        }
       } catch (error) {
         signal.throwIfAborted();
-        deferred.incomplete = true;
-        log.warn(`Skipped queued input recovery for ${session.sessionKey}: ${String(error)}`);
+        if (!queue?.clearing) {
+          deferred.incomplete = true;
+          log.warn(`Skipped queued input recovery for ${session.sessionKey}: ${String(error)}`);
+        }
       }
+      queue?.release();
+      return queue?.clearing ?? false;
     };
     const retryWhenAccessReturns = (
       { sessionKey, session, own, isHuman }: (typeof plannedAdmissions)[number],
@@ -1491,8 +1536,8 @@ async function resumeRestartStore(
             return;
           }
           const queued = queuedByKey.get(sessionKey);
-          if (queued) {
-            await replayQueuedInputs(queued, custody, isHuman);
+          if (queued && (await replayQueuedInputs(queued, custody, isHuman, turn.preservedQueue))) {
+            return;
           }
           await own.resume();
         } catch (error) {
@@ -1628,22 +1673,27 @@ async function resumeRestartStore(
               retryWhenAccessReturns(planned, selection, result.accessUnavailable);
               return;
             }
-            if (await settleWaitingTurn(sessionKey, pendingTurn, result, !admitted)) {
+            if (await settleWaitingTurn(sessionKey, pendingTurn, result)) {
               return;
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued || pendingTurn?.stop.signal.aborted) {
-              let clearing: Promise<boolean> | undefined;
               try {
                 admitted ??= await admit(signal);
-              } finally {
-                clearing = pendingTurn?.takeQueue?.();
+              } catch (error) {
+                pendingTurn?.preservedQueue?.release();
+                throw error;
               }
-              if (clearing && (await clearing)) {
+              if (
+                queued &&
+                (await replayQueuedInputs(
+                  queued,
+                  admitted.custody,
+                  isHuman,
+                  pendingTurn?.preservedQueue,
+                ))
+              ) {
                 return;
-              }
-              if (queued) {
-                await replayQueuedInputs(queued, admitted.custody, isHuman);
               }
               if (pendingTurn?.stop.signal.aborted) {
                 preserved.add(own);

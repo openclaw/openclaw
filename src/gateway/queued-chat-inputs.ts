@@ -838,6 +838,7 @@ export async function continueSessionQueuedInputs(
               acceptedAt: row.accepted_at,
             },
             recoverQueuedInput: row,
+            assertReplayCurrent: assertCurrent,
             isInputPaused: () => isQueuedInputPaused(context, target, row, authority.profileId),
             stopQueuedInput: async (assertStopCurrent) => {
               let entered = false;
@@ -847,7 +848,7 @@ export async function continueSessionQueuedInputs(
                   target,
                   row,
                   () => {
-                    assertCurrent();
+                    options.signal.throwIfAborted();
                     assertAgentRunLifecycleGenerationCurrent(replayGeneration);
                     assertStopCurrent();
                   },

@@ -23,6 +23,7 @@ type QueuedChatInputAdmission = {
   target: QueuedChatInputTarget;
   recoverQueuedInput?: SessionPendingInputRow;
   requestFingerprint: string;
+  assertReplayCurrent?: () => void;
   onAdmitted?: () => void;
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   isInputPaused?: () => boolean;
