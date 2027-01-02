@@ -765,7 +765,7 @@ export class CodexToolTranscriptProjection {
     this.messages.push(message);
     this.options.checkpointMessage?.({
       read: () => message,
-      ready: () => !this.pendingRawOutputIds.has(params.id),
+      ready: (steering) => steering || !this.pendingRawOutputIds.has(params.id),
     });
   }
 
