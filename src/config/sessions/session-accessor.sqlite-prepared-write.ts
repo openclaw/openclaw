@@ -1,6 +1,7 @@
 import {
   captureNativeSessionWorkerDeletion,
   hasPreparedNativeSessionDeletion,
+  withPreparedNativeBindingSettlement,
   withSqliteSessionDeletions,
 } from "./session-accessor.sqlite-deletion.js";
 import {
@@ -82,7 +83,9 @@ export async function runPreparedSqliteSessionWrite<T>(
             chatKeys,
           );
     };
-    return withCommit ? await withCommit(runCommit) : await runCommit();
+    const commitWrite = () => (withCommit ? withCommit(runCommit) : runCommit());
+    // Offline maintenance's native bindings settle around the commit, outside the session writer.
+    return await withPreparedNativeBindingSettlement(true, commitWrite);
   };
   const result =
     write.deletedEntries.length || write.beforeCommit
