@@ -686,12 +686,19 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         this.chatState.attachmentReads,
         () => this.showIncompleteEditorRestore(),
         recovery.complete,
-        () => this.canAddRewindToDraft(state),
+        () => this.canRestoreRewind(state),
       );
       return Boolean(result);
     } finally {
       recovery.settle();
     }
+  }
+
+  private canRestoreRewind(state: ChatPageHost): boolean {
+    return (
+      this.canAddRewindToDraft(state) &&
+      !getChatComposerState(this.presentationId).composerComposing
+    );
   }
 
   private canAddRewindToDraft(state: ChatPageHost): boolean {
@@ -714,7 +721,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   private addRewindToDraft(result: SessionsRewindResult): boolean {
     const state = this.state;
-    if (!state || !this.canAddRewindToDraft(state)) {
+    if (!state || !this.canRestoreRewind(state)) {
       return false;
     }
     const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(result);

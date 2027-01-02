@@ -515,6 +515,35 @@ suite.define(() => {
     });
   });
 
+  it.each(["committed", "still open"] as const)(
+    "keeps an input-method edit that is open when the rewind finishes: %s",
+    async (edit) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ context, page }) => {
+        const chat = await openChatWithHeldRewind(page);
+        await chat.composer.focus();
+        const cdp = await context.newCDPSession(page);
+        await cdp.send("Input.imeSetComposition", {
+          text: "にほん",
+          selectionStart: 3,
+          selectionEnd: 3,
+        });
+        await chat.finish();
+        await chat.offer.waitFor();
+        expect(await chat.composer.inputValue()).toBe("にほん");
+        expect(await chat.images.count()).toBe(0);
+        if (edit === "committed") {
+          await cdp.send("Input.insertText", { text: "日本" });
+        }
+        const typed = edit === "committed" ? "日本" : "にほん";
+        expect(await chat.composer.inputValue()).toBe(typed);
+        await chat.offer.click();
+        await expect.poll(() => chat.composer.inputValue()).toBe(`${typed}\n\n${earlierText}`);
+        await expect.poll(() => chat.images.count()).toBe(2);
+        await expect.poll(() => chat.offer.count()).toBe(0);
+      });
+    },
+  );
+
   it("holds the offer back while the conversation is archived", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const chat = await openChatWithHeldRewind(page);
