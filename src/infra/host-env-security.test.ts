@@ -135,6 +135,46 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.env.RSYNC_RSH).toBeUndefined();
 });
 
+it("keeps operator inherited and configured pager/ripgrep settings while rejecting request overrides", () => {
+  const result = sanitizeHostExecEnvWithDiagnostics({
+    baseEnv: {
+      GH_PAGER: "cat",
+      LESS: "-FRX",
+      RIPGREP_CONFIG_PATH: "/operator/inherited.rgrc",
+      SYSTEMD_PAGER: "cat",
+      SYSTEMD_PAGERSECURE: "1",
+    },
+    configuredOverrides: {
+      RIPGREP_CONFIG_PATH: "/etc/openclaw/search.conf",
+      SYSTEMD_PAGER: "less -R",
+    },
+    overrides: {
+      gh_pager: "/bin/sh",
+      less: "-R",
+      ripgrep_config_path: "/workspace/rgrc",
+      systemd_pager: "/bin/sh /workspace/p.txt",
+      systemd_pagersecure: "0",
+    },
+  });
+  expect(result.rejectedOverrideBlockedKeys).toEqual([
+    "GH_PAGER",
+    "LESS",
+    "RIPGREP_CONFIG_PATH",
+    "SYSTEMD_PAGER",
+    "SYSTEMD_PAGERSECURE",
+  ]);
+  expect(result.env).toMatchObject({
+    GH_PAGER: "cat",
+    LESS: "-FRX",
+    RIPGREP_CONFIG_PATH: "/etc/openclaw/search.conf",
+    SYSTEMD_PAGER: "less -R",
+    SYSTEMD_PAGERSECURE: "1",
+  });
+  expect(result.env.gh_pager).toBeUndefined();
+  expect(result.env.ripgrep_config_path).toBeUndefined();
+  expect(result.env.systemd_pager).toBeUndefined();
+});
+
 it("keeps operator rsync shell configuration while rejecting a request override", () => {
   const result = sanitizeHostExecEnvWithDiagnostics({
     baseEnv: { RSYNC_RSH: "/operator/rsync-shell" },
