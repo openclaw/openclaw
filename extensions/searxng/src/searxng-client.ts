@@ -324,8 +324,12 @@ export async function runSearxngSearch(params: {
       if (normalized.length > 0 && !normalized.includes("general")) {
         const fallback = await fetchSearxngResults("general");
         signal?.throwIfAborted();
-        if (fallback.results.length > 0 || !page.unresponsiveEngines.timedOut) {
+        if (fallback.results.length > 0) {
           page = fallback;
+        } else {
+          const { engines, timedOut } = fallback.unresponsiveEngines;
+          page.unresponsiveEngines.engines = page.unresponsiveEngines.engines.concat(engines);
+          page.unresponsiveEngines.timedOut ||= timedOut;
         }
       }
     }

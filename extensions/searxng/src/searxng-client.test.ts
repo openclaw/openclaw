@@ -146,6 +146,17 @@ it.each([
   expectRequests(fetch, `${requestUrl}&categories=news`, `${requestUrl}&categories=general`);
 });
 
+it("reports both failed engines when general is blocked after a category timeout", async () => {
+  mockFetch(
+    Response.json({ results: [], unresponsive_engines: [["news-engine", "timeout"]] }),
+    Response.json({ results: [], unresponsive_engines: [["general-engine", "access denied"]] }),
+  );
+  await expect(search({ categories: "news" })).rejects.toMatchObject({
+    name: "TimeoutError",
+    message: expect.stringContaining("news-engine (timeout), general-engine (access denied)"),
+  });
+});
+
 it("preserves the upstream HTTP error status", async () => {
   mockFetch(new Response("upstream rejected search", { status: 429 }));
   await expect(search()).rejects.toMatchObject({ status: 429, statusCode: 429 });

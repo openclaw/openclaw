@@ -339,11 +339,12 @@ export async function runPortableResearch(
     }
   };
   let webEnabled = request.sources?.web ?? !request.sources?.documents?.length;
-  const explore = async (queries: string[], retry = false) => {
+  const explore = async (queries: string[], retryGapIndex?: number) => {
     if (!webEnabled) {
       return undefined;
     }
-    let retryQuery: string | undefined;
+    const retry = retryGapIndex !== undefined;
+    let retryQuery: { query: string; gapIndex: number } | undefined;
     const urls: string[] = [];
     for (const query of queries) {
       if (!retry && seenQueries.has(query)) {
@@ -355,6 +356,9 @@ export async function runPortableResearch(
         const hits = await io.search(query, signal, retry);
         current();
         urls.push(...hits.map((hit) => hit.url));
+        if (retry) {
+          gaps.splice(retryGapIndex, 1);
+        }
       } catch (error) {
         current();
         if (error instanceof SearchRefused) {
@@ -363,9 +367,11 @@ export async function runPortableResearch(
           gaps.push(error.message);
           break;
         }
-        if (!retry && !retryQuery && error instanceof TemporarySearchFailure) {
-          retryQuery = query;
+        if (retry) {
           continue;
+        }
+        if (!retryQuery && error instanceof TemporarySearchFailure) {
+          retryQuery = { query, gapIndex: gaps.length };
         }
         gaps.push(`Search unavailable: ${query}`);
       }
@@ -435,17 +441,14 @@ export async function runPortableResearch(
       await progress("gathering", `Gathering evidence (round ${round + 1})`);
 
       const retryQuery = await explore(queries.slice(0, budget.searches - usage.searches));
-      if (retryQuery) {
-        if (
-          !sources.length &&
-          webEnabled &&
-          usage.searches < budget.searches &&
-          usage.fetches < budget.fetches
-        ) {
-          await explore([retryQuery], true);
-        } else {
-          gaps.push(`Search unavailable: ${retryQuery}`);
-        }
+      if (
+        retryQuery &&
+        !sources.length &&
+        webEnabled &&
+        usage.searches < budget.searches &&
+        usage.fetches < budget.fetches
+      ) {
+        await explore([retryQuery.query], retryQuery.gapIndex);
       }
       if (!sources.length) {
         gaps.push("No readable sources were retrieved.");
