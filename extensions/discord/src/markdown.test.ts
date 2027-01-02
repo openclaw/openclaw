@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { renderDiscordMarkdown } from "./markdown.js";
+import { previewDiscordMarkdown, renderDiscordMarkdown } from "./markdown.js";
 
 describe("renderDiscordMarkdown", () => {
   it("preserves Discord markdown source while normalizing CommonMark underscore bold", () => {
@@ -35,4 +35,27 @@ describe("renderDiscordMarkdown", () => {
     const oversized = "x".repeat(2_001);
     expect(renderDiscordMarkdown(oversized, "off")).toBe(oversized);
   });
+});
+
+it.each(["off", "code"] as const)("previews a Discord draft in %s table mode", (tableMode) => {
+  const draft = {
+    text: "__Heading__\n\n| A | B |\n| - | - |\n| x | y |\n\nFinal paragraph.",
+  };
+  const original = draft.text;
+  const limit = 16;
+  const split = (text: string, maxLength: number): string[] => {
+    const chunks: string[] = [];
+    for (let start = 0; start < text.length; start += maxLength) {
+      chunks.push(text.slice(start, start + maxLength));
+    }
+    return chunks;
+  };
+  const chunker = vi.fn(split);
+  const rendered = renderDiscordMarkdown(original, tableMode);
+  const preview = previewDiscordMarkdown(draft.text, tableMode, limit, chunker);
+
+  expect(chunker).toHaveBeenCalledExactlyOnceWith(rendered, limit);
+  expect(preview).toEqual(split(rendered, limit));
+  expect(preview.length).toBeGreaterThan(1);
+  expect(draft.text).toBe(original);
 });
