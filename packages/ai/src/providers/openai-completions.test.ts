@@ -909,6 +909,16 @@ describe("openai-completions chat-completions exec framing guard (issue #238596)
     expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
   });
 
+  it("executes a quoted argument carrying both framing markers as a copied trace", async () => {
+    const command = `printf '%s\\n' '${CLOSER} ${DELIM}'`;
+    mockChunksRef.chunks = [
+      makeToolCallChunk("call_1", "exec", JSON.stringify({ command })),
+      makeFinishChunk("tool_calls"),
+    ];
+    const result = await request().result();
+    expect(result.content.some((block) => block.type === "toolCall")).toBe(true);
+  });
+
   it("rejects the confirmed framing signature: close tag together with the delimiter", async () => {
     const command = `true ${CLOSER}   ${DELIM}  title${"</arg_value>"}  Test exec`;
     mockChunksRef.chunks = [

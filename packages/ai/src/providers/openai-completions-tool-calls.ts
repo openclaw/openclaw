@@ -18,8 +18,37 @@ const FRAMING_DELIMITER = "<!==";
 const LEAKED_TOOL_CALL_FRAMING_ERROR_MESSAGE =
   "Provider completed tool call with leaked tool-call framing markup in arguments";
 
+function stripQuotedRegions(command: string): string {
+  let out = "";
+  let quoted: "'" | '"' | null = null;
+  let escaped = false;
+  for (const char of command) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\" && quoted !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quoted === null && (char === "'" || char === '"')) {
+      quoted = char;
+      continue;
+    }
+    if (quoted !== null && char === quoted) {
+      quoted = null;
+      continue;
+    }
+    if (quoted === null) {
+      out += char;
+    }
+  }
+  return out;
+}
+
 function execCommandHasConfirmedFramingCorruption(command: string): boolean {
-  return FRAMING_CLOSE_TAG_RE.test(command) && command.includes(FRAMING_DELIMITER);
+  const bare = stripQuotedRegions(command);
+  return FRAMING_CLOSE_TAG_RE.test(bare) && bare.includes(FRAMING_DELIMITER);
 }
 
 function assertExecCommandHasNoLeakedFraming(argumentsValue: Record<string, unknown>): void {
