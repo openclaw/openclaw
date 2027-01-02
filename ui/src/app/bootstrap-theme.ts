@@ -130,12 +130,13 @@ export function createApplicationTheme(
     nativeIOS
       ? {
           ...settings,
-          theme: "claw",
           themeMode: "system",
-          accent: "theme",
-          fontUi: "system",
-          fontChat: "system",
-          customTheme: undefined,
+          ...(settings.theme === "claw"
+            ? {
+                fontUi: settings.fontUi ?? "system",
+                fontChat: settings.fontChat ?? "system",
+              }
+            : {}),
         }
       : settings;
   let appliedPalette: ApplicationThemePalette | null = null;

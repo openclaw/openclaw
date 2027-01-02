@@ -159,7 +159,7 @@
           if (!nativeIOS) return;
         }
         try {
-          var t = nativeIOS ? "claw" : s?.theme;
+          var t = s?.theme;
           var legacy = LEGACY[t]?.split(":");
           var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
           var mode = nativeIOS ? "system" : s?.themeMode || legacy?.[1];
@@ -186,7 +186,7 @@
             } else {
               var buildId = root.dataset.openclawControlUiBuildId;
               var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
-              var paletteName = nativeIOS ? "native-ios" : theme;
+              var paletteName = nativeIOS && theme === "claw" ? "native-ios" : theme;
               palette.rel = "stylesheet";
               palette.id = "openclaw-theme-palette-" + paletteName;
               palette.href = bootBase + "/themes/" + paletteName + ".css" + version;

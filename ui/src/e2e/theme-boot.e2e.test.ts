@@ -9,6 +9,7 @@ import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.t
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installNativeEmbed } from "./native-nav.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI theme continuity during startup" });
 const profileId = "theme-reader";
@@ -135,12 +136,14 @@ async function checkStartup({
   saved,
   width,
   custom = false,
+  native = false,
 }: {
   system: "light" | "dark";
   mode: "light" | "dark" | "system";
   saved: boolean;
   width: number;
   custom?: boolean;
+  native?: boolean;
 }) {
   let releaseAppScripts = () => {};
   await suite.withPage(
@@ -150,8 +153,11 @@ async function checkStartup({
       viewport: { width, height: 900 },
     },
     async ({ page }) => {
+      if (native) {
+        await installNativeEmbed(page, { platform: "ios", formFactor: "phone" });
+      }
       const theme = saved ? "rose" : "claw";
-      const resolvedMode = mode === "system" ? system : mode;
+      const resolvedMode = native || mode === "system" ? system : mode;
       const config = saved ? { ui: { prefs: { theme: "absolutely", themeMode: system } } } : {};
       const profileResponse = {
         status: "ok",
@@ -265,9 +271,19 @@ async function checkStartup({
 }
 
 suite.define(() => {
-  it("paints a saved import before the app loads and on reload", async () => {
-    await checkStartup({ system: "light", mode: "system", saved: true, width: 1280, custom: true });
-  });
+  it.each([false, true])(
+    "paints a saved import before the app loads and on reload (native: %s)",
+    async (native) => {
+      await checkStartup({
+        system: "light",
+        mode: native ? "dark" : "system",
+        saved: true,
+        width: native ? 390 : 1280,
+        custom: true,
+        native,
+      });
+    },
+  );
 
   it("follows system appearance while a saved catalog theme is offline", async () => {
     await suite.withPage({ colorScheme: "dark" }, async ({ page }) => {

@@ -40,7 +40,8 @@ export function resolveTheme(theme: ThemeName, mode: ThemeMode): ResolvedTheme {
 export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void): void {
   const nativeIOS =
     typeof document !== "undefined" &&
-    document.documentElement.classList.contains("openclaw-native-ios");
+    document.documentElement.classList.contains("openclaw-native-ios") &&
+    theme === "claw";
   if (
     typeof document === "undefined" ||
     (!nativeIOS && (theme === "claw" || !isBuiltinThemeId(theme)))

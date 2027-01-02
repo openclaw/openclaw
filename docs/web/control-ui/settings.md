@@ -198,11 +198,13 @@ Built-in themes:
 | Rosé       | DM Sans.                                                                                  |
 | Miami      | Space Grotesk.                                                                            |
 
-Plugin themes, personal themes, and one browser-local tweakcn import appear alongside them. You can also ask the agent to list, choose, or design a theme with the [`theme` tool](/tools/theme#create-and-apply-a-personal-theme). Personal themes save to your profile; tweakcn imports stay in the browser.
+Plugin and personal themes and one tweakcn import appear alongside built-ins. Ask the agent to list, choose, or design themes with [`theme`](/tools/theme#create-and-apply-a-personal-theme). Personal themes save to your profile; tweakcn imports stay browser-local.
 
-To import from tweakcn, open the [tweakcn editor](https://tweakcn.com/editor/theme), choose **Share**, and paste the link into Appearance. Theme URLs, raw IDs, and names such as `amethyst-haze` also work.
+To import, choose **Share** in the [tweakcn editor](https://tweakcn.com/editor/theme) and paste its link, theme URL, ID, or name (such as `amethyst-haze`) into Appearance.
 
-Selecting a different theme resets font and accent overrides to that theme's defaults.
+Switching themes resets font and accent overrides.
+
+Embedded iOS pages follow your theme and fonts. Light/dark follows the app's **Settings → Appearance**; Claw stays native.
 
 Themes can also change the lobster mascot and its visitors. To build a theme, see [plugin themes](/plugins/manifest/surfaces#themes).
 
