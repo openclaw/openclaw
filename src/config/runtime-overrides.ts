@@ -14,18 +14,18 @@ import type { OpenClawConfig } from "./types.js";
 type OverrideTree = Record<string, unknown>;
 
 let overrides: OverrideTree = {};
-let explicitPaths = new Set<string>();
+let explicitPaths = new Map<string, readonly string[]>();
 
 function syncExplicitPaths(path?: readonly string[], value?: unknown): void {
-  for (const key of explicitPaths) {
-    if (!isPlainObject(getConfigValueAtPath(overrides, JSON.parse(key) as string[]))) {
+  for (const [key, explicitPath] of explicitPaths) {
+    if (!isPlainObject(getConfigValueAtPath(overrides, explicitPath))) {
       explicitPaths.delete(key);
     }
   }
-  const queue: Array<[readonly string[], unknown]> = path ? [[path, value]] : [];
+  const queue: Array<[readonly string[], unknown]> = path ? [[[...path], value]] : [];
   for (const [at, next] of queue) {
     if (isPlainObject(next)) {
-      explicitPaths.add(JSON.stringify(at));
+      explicitPaths.set(JSON.stringify(at), at);
       for (const [key, entry] of Object.entries(next)) {
         queue.push([[...at, key], entry]);
       }
@@ -58,7 +58,7 @@ function sanitizeOverrideValue(value: unknown, seen = new WeakSet<object>()): un
 function mergeOverrides(
   base: unknown,
   override: unknown,
-  explicit: ReadonlySet<string>,
+  explicit: ReadonlyMap<string, readonly string[]>,
   path: readonly string[] = [],
 ): unknown {
   if (typeof base === "string" && isPlainObject(override) && !explicit.has(JSON.stringify(path))) {
@@ -83,7 +83,11 @@ function mergeOverrides(
   return next;
 }
 
-function applyOverrideTree(cfg: OpenClawConfig, tree: OverrideTree, explicit = explicitPaths) {
+function applyOverrideTree(
+  cfg: OpenClawConfig,
+  tree: OverrideTree,
+  explicit: ReadonlyMap<string, readonly string[]> = explicitPaths,
+) {
   const next = mergeOverrides(cfg, tree, explicit) as OpenClawConfig;
   if (next.agents === cfg.agents) {
     return next;
@@ -97,7 +101,7 @@ export function getConfigOverrides(): OverrideTree {
 
 export function resetConfigOverrides(): void {
   overrides = {};
-  explicitPaths = new Set();
+  explicitPaths = new Map();
 }
 
 export function setConfigOverride(pathRaw: string, value: unknown): Result<string[], string> {
@@ -132,7 +136,7 @@ export function applyConfigOverrides(cfg: OpenClawConfig): OpenClawConfig {
 
 export function captureConfigOverrideApplier(): (cfg: OpenClawConfig) => OpenClawConfig {
   const capturedOverrides = structuredClone(overrides);
-  const capturedExplicit = new Set(explicitPaths);
+  const capturedExplicit = new Map(explicitPaths);
   if (Object.keys(capturedOverrides).length === 0) {
     return (cfg) => cfg;
   }
