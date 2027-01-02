@@ -218,6 +218,9 @@ sidebarTitle: "Voice and speech"
     `gpt-live-1.1-codex` needs ChatGPT sign-in and does not use a key. To sign
     in, run `openclaw models auth login --provider openai`.
 
+    New ChatGPT-subscription calls use the agent's configured persona and reply style from
+    the first turn.
+
     Supported voices are `cove` (default), `arbor`, `breeze`, `ember`, `juniper`,
     `maple`, `sol`, `spruce`, `vale`, `aube`, `bubbie`, `haetsal`, `hanul`, `himari`, `leher`, `miko`, `neer`, `porto`, `rindo`, `rio`, `rivage`, `selva`, `sonna`, `tinta`, and `viola`.
 

@@ -7,6 +7,7 @@ import type {
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 import type {
+  RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceBrowserSessionCreateRequest,
   RealtimeVoiceProviderConfiguredContext,
 } from "./provider-contexts.js";
@@ -49,6 +50,11 @@ export function resolveRealtimeVoiceProviderBrain(
     ? "none"
     : "agent-consult";
 }
+
+export type InternalRealtimeVoiceBridgeCreateRequest = RealtimeVoiceBridgeCreateRequest & {
+  /** Quoted prior-session block that ends `instructions`. Providers that resend instructions omit it. */
+  quotedHistory?: string;
+};
 
 export type InternalRealtimeVoiceBrowserSessionCreateRequest =
   RealtimeVoiceBrowserSessionCreateRequest & {

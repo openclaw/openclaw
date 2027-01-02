@@ -433,10 +433,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               initialItems,
               voiceSelectionVoices: voices,
               instructions:
-                (controlSource !== "transcript"
+                controlSource !== "transcript"
                   ? (providerInstructions ?? "")
-                  : buildRealtimeInstructions(providerInstructions)) +
-                buildTalkRealtimeHistoryInstructions(initialItems),
+                  : buildRealtimeInstructions(providerInstructions),
+              quotedHistory: buildTalkRealtimeHistoryInstructions(initialItems),
               tools:
                 controlSource !== "transcript"
                   ? []

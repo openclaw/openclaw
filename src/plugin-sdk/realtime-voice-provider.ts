@@ -607,6 +607,7 @@ export class RealtimeVoiceWebSocketTransport<Event extends RealtimeWireEvent> {
 
 export type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 export type {
+  InternalRealtimeVoiceBridgeCreateRequest,
   InternalRealtimeVoiceBrowserSessionCreateRequest,
   InternalRealtimeVoiceProviderApi,
   InternalRealtimeVoiceProviderCapabilities,

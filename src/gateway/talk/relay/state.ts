@@ -16,7 +16,10 @@ import type {
   ClientVoiceSessionWriter,
 } from "../../../talk/client-voice-session-source.js";
 import type { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
-import type { InternalRealtimeVoiceProviderCapabilities } from "../../../talk/provider-internal.js";
+import type {
+  InternalRealtimeVoiceBridgeCreateRequest,
+  InternalRealtimeVoiceProviderCapabilities,
+} from "../../../talk/provider-internal.js";
 import type {
   RealtimeVoiceAudioClearReason,
   RealtimeVoiceAgentConsultRunner,
@@ -320,12 +323,14 @@ export class TalkRealtimeRelayOutputOwnership {
   bind(
     provider: RealtimeVoiceProviderPlugin,
     runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
+    quotedHistory?: string,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
-      createBridge: (request) =>
-        provider.createBridge({
+      createBridge: (request) => {
+        const bridgeRequest: InternalRealtimeVoiceBridgeCreateRequest = {
           ...request,
+          ...(quotedHistory ? { quotedHistory } : {}),
           onEvent: (event) => {
             if (event.direction === "server") {
               if (event.type === "response.done" || event.type === "response.cancelled") {
@@ -357,7 +362,9 @@ export class TalkRealtimeRelayOutputOwnership {
             request.onResponseDone?.(outcome);
           },
           runAgentConsult,
-        }),
+        };
+        return provider.createBridge(bridgeRequest);
+      },
     };
   }
 }
@@ -457,6 +464,8 @@ export type CreateTalkRealtimeRelaySessionParams = {
   voiceSelectionVoices?: readonly string[];
   initialItems?: Array<{ role: "user" | "assistant"; text: string }>;
   instructions: string;
+  /** Appended to `instructions`, and passed separately so providers can tell the two apart. */
+  quotedHistory?: string;
   tools: RealtimeVoiceTool[];
   model?: string;
   sessionTarget: PreparedTalkSessionTarget;

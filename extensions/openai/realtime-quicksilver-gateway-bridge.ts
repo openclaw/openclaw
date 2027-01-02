@@ -3,10 +3,10 @@ import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceAudioOutputPort,
   RealtimeVoiceBridge,
-  RealtimeVoiceBridgeCreateRequest,
   RealtimeVoiceCloseDisposition,
   RealtimeVoiceCloseOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
+import type { InternalRealtimeVoiceBridgeCreateRequest } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
@@ -47,6 +47,7 @@ import {
   buildOpenAIQuicksilverWebSocketUrl,
   createOpenAIQuicksilverCall,
   createOpenAIQuicksilverRequestIds,
+  resolveOpenAIQuicksilverStartupContext,
   type OpenAIQuicksilverAuth,
   type OpenAIQuicksilverRequestIds,
 } from "./realtime-quicksilver-wire.js";
@@ -61,7 +62,7 @@ const QUICKSILVER_SESSION_TTL_MS = 30 * 60_000;
 const QUICKSILVER_CONNECT_TIMEOUT_MS = 30_000;
 const WEBSOCKET_OPEN = 1;
 
-type OpenAIQuicksilverBridgeConfig = RealtimeVoiceBridgeCreateRequest & {
+type OpenAIQuicksilverBridgeConfig = InternalRealtimeVoiceBridgeCreateRequest & {
   model: string;
   voice?: string;
   logger: Pick<PluginLogger, "debug" | "warn">;
@@ -293,7 +294,23 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   ): Promise<void> {
     this.transport = "webrtc";
     this.pendingAudio.append(this.audio.decodeInput(this.pendingRawAudio.take()));
-    this.delegations = this.createDelegationController();
+    const { instructions, quotedHistory } = this.config;
+    const sessionParams = {
+      model: this.config.model,
+      hostControlsInput: Boolean(this.config.handleDelegationInput),
+      instructions,
+      voice: this.config.voice,
+    };
+    this.delegations = this.createDelegationController({
+      startupContext: resolveOpenAIQuicksilverStartupContext({
+        ...sessionParams,
+        instructions:
+          quotedHistory && instructions?.endsWith(quotedHistory)
+            ? instructions.slice(0, -quotedHistory.length)
+            : instructions,
+        auth,
+      }),
+    });
     const createPeer =
       this.config.createPeer ??
       (async (callbacks: OpenAIQuicksilverAudioPeerCallbacks, signal: AbortSignal) => {
@@ -338,12 +355,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
           auth,
           requestIds,
           sdp: offerSdp,
-          session: buildOpenAIQuicksilverSession({
-            model: this.config.model,
-            hostControlsInput: Boolean(this.config.handleDelegationInput),
-            instructions: this.config.instructions,
-            voice: this.config.voice,
-          }),
+          session: buildOpenAIQuicksilverSession(sessionParams),
           signal: connectSignal,
           fetchImpl: this.config.fetchImpl,
         },
@@ -451,6 +463,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
 
   private createDelegationController(params?: {
     onSessionStarted?: () => void;
+    startupContext?: string;
   }): OpenAIQuicksilverDelegationController {
     const runAgentConsult = this.config.runAgentConsult;
     if (!runAgentConsult) {
@@ -506,6 +519,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         },
         runAgentConsult,
         signal: this.abortController.signal,
+        startupContext: params?.startupContext,
       },
       this.runtime.formatErrorMessage,
     );

@@ -80,10 +80,13 @@ export function makeHandler(params: {
   endCall?: CallManager["endCall"];
   idleHangupMs?: number;
   nativeConsult?: boolean;
+  instructions?: string;
+  agentContext?: string;
   capabilities?: Partial<InternalRealtimeVoiceProviderCapabilities>;
 }) {
   const config = {
     ...createRealtimeConfig(),
+    ...(params.instructions ? { instructions: params.instructions } : {}),
     ...(params.idleHangupMs ? { idleHangupMs: params.idleHangupMs } : {}),
   };
   const capabilities: InternalRealtimeVoiceProviderCapabilities = {
@@ -105,7 +108,7 @@ export function makeHandler(params: {
   } as unknown as CallManager;
   const handler = managedHandler(config, manager, () => ({
     agentId: "main",
-    instructions: config.instructions,
+    instructions: [config.instructions, params.agentContext].filter(Boolean).join("\n\n"),
     provider,
     providerConfig: { apiKey: "test-key" },
     capabilities: { ...capabilities, ...params.capabilities },

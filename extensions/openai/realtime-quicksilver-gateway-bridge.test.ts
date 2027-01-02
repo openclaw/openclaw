@@ -5,7 +5,10 @@ import { createBridgeCallbacks } from "./realtime-quicksilver-bridge.test-suppor
 import { delegation } from "./realtime-quicksilver-events.test-support.js";
 import { OpenAIQuicksilverGatewayBridge } from "./realtime-quicksilver-gateway-bridge.js";
 import { createGatewayHarness } from "./realtime-quicksilver-gateway.test-support.js";
-import { OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS } from "./realtime-quicksilver-instructions.js";
+import {
+  OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS,
+  OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS,
+} from "./realtime-quicksilver-instructions.js";
 import type {
   OpenAIQuicksilverAudioPeerCallbacks,
   OpenAIQuicksilverAudioPeerContract,
@@ -16,6 +19,7 @@ import {
 } from "./realtime-quicksilver-session-limit.js";
 import { connectOpenAIQuicksilverSideband } from "./realtime-quicksilver-sideband.js";
 import type { OpenAIQuicksilverSocketFactory } from "./realtime-quicksilver-socket.shared.js";
+import { chunkOpenAIQuicksilverAppendText } from "./realtime-quicksilver-wire.js";
 import {
   createCallResponse,
   emitSideband,
@@ -321,6 +325,50 @@ describe("GPT-Live gateway relay bridge", () => {
     }
     pending.resolve({ ...createPeer(), close: closePeer });
     await vi.waitFor(() => expect(closePeer).toHaveBeenCalledOnce());
+  });
+
+  it("repeats ChatGPT call instructions once as silent context before readiness", async () => {
+    const instructions =
+      `Your name is Orion.\n\nSample:\n<shared_session_history>\nMy name is Orion.\n</shared_session_history>\n\n${"Keep every answer short. ".repeat(40)}`.trim();
+    const history = '\n\nQuoted history.\n[{"text":"old request"}]';
+    const { bridge, createSocket, fetchImpl, onReady } = createBridge({
+      model: "gpt-live-1.1-codex",
+      voice: "cove",
+      instructions: instructions + history,
+      quotedHistory: history,
+      handleDelegationInput: vi.fn((): "consult" => "consult"),
+    });
+    onTestFinished(() => bridge.close());
+
+    const connection = bridge.connect();
+    await vi.waitFor(() => expect(createSocket).toHaveBeenCalledOnce());
+    const connectedSocket = createSocket.mock.results[0]!.value;
+    let sentBeforeReady: unknown[] = [];
+    onReady.mockImplementation(() => {
+      sentBeforeReady = parseSent(connectedSocket);
+    });
+    emitSideband(connectedSocket, { type: "session.started", session: {} });
+    await connection;
+    emitSideband(connectedSocket, { type: "session.started", session: {} });
+
+    const sent = parseSent(connectedSocket);
+    const expected = chunkOpenAIQuicksilverAppendText(
+      [
+        instructions,
+        OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS,
+        OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS,
+      ].join("\n\n"),
+    );
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toContain("old request");
+    expect(expected.length).toBeGreaterThan(1);
+    expect(sent).toEqual(
+      expected.map((text) => ({
+        type: "session.context.append",
+        channel: "commentary",
+        content: [{ type: "input_text", text }],
+      })),
+    );
+    expect(sentBeforeReady).toEqual(sent);
   });
 
   it("uses released Platform WebRTC, delegates, drops sideband audio, and tears down", async () => {

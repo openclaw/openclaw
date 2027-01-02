@@ -1116,6 +1116,21 @@ describe("talk realtime gateway relay", () => {
     };
   }
 
+  it("gives providers the quoted history boundary alongside the full instructions", async () => {
+    const captured = captureProvider();
+    await createRelay({
+      context: createRelayContext(),
+      provider: captured.provider,
+      instructions: "Your name is Orion.",
+      quotedHistory: "\n\nQuoted history.",
+      sessionKey: "main",
+    });
+    expect(captured.request).toMatchObject({
+      instructions: "Your name is Orion.\n\nQuoted history.",
+      quotedHistory: "\n\nQuoted history.",
+    });
+  });
+
   it("keeps client voice selection separate from normalized provider capabilities", async () => {
     const captured = captureProvider();
     const provider = captured.provider;

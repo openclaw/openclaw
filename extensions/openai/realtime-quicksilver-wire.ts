@@ -144,6 +144,24 @@ export function buildOpenAIQuicksilverSession(params: {
   };
 }
 
+function usesChatGptQuicksilverCall(auth: OpenAIQuicksilverAuth, model: string): boolean {
+  return auth.type === "oauth" && isOpenAIGptLiveModel(model) && !isOpenAIGptLiveApiModel(model);
+}
+
+/**
+ * ChatGPT calls ignore the setup `instructions` and reject later updates to them, so the same text
+ * is repeated as session context. Callers pass instructions without quoted history, which is not an
+ * instruction for this call.
+ */
+export function resolveOpenAIQuicksilverStartupContext(
+  params: Parameters<typeof buildOpenAIQuicksilverSession>[0] & { auth: OpenAIQuicksilverAuth },
+): string | undefined {
+  if (!params.instructions?.trim() || !usesChatGptQuicksilverCall(params.auth, params.model)) {
+    return undefined;
+  }
+  return buildOpenAIQuicksilverSession({ ...params, initialItems: [] }).instructions;
+}
+
 export function buildOpenAIQuicksilverSessionUpdate(
   params: Parameters<typeof buildOpenAIQuicksilverSession>[0],
 ): OpenAIQuicksilverSessionUpdate {
@@ -403,7 +421,7 @@ export async function createOpenAIQuicksilverCall(
       runtime,
     );
   }
-  const chatGptCall = isGptLive && params.auth.type === "oauth";
+  const chatGptCall = usesChatGptQuicksilverCall(params.auth, params.session.model);
   const callUrl = chatGptCall
     ? OPENAI_CHATGPT_QUICKSILVER_CALL_URL
     : isGptLive
