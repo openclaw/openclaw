@@ -13,13 +13,17 @@ import {
 import type { BlockReplyContext, ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { deliverBlockReply } from "./block-reply-delivery.js";
 import type { BlockReplyPipeline } from "./block-reply-pipeline.js";
-import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
+import {
+  prepareProviderFailurePayload,
+  type ProviderNoticeOptions,
+} from "./provider-failure-payload.js";
 import { parseReplyDirectives } from "./reply-directives.js";
 import {
   ReplyDispatchDeliveryError,
   resolveReplyDispatchErrorOutcome,
   shouldRetryReplyDispatch,
 } from "./reply-dispatch-outcome.js";
+import { omitUnchangedSentMedia } from "./reply-payloads-dedupe.js";
 import type { TypingSignaler } from "./typing-mode.js";
 
 export type DirectBlockDelivery = Awaited<ReturnType<typeof deliverBlockReply>> & {
@@ -43,12 +47,13 @@ export async function resolveReplyFailureVisibility(
 
 export function normalizeReplyPayloadDirectives(params: {
   payload: ReplyPayload;
+  providerNotice?: ProviderNoticeOptions;
   currentMessageId?: string;
   trimLeadingWhitespace?: boolean;
   parseMode?: "always" | "auto";
   extractMarkdownImages?: boolean;
 }): { payload: ReplyPayload } {
-  const payload = prepareProviderFailurePayload(params.payload);
+  const payload = prepareProviderFailurePayload(params.payload, params.providerNotice);
   const parseMode = params.parseMode ?? "always";
   const sourceText = payload.text ?? "";
 
@@ -186,11 +191,20 @@ export function createBlockReplyDeliveryHandler(params: {
         : text
           ? trimTextPreservingCode(text, "start")
           : undefined;
+    const repliesElsewhere =
+      payload.replyToId !== undefined && payload.replyToId !== params.currentMessageId;
+    const unsent =
+      metadata?.currentInputMediaSends &&
+      payload.mediaUrls?.length &&
+      !options?.completed &&
+      !repliesElsewhere
+        ? await omitUnchangedSentMedia(payload, metadata.currentInputMediaSends)
+        : payload;
     const normalizedPayload = copyReplyPayloadMetadata(payload, {
-      ...payload,
+      ...unsent,
       text: isSilent ? undefined : normalizedText || undefined,
-      audioAsVoice: Boolean(payload.audioAsVoice),
-      mediaUrl: payload.mediaUrl ?? payload.mediaUrls?.[0],
+      audioAsVoice: Boolean(unsent.audioAsVoice),
+      mediaUrl: unsent.mediaUrl ?? unsent.mediaUrls?.[0],
       replyToId:
         payload.replyToId ?? (implicitCurrentMessageAllowed ? params.currentMessageId : undefined),
     });
@@ -200,7 +214,7 @@ export function createBlockReplyDeliveryHandler(params: {
       });
     }
 
-    if (!isRenderablePayload(normalizedPayload) && !payload.audioAsVoice) {
+    if (!isRenderablePayload(normalizedPayload) && !unsent.audioAsVoice) {
       return undefined;
     }
 

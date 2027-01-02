@@ -7,6 +7,7 @@ import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/m
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
 import {
+  browserSignIn,
   fetchControlUiResource,
   notifyBrowserAuthRestored,
   subscribeBrowserAuthRestored,
@@ -153,6 +154,9 @@ describe("browser sign-in recovery", () => {
   it("recovers a proxy redirect without disclosing a Gateway credential", async () => {
     getAuth = () => ({ settings: { token: "secret" } });
     const probes: Array<{ credential: boolean; redirect: RequestRedirect | undefined }> = [];
+    const refused = vi.fn();
+    addEventListener("openclaw:sign-in-refused", refused);
+    onTestFinished(() => removeEventListener("openclaw:sign-in-refused", refused));
     vi.stubGlobal("fetch", async (_url: string | URL, init: RequestInit = {}) => {
       const headers = new Headers(init.headers);
       const credential =
@@ -175,6 +179,7 @@ describe("browser sign-in recovery", () => {
     ).rejects.toThrow("Redirect blocked");
     await finishRenewal();
     await getRenderedModalDialog(document.body);
+    expect(refused).toHaveBeenCalledOnce();
     expect(probes).toEqual([
       { credential: true, redirect: "error" },
       { credential: false, redirect: "manual" },
@@ -316,7 +321,6 @@ describe("browser sign-in recovery", () => {
           gateways: [],
         });
       }
-      // Opening Gateway settings must not replace website-session recovery copy.
       registerSettingsEnglish();
       let authenticated = false;
       const fetchMock = mockFailedRead(() =>
@@ -385,6 +389,9 @@ describe("browser sign-in recovery", () => {
     "settles a pending access check before a one-shot reload (health %i)",
     async (status) => {
       const access = createDeferred<Response>();
+      const refused = vi.fn();
+      addEventListener("openclaw:sign-in-refused", refused);
+      onTestFinished(() => removeEventListener("openclaw:sign-in-refused", refused));
       vi.stubGlobal("fetch", (input: string | URL, init?: RequestInit) => {
         if (init?.method === "HEAD") {
           return access.promise;
@@ -405,6 +412,8 @@ describe("browser sign-in recovery", () => {
       access.resolve(new Response(null, { status: 401 }));
       await expect(result).resolves.toBe(status === 200);
       expect(reload).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+      expect(refused).toHaveBeenCalledTimes(status === 200 ? 0 : 1);
+      expect(browserSignIn.refused).toBe(status !== 200);
     },
   );
 
@@ -432,7 +441,6 @@ describe("browser sign-in recovery", () => {
         reload,
       });
 
-    // An installed, healthy auth owner must not block a legitimate stale-build reload.
     await expect(attemptReload()).resolves.toBe(true);
     expect(reload).toHaveBeenCalledOnce();
     reload.mockClear();
@@ -550,9 +558,9 @@ describe("browser sign-in recovery", () => {
     expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
   });
 
-  it.each(["navigation", "probe"])("discards credentials replaced during %s", async (phase) => {
+  it.each(["navigation", "probe", "reconnect"])("ignores stale %s results", async (phase) => {
     let token = "original-token";
-    if (phase === "probe") {
+    if (phase !== "navigation") {
       vi.spyOn(window, "open").mockReturnValue(null);
     }
     getAuth = () => ({ settings: { token } });
@@ -588,6 +596,16 @@ describe("browser sign-in recovery", () => {
     const { dialog } = await getRenderedModalDialog(document.body);
     await waitForSolid(() => expect(dialog.querySelector('[role="status"]')?.textContent).toBe(""));
     button("Sign in").click();
+    if (phase === "reconnect") {
+      button("Check again").click();
+      await waitForSolid(() => expect(probes).toBe(3));
+      const hello = { auth: { deviceToken: "replacement-token" } };
+      getAuth = () => ({ hello, settings: { token } });
+      probe.resolve(success());
+      await expect.poll(() => restored.mock.calls.length).toBe(1);
+      expect(probes).toBe(4);
+      return;
+    }
     window.dispatchEvent(new Event("focus"));
     await waitForSolid(() => expect(probes).toBe(3));
     token = "replacement-token";

@@ -238,6 +238,7 @@ function harness(provider?: string) {
         {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
           signal: expect.any(AbortSignal),
+          onSent: expect.any(Function),
           retainSentResultOnAbort: true,
         },
       ),
@@ -371,8 +372,7 @@ it("withdraws prefetched speech the final reply corrects", async () => {
     { text: "The answer is 42." },
     { text: "Here is why." },
   ]);
-  // The prefetched "41" clip was requested but never played: three clips, not four.
-  expect(audio.play).toHaveBeenCalledTimes(4); // unlock clip + three spoken clips
+  expect(audio.play).toHaveBeenCalledTimes(4);
   await h.nextCapture.promise;
 });
 
@@ -386,13 +386,73 @@ it.each([
   h.answer(final);
   const audio = await finishPlayback();
   const spoken = h.spoken();
-  // Each sentence is synthesized and played once: no repeat, no lost prefetched clip.
   expect(spoken).toEqual(
     final.endsWith("Third sentence.")
       ? [{ text: "Opening sentence." }, { text: "Second sentence." }, { text: "Third sentence." }]
       : [{ text: "Opening sentence." }, { text: "Second sentence." }],
   );
-  expect(audio.play).toHaveBeenCalledTimes(spoken.length + 1); // unlock clip + spoken clips
+  expect(audio.play).toHaveBeenCalledTimes(spoken.length + 1);
+  await h.nextCapture.promise;
+});
+
+it("keeps streamed speech when the final event is empty and agent.wait cuts the reply", async () => {
+  const h = harness();
+  h.intercept("agent.wait", async () => ({
+    status: "ok",
+    terminalReply: { disposition: "visible", text: "Opening sentence. Sec…" },
+  }));
+  h.intercept("chat.history", async () => ({
+    messages: [
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Opening sentence. Second sentence. Third sentence." }],
+        __openclaw: { id: "answer", runId: h.getRunId() },
+      },
+    ],
+  }));
+  await startStream(h, "Opening sentence. Second sentence. Third");
+  await speechStarted.promise;
+  h.emit("chat", { runId: h.getRunId(), state: "final" });
+  await vi.advanceTimersByTimeAsync(500);
+  await finishPlayback();
+  expect(h.spoken()).toEqual([
+    { text: "Opening sentence." },
+    { text: "Second sentence." },
+    { text: "Third sentence." },
+  ]);
+  await h.nextCapture.promise;
+});
+
+it("reads a cut reply in a global chat from the agent the question went to", async () => {
+  const h = harness();
+  h.state.sessionKey = "global";
+  h.state.assistantAgentId = "work";
+  h.intercept("agent.wait", async () => ({
+    status: "ok",
+    terminalReply: { disposition: "visible", text: "Opening sentence. Sec…" },
+  }));
+  h.intercept("chat.history", async (_next, params) => ({
+    messages:
+      asOptionalRecord(params)?.agentId === "work"
+        ? [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Opening sentence. Second sentence." }],
+              __openclaw: { id: "answer", runId: h.getRunId() },
+            },
+          ]
+        : [],
+  }));
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  h.expectSend({ sessionKey: "global", agentId: "work" });
+  await vi.advanceTimersByTimeAsync(0);
+  h.emit("chat", { runId: h.getRunId(), state: "final" });
+  await vi.advanceTimersByTimeAsync(500);
+  await finishPlayback();
+  expect(h.spoken()).toEqual([{ text: "Opening sentence." }, { text: "Second sentence." }]);
   await h.nextCapture.promise;
 });
 
@@ -401,7 +461,6 @@ it("keeps a fenced code block in one speech request", async () => {
   const fence = '```js\nconsole.log("Hello.");\nconsole.log("World.");\n```';
   await startStream(h, `Here is the code.\n\n${fence}\n\nThat prints`);
   await vi.advanceTimersByTimeAsync(0);
-  // Playback holds one clip ahead: the opening sentence and the whole code block.
   expect(h.spoken()).toEqual([{ text: "Here is the code." }, { text: fence }]);
   await speechStarted.promise;
   h.answer(`Here is the code.\n\n${fence}\n\nThat prints both lines.`);
@@ -486,10 +545,8 @@ it("leaves the accepted run running when waiting for its answer times out", asyn
   await vi.advanceTimersByTimeAsync(120_000);
   expect(h.state.realtimeTalk.snapshot).toMatchObject({
     realtimeTalkStatus: "error",
-    realtimeTalkDetail:
-      "Talk stopped waiting. The agent’s reply will appear in Chat when it finishes.",
+    realtimeTalkDetail: "Talk stopped waiting for the reply. Check Chat for a response.",
   });
-  // Dismissing the failed call must not turn its earlier detach into an abort.
   await h.state.toggleRealtimeTalk();
   expect(h.called("chat.abort")).toBe(false);
   h.answer("Answered later");

@@ -82,9 +82,11 @@ import {
   readStateSchemaContentVersion,
   type StateSchemaVersionFacts,
 } from "./openclaw-state-db-schema-version.js";
+import { withdrawStateSchemaVersion } from "./openclaw-state-db-withdrawn-schema.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import {
+  allowWithdrawnStateIndex,
   findMissingLazyStateStartupColumn,
   getOpenClawStateRuntimeSchema,
   OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
@@ -96,7 +98,10 @@ import {
   readStateSchemaPublicationBlocker,
   resolveStateSchemaVersionToPublish,
 } from "./openclaw-state-schema-publication.js";
-import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
+import {
+  getOpenClawStatePredecessorSchema,
+  withLegacySubagentMaintenanceProtected,
+} from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
 import {
@@ -256,7 +261,7 @@ export function assertOpenClawStateDatabaseForMaintenance(
     database,
     options.pathname,
     OPENCLAW_STATE_SCHEMA_SQL,
-    OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
+    allowWithdrawnStateIndex(contentVersion, OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY),
     readTable,
   );
 }
@@ -617,6 +622,7 @@ export function runStateSchemaMigrationTransaction<T>(
         db,
         () => {
           prepareSchema?.();
+          withdrawStateSchemaVersion(db);
           const publishedVersion = readSqliteUserVersion(db);
           const blocker =
             publishedVersion < OPENCLAW_STATE_SCHEMA_VERSION
@@ -698,15 +704,33 @@ export function writeCurrentStateSchemaMetadata(db: DatabaseSync, now: number): 
   );
 }
 
-export function executeCanonicalStateSchema(
+export function resolveOpenClawStateCanonicalSchema(
+  database: DatabaseSync,
+  schema = OPENCLAW_STATE_SCHEMA_SQL,
+): string {
+  return tableExists(database, "subagent_runs") &&
+    !tableHasColumn(database, "subagent_runs", "maintenance_protected")
+    ? withLegacySubagentMaintenanceProtected(schema)
+    : schema;
+}
+
+export function getOpenClawStateReplaySchema(
   database: DatabaseSync,
   options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
-): void {
-  database.exec(
+): string {
+  return resolveOpenClawStateCanonicalSchema(
+    database,
     getOpenClawStateRuntimeSchema({
       ...options,
       includeAgentDeletionJournal:
         options.includeAgentDeletionJournal ?? tableExists(database, "agent_deletion_journal"),
     }),
   );
+}
+
+export function executeCanonicalStateSchema(
+  database: DatabaseSync,
+  options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
+): void {
+  database.exec(getOpenClawStateReplaySchema(database, options));
 }

@@ -40,21 +40,31 @@ export type ContextReportProps = {
 };
 type ContextReportSnapshot = ReturnType<ReturnType<typeof sessionContextReportsForGateway>["get"]>;
 
-/** Both presentations consume the same read owner; the callback retains its DOM across updates. */
 export function ChatContextReport(
-  props: ContextReportProps & {
+  props: Omit<ContextReportProps, "used"> & {
+    used?: number;
     children: (read: () => ContextReportSnapshot, refresh: () => Promise<void>) => Element;
   },
 ) {
   const binding = createMemo(
-    () => ({
-      gateway: props.gateway,
-      sessionKey: props.session.key,
-      agentId: props.agentId,
-      sessionId: props.session.sessionId,
-      model: props.session.activeModel || props.session.model,
-      provider: props.session.modelProvider,
-    }),
+    () => {
+      const { key, sessionId, model, modelProvider, activeModel, activeModelProvider } =
+        props.session;
+      const hasAlternateRoute =
+        activeModel &&
+        activeModelProvider &&
+        (activeModel !== model || activeModelProvider !== modelProvider);
+      return {
+        gateway: props.gateway,
+        sessionKey: key,
+        agentId: props.agentId,
+        sessionId,
+        model: activeModel && !activeModelProvider ? activeModel : model,
+        provider: modelProvider,
+        activeModel: hasAlternateRoute ? activeModel : undefined,
+        activeProvider: hasAlternateRoute ? activeModelProvider : undefined,
+      };
+    },
     {
       equals: (a, b) =>
         a.gateway === b.gateway &&
@@ -62,7 +72,9 @@ export function ChatContextReport(
         a.agentId === b.agentId &&
         a.sessionId === b.sessionId &&
         a.model === b.model &&
-        a.provider === b.provider,
+        a.provider === b.provider &&
+        a.activeModel === b.activeModel &&
+        a.activeProvider === b.activeProvider,
     },
   );
   return (
@@ -70,7 +82,11 @@ export function ChatContextReport(
       {(identity) => {
         const owner = {};
         const reports = sessionContextReportsForGateway(identity.gateway);
-        const target = () => ({ ...identity, used: props.used });
+        const target = () => ({
+          ...identity,
+          used: props.used,
+          updatedAt: props.session.updatedAt,
+        });
         const view = projectOwner(reports, (store) => store.get(target()));
         const result = view.read;
         let retained = true;
@@ -94,8 +110,8 @@ export function ChatContextReport(
         };
         return (
           <>
-            {/* Hidden token changes still reach the store, which invalidates without fetching. */}
-            <Show when={`${props.used} ${presented()}`} keyed>
+            {}
+            <Show when={`${props.used} ${props.session.updatedAt ?? ""} ${presented()}`} keyed>
               {(_key) => {
                 onSettled(() => reports.watch(owner, target(), presented()));
                 return null;

@@ -1,4 +1,3 @@
-// Real routing and browser storage; Gateway/provider sign-in is mocked.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
@@ -46,12 +45,12 @@ async function openFirstRunWithBackNavigation(page: Page): Promise<void> {
     application.navigate("model-setup", { search: "?firstRun=1" });
   });
   await page.waitForURL((url) => url.pathname === "/settings/model-providers");
-  await page.locator("[data-models-login-discover]").click();
+  await page.locator("[data-models-add-provider]").click();
 }
 
 async function cancelAndLeave(page: Page, gateway: Awaited<ReturnType<typeof installMockGateway>>) {
   await openFirstRunWithBackNavigation(page);
-  const signIn = page.locator('[data-auth-choice="provider-login"] button');
+  const signIn = page.locator('button[data-auth-choice="provider-login"]');
   const readReceipt = () => page.evaluate((key) => localStorage.getItem(key), receiptKey);
   await signIn.click();
   await page.getByText("Complete provider sign-in").waitFor();
@@ -115,9 +114,17 @@ suite.define(() => {
             },
           });
           await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-          await page.locator('[data-candidate-kind="openai-api-key"] button').waitFor();
+          await page
+            .locator(
+              ':is(button[data-candidate-kind="openai-api-key"], [data-candidate-kind="openai-api-key"] button)',
+            )
+            .waitFor();
           expect(await gateway.getRequests(rpc.activate)).toHaveLength(0);
-          await page.locator('[data-candidate-kind="openai-api-key"] button').click();
+          await page
+            .locator(
+              ':is(button[data-candidate-kind="openai-api-key"], [data-candidate-kind="openai-api-key"] button)',
+            )
+            .click();
           const start = await gateway.waitForRequest(rpc.activate);
           const sessionId = asOptionalRecord(start.params)?.sessionId;
           expect(start.params).toEqual({
@@ -140,7 +147,7 @@ suite.define(() => {
           ]);
           expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);
 
-          await button(dialog.locator("openclaw-modal-actions"), decision).click();
+          await button(dialog, decision).click();
           if (decision === "Yes") {
             await expect.poll(() => new URL(page.url()).pathname).toBe("/custodian");
             await page.getByText("Your reviewed model is ready.", { exact: true }).waitFor();
@@ -193,7 +200,7 @@ suite.define(() => {
             await gateway.deferNext(rpc.next);
           }
           await page.goForward();
-          await page.locator("[data-models-catalog]").waitFor();
+          await page.locator("[data-models-add-provider]").waitFor();
           if (acknowledgement === "after return") {
             await page.getByText("Complete provider sign-in").waitFor();
             await gateway.resolveDeferred(rpc.cancel);
@@ -203,7 +210,7 @@ suite.define(() => {
           }
 
           await expect.poll(readReceipt).toBeNull();
-          await page.locator("[data-models-login-discover]").click();
+          await page.locator("[data-models-add-provider]").click();
           await signIn.click();
           await page.getByText("Complete provider sign-in").waitFor();
           if (acknowledgement === "during resume") {
@@ -239,15 +246,15 @@ suite.define(() => {
         .poll(() => replacement.evaluate((key) => localStorage.getItem(key), receiptKey))
         .toBeNull();
       await nextGateway.setMethodResponse(rpc.next, gatewayOptions.methodResponses[rpc.next]);
-      await replacement.locator("[data-models-login-discover]").click();
-      await replacement.locator('[data-auth-choice="provider-login"] button').click();
+      await replacement.locator("[data-models-add-provider]").click();
+      await replacement.locator('button[data-auth-choice="provider-login"]').click();
       await replacement.getByText("Complete provider sign-in").waitFor();
       const receipt = await replacement.evaluate((key) => localStorage.getItem(key), receiptKey);
       expect(receipt).not.toBeNull();
       expect(receipt).not.toBe(previousReceipt);
       await gateway.resolveDeferred(rpc.cancel);
       await page.goForward();
-      await page.locator("[data-models-catalog]").waitFor();
+      await page.locator("[data-models-add-provider]").waitFor();
       expect(await replacement.evaluate((key) => localStorage.getItem(key), receiptKey)).toBe(
         receipt,
       );

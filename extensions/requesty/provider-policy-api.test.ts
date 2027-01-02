@@ -1,4 +1,3 @@
-// Requesty tests cover the cold provider policy artifact.
 import { describe, expect, it } from "vitest";
 import { isResponseModelEquivalent } from "./provider-policy-api.js";
 

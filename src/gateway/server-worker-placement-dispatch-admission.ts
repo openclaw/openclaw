@@ -38,13 +38,16 @@ import {
   type WorkerPlacementSessionRuntime,
 } from "./server-worker-placement-session-target.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import {
+  isPairedDeviceDestination,
+  requiredSandboxDevicePlacementError,
+} from "./worker-environments/placement-destination.js";
 import type { WorkerSessionPlacementIdentity } from "./worker-environments/placement-record.js";
 import {
   WorkerPlacementAdmissionTargetError,
   type WorkerPlacementDispatchAdmission,
 } from "./worker-environments/service-contract.js";
 
-/** Session custody lasts through the consumer, including unsettled placement effects. */
 export async function withGatewayWorkerSessionAdmission<T>(
   params: {
     identity: WorkerSessionPlacementIdentity;
@@ -207,7 +210,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
             ? {}
             : {
                 entry: prepared?.entry,
-                // A withheld complete postimage is not a partial publication.
                 facts: prepared ? undefined : facts,
               },
         );
@@ -222,8 +224,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
     }
   };
   const assertRoutingCurrent = () => {
-    // Stop cancels execution, not the authority to settle already-committed cleanup.
-    // Caller revocation and source currency still fence every authorized side effect.
     params.signal?.throwIfAborted();
     params.authorize?.();
     assertRouteCurrent();
@@ -233,7 +233,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
   const abortAcquisition = () => acquiring.abort(signal.reason);
   signal.addEventListener("abort", abortAcquisition, { once: true });
   try {
-    // Reserve before asynchronous source acquisition so Stop can retire queued ingress.
     admission = await beginSessionEffect({
       producer: "worker-placement",
       agentId: scope.agentId,
@@ -248,7 +247,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
         withSessionEntryReadOnlyInWorker(
           binding,
           () => {
-            // Prepared writes compose caller authority separately from the retained reader.
             acquiring.signal.throwIfAborted();
             params.signal?.throwIfAborted();
             assertRouteCurrent();
@@ -256,7 +254,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
           async (read, owner) => {
             signal.throwIfAborted();
             assertRoutingCurrent();
-            // Once a consumer starts, cancellation cannot release its unsettled writes.
             signal.removeEventListener("abort", abortAcquisition);
             if (!read.ok) {
               throw read.error;
@@ -295,9 +292,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
             const matches = (current: SessionEntry | undefined) =>
               current !== undefined &&
               fields.every((field) => isDeepStrictEqual(current[field], expected[field]));
-            // UI navigation can publish title/participant metadata while the initial read
-            // is in flight. Reconcile its committed postimages against the same fields we
-            // retain after acquisition; an unknown change or changed authority still refuses.
             if (
               acquiringChanges.some(
                 (change) =>
@@ -324,8 +318,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
                     matches: (_before, after) => matches(after),
                   })
                 : undefined;
-            // The canonical publication owner now fences the exact physical row. Workspace
-            // binding may advance it without replacing the session or selected runtime.
             if (source.kind === "file") {
               publication.databaseIdentities.add(source.source.databaseIdentity);
             }
@@ -362,7 +354,6 @@ export async function withGatewayWorkerSessionAdmission<T>(
                 return {
                   nativeSource: source.kind === "native" || source.kind === "missing",
                   assertCurrent: assertLocalCurrent,
-                  // The enclosing admission already retains this exact read and its lifetime.
                   checks:
                     source.kind === "file"
                       ? [
@@ -450,7 +441,6 @@ export function createGatewayWorkerDispatchAdmission(
   loadSessionRuntime: () => Promise<WorkerPlacementSessionRuntime> = loadWorkerPlacementSessionRuntimeModule,
 ): WorkerPlacementDispatchAdmission {
   return async (identity, run, authorize, signal) => {
-    // The requested acknowledgment can release the RPC while dispatch still owns setup.
     const releaseCaller = retainGatewayDeviceRevocation(authorize);
     try {
       using sourceRetention = new DisposableStack();
@@ -459,7 +449,6 @@ export function createGatewayWorkerDispatchAdmission(
         sourceRetention.defer(releaseSource);
       }
       const admit = async () => {
-        // v2026.9.8 Gateway contexts accept opaque dispatch/move authorization callbacks.
         const sourceAuthorize = captureExternalSessionCommitGuard(authorize);
         signal?.throwIfAborted();
         sourceAuthorize?.();
@@ -494,7 +483,23 @@ export function createGatewayWorkerDispatchAdmission(
             signal,
             retainEntryFields: ["agentRuntimeOverride", "execNode"],
           },
-          (source) => run(source.signal, source.assertCurrent),
+          (source) => {
+            const destination = identity.target
+              ? identity.target.kind === "gateway"
+                ? undefined
+                : identity.target
+              : identity;
+            const cfg = getRuntimeConfig();
+            const sandboxError = requiredSandboxDevicePlacementError(
+              source.entry.sandbox,
+              isPairedDeviceDestination(cfg, destination),
+              cfg.cloudWorkers?.requiredProfile,
+            );
+            if (sandboxError) {
+              throw new WorkerPlacementAdmissionTargetError(sandboxError);
+            }
+            return run(source.signal, source.assertCurrent);
+          },
         );
       };
       return await admit();

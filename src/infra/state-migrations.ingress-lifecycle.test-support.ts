@@ -35,7 +35,6 @@ export async function expectRecoveryPredicateRefusedAfterRepair(params: {
           throw new Error("Expected the repair's ingress queue");
         }
         const queue = open<{ note: string }>({ accountId: "default" });
-        // Recovery remains pending after this section returns, but native preparation must finish first.
         recovery = queue
           .recoverStaleClaims({
             staleMs: 0,
@@ -63,7 +62,6 @@ export async function expectRecoveryPredicateRefusedAfterRepair(params: {
     await recovery;
   }
   expect(recoveryOutcome).toMatch(/ingress queue access has expired/i);
-  // The durable claim stays held: the post-predicate write never reached SQLite.
   const claims = await createChannelIngressQueue<{ note: string }>({
     channelId: "line",
     accountId: "default",

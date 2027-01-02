@@ -20,7 +20,6 @@ import {
 
 type BrowserActionResult = Awaited<ReturnType<typeof browserAct>>;
 
-/** Execute and present an action, preserving recorded interruptions and child failures. */
 export async function runBrowserAction(params: {
   parent: BrowserParentOpts;
   body: BrowserActRequest;
@@ -88,7 +87,7 @@ function decodeJsonInput(buffer: Buffer, source: string): string {
   if (!isUtf8(buffer)) {
     throw new Error(`${source} must be valid UTF-8.`);
   }
-  return buffer.toString("utf8");
+  return buffer.toString("utf8").replace(/^\uFEFF/, "");
 }
 
 export async function readFields(opts: {
@@ -100,7 +99,6 @@ export async function readFields(opts: {
   }
   let payload = opts.fields ?? "";
   if (opts.fieldsFile) {
-    // Fields files retain their uncapped, symlink-following input contract.
     const { buffer } = await readRegularFile({ filePath: await fs.realpath(opts.fieldsFile) });
     payload = decodeJsonInput(buffer, "--fields-file");
   }
@@ -147,7 +145,6 @@ export async function readActionsPayload(opts: {
     }
     const filePath = opts.actionsFile;
     try {
-      // Preserve existing symlinked inputs while rejecting oversized files and FIFOs.
       const { buffer } = await readRegularFile({
         filePath: await fs.realpath(filePath),
         maxBytes: ACTIONS_INPUT_MAX_BYTES,

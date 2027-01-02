@@ -1,13 +1,9 @@
-// A linked owner device (OCF-510) is the Gateway owner attributed to a person. Retained work,
-// resumed access grants and personal skill-library permissions derive from its owner
-// certificate admitted for that request, not a later change to that person's named role.
-// Stored-role changes and session skill seeding need the host database broker; they are
-// covered in server-methods/linked-owner-authority.test.ts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSkillLibraryActorFromProfile } from "../../skills/library/store.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { currentPersonalProfileClient } from "../server-methods/personal-profile-authorization.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
@@ -19,18 +15,11 @@ import {
 
 const OWNER: OpenClawIdTunnelPrincipal = { kind: "owner", peerKey: `iroh:${"2b".repeat(32)}` };
 const cfg: OpenClawConfig = {
-  gateway: {
-    roles: {
-      default: "talker",
-      definitions: {
-        talker: {
-          scopes: ["operator.talk"],
-          agents: [],
-          sessions: { others: "none" },
-        },
-      },
-    },
-  },
+  gateway: gatewayWithRole("talker", {
+    scopes: ["operator.talk"],
+    agents: [],
+    sessions: { others: "none" },
+  }),
 };
 let ownerCurrent = true;
 
@@ -52,7 +41,6 @@ function dispatchClient(principal?: OpenClawIdTunnelPrincipal) {
     scopes: ["operator.admin"],
     readCurrentRoleFacts: () => ({ assignedRole: null }),
   });
-  // The same synthetic operator client tool dispatch builds from an admitted run.
   return createSyntheticPluginRuntimeClient({
     operatorRoleActor: { kind: "operator", profileId: "person" },
     operatorRunAuthority: authority,

@@ -162,6 +162,9 @@ async function main() {
   const timings = ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
   const measurements = new Map<string, number>();
   const seenIds = new Set<number>();
+  const excluded = { compact: 0, "release-packed": 0, "worker-e2e": 0, "other-runner": 0 };
+  let successfulShards = 0;
+  let eligible = 0;
   let pageBudget = 100;
   for (let attempt = 1; attempt <= run.run_attempt; attempt += 1) {
     let total: number | undefined;
@@ -174,7 +177,6 @@ async function main() {
         .object({ total_count: z.number().int().nonnegative(), jobs: z.array(jobSchema) })
         .parse(
           JSON.parse(
-            // Smaller pages avoid GitHub 502s on large release job inventories.
             await api(`actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=50&page=${page}`),
           ),
         );
@@ -196,14 +198,28 @@ async function main() {
         if (
           job.status !== "completed" ||
           job.conclusion !== "success" ||
-          !job.steps.some((step) => step.name === "Run Node test shard") ||
-          job.name.startsWith("checks-node-compact-") ||
-          job.name.startsWith("checks-node-release-packed-") ||
-          job.name.startsWith("checks-node-worker-e2e") ||
-          ciTimingRunnerProfile(job.labels) !== "github"
+          !job.steps.some((step) => step.name === "Run Node test shard")
         ) {
           continue;
         }
+        successfulShards += 1;
+        if (job.name.startsWith("checks-node-compact-")) {
+          excluded.compact += 1;
+          continue;
+        }
+        if (job.name.startsWith("checks-node-release-packed-")) {
+          excluded["release-packed"] += 1;
+          continue;
+        }
+        if (job.name.startsWith("checks-node-worker-e2e")) {
+          excluded["worker-e2e"] += 1;
+          continue;
+        }
+        if (ciTimingRunnerProfile(job.labels) !== "github") {
+          excluded["other-runner"] += 1;
+          continue;
+        }
+        eligible += 1;
         const start = Date.parse(job.started_at ?? "");
         const end = Date.parse(job.completed_at ?? "");
         if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end > Date.now()) {
@@ -227,6 +243,12 @@ async function main() {
   if (JSON.stringify(await readRun()) !== JSON.stringify(run)) {
     throw new Error("CI child attempt changed while collecting timings; no timings written");
   }
+  const exclusions = Object.entries(excluded)
+    .map(([name, count]) => `${name}=${count}`)
+    .join(", ");
+  console.error(
+    `CI ${run.id} attempt ${run.run_attempt}: ${eligible}/${successfulShards} eligible successful shard jobs across all attempts; excluded: ${exclusions}`,
+  );
   if (measurements.size === 0) {
     throw new Error("CI child supplied no successful hosted full-release shard timings");
   }

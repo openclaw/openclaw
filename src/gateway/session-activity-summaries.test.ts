@@ -61,6 +61,7 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
@@ -233,19 +234,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
     cfg = {
       ...cfg,
-      gateway: {
-        roles: {
-          default: "member",
-          definitions: {
-            member: {
-              agents: "*",
-              sessions: { others: "none" },
-              scopes: ["operator.read", "operator.write"],
-              modelPolicy: { allow },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("member", {
+        agents: "*",
+        sessions: { others: "none" },
+        scopes: ["operator.read", "operator.write"],
+        modelPolicy: { allow },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     prepare.mockResolvedValue({ ...prepared, useUtilityModel: true });
@@ -459,7 +453,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       const writeEntered = createDeferred();
       const releaseWrite = createDeferred();
       let terminalWrite: Promise<void> | undefined;
-      // Hold the worker's staged write before SQLite COMMIT, after generation has finished.
       const createAdmission = workerAdmission.createSqliteWorkerOperationAdmission;
       const heldWrite = vi
         .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
@@ -651,7 +644,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       owner: { type: "agent", id: "main" },
       assignedBy: { type: "human", id: profile.id },
     });
-    // A nonhuman assignee cannot erase the creator's operator model restriction.
     expect(read(operatorSession.scope)?.owner?.actor.type).toBe("agent");
     const serviceSession = makeConversation("agent:main:service-recap", "service-recap-session");
     await seedConversation(serviceSession.scope, "Completed scheduled maintenance.", {
@@ -774,6 +766,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       model: "utility",
       provider: "test",
       purpose: "session-activity-summary",
+      answerTokenBudget: 240,
+      streamParams: { temperature: 0.2 },
+      streamParamsMode: "preferred",
     });
     const [firstPrompt, secondPrompt] = [first, second].map((request) =>
       JSON.parse(request!.prompt),
@@ -1136,6 +1131,33 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(read()).toBeUndefined();
   });
 
+  it.each([
+    { defaults: undefined, override: undefined, expectedMs: 20_000 },
+    { defaults: 60, override: undefined, expectedMs: 60_000 },
+    { defaults: 60, override: 30, expectedMs: 30_000 },
+  ])(
+    "uses the same recap deadline for cancellation and completion: %j",
+    async ({ defaults, override, expectedMs }) => {
+      cfg.agents!.defaults!.activityRecapTimeoutSeconds = defaults;
+      cfg.agents!.entries = { main: { activityRecapTimeoutSeconds: override } };
+      setRuntimeConfigSnapshot(cfg);
+      await messages(1);
+      const { start } = holdCompletion();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await start();
+        const request = complete.mock.calls[0]![0];
+        await vi.advanceTimersByTimeAsync(expectedMs - 1);
+        expect(request.abortSignal?.aborted).toBe(false);
+        expect(request.timeoutMs).toBe(expectedMs);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(request.abortSignal?.aborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("does not let timeout release a preparation slot or dispatch a late model request", async () => {
     await messages(1);
     const secondTarget = { key: "agent:main:second-recap", agentId: "main" };
@@ -1175,7 +1197,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       expect(complete).not.toHaveBeenCalled();
     } finally {
       const disposal = service.dispose();
-      // A source read already in flight can still reach a mock during disposal.
       firstPreparations.resolve(prepared);
       nextPreparation.resolve(prepared);
       try {

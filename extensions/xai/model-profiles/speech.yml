@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: xai-speech
+extends: openclaw/base
+appliesTo:
+  providers: [xai]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: eve
+        language: en
+        outputFormat: mp3

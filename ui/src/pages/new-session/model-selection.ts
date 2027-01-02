@@ -32,11 +32,18 @@ export type NewSessionModelLoadOptions = {
   configuredDefaults?: boolean;
 };
 
+type ModelPreferencePatch = Pick<
+  NewSessionPreference,
+  "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
+>;
+
+export type SavedModelPatch = (
+  saved: NewSessionPreference | null | undefined,
+) => ModelPreferencePatch | undefined;
+
 export type ModelSelectionChange = (
-  selection: Pick<
-    NewSessionPreference,
-    "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
-  >,
+  selection: ModelPreferencePatch,
+  patchSaved?: SavedModelPatch,
 ) => void;
 
 function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
@@ -44,12 +51,10 @@ function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): stri
   if (separator <= 0) {
     return model;
   }
-  // Older pickers saved the raw ID when it already began with its provider.
   const provider = model.slice(0, separator).toLowerCase();
   const legacy = catalog.find(
     (entry) => entry.id.trim() === model && entry.provider.trim().toLowerCase() === provider,
   );
-  // A valid current reference wins: the saved string cannot disambiguate a collision.
   const folded = model.toLowerCase();
   if (
     !legacy ||
@@ -62,7 +67,23 @@ function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): stri
   return buildQualifiedChatModelValue(legacy.id, legacy.provider);
 }
 
-/** Mutable intent belongs to this draft, separate from remembered defaults and catalog metadata. */
+export function reconcilePreference(
+  preference: NewSessionPreference,
+  options: Omit<
+    Parameters<typeof reconcileDraftModelSelection>[0],
+    "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
+  >,
+) {
+  return reconcileDraftModelSelection({
+    model:
+      options.linkedModel ?? restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
+    agentRuntime: preference.agentRuntime,
+    thinkingLevel: preference.thinkingLevel ?? "",
+    fastMode: preference.fastMode,
+    ...options,
+  });
+}
+
 export abstract class NewSessionModelSelection {
   abstract accessProgramForSubmission(): CyberAccessProgram | undefined;
   abstract resolveAgentRuntime(): ModelCatalogEntry["agentRuntime"];
@@ -98,10 +119,6 @@ export abstract class NewSessionModelSelection {
     return resolveDraftDevicePlacementUnsupportedReason(this.resolveAgentRuntime());
   }
 
-  // Worker-turn runtimes rank automatic placement by free worker slots;
-  // remote-exec runtimes select by eligible device order and must not be
-  // described as least-busy. Unresolved (auto/default) runtimes fall back to
-  // the worker-turn description, matching the server's default policy.
   autoPlacementSelectionMode(
     runtime = this.resolveAgentRuntime(),
   ): "least-busy" | "eligible-order" {
@@ -146,12 +163,14 @@ export abstract class NewSessionModelSelection {
     }
   }
 
+  protected abstract patchSavedEffort(thinkingLevel: string): SavedModelPatch;
+
   protected readonly selectThinkingLevel = (value: string) => {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
     this.thinkingLevel = value;
     this.markExplicitSelection();
-    this.persistSelection();
+    this.onSelectionChange({ thinkingLevel: value }, this.patchSavedEffort(value));
     this.onDraftSelectionChange?.();
     this.notify();
   };
@@ -161,7 +180,7 @@ export abstract class NewSessionModelSelection {
     this.restoringPreference = false;
     this.fastModeSelected = true;
     this.fastMode = normalizeChatFastModeInput(value);
-    this.persistSelection();
+    this.onSelectionChange({ fastMode: this.fastMode });
     this.notify();
   };
 
@@ -221,7 +240,6 @@ export abstract class NewSessionModelSelection {
   ): NewSessionPreference | null | undefined {
     const fastMode =
       this.fastModeSelected || preference === undefined ? this.fastMode : preference?.fastMode;
-    // Saved defaults seed a draft; only explicit intent is authoritative after that.
     if (this.selectionOrigin !== "none") {
       return {
         model: this.selected,
@@ -293,27 +311,40 @@ export abstract class NewSessionModelSelection {
 
   protected restoreModelPreference(
     preference: NewSessionPreference | null | undefined,
-    options: Omit<
-      Parameters<typeof reconcileDraftModelSelection>[0],
-      "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
-    >,
-    persistRepair: boolean,
+    options: Parameters<typeof reconcilePreference>[1],
+    readCatalog: (() => { options: typeof options; confirmed: boolean } | undefined) | undefined,
   ) {
     if (!preference) {
       return false;
     }
-    const selection = reconcileDraftModelSelection({
-      model: restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
-      agentRuntime: preference.agentRuntime,
-      thinkingLevel: preference.thinkingLevel ?? "",
-      fastMode: preference.fastMode,
-      ...options,
-    });
+    const selection = reconcilePreference(preference, options);
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
-    if (selection.repaired && persistRepair) {
-      this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
+    if (selection.repaired && readCatalog) {
+      const patchSaved: SavedModelPatch = (saved) => {
+        const shared = readCatalog();
+        if (
+          !shared?.confirmed ||
+          (saved?.model ?? "") !== (preference.model ?? "") ||
+          (saved?.agentRuntime ?? "") !== (preference.agentRuntime ?? "")
+        ) {
+          return undefined;
+        }
+        const { repaired, ...repair } = reconcilePreference(saved ?? {}, shared.options);
+        return repaired
+          ? {
+              model: repair.model,
+              ...(preference.agentRuntime ? { agentRuntime: repair.agentRuntime ?? "" } : {}),
+              thinkingLevel: repair.thinkingLevel,
+              fastMode: repair.fastMode,
+            }
+          : undefined;
+      };
+      const patch = patchSaved(preference);
+      if (patch) {
+        this.onSelectionChange(patch, patchSaved);
+      }
     }
     return changed;
   }
@@ -334,6 +365,7 @@ export abstract class NewSessionModelSelection {
       thinkingLevel: this.thinkingLevel,
       fastMode: this.fastMode,
       ...options,
+      modelSwitch: model !== effectiveModel || agentRuntime !== this.agentRuntime,
     });
     if (
       selection.model === effectiveModel &&
@@ -344,7 +376,6 @@ export abstract class NewSessionModelSelection {
     ) {
       return false;
     }
-    const runtimeChanged = this.agentRuntime !== selection.agentRuntime;
     const target =
       resolveDraftModelTarget(
         selection.model,
@@ -353,7 +384,6 @@ export abstract class NewSessionModelSelection {
         selection.agentRuntime,
       ) ?? resolveDraftDefaultModelTarget(options);
     if (catalogReady && target?.entry) {
-      // Remap from the normalized program this draft displays and would submit.
       const current = resolveDraftAccessProgram({
         ...options,
         model: effectiveModel,
@@ -372,13 +402,13 @@ export abstract class NewSessionModelSelection {
     this.applyModelSelection(selection);
     this.markExplicitSelection();
     this.contextWindow = "";
-    return { target, runtimeChanged };
+    return target;
   }
 
-  protected persistSelection(agentRuntime = this.agentRuntime) {
+  protected persistSelection() {
     this.onSelectionChange({
       model: this.selected,
-      ...(agentRuntime !== undefined ? { agentRuntime } : {}),
+      agentRuntime: this.agentRuntime ?? "",
       thinkingLevel: this.thinkingLevel,
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined

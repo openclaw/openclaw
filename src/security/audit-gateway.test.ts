@@ -85,7 +85,6 @@ describe("security audit gateway config findings", () => {
     };
     const findings = collect(cfg);
     expect(findings).toContainEqual(finding(`gateway.${credential}_placeholder_value`, "critical"));
-    // The placeholder finding replaces the misleading length-only warning.
     expect(findings).not.toContainEqual(finding(`gateway.${credential}_too_short`));
   });
 

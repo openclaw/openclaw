@@ -4,7 +4,11 @@ import {
   canonicalizeExecApprovalPolicyRules,
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
-import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
+import {
+  matchesWindowsDispatchScript,
+  trustedCwdSegmentCount,
+  resolveAllowAlwaysPatternEntries,
+} from "./exec-approvals-allowlist.js";
 import { LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR } from "./exec-approvals-config.js";
 import type {
   AllowAlwaysPersistenceDecision,
@@ -14,7 +18,10 @@ import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import type { ExecAuthorizationPlan } from "./exec-authorization-plan.js";
-import { isCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
+import {
+  isCwdBoundHashedArgPattern,
+  requiresExecApprovalRenewal,
+} from "./exec-command-resolution.js";
 import {
   extractBindableShellWrapperInlineCommand,
   isShellWrapperInvocation,
@@ -23,6 +30,8 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
+  canUsePowerShellScriptRule,
+  resolvePowerShellFileOperand,
 } from "./shell-inline-command.js";
 
 export function hasDurableExecApproval(params: {
@@ -42,9 +51,6 @@ export function hasDurableExecApproval(params: {
   );
 }
 
-// Digest input is the trimmed command text only. Shipped approvals files
-// already hold `=command:` entries in this format; changing the input
-// silently orphans every persisted exact-command grant.
 function buildDurableCommandApprovalPattern(commandText: string): string {
   return `=command:${sha256HexPrefixCore(commandText, 16)}`;
 }
@@ -86,7 +92,6 @@ export function hasExactCommandDurableExecApproval(params: {
 
 type DurableExecApprovalRequirement = "exact-command" | "segment-allowlist";
 
-/** Callers pass whether their final, post-gate authorization depends on a durable grant. */
 export function resolveDurableExecApprovalRequirement(params: {
   durableApprovalRequired: boolean;
   allowlist?: readonly ExecAllowlistEntry[];
@@ -109,13 +114,10 @@ export function buildAllowlistEntryMatchKey(
   return JSON.stringify([entry.pattern, entry.argPattern ?? null]);
 }
 
-/** Captures effective file policy while excluding ids and mutable usage metadata. */
 export function createExecApprovalPolicySnapshot(params: {
   file: ExecApprovalsFile;
   agentId: string | undefined;
 }): ExecApprovalPolicySnapshot {
-  // Runtime overrides are deliberately absent: the snapshot protects the
-  // persisted policy that may change while a human approval is pending.
   const resolved = resolveExecApprovalsFromFileInternal({
     file: params.file,
     agentId: params.agentId,
@@ -125,6 +127,7 @@ export function createExecApprovalPolicySnapshot(params: {
     ask: resolved.agent.ask,
     askFallback: resolved.agent.askFallback,
     autoAllowSkills: resolved.agent.autoAllowSkills,
+    ...(!resolved.agent.allowAlways ? { allowAlways: false } : {}),
     allowlistRules: canonicalizeExecApprovalPolicyRules(
       resolved.allowlist.map((entry) => {
         const rule: ExecApprovalPolicySnapshot["allowlistRules"][number] = {
@@ -152,17 +155,17 @@ export function isExecApprovalPolicySnapshotCurrent(
     expected.ask === current.ask &&
     expected.askFallback === current.askFallback &&
     expected.autoAllowSkills === current.autoAllowSkills &&
-    // Concurrent operator-approved grants are additive. Preserve them while
-    // accepting an in-place allow-always upgrade of the same rule. Revocations
-    // and reverse source downgrades still remove an expected authority.
+    (expected.allowAlways ?? true) === (current.allowAlways ?? true) &&
     expected.allowlistRules.every((rule) => {
       const key = buildExecApprovalPolicyRuleKey(rule);
       if (currentRuleKeys.has(key)) {
         return true;
       }
+      const promoted = { ...rule, source: "allow-always" as const };
       return (
         rule.source === undefined &&
-        currentRuleKeys.has(buildExecApprovalPolicyRuleKey({ ...rule, source: "allow-always" }))
+        !requiresExecApprovalRenewal(promoted) &&
+        currentRuleKeys.has(buildExecApprovalPolicyRuleKey(promoted))
       );
     })
   );
@@ -171,24 +174,35 @@ export function isExecApprovalPolicySnapshotCurrent(
 export async function resolveAllowAlwaysPatternCoverage(
   params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0],
 ) {
+  if (trustedCwdSegmentCount(params.segments) < params.segments.length) {
+    return { complete: false, patterns: [] };
+  }
   const byKey = new Map<
     string,
     Awaited<ReturnType<typeof resolveAllowAlwaysPatternEntries>>[number]
   >();
   let representedSegmentCount = 0;
   for (const segment of params.segments) {
-    const shellWrapper = isShellWrapperInvocation(segment.argv);
     const segmentPatterns = await resolveAllowAlwaysPatternEntries({
+      ...params,
       segments: [segment],
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
     });
     if (segmentPatterns.length === 0) {
       continue;
     }
-    if (!shellWrapper) {
+    if (
+      !isShellWrapperInvocation(segment.argv) ||
+      (segment.resolution?.dispatch && params.platform === "win32" && params.transportArgv
+        ? params.cwd &&
+          matchesWindowsDispatchScript(segment, params.transportArgv, params.cwd, segmentPatterns)
+        : canUsePowerShellScriptRule(
+            resolvePowerShellFileOperand(
+              segment.resolution?.effectiveArgv ?? segment.argv,
+              params.platform,
+            ),
+            params.cwd,
+          ))
+    ) {
       representedSegmentCount += 1;
     }
     for (const pattern of segmentPatterns) {
@@ -229,8 +243,6 @@ function resolvePlanPersistenceState(plan: ExecAuthorizationPlan | undefined): {
       reasons.add("prompt-only");
     }
     if (candidate.trustMode === "exact-command") {
-      // Durable `=command:` entries are command-text-only and cannot bind
-      // cwd, env, or PATH, so planner exact-command candidates stay one-shot.
       reasons.add("no-reusable-pattern");
     }
     if (candidate.trustMode === "executable" && !candidate.allowAlways) {
@@ -259,11 +271,16 @@ export async function resolveAllowAlwaysPersistenceDecision(
     commandText?: string | null;
     authorizationPlan?: ExecAuthorizationPlan;
     runtimePayload?: boolean;
+    uncertainCwd?: boolean;
     preparedCoverage?: Awaited<ReturnType<typeof resolveAllowAlwaysPatternCoverage>> | null;
+    unverifiedCompanion?: boolean;
   },
 ): Promise<AllowAlwaysPersistenceDecision> {
   if (params.agentId === "default") {
     return { kind: "one-shot", reasons: ["prompt-only"] };
+  }
+  if (params.uncertainCwd || trustedCwdSegmentCount(params.segments) < params.segments.length) {
+    return { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
   const planPersistence = resolvePlanPersistenceState(params.authorizationPlan);
   const reasons = new Set<AllowAlwaysPersistenceReason>(planPersistence.reasons);
@@ -276,6 +293,16 @@ export async function resolveAllowAlwaysPersistenceDecision(
     return { kind: "one-shot", reasons: hardReasons };
   }
 
+  if (params.unverifiedCompanion) {
+    return { kind: "one-shot", reasons: ["companion-upgrade-required"] };
+  }
+  if (
+    params.preparedCoverage?.patterns.some((pattern) =>
+      requiresExecApprovalRenewal({ ...pattern, source: "allow-always" }, params.platform),
+    )
+  ) {
+    return { kind: "one-shot", reasons: ["node-upgrade-required"] };
+  }
   if (params.preparedCoverage?.complete === true && params.preparedCoverage.patterns.length > 0) {
     return {
       kind: "patterns",
@@ -285,13 +312,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   }
 
   if (planPersistence.reusablePatternsAllowed) {
-    const coverage = await resolveAllowAlwaysPatternCoverage({
-      segments: params.segments,
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
-    });
+    const coverage = await resolveAllowAlwaysPatternCoverage(params);
     if (coverage.patterns.length > 0) {
       return {
         kind: "patterns",
@@ -310,6 +331,9 @@ export function applyAllowAlwaysDecision(params: {
   agentId: string | undefined;
   decision: Exclude<AllowAlwaysPersistenceDecision, { kind: "one-shot" }>;
 }): ExecApprovalsFile | null {
+  if (!resolveExecApprovalsFromFileInternal(params).agent.allowAlways) {
+    throw new Error("Allow always is disabled by host policy");
+  }
   const entries: Array<Pick<ExecAllowlistEntry, "pattern" | "argPattern">> =
     params.decision.kind === "patterns" ? [...params.decision.patterns] : [];
   const commandText = params.decision.commandText?.trim();

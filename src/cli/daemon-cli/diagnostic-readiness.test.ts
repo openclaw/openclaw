@@ -317,6 +317,28 @@ it.each(["missing command", "different port"])(
   },
 );
 
+it.each([
+  ["accepts", "live", "healthy", 0, 8000],
+  ["does not accept", "dead", "timeout", 1_250, 7000],
+] as const)(
+  "%s a Gateway below a resident service wrapper when its lease is %s",
+  async (_verb, state, waitOutcome, elapsedMs, pid) => {
+    const unit = "openclaw-gateway.service";
+    readRuntime.mockResolvedValue({ status: "running", pid: 7000, systemd: { unit } });
+    readGatewayOwnerLease.mockReturnValue({
+      ...foregroundOwner("wrapped-owner"),
+      state,
+      mode: "supervised",
+      supervisor: { kind: "systemd", name: unit },
+    });
+    inspectPortUsage.mockResolvedValue(portUsage(18789, [{ pid: 8000, ppid: 7500 }]));
+    startedGateway();
+    expectWait(await waitForReadiness(), waitOutcome, elapsedMs, {
+      runtime: { status: "running", pid },
+    });
+  },
+);
+
 it.each(
   ["external", "isolated"].flatMap((context) =>
     ["absent", "starting"].map((state) => ({ context, state })),
@@ -347,10 +369,36 @@ it.each(
 );
 
 it.each(missingServiceCases)(
+  "does not wait for a local agent that holds state with %s",
+  async (_name, platformAbsent, serviceMode, _readyAtMs, timeoutMs) => {
+    missingService(platformAbsent);
+    readActiveGatewayLockIdentity.mockImplementation(
+      async (options?: { includeEmbedded?: boolean }) =>
+        options?.includeEmbedded
+          ? { pid: 8000, role: "agent-embedded", createdAt: "2026-12-18T00:00:00.000Z" }
+          : undefined,
+    );
+    const onProgress = vi.fn();
+    await expect(waitForReadiness({ serviceMode, timeoutMs, onProgress })).resolves.toBeUndefined();
+    expect(monotonicClock.nowMs).toBe(0);
+    expect(onProgress).not.toHaveBeenCalled();
+  },
+);
+
+it.each(missingServiceCases)(
   "waits for startup migration to hand off to a foreground Gateway with %s",
   async (_name, platformAbsent, serviceMode, readyAtMs, timeoutMs) => {
     missingService(platformAbsent);
-    readActiveGatewayLockIdentity.mockImplementation(async () => legacyOwner(8000));
+    readActiveGatewayLockIdentity.mockImplementation(
+      async (options?: { includeEmbedded?: boolean; includeMaintenance?: boolean }) =>
+        options?.includeEmbedded
+          ? {
+              pid: 8000,
+              role: options.includeMaintenance ? "sqlite-maintenance" : "agent-embedded",
+              createdAt: "2026-12-18T00:00:00.000Z",
+            }
+          : undefined,
+    );
     readGatewayOwnerLease.mockImplementation(() =>
       monotonicClock.nowMs < readyAtMs ? undefined : foregroundOwner("migrated-owner"),
     );
@@ -552,8 +600,6 @@ it.each(
     "unknown owner": () =>
       readActiveGatewayLockIdentity.mockRejectedValue(new Error("owner identity unavailable")),
     "legacy owner": () => readActiveGatewayLockIdentity.mockResolvedValue(legacyOwner()),
-    "migration inspection failure": () =>
-      readActiveGatewayLockIdentity.mockRejectedValue(new Error("unavailable")),
   }),
 )("preserves startup grace for %s on a busy port", async (_reason, setup) => {
   readCommand.mockResolvedValue(null);

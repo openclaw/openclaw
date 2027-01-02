@@ -37,7 +37,6 @@ afterEach(async () => {
     await Promise.allSettled(ownedWork.splice(0));
   }
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 function createQueue(
   storePath = "store",
@@ -72,7 +71,7 @@ function createQueue(
     );
     return { entered: entered.promise, release: () => release.resolve(), pending };
   };
-  const record = (label: string, keys?: string[]) =>
+  const record = (label: string, keys: string[]) =>
     write(label, async () => void order.push(label), { keys });
   return { queues, write, record, held, order };
 }
@@ -149,6 +148,23 @@ it("preserves reentrant timing and queues ordinary nested writes across chunks",
   expect(queues.size).toBe(0);
 });
 
+it.each(["destination", "store", "pending"])("orders deferred moves (%s)", async (key) => {
+  const { write, record, order } = createQueue();
+  const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0);
+  clock.mockReturnValue(key === "pending" ? 0 : 10);
+  const onKeysResolved = vi.fn();
+  const move = write("move", async () => order.push("move"), {
+    keys: ["source"],
+    resolveKeys: async () => (key === "store" ? undefined : ["destination"]),
+    onKeysResolved,
+  });
+  await Promise.all([move, record("read", ["destination"])]);
+  expect(onKeysResolved).toHaveBeenCalledExactlyOnceWith(
+    key === "store" ? undefined : ["source", "destination"],
+  );
+  expect(order).toEqual(["move", "read"]);
+});
+
 it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost) => {
   const sibling = await siblingModule("shared-turn-budget");
   const queues = new Map<string, StoreWriterQueue>();
@@ -220,21 +236,40 @@ it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost)
 });
 
 it("admits disjoint keys without bypassing an earlier overlapping waiter", async () => {
-  vi.useFakeTimers();
   const { record, held, order } = createQueue();
   const first = held("first", ["a"]);
   const joined = held("joined", ["a", "b"]);
   const follower = record("follower", ["b"]);
-  const independent = record("independent", ["c"]);
-  await vi.advanceTimersByTimeAsync(0);
+  await record("independent", ["c"]);
   expect(order).toEqual(["first", "independent"]);
   first.release();
   await joined.entered;
-  await independent;
   expect(order).toEqual(["first", "independent", "joined"]);
   joined.release();
   await Promise.all([first.pending, joined.pending, follower]);
   expect(order).toEqual(["first", "independent", "joined", "follower"]);
+});
+
+it("reports a provisional conflict with an earlier queued writer before resolving keys", async () => {
+  const { held, write, order } = createQueue();
+  const first = held("first", ["a"]);
+  const queued = held("queued", ["a", "source"]);
+  const seen = Promise.withResolvers<boolean>();
+  const later = write("later", async () => order.push("later"), {
+    keys: ["target", "source"],
+    resolveKeys: async (contended) => {
+      seen.resolve(contended);
+      return ["alias"];
+    },
+  });
+  expect(await seen.promise).toBe(true);
+  expect(order).toEqual(["first"]);
+  first.release();
+  await queued.entered;
+  expect(order).toEqual(["first", "queued"]);
+  queued.release();
+  await later;
+  expect(order).toEqual(["first", "queued", "later"]);
 });
 
 it("holds a full-store barrier until every keyed writer settles and excludes later keys", async () => {

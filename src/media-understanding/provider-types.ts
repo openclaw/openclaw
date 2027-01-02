@@ -52,7 +52,6 @@ export type ImagesDescriptionRequest = {
   agentId?: string;
   agentDir: string;
   workspaceDir?: string;
-  /** Agent-owned runtime handle carried opaquely through media provider requests. */
   preparedModelRuntime?: Readonly<{
     agentDir: string;
     workspaceDir?: string;
@@ -66,7 +65,6 @@ export type StructuredExtractionRequest = Omit<
   ImagesDescriptionRequest,
   "images" | "prompt" | "maxTokens" | "agentId" | "workspaceDir" | "preparedModelRuntime"
 > & {
-  /** Image-first extraction input; callers must include at least one image. */
   input: StructuredExtractionInput[];
   instructions: string;
   schemaName?: string;
@@ -78,9 +76,8 @@ export type MediaUnderstandingProviderAuthContext = ProviderResolveSyntheticAuth
 
 export type MediaUnderstandingProvider = MediaUnderstandingProviderMetadata & {
   id: string;
-  /** Add image capability from this request's configured model inputs, not registration config. */
+  autoSelect?: boolean | Partial<Record<MediaUnderstandingCapability, boolean>>;
   inheritConfiguredImageCapability?: boolean;
-  /** Narrow capability-less shared entries; undefined preserves all effective capabilities. */
   sharedEntryCapabilities?: MediaUnderstandingCapability[];
   resolveAuth?: (
     ctx: MediaUnderstandingProviderAuthContext,
@@ -90,10 +87,7 @@ export type MediaUnderstandingProvider = MediaUnderstandingProviderMetadata & {
     ctx: MediaUnderstandingProviderAuthContext,
   ) => MediaUnderstandingProviderSyntheticAuthResult | null | undefined;
   transcribeAudio?: (req: AudioTranscriptionRequest) => Promise<AudioTranscriptionResult>;
-  /** Checks provider-owned credentials and transport settings without uploading audio. */
   isAudioConfigured?: (context: AudioTranscriptionConfigContext) => boolean | Promise<boolean>;
-  /** Called after file loading. Result.error is only a rejection before audio upload;
-   * upload/HTTP failures must throw and stop automatic provider selection. */
   transcribeAudioWithContext?: (
     req: AudioTranscriptionContext,
   ) => Promise<Result<AudioTranscriptionResult, unknown>>;

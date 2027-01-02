@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
+import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import {
@@ -64,8 +65,6 @@ async function runTurn(
   return { live: text(live), stored: text(stored), sent: text(sent), path };
 }
 
-// Results the tool never produced reach the model and the transcript bounded, with the
-// full text saved to a file the model can read.
 describe("session tool-result bound", () => {
   it.each<[string, () => Promise<TurnResult>]>([
     [
@@ -106,6 +105,34 @@ describe("session tool-result bound", () => {
     expect(live).toContain(`Full output: ${path}`);
     expect(live).toMatch(/LAST/u);
     expect(await fs.readFile(path, "utf8")).toContain(huge);
+    expect(stored).toBe(live);
+    expect(sent).toBe(live);
+  });
+
+  it("shortens a thrown error for the model but not for result hooks", async () => {
+    const seen: string[] = [];
+    const [definition] = toToolDefinitions([
+      {
+        name: "failing_tool",
+        label: "Failing",
+        description: "Throws a long error",
+        parameters,
+        execute: async () => {
+          throw new Error(huge);
+        },
+      },
+    ]);
+    const { live, stored, sent, path } = await runTurn(definition!, (api) => {
+      api.on("tool_result", (event) => {
+        seen.push(JSON.stringify(event.content));
+      });
+    });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.length).toBeGreaterThan(huge.length);
+    expect(live.length).toBeLessThanOrEqual(2_300);
+    expect(live).toContain(`Full output: ${path}`);
+    expect(JSON.parse(await fs.readFile(path, "utf8")).error).toBe(huge);
     expect(stored).toBe(live);
     expect(sent).toBe(live);
   });

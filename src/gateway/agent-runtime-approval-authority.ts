@@ -8,7 +8,6 @@ import {
 
 export type AgentRuntimeApprovalAuthorityValidator = (identity: AgentRuntimeIdentity) => boolean;
 
-/** Builds the use-time approval gate from the run owner and canonical worker store. */
 export function createAgentRuntimeApprovalAuthorityValidator(
   placements?: WorkerTurnExecutionIdentityStore,
 ): AgentRuntimeApprovalAuthorityValidator {

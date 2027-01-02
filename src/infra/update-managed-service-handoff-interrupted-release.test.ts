@@ -33,7 +33,6 @@ async function interruptedSwitch() {
     ["r3", "2026.12.2"],
   ] as const) {
     releases[id] = fixture.addRelease(id, version);
-    // A verifiable installed package, as the helper checks before restarting it.
     await writePackageRoot(releases[id], version);
   }
   fixture.linkTo("r1");
@@ -83,7 +82,6 @@ describe.skipIf(process.platform === "win32")(
         status: "succeeded",
         recovery: { serviceRestartSafe: true, version: "2026.12.1" },
       });
-      // Post-core repair runs from the release the link names.
       expect(finalize).toHaveBeenCalledTimes(1);
     });
 
@@ -105,7 +103,6 @@ describe.skipIf(process.platform === "win32")(
         { trigger: "cli", target: { kind: "package", version: "2026.12.1" } },
         { env },
       );
-      // The package manager retires the generation it replaced.
       fs.rmSync(path.dirname(path.dirname(oldRoot)), { recursive: true });
       const finalize = vi.fn(async () => readManagedHandoffUpdateRun(run.runId));
       await expect(

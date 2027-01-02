@@ -1,7 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { uploadBatchJsonlFile } from "./batch-upload.js";
 import { withRemoteHttpResponse } from "./remote-http.js";
-import { expectPendingResponseAbort } from "./response-snippet.test-harness.js";
+import {
+  expectPendingResponseAbort,
+  streamingTextResponse,
+} from "./response-snippet.test-harness.js";
 
 vi.mock("./remote-http.js", () => ({
   withRemoteHttpResponse: vi.fn(),
@@ -22,27 +25,18 @@ function respond(response: Response) {
   remoteHttpMock.mockImplementationOnce(async (params) => await params.onResponse(response));
 }
 
-function streamingTextResponse(params: {
-  body: string;
-  status: number;
-  headers?: HeadersInit;
-  onCancel: () => void;
-}): Response {
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode(params.body));
-    },
-    cancel: params.onCancel,
-  });
-  return new Response(stream, { status: params.status, headers: params.headers });
-}
-
 beforeEach(() => vi.clearAllMocks());
 
 it("wraps malformed file-upload JSON with the request error prefix", async () => {
   respond(new Response("{ nope", { status: 200 }));
 
   await expect(upload()).rejects.toThrow("file upload failed: malformed JSON response");
+});
+
+it.each([null, { id: 123 }])("rejects an invalid file-upload response %j", async (payload) => {
+  respond(Response.json(payload));
+
+  await expect(upload()).rejects.toThrow(/^file upload failed: missing file id$/);
 });
 
 it.each([

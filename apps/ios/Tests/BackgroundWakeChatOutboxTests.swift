@@ -189,6 +189,81 @@ struct BackgroundWakeChatOutboxTests {
 }
 
 extension BackgroundWakeChatOutboxTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func `a queued send names its session only to a Gateway that knows the field`(isKnown: Bool) async throws {
+        let (sent, continuation) = AsyncStream<(session: String?, mentions: [OpenClawChatHumanMention])>.makeStream()
+        let socketSession = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+                guard sendIndex > 0 else { return }
+                let data: Data = switch message {
+                case let .data(value): value
+                case let .string(value): Data(value.utf8)
+                @unknown default: throw URLError(.cannotParseResponse)
+                }
+                let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                if request["method"] as? String == "chat.send" {
+                    let params = request["params"] as? [String: Any]
+                    let mentions = try JSONSerialization.data(withJSONObject: params?["mentions"] ?? [])
+                    try continuation.yield((
+                        params?["expectedSessionId"] as? String,
+                        JSONDecoder().decode([OpenClawChatHumanMention].self, from: mentions)))
+                }
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": #require(request["id"] as? String), "ok": true,
+                    "payload": ["runId": "queued", "status": "started"],
+                ] as [String: Any])))
+            }, receiveHook: { socket, receiveIndex in
+                if receiveIndex == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                return .data(GatewayWebSocketTestSupport.connectOkData(
+                    id: socket.snapshotConnectRequestID() ?? "connect",
+                    methods: ["chat.send"],
+                    capabilities: [
+                        "chat-send-routing-contract", "session-settings-cas-v1", "chat-input-custody-v1",
+                    ] + (isKnown ? ["chat.send.requireIdle"] : []),
+                    scopes: ["operator.read", "operator.write"]))
+            })
+        })
+        let gateway = GatewayNodeSession()
+        let gatewayID = "expected-session-\(UUID().uuidString)"
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
+        try await gateway.connect(
+            url: #require(URL(string: "ws://expected-session-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: socketSession),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        let transport = IOSGatewayChatTransport(
+            gateway: gateway, globalAgentId: "main", outboxGatewayID: gatewayID)
+        guard case let .available(lease) = await transport.acquireOutboxRouteLease() else {
+            await gateway.disconnect()
+            Issue.record("no route")
+            return
+        }
+        var target = OpenClawChatSendTarget(
+            agentID: "main", expectedSessionRoutingContract: nil, expectedSessionSettings: nil)
+        target.expectedSessionID = "session"
+        target.mentions = [.init(profileId: "sam", start: 0, end: 4)]
+        _ = try await lease.sendMessage(
+            sessionKey: "agent:main:main",
+            target: target,
+            message: "@Sam written offline",
+            thinking: "off",
+            idempotencyKey: "queued",
+            attachments: [])
+        await gateway.disconnect()
+        continuation.finish()
+        var received: [(session: String?, mentions: [OpenClawChatHumanMention])] = []
+        for await request in sent {
+            received.append(request)
+        }
+        #expect(received.map(\.session) == [isKnown ? "session" : nil])
+        #expect(received.map(\.mentions) == [target.mentions])
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func `background drain bounds health reconnect after a sending socket is lost`() async throws {
         let answers = WakeChatGateway()

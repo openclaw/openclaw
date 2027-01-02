@@ -7,7 +7,7 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
@@ -207,7 +207,6 @@ it.each(["render", "click"] as const)(
     await vi.advanceTimersByTimeAsync(0);
     expect(fetch).toHaveBeenCalledTimes(1);
     if (trigger === "render") {
-      // Claim the elapsed retry before its queued timer runs.
       vi.setSystemTime(Date.now() + 5_000);
       onMediaChange();
     } else {
@@ -256,7 +255,9 @@ it("replaces failed native images with unavailable cards and offers local retry"
   );
   expect(card?.textContent).toContain("Couldn’t load this image. Try again.");
   expect(container.querySelector('img[alt="Local image"]')).toBeNull();
-  expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1);
+  await waitForSolid(() =>
+    expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1),
+  );
   for (const [index, frame] of container
     .querySelectorAll<HTMLElement>(".chat-image-frame")
     .entries()) {
@@ -374,7 +375,7 @@ it("retries signed artifact downloads without forwarding gateway or requester cr
   expect(imageElement()?.getAttribute("src")).toMatch(/^blob:/u);
 });
 
-it("keeps the artifact's source session in its shared image identity", async () => {
+it("reads an inherited image through the fork showing it", async () => {
   const artifactId = crypto.randomUUID();
   const resolveArtifactDownload = vi.fn<NonNullable<ImageRenderOptions["resolveArtifactDownload"]>>(
     async () => ({
@@ -382,21 +383,16 @@ it("keeps the artifact's source session in its shared image identity", async () 
       blob: new Blob(["png"], { type: "image/png" }),
     }),
   );
-  draw(
-    ["agent:main:first", "agent:main:second"].map((sessionKey) => ({
-      artifactId,
-      url: `/api/chat/media/outgoing/${encodeURIComponent(sessionKey)}/fixture/full`,
-    })),
-    { sessionKey: "agent:main:main", resolveArtifactDownload },
-  );
+  draw([{ artifactId, url: managedSource() }], {
+    sessionKey: "agent:main:fork",
+    resolveArtifactDownload,
+  });
   intersections[0]!();
-  intersections[1]!();
   await vi.advanceTimersByTimeAsync(0);
   expect(resolveArtifactDownload.mock.calls.map(([params]) => params.sessionKey)).toEqual([
-    "agent:main:first",
-    "agent:main:second",
+    "agent:main:fork",
   ]);
-  expect(new Set([...container.querySelectorAll("img")].map((image) => image.src)).size).toBe(2);
+  expect(imageElement()?.getAttribute("src")).toMatch(/^blob:/u);
 });
 
 it("keeps an artifact-only viewer rendition alive when its inline tile rerenders and reopens", async () => {
@@ -421,16 +417,15 @@ it("keeps an artifact-only viewer rendition alive when its inline tile rerenders
   const opened = onOpenImage.mock.calls[0]![0];
   expect(opened.src).toBe(preview);
   const pending = opened.loadDisplayImage!();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(resolveArtifactDownload.mock.calls.map(([request]) => request.previewWidth)).toEqual([
-    480, 960,
-  ]);
+  await vi.waitFor(() =>
+    expect(resolveArtifactDownload.mock.calls.map(([request]) => request.previewWidth)).toEqual([
+      480, 960,
+    ]),
+  );
   const signal = resolveArtifactDownload.mock.calls[1]![1]!;
   expect(signal.aborted).toBe(false);
 
   draw([{ ...image }], { ...options });
-  // Reopening reacquires the inline rendition with the same pane subscriber
-  // while the earlier viewer request is still pending.
   imageButton().click();
   await vi.advanceTimersByTimeAsync(0);
   expect(signal.aborted).toBe(false);
@@ -742,8 +737,6 @@ describe("message attachment availability", () => {
       "mediaTicket=original",
     );
 
-    // A background tab resumes after its scheduled refresh, then a second pane
-    // mounts after expiry while that late renewal is still in flight.
     vi.setSystemTime(startedAt + 59_000);
     first.draw();
     expect(fetchMock).toHaveBeenCalledTimes(2);

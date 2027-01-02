@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-gpt-live-subscription
+extends: openclaw/base
+appliesTo:
+  providers: [openai]
+  runtimes: [embedded]
+  tasks: [realtime]
+  classes: ["openclaw:openai-gpt-live-subscription"]
+spec:
+  common:
+    behavior:
+      realtime:
+        mode: delegation
+        voice: cove

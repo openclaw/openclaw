@@ -13,8 +13,6 @@ function resolveWindowsSystemExecutable(name: string): string {
   return path.win32.join(systemRoot || "C:\\Windows", "System32", name);
 }
 
-// `wxc-exec --probe` can exit 0 even when detection fails; only a selected tier
-// means this host can run MXC sandboxes.
 function probeMxcIsolationTier(executablePath: string): { tier: string; warnings: string[] } {
   const notReady = (reason: string, cause?: unknown) =>
     new Error(
@@ -56,14 +54,6 @@ function probeMxcIsolationTier(executablePath: string): { tier: string; warnings
   return { tier, warnings };
 }
 
-// AppContainer processes need directory-traversal/list rights on the system
-// drive root (C:\) to enumerate directories inside the sandbox.
-// `wxc-host-prep prepare-system-drive` adds ACEs for the well-known
-// ALL APPLICATION PACKAGES (S-1-15-2-1) and ALL RESTRICTED APPLICATION PACKAGES
-// (S-1-15-2-2) SIDs. Without this, directory listing (e.g. `dir`) inside the
-// sandbox fails with "Access is denied". This is advisory: the sandbox still
-// runs basic cmd.exe read/write workloads without it, so a missing grant warns
-// rather than blocking activation.
 function isSystemDrivePrepared(): boolean {
   const systemDrive = process.env.SystemDrive || "C:";
   let output: string;
@@ -75,12 +65,8 @@ function isSystemDrivePrepared(): boolean {
       windowsHide: true,
     });
   } catch {
-    // If icacls itself fails, assume prepared rather than emitting a spurious
-    // warning on a host we cannot probe.
     return true;
   }
-  // Look for the well-known ALL APPLICATION PACKAGES SID (S-1-15-2-1) or its
-  // display name. Both forms can appear depending on OS locale/version.
   return output.includes("S-1-15-2-1") || output.includes("APPLICATION PACKAGES");
 }
 
@@ -101,7 +87,6 @@ export function prepareMxcHost(executablePath: string): void {
       `[mxc] MXC sandbox is using the ${probe.tier} isolation tier: ${probe.warnings.join("; ")}`,
     );
   }
-  // Advisory: missing AppContainer directory access does not block activation.
   if (!isSystemDrivePrepared()) {
     console.warn(systemDrivePrepWarning(process.env.SystemDrive || "C:"));
   }

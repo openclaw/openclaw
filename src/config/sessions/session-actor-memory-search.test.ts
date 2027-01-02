@@ -22,7 +22,6 @@ import {
   readSessionTranscriptCorpusInWorker,
   resolveMemorySessionTargetsInWorker,
 } from "./session-transcript-inventory-runtime.js";
-import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   reconcileSessionTranscriptIndexes,
@@ -31,19 +30,13 @@ import {
 } from "./session-transcript-reconcile.js";
 import { searchSessionTranscripts } from "./session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
+import { timedMessageEvent } from "./transcript-message.test-support.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory search opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory search allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory search opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory search allocated a worker"));
 
 describe("actor-owned transcript search", () => {
   const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
@@ -219,10 +212,9 @@ describe("actor-owned transcript search", () => {
     {
       const database = { agentId, path: storePath };
       startSessionTranscriptIndexReconcile(database);
-      expect(await readSessionTranscriptIndexStatus(database)).toBe(false);
+      await waitForSessionTranscriptIndexReconcile(database);
       expect(isSessionTranscriptIndexReconcileRunning(database)).toBe(false);
       expect(await reconcileSessionTranscriptIndexes(database)).toEqual({ reconciledSessions: 0 });
-      await waitForSessionTranscriptIndexReconcile(database);
     }
     await append(
       session.storage,
@@ -265,13 +257,8 @@ describe("Memory export from the session actor", () => {
       memorySessionActorOwners.closeDatabase(owner);
     }
   });
-  const message = (id: string, text: string) => ({
-    type: "message",
-    id,
-    parentId: null,
-    timestamp: "2026-10-11T00:00:00.000Z",
-    message: { role: "user", content: text },
-  });
+  const message = (id: string, text: string) =>
+    timedMessageEvent(id, null, "2026-10-11T00:00:00.000Z", { role: "user", content: text });
 
   async function fixture(
     target = scope,

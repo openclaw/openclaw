@@ -1,4 +1,3 @@
-// Whatsapp tests cover index plugin behavior.
 import { describe, expect, it } from "vitest";
 import { whatsappPlugin } from "./channel-plugin-api.js";
 
@@ -13,6 +12,8 @@ describe("whatsapp bundled entries", () => {
       noopPrefixes: [
         "channels.whatsapp",
         "channels.whatsapp.accounts.*.allowFrom",
+        "channels.whatsapp.accounts.*.groups",
+        "channels.whatsapp.accounts.*.direct",
         "messages.inbound",
         "messages.ackReactionScope",
       ],

@@ -643,7 +643,6 @@ describe("ComposerDictationOwner", () => {
       expect(controller.startDirect()).toBe(true);
       await waitForFast(() => expect(getUserMedia).toHaveBeenCalledOnce());
 
-      // The permission prompt blurs the page while the microphone is still opening.
       window.dispatchEvent(new Event("blur"));
       vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
@@ -711,7 +710,6 @@ describe("ComposerDictationOwner", () => {
     expect(stopTrack).not.toHaveBeenCalled();
     expect(onCommit).not.toHaveBeenCalled();
     request.mockClear();
-    // Even if the browser reuses the input buffer, the relay receives one packet in capture order.
     const frame = new Float32Array(samplesPerFrame);
     for (let i = 0; i < 4096 / samplesPerFrame; i++) {
       captureAudio(frame.fill(i % 2 ? -1 : 1));
@@ -726,16 +724,21 @@ describe("ComposerDictationOwner", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(request).not.toHaveBeenCalled();
 
-    void controller.finishActive();
-    // Further focus/visibility events must not discard or duplicate the stopped result.
+    const upload = createDeferred();
+    request.mockReturnValueOnce(upload.promise);
+    const finished = controller.finishActive();
     window.dispatchEvent(new Event("blur"));
     document.dispatchEvent(new Event("visibilitychange"));
     expect(controller).toMatchObject({ finalizing: false, locksComposer: false });
     expect(stopTrack).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(onCommit).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    upload.resolve();
+    await waitForFast(() => expectClosed());
     transcript("next words");
     emit({ type: "close", reason: "completed" });
-    await waitForFast(() => expectClosed());
+    await finished;
     expectAppended();
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "talk.session.appendAudio",

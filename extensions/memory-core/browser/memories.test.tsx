@@ -89,6 +89,7 @@ it("loads changed locales without replacing the search input or its draft", asyn
   expect(originalInput.placeholder).toBe("Search this agent’s memories");
   search("Ada", false);
   update({ locale: "fr" });
+  await vi.dynamicImportSettled();
   await waitForSolid(() =>
     expect(originalInput.placeholder).toBe("Rechercher dans les souvenirs de cet agent"),
   );

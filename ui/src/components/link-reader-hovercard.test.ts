@@ -281,13 +281,13 @@ describe("openclaw-link-reader-hovercard-provider", () => {
   it.each([
     {
       url: href + "#issuecomment-123",
-      label: "PR openclaw/openclaw#99816",
+      label: "Preview not available",
       reader: github,
       branded: true,
     },
     {
       url: "https://github.com/openclaw/openclaw/issues/99815",
-      label: "Issue openclaw/openclaw#99815",
+      label: "Preview not available",
       reader: github,
       branded: true,
     },
@@ -297,7 +297,7 @@ describe("openclaw-link-reader-hovercard-provider", () => {
       reader: forge,
       branded: false,
     },
-  ])("caches the failed preview with its identity and source link for $label", async (scenario) => {
+  ])("caches the failed preview with its identity and source link for $url", async (scenario) => {
     const { anchor, provider } = createLink(scenario.url, [scenario.reader]);
     const message = "GitHub API rate limit reached. Retry after 40 minutes.";
     const request = connect(
@@ -305,12 +305,12 @@ describe("openclaw-link-reader-hovercard-provider", () => {
       vi.fn().mockRejectedValue(new GatewayRequestError({ code: "UNAVAILABLE", message })),
     );
     await hover(anchor);
-    expect(card()?.textContent).toContain("Couldn’t load preview");
-    expect(card()?.textContent).toContain(message);
+    const status = scenario.branded ? scenario.label : message;
+    expect(card()?.textContent?.includes(message)).toBe(!scenario.branded);
     const source = card()?.querySelector(".link-reader-hovercard__error-source");
     expect(source?.textContent?.trim()).toBe(scenario.label);
     expect(Boolean(source?.querySelector("svg.icon--filled"))).toBe(scenario.branded);
-    expect(card()?.querySelector('[role="status"]')?.textContent).toBe(message);
+    expect(card()?.querySelector('[role="status"]')?.textContent).toBe(status);
     const externalLink = card()?.querySelector<HTMLAnchorElement>("a");
     expect(externalLink?.textContent?.trim()).toBe("Open on " + scenario.reader.label);
     expect(externalLink?.href).toBe(scenario.url);
@@ -320,13 +320,33 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     await vi.advanceTimersByTimeAsync(120);
     expect(card()).toBeNull();
     await hover(anchor);
-    expect(card()?.textContent).toContain(message);
+    expect(card()?.textContent).toContain(status);
     expect(request).toHaveBeenCalledTimes(1);
     leave(anchor);
     await vi.advanceTimersByTimeAsync(30_000);
     await hover(anchor);
     expect(request).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["github-identity", "gateway-suspending", "gateway-restarting", "unknown"])(
+    "uses the failure reason, not the text, for %s",
+    async (reason) => {
+      const { anchor, provider } = createLink();
+      const message = "Reconnect the GitHub identity in Settings.";
+      connect(
+        provider,
+        vi
+          .fn()
+          .mockRejectedValue(
+            new GatewayRequestError({ code: "UNAVAILABLE", message, details: { reason } }),
+          ),
+      );
+      await hover(anchor);
+      expect(card()?.querySelector('[role="status"]')?.textContent).toBe(
+        reason === "unknown" ? "Preview not available" : message,
+      );
+    },
+  );
 
   it.each([
     null,
@@ -337,7 +357,7 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     const { anchor, provider } = createLink();
     connect(provider, vi.fn().mockResolvedValue(value));
     await hover(anchor);
-    expect(card()?.textContent).toContain("Couldn’t load preview");
+    expect(card()?.textContent).toContain("Preview not available");
     expect(card()?.textContent).not.toContain("Wrong");
   });
 
@@ -422,7 +442,6 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(card()).toBeNull();
     const signal = new AbortController().signal;
-    // Fill the same cache without creating 100 disposable hovercard portals.
     for (let index = 1; index <= 100; index++) {
       await provider.prefetch(
         { href: "https://github.com/openclaw/openclaw/issues/" + index, reader: github },

@@ -831,9 +831,6 @@ export async function ensureOnboardingPluginInstalled(
     let clawhubSpecs:
       | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
       | undefined;
-    const onFallback = async (message: string) => {
-      await prompter.note(message, t("wizard.plugins.installTitle"));
-    };
     const { attempt: installOutcome, source: installedSource } = await installWithSourceFallback({
       sources,
       install: async (
@@ -870,11 +867,10 @@ export async function ensureOnboardingPluginInstalled(
             attempt.status === "completed" &&
             !attempt.result.ok &&
             isUnavailableClawHubTarget(attempt.result),
-          onFallback,
         });
       },
       result: (attempt) => (attempt.status === "completed" ? attempt.result : { ok: false }),
-      onFallback,
+      onFallback: (message) => prompter.note(message, t("wizard.plugins.installTitle")),
     });
     if (installOutcome.status === "timed_out") {
       return await reportPluginInstallTimeout(params, installedSource.spec);

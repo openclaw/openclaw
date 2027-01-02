@@ -68,7 +68,6 @@ export function resolveSubagentKillTargetState(
   };
 }
 
-/** Preserves execution end time, except when a paused run was killed after its yield. */
 export function resolveKilledSubagentTaskEndedAt(entry: SubagentRunRecord): number | undefined {
   if (entry.killReconciliation) {
     return entry.killReconciliation.killedAt;
@@ -100,7 +99,6 @@ export async function emitSubagentProgressEndedHook(entry: SubagentRunRecord): P
   if (!hookRunner?.hasHooks("subagent_progress")) {
     return;
   }
-  // The plugin hook contract keeps its own vocabulary; only a stop overrides the outcome.
   const outcome =
     subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome) === "killed"
       ? "killed"
@@ -145,8 +143,6 @@ export async function emitSubagentEndedHookOnce(params: {
     return false;
   }
 
-  // In-flight guard prevents concurrent completion paths from double-emitting
-  // the hook before endedHookEmittedAt is persisted.
   params.inFlightOwners.add(owner);
   try {
     const hookRunner = getGlobalHookRunner();

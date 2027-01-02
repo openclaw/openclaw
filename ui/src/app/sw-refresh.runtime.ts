@@ -1,6 +1,8 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { controlUiWorkerActivationRetires } from "../build-info.ts";
+import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { deriveDefaultGatewayUrl } from "./settings.ts";
 import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 declare global {
@@ -18,7 +20,6 @@ function probeWorker(worker: ServiceWorker, ports: MessagePort[] = []) {
   const connection = navigator.connection;
   if (connection && !observedConnections.has(connection)) {
     observedConnections.add(connection);
-    // Document-lifetime listener: changing network class need not fire "online".
     listen(connection, "change", () => {
       const controller = navigator.serviceWorker?.controller;
       if (controller) {
@@ -29,6 +30,7 @@ function probeWorker(worker: ServiceWorker, ports: MessagePort[] = []) {
   worker.postMessage(
     {
       type: "sw-version-probe",
+      signedIn: loadCurrentDeviceAuthToken(deriveDefaultGatewayUrl().pageUrl) !== null,
       offlinePrecache: {
         saveData: connection?.saveData === true,
         effectiveType: connection?.effectiveType,
@@ -63,8 +65,6 @@ async function readWorkerBuild(worker: ServiceWorker): Promise<unknown> {
   let stopMessage: (() => void) | undefined;
   try {
     return await new Promise<unknown>((resolve) => {
-      // Older workers do not answer probes. Bound the wait and release both
-      // ports so an unavailable worker cannot strand terminal reconnect work.
       timeout = setTimeout(() => resolve(null), 1_000);
       stopMessage = listen(channel.port1, "message", (event) => resolve(event.data));
       channel.port1.start();
@@ -87,7 +87,6 @@ async function reconcileActiveWorker(
     return false;
   }
   const message = await readWorkerBuild(worker);
-  // Activation or foreground recovery picks up a replacement after this query.
   if (
     !isCurrent() ||
     registration.active !== worker ||
@@ -95,13 +94,11 @@ async function reconcileActiveWorker(
   ) {
     return false;
   }
-  // A worker must not supersede a target established by the Gateway handshake.
   return scheduleStaleChunkReload({
     canReload: () => isCurrent() && registration.active === worker,
   });
 }
 
-/** Returns true only when recovery actually admitted a document reload. */
 export async function refreshControlUiServiceWorker(): Promise<boolean> {
   let current = true;
   try {
@@ -127,15 +124,11 @@ async function refresh(isCurrent: () => boolean): Promise<boolean> {
   if (!registration || !isCurrent()) {
     return false;
   }
-  // A freshly loaded document can already be newer than the active worker.
-  // Let its installing replacement settle before comparing build identities.
   let replacement = registration.installing ?? registration.waiting;
   if (!replacement) {
     try {
       await registration.update();
     } catch (error) {
-      // A failed update check must not hide a replacement that already activated
-      // while the page slept. Preserve the failure unless recovery can proceed.
       if (await reconcileActiveWorker(registration, isCurrent)) {
         return true;
       }
@@ -149,6 +142,5 @@ async function refresh(isCurrent: () => boolean): Promise<boolean> {
   if (replacement && !(await waitForReplacementWorker(replacement))) {
     return false;
   }
-  // Query even when no update was discovered: activation may be long finished.
   return reconcileActiveWorker(registration, isCurrent);
 }

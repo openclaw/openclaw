@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Rejects changelog thanks entries that credit automation or organization handles.
 import fs from "node:fs";
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "../src/infra/directory-walk.ts";
@@ -26,10 +25,8 @@ const THANKED_HANDLE_PATTERN = /@([-_/A-Za-z0-9]+(?:\[bot\])?)/giu;
 type ThanksOptions = { docsMirror?: boolean };
 
 export function isForbiddenChangelogThanksHandle(handle: string, _options: ThanksOptions = {}) {
-  // Keep the docsMirror input for callers; all formats now permit verified human credit.
   const normalized = handle.toLowerCase();
   if (normalized === "" || normalized === "null") {
-    // Empty/null input is not a GitHub handle, but the shell query path may pass it through.
     return true;
   }
   return (
@@ -55,8 +52,6 @@ export function findForbiddenChangelogThanks(content: string, options: ThanksOpt
       if (thanksStart < 0) {
         return null;
       }
-      // Author credit may precede a Thanks clause. Only classify handles that
-      // the line actually thanks.
       const thanksText = text.slice(thanksStart);
       for (const match of thanksText.matchAll(THANKED_HANDLE_PATTERN)) {
         const handle = match[1];
@@ -72,8 +67,6 @@ export function findForbiddenChangelogThanks(content: string, options: ThanksOpt
 export const CHANGELOG_ATTRIBUTION_NEXT_STEP =
   "Use verified human GitHub credits, including human maintainers; never thank bots.";
 
-// Shared by pnpm check (working tree) and the release dispatch gate (candidate SHA)
-// so initial notes, frozen records, and docs mirrors apply the same human-credit policy.
 export function findChangelogAttributionViolations(
   files: Iterable<{ path: string; content: string }>,
 ) {

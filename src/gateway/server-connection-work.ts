@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   getGatewayServiceInstallation,
   withGatewayServiceInstallation,
@@ -6,17 +7,18 @@ import { captureSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worke
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { settlesWithin } from "../shared/settle-within.js";
+import { WEBSOCKET_CLOSE_GRACE_MS } from "./server-constants.js";
 
-/** Owns received work and connection cleanup until this Gateway generation settles. */
 export class GatewayConnectionWork extends AsyncWorkScope {
   private readonly spawnBroker = getSpawnBroker();
   private readonly installationContext = { installation: getGatewayServiceInstallation() };
   private readonly runWithReadOnlyWorkers = captureSqliteReadOnlyWorkerScope();
-  private readonly connections = new Set<() => void>();
+  private readonly connections = new Map<() => void, string | undefined>();
+  private readonly requests = new Map<Promise<unknown>, string>();
   private failure: { error: unknown } | undefined;
 
   override track<T>(run: () => T | Promise<T>): Promise<T> {
-    // Socket callbacks retain host facts and workers, never startup or requester authority.
     return runWithSpawnBroker(this.spawnBroker, () =>
       super.track(() =>
         this.runWithReadOnlyWorkers(() =>
@@ -26,9 +28,15 @@ export class GatewayConnectionWork extends AsyncWorkScope {
     );
   }
 
+  trackRequest<T>(connId: string, run: () => T | Promise<T>): Promise<T> {
+    const request = this.track(run);
+    const settled = () => this.requests.delete(request);
+    this.requests.set(request, connId);
+    void request.then(settled, settled);
+    return request;
+  }
+
   trackCleanup(run: () => Promise<void>): Promise<void> {
-    // Settled request errors are outcomes, not failed teardown. Only cleanup
-    // failure prevents the generation from declaring its dependencies releasable.
     return this.track(async () => {
       try {
         await run();
@@ -39,9 +47,9 @@ export class GatewayConnectionWork extends AsyncWorkScope {
     });
   }
 
-  registerConnection(close: () => void): () => void {
+  registerConnection(close: () => void, connId?: string): () => void {
     const closed = createDeferredCore();
-    this.connections.add(close);
+    this.connections.set(close, connId);
     void this.track(() => closed.promise);
     return () => {
       this.connections.delete(close);
@@ -51,16 +59,26 @@ export class GatewayConnectionWork extends AsyncWorkScope {
 
   override async drain(): Promise<void> {
     this.beginClose();
-    // Connection-dependent owners finish their node cleanup before this boundary.
-    // Disconnect then settles ordinary invokes; their finalizers still belong to us.
-    for (const close of this.connections) {
-      this.connections.delete(close);
-      try {
-        close();
-      } catch (error) {
-        this.failure ??= { error };
-      }
-    }
+    const replyWaitMs = resolveTimeoutMs("gateway.restart-reply-wait", WEBSOCKET_CLOSE_GRACE_MS);
+    await Promise.all(
+      [...this.connections].map(async ([close, connId]) => {
+        const requests = [...this.requests].filter(([, id]) => id === connId);
+        if (requests.length > 0) {
+          await settlesWithin(
+            Promise.allSettled(requests.map(([request]) => request)),
+            replyWaitMs,
+          );
+        }
+        if (!this.connections.delete(close)) {
+          return;
+        }
+        try {
+          close();
+        } catch (error) {
+          this.failure ??= { error };
+        }
+      }),
+    );
     await super.drain();
     if (this.failure) {
       throw new Error("Gateway connection work failed to close cleanly", {

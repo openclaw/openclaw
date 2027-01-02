@@ -25,6 +25,8 @@ export { CODEX_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 export { isFailedOAuthRefreshFence } from "../agents/auth-profiles/oauth-refresh-marker.js";
 export {
   decodeOpenAICodexJwtPayload,
+  resolveCodexChatgptUserId,
+  resolveCodexChatgptWorkspace,
   resolveOpenAICodexAuthIdentity,
 } from "./provider-openai-chatgpt-auth.js";
 
@@ -93,11 +95,12 @@ export function parseOAuthAuthorizationInput(
   let params = url?.searchParams;
   let code: string | undefined;
   let state: string | undefined;
-  if (url) {
-  } else if (/(?:^|[?&])(?:code|state|error)=/.test(value)) {
-    params = new URLSearchParams(value);
-  } else {
-    [code, state] = value.split("#", 2);
+  if (!url) {
+    if (/(?:^|[?&])(?:code|state|error)=/.test(value)) {
+      params = new URLSearchParams(value);
+    } else {
+      [code, state] = value.split("#", 2);
+    }
   }
   code = (params ? params.get("code") : code)?.trim() || undefined;
   state = (params ? params.get("state") : state)?.trim() || undefined;

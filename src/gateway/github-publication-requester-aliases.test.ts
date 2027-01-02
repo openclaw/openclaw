@@ -1,4 +1,3 @@
-// Register shared transport mocks before production publication owners load.
 // oxfmt-ignore
 import {
     githubPublicationTestMocks,
@@ -189,7 +188,6 @@ it.each(
     const prepare = mocks.prepareIdentity.getMockImplementation()!;
     let preparations = 0;
     if (change === "request cancelled during pull request lookup") {
-      // A first publication: no PR is found, so the publisher would push and create one next.
       f.hooks.onCommand = (argv) => {
         if (argv.some((arg) => arg.includes("pulls?head="))) {
           controller.abort(new Error("publication retry cancelled"));
@@ -199,7 +197,6 @@ it.each(
     mocks.prepareIdentity.mockImplementation(async (...args) => {
       const identity = await prepare(...args);
       preparations += 1;
-      // The first preparation admits the retry; the next belongs to its execution.
       if (preparations === 2) {
         if (change === "later alias removed") {
           await linkCanonicalUserProfileEmail(later, other.id);

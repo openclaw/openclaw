@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { sessionsResult as sessionListFixture } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient as clientWithRequest } from "../../test-helpers/gateway-client.ts";
 import {
@@ -15,13 +17,14 @@ import {
   makeRequestMock,
 } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
+import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
 
 useChatSendBrowserFixture();
 
-// Pasted-text cards are composer presentation; submit treats them as typed text.
 const pasteCard = (text: string): ChatAttachment => ({
   id: "paste-card",
   mimeType: "text/plain",
@@ -50,11 +53,57 @@ it("appends a pasted-text card after the draft without shifting recipients", asy
     message: expected,
     mentions: [recipient("profile-alex", expected.indexOf("@Alex"))],
   });
-  // Only real files upload: the annotation screenshot and the PDF, never the paste.
   expect(payload.attachments).toEqual([
     expect.objectContaining({ type: "image" }),
     expect.objectContaining({ fileName: "brief.pdf" }),
   ]);
+});
+
+it("edits the entire paste after a settings failure without resending the paste card", async () => {
+  const settings = createDeferred<boolean>();
+  const send = vi.fn(() => ({ status: "started" }));
+  const pasted = "  Original line\n" + "Remove this line\n".repeat(70) + "End of the note";
+  const host = makeChatHost({
+    requestHandlers: { "chat.send": send },
+    pendingSettingsPatches: { "agent:main": settings.promise },
+    chatMessage: "@Alex review this",
+    chatMentions: [recipient("alex")],
+    chatReplyTarget: { messageId: "quote", sourceMessageId: "entry-a", text: "Notes" },
+    chatAttachments: [pasteCard(pasted), createStagedAttachment("brief")],
+  });
+  const submission = handleSendChat(host);
+  try {
+    await vi.waitFor(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+    host.chatMessage = "@Jo next draft";
+    host.chatMentions = [{ profileId: "jo", start: 0, end: 3 }];
+  } finally {
+    settings.resolve(false);
+    await submission;
+  }
+  const failed = host.chatQueue[0]!;
+  expect(failed).toMatchObject({ sendState: "failed", sendAttempts: 0 });
+  expect(send).not.toHaveBeenCalled();
+  expect(beginQueuedMessageEdit(host, failed.id, "transcript")).toBe("started");
+  const edit = host.chatQueuedEdit!;
+  expect(edit.draftText).toBe(`@Alex review this\n\n${pasted}`);
+  const message = "@Alex review this\n\n  Revised line";
+  updateQueuedMessageEdit(host, message);
+  await handleSendChat(host, edit.draftText, {
+    attachmentsOverride: edit.attachments,
+    mentionsOverride: edit.mentions,
+    resumeQueuedMessageEditId: edit.id,
+  });
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledOnce();
+  expect(findChatSendPayload(host)).toMatchObject({
+    message,
+    replyToId: "entry-a",
+    mentions: [recipient("alex")],
+    attachments: [{ fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" }],
+  });
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(host.chatMessage).toBe("@Jo next draft");
+  expect(host.chatMentions).toEqual([{ profileId: "jo", start: 0, end: 3 }]);
 });
 
 it("keeps a pasted-text card in /steer arguments instead of uploading it", async () => {
@@ -90,10 +139,11 @@ it("keeps a pasted-text card in /steer arguments instead of uploading it", async
   expect((params as { attachments?: unknown }).attachments).toBeUndefined();
 });
 
-it("consumes a pasted-text card when a command retains the composer's files", async () => {
+it("sends pasted text inline and the PDF as a separate file with /btw", async () => {
   const pasted = "Background note.\n".repeat(80).trimEnd();
   const file = createStagedAttachment("btw-file");
-  const openSessionCompanion = vi.fn();
+  const dataUrl = getChatAttachmentDataUrl(file);
+  const openSessionCompanion = vi.fn(() => true);
   const host = makeChatHost({
     requestHandlers: {},
     chatMessage: "/btw explain this",
@@ -103,8 +153,80 @@ it("consumes a pasted-text card when a command retains the composer's files", as
 
   await handleSendChat(host);
 
-  expect(openSessionCompanion).toHaveBeenCalledWith(`explain this\n\n${pasted}`);
-  expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([file.id]);
+  expect(openSessionCompanion).toHaveBeenCalledWith(`explain this\n\n${pasted}`, [
+    expect.objectContaining({ id: file.id, dataUrl }),
+  ]);
+  expect(host.chatAttachments).toEqual([]);
+});
+
+it("forks with the typed title and keeps a pasted-text card staged", async () => {
+  const card = pasteCard("Incident log line.\n".repeat(80));
+  const file = createStagedAttachment("fork-file");
+  const forkChatSession = vi.fn(async () => "completed" as const);
+  const host = makeChatHost({
+    requestHandlers: {},
+    chatMessage: "/fork Release plan",
+    chatAttachments: [card, file],
+    forkChatSession,
+  });
+
+  await handleSendChat(host);
+
+  expect(forkChatSession).toHaveBeenCalledWith("Release plan");
+  expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([card.id, file.id]);
+  expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(card.dataUrl);
+});
+
+const registeredPasteCard = (text: string) =>
+  registerChatAttachmentPayload({
+    attachment: {
+      id: "registered-card",
+      mimeType: "text/plain",
+      fileName: "pasted-text-2.txt",
+      origin: "paste",
+    },
+    dataUrl: `data:text/plain;base64,${Buffer.from(text).toString("base64")}`,
+    file: new File([text], "pasted-text-2.txt", { type: "text/plain" }),
+  });
+
+it.each(["/clear", "/reset"])(
+  "keeps a pasted-text card staged when %s is cancelled",
+  async (command) => {
+    const notes = "Meeting notes.\n".repeat(80);
+    const card = registeredPasteCard(notes);
+    const confirmConversationReset = vi.fn(async () => false);
+    const host = makeChatHost({
+      requestHandlers: {},
+      chatMessage: command,
+      chatAttachments: [card],
+      confirmConversationReset,
+    });
+
+    await handleSendChat(host);
+
+    await vi.waitFor(() => expect(confirmConversationReset).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(host.chatQueue).toHaveLength(0));
+    expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([card.id]);
+    expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(
+      `data:text/plain;base64,${Buffer.from(notes).toString("base64")}`,
+    );
+  },
+);
+
+it("sends a pasted-text card as the /reset soft message", async () => {
+  const pasted = "Carry this note.\n".repeat(80);
+  const host = makeChatHost({
+    chatMessage: "/reset soft",
+    chatAttachments: [registeredPasteCard(pasted)],
+    requestHandlers: { "chat.send": { status: "started" } },
+  });
+
+  await handleSendChat(host);
+
+  await vi.waitFor(() =>
+    expect(findChatSendPayload(host).message).toBe(`/reset soft\n\n${pasted.trimEnd()}`),
+  );
+  expect(host.chatAttachments).toEqual([]);
 });
 
 it("creates a pasted-text card even when upload limits would reject it as a file", () => {
@@ -130,16 +252,7 @@ it("creates a pasted-text card even when upload limits would reject it as a file
 
 it("releases a consumed pasted-text card payload after an ordinary send", async () => {
   const pasted = "Release me.\n".repeat(120);
-  const card = registerChatAttachmentPayload({
-    attachment: {
-      id: "registered-card",
-      mimeType: "text/plain",
-      fileName: "pasted-text-2.txt",
-      origin: "paste",
-    },
-    dataUrl: `data:text/plain;base64,${Buffer.from(pasted).toString("base64")}`,
-    file: new File([pasted], "pasted-text-2.txt", { type: "text/plain" }),
-  });
+  const card = registeredPasteCard(pasted);
   const host = makeChatHost({
     chatMessage: "Review this",
     chatAttachments: [card],

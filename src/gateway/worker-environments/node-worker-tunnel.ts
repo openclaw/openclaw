@@ -1,16 +1,25 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { sleepWithAbort } from "../../infra/backoff.js";
-import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../../infra/node-commands.js";
 import {
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
+  NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+} from "../../infra/node-commands.js";
+import {
+  createNodeRunnerInventoryIssueError,
+  NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
+  resolveNodeSandboxExecIssue,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKSPACE_RESULT_VERSION,
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
-  resolveNodeWorkerLaunchToolNames,
 } from "../../infra/node-runner-inventory.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
+import { assertionSucceeds } from "../../shared/assertion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import type { NodeWorkerLaunchInput } from "../../worker/node-supervisor-protocol.js";
+import {
+  NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES,
+  type NodeWorkerSandboxExecRequest,
+} from "../../worker/node-sandbox-exec-protocol.js";
 import {
   NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND,
   parseNodeWorkerWorkspaceExecResult,
@@ -28,14 +37,8 @@ import {
   isWorkerGitInspectionCommand,
   NODE_WORKSPACE_GIT_INSPECTION_COMMAND,
 } from "../../worker/workspace-git-policy.js";
-import { canInvokeNodeMcpLocally } from "../node-command-policy.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { measureGatewayCloseStep } from "../restart-trace.js";
-import {
-  measureNodeWorkerLaunchBytes,
-  nodeWorkerSpawnResultFromReceipt,
-  RETRYABLE_NODE_WORKER_TRANSPORT_CODES,
-} from "./node-launch-adapter.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import { findNodeWorker } from "./node-worker-discovery.js";
 import { nodeWorkerGatewayNamespace } from "./node-worker-gateway-namespace.js";
@@ -55,15 +58,18 @@ import {
   stopNodeWorkerWorkspaceOwner,
   type NodeWorkerWorkspaceBindingResolver,
 } from "./node-worker-workspace-drain.js";
-import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
-import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import {
+  WorkerEnvironmentInventoryClosedError,
+  WorkerEnvironmentMutationPendingError,
+} from "./store-errors.js";
+import {
+  RETRYABLE_NODE_WORKER_TRANSPORT_CODES,
   joinWorkerTunnelStops,
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelStopReason,
   type WorkerTunnelStatus,
-  type WorkerTurnTunnelHandle,
+  type WorkerWorkspaceTunnelHandle,
   type WorkerWorkspaceCommand,
 } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
@@ -77,7 +83,13 @@ const tunnelLog = createSubsystemLogger("gateway/worker-tunnel");
 
 export type { NodeWorkerWorkspaceBindingResolver };
 
-/** Owns node-channel handles without treating the persistent machine as a disposable lease. */
+type NodeWorkerSessionBinding = {
+  environmentId: string;
+  ownerEpoch: number;
+  sessionId: string;
+  sessionKey: string;
+};
+
 export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOptions) {
   const entries = new Map<string, NodeTunnelEntry>();
   const retiredEntries = new Set<NodeEnvironmentOwner>();
@@ -88,10 +100,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       return;
     }
     closing = true;
-    // A reconcile may already be stopping a node outside the shutdown async scope.
-    // Bound its remote acknowledgements too, while local writes keep their custody.
     const remainingMs = (getProcessCleanupBudget()?.deadline ?? Infinity) - performance.now();
-    // Keep the original deadline armed when the sidecar owner retries cleanup.
     setTimeout(
       () => {
         shutdown.abort(
@@ -111,7 +120,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     return Boolean(
       current &&
       current.ownerEpoch === entry.ownerEpoch &&
-      current.bootstrapReceipt?.installKind === "bundle" &&
+      current.bootstrapReceipt &&
       sameWorkerBuild(current.bootstrapReceipt, entry.expectedBuild) &&
       current.attachedSessionIds.length <= 1 &&
       (current.attachedSessionIds.length === 0 ||
@@ -157,8 +166,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       command.assertCurrent?.();
     };
     const commandTimeoutMs = command.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
-    // Keep the subprocess deadline authoritative while allowing its terminal result to cross the
-    // node transport. Equal deadlines turn an ordinary process timeout into a transport failure.
     const transportTimeoutMs =
       addTimerTimeoutGraceMs(commandTimeoutMs, COMMAND_RESULT_GRACE_MS) ?? commandTimeoutMs;
     const deadline = performance.now() + transportTimeoutMs;
@@ -250,8 +257,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           signal,
           onDispatchReady: () => {
             if (input.quiescence?.action === "acquire") {
-              // An unacknowledged acquisition can still own a helper. Keep its contract
-              // until this exact nonce is released, not merely until this request ends.
               entry.nativeWorkspaceLeases.set(input.quiescence.nonce, input);
             }
             onDispatchReady();
@@ -329,7 +334,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     }).catch(async (error: unknown) => {
       if (dispatched && isEnvironmentOwner(entry)) {
         try {
-          // Keep the caller's lifecycle lock until an unknown result has physically settled.
           await drainWorkspace(entry, () => isEnvironmentOwner(entry));
         } catch (drainError) {
           retireEntry(entry);
@@ -346,21 +350,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     entry: NodeTunnelEntry,
     restoredWorkspace: NodeWorkerWorkspaceBinding | undefined,
   ): {
-    handle: WorkerTurnTunnelHandle;
+    handle: WorkerWorkspaceTunnelHandle;
     validateRestoredWorkspace: (authorize?: () => void) => Promise<void>;
   } => {
-    const buildLaunchInput = (
-      plan: NodeWorkerLaunchInput["descriptor"],
-      claim: WorkerSessionTurnClaim,
-    ): NodeWorkerLaunchInput => ({
-      environmentSession: 1,
-      launchId: plan.assignment.turnId,
-      gatewayNamespace,
-      expectedBundleHash: entry.expectedBuild.bundleHash,
-      placementGeneration: claim.placementGeneration,
-      ...(readPreparation(entry) || entry.deviceFolder ? { sessionKey: getSessionKey() } : {}),
-      descriptor: plan,
-    });
     const readWorkspaceCapabilities = async () => {
       const { node } = await findNode(entry, entry.abortController.signal);
       if (!isLiveEntry(entry)) {
@@ -368,83 +360,33 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       }
       return node.workerHost;
     };
-    const { validateRestoredWorkspace, getSessionKey, ...workspaceActions } =
-      createNodeWorkerWorkspaceActions({
-        environmentId: entry.environmentId,
-        ownerEpoch: entry.ownerEpoch,
-        sessionId: entry.sessionId,
-        deviceId: entry.deviceId,
-        onDeviceFolderBound: (folder) => {
-          entry.deviceFolder = folder;
-        },
-        ownerSignal: entry.abortController.signal,
-        isOwnerCurrent: () => isLiveEntry(entry),
-        restoredWorkspace,
-        supportsNativeQuiescence: async () =>
-          (await readWorkspaceCapabilities()).workspaceQuiescence ===
-          NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
-        supportsGitResults: async () =>
-          (await readWorkspaceCapabilities()).workspaceResultVersion ===
-          NODE_WORKSPACE_RESULT_VERSION,
-        supportsGitInspection: async () =>
-          (await readWorkspaceCapabilities()).workspaceGitInspection ===
-          NODE_WORKSPACE_GIT_INSPECTION_VERSION,
-        workspaceTransfer: options.workspaceTransfer,
-        runWorkspaceCommand: (command) => runWorkspaceCommand(entry, command),
-      });
-    const handle: WorkerTurnTunnelHandle = {
+    const { validateRestoredWorkspace, ...workspaceActions } = createNodeWorkerWorkspaceActions({
+      environmentId: entry.environmentId,
+      ownerEpoch: entry.ownerEpoch,
+      sessionId: entry.sessionId,
+      deviceId: entry.deviceId,
+      onDeviceFolderBound: (folder) => {
+        entry.deviceFolder = folder;
+      },
+      ownerSignal: entry.abortController.signal,
+      isOwnerCurrent: () => isLiveEntry(entry),
+      restoredWorkspace,
+      supportsNativeQuiescence: async () =>
+        (await readWorkspaceCapabilities()).workspaceQuiescence ===
+        NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
+      supportsGitResults: async () =>
+        (await readWorkspaceCapabilities()).workspaceResultVersion ===
+        NODE_WORKSPACE_RESULT_VERSION,
+      supportsGitInspection: async () =>
+        (await readWorkspaceCapabilities()).workspaceGitInspection ===
+        NODE_WORKSPACE_GIT_INSPECTION_VERSION,
+      workspaceTransfer: options.workspaceTransfer,
+      runWorkspaceCommand: (command) => runWorkspaceCommand(entry, command),
+    });
+    const handle: WorkerWorkspaceTunnelHandle = {
       ...workspaceActions,
       environmentId: entry.environmentId,
       ownerEpoch: entry.ownerEpoch,
-      measureLaunchTurn: (plan, claim) =>
-        measureNodeWorkerLaunchBytes(entry.deviceId, buildLaunchInput(plan, claim)),
-      readLaunchCapabilities: async () => {
-        const node = await options.getTransport()?.getCurrentNode(entry.deviceId);
-        return {
-          toolNames: resolveNodeWorkerLaunchToolNames(node?.workerHost),
-          localMcp: node?.workerHost.localMcp === true && canInvokeNodeMcpLocally(node.commands),
-          requesterProcessStop: node?.workerHost.requesterProcessStop === 1,
-        };
-      },
-      launchTurn: async (request) => {
-        if (entry.executionMode !== "worker-turn") {
-          throw new Error("remote-exec environments do not launch embedded worker turns");
-        }
-        const { plan, turnClaim: claim } = request;
-        const isDispatchAuthorized = Object.assign(() => {
-          request.assertCurrent?.();
-          return (
-            isEnvironmentOwner(entry) &&
-            claim.owner.kind === "worker" &&
-            claim.owner.environmentId === entry.environmentId &&
-            claim.owner.ownerEpoch === entry.ownerEpoch &&
-            claim.sessionId === plan.admission.sessionId &&
-            claim.runId === plan.assignment.runId &&
-            options.validateWorkerTurn(claim)
-          );
-        }, request.assertCurrent);
-        const operation = options.launchNodeWorker({
-          deviceId: entry.deviceId,
-          input: buildLaunchInput(plan, claim),
-          isDispatchAuthorized,
-          isCancellationAuthorized: () => hasDurableBinding(entry),
-          timeoutMs: request.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
-          ...(request.credentialExpiresAtMs === undefined
-            ? {}
-            : { credentialExpiresAtMs: request.credentialExpiresAtMs }),
-          onDispatchReady: request.onDispatchReady,
-          cancellationSignal: shutdown.signal,
-          signal: request.signal
-            ? AbortSignal.any([entry.abortController.signal, request.signal])
-            : entry.abortController.signal,
-        });
-        entry.launchTasks.add(operation);
-        try {
-          return nodeWorkerSpawnResultFromReceipt(await operation);
-        } finally {
-          entry.launchTasks.delete(operation);
-        }
-      },
       stop: async () => {
         await stopEntry(entry);
       },
@@ -474,8 +416,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       if (entry.stopReason === reason || !retiredEntries.has(entry)) {
         return entry.stopPromise;
       }
-      // Shutdown and provider reconciliation can overlap. Drain the earlier operation,
-      // then apply the stronger proof without treating local fencing as physical cleanup.
       return entry.stopPromise
         .catch((error: unknown) => {
           if (!reason) {
@@ -511,8 +451,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         retiredEntries.delete(entry);
       }
     })().finally(() => {
-      // Failed or unconfirmed provider teardown keeps the exact owner retryable. Only
-      // physical-stop proof may release it and make subsequent stops idempotent.
       if (retiredEntries.has(entry)) {
         entry.stopPromise = undefined;
       }
@@ -535,13 +473,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ...retired.map((entry) => stopEnvironmentOwner(entry, reason)),
     ];
     if (operations.length === 0) {
-      // A restarted Gateway has no tunnel object. The durable attachment is the only
-      // source of the retired scope; bundle metadata is not cleanup authority.
       const record = options.getEnvironment(environmentId);
       if (record?.nodeDeviceId && (ownerEpoch === undefined || record.ownerEpoch === ownerEpoch)) {
         if (reason === "provider-destroying" || reason === "provider-destroyed") {
-          // Provider teardown owns the whole dedicated machine. No remote session tuple is
-          // needed for local transfer cleanup; durable ownership remains until its proof.
           operations.push(options.workspaceTransfer.close(environmentId));
         } else {
           const owner = await restoreNodeWorkerWorkspaceDrainOwner(record, resolveWorkspaceBinding);
@@ -554,63 +488,127 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     await joinWorkerTunnelStops(operations);
   }
 
-  return {
-    observeProcesses: createNodeWorkerProcessObserver({ ...options, gatewayNamespace }),
-    async runSessionCommand(
-      binding: { environmentId: string; ownerEpoch: number; sessionId: string; sessionKey: string },
-      command: WorkerWorkspaceCommand,
-    ): Promise<NodeWorkerWorkspaceExecResult> {
-      const authorize = () => {
-        command.signal?.throwIfAborted();
-        command.assertCurrent?.();
-      };
+  async function acquireSessionOwner(
+    binding: NodeWorkerSessionBinding,
+    authorize: () => void,
+    access: { requireDeviceFolder: boolean },
+  ): Promise<NodeTunnelEntry> {
+    authorize();
+    const record = options.getEnvironment(binding.environmentId);
+    if (
+      !record ||
+      record.ownerEpoch !== binding.ownerEpoch ||
+      !record.nodeDeviceId ||
+      !record.bootstrapReceipt
+    ) {
+      throw new Error("Attached environment node workspace is unavailable");
+    }
+    if (record.sharedHost !== false) {
+      const workspace = await resolveWorkspaceBinding?.(binding);
       authorize();
-      const record = options.getEnvironment(binding.environmentId);
       if (
-        !record ||
-        record.ownerEpoch !== binding.ownerEpoch ||
-        !record.nodeDeviceId ||
-        !record.bootstrapReceipt ||
-        record.bootstrapReceipt.installKind !== "bundle"
+        workspace?.source.kind === "device-folder"
+          ? workspace.source.deviceId !== record.nodeDeviceId
+          : access.requireDeviceFolder
       ) {
         throw new Error("Attached environment node workspace is unavailable");
       }
-      if (record.sharedHost !== false) {
-        const workspace = await resolveWorkspaceBinding?.(binding);
-        authorize();
-        if (
-          workspace?.source.kind !== "device-folder" ||
-          workspace.source.deviceId !== record.nodeDeviceId
-        ) {
-          throw new Error("Attached environment node workspace is unavailable");
-        }
-      }
-      await this.start({
-        environmentId: binding.environmentId,
-        ownerEpoch: binding.ownerEpoch,
-        sessionId: binding.sessionId,
-        deviceId: record.nodeDeviceId,
-        // The node workspace owns attached apps independently of this Gateway connection.
-        // Closing its transport must not retire the still-live attachment's process scope.
-        executionMode: "remote-exec",
-        expectedBuild: record.bootstrapReceipt,
-        authorize,
-      });
-      authorize();
-      const entry = entries.get(binding.environmentId);
-      if (
-        !entry ||
-        entry.ownerEpoch !== binding.ownerEpoch ||
-        entry.sessionId !== binding.sessionId
-      ) {
-        throw new Error("Attached environment execution owner changed");
-      }
+    }
+    await manager.start({
+      environmentId: binding.environmentId,
+      ownerEpoch: binding.ownerEpoch,
+      sessionId: binding.sessionId,
+      deviceId: record.nodeDeviceId,
+      executionMode: "remote-exec",
+      expectedBuild: record.bootstrapReceipt,
+      authorize,
+    });
+    authorize();
+    const entry = entries.get(binding.environmentId);
+    if (
+      !entry ||
+      entry.ownerEpoch !== binding.ownerEpoch ||
+      entry.sessionId !== binding.sessionId
+    ) {
+      throw new Error("Attached environment execution owner changed");
+    }
+    return entry;
+  }
+
+  const manager = {
+    observeProcesses: createNodeWorkerProcessObserver({ ...options, gatewayNamespace }),
+    async runSessionCommand(
+      binding: NodeWorkerSessionBinding,
+      command: WorkerWorkspaceCommand,
+    ): Promise<NodeWorkerWorkspaceExecResult> {
+      const entry = await acquireSessionOwner(
+        binding,
+        () => {
+          command.signal?.throwIfAborted();
+          command.assertCurrent?.();
+        },
+        { requireDeviceFolder: true },
+      );
       return await runWorkspaceCommand(entry, { ...command, sessionKey: binding.sessionKey });
+    },
+    async openSandboxProcess(
+      binding: NodeWorkerSessionBinding & { workspaceDir: string },
+      request: Pick<NodeWorkerSandboxExecRequest, "argv" | "cwd" | "env" | "stdin" | "pty"> & {
+        signal: AbortSignal;
+        assertCurrent: () => void;
+      },
+    ) {
+      const authorize = () => {
+        request.signal.throwIfAborted();
+        request.assertCurrent();
+      };
+      const entry = await acquireSessionOwner(binding, authorize, {
+        requireDeviceFolder: false,
+      });
+      const signal = AbortSignal.any([entry.abortController.signal, request.signal]);
+      const { node, transport } = await findNode(entry, signal);
+      authorize();
+      const sandboxIssue =
+        resolveNodeSandboxExecIssue(node.workerHost) ??
+        (transport.openDuplex ? undefined : NODE_RUNNER_UPDATE_REQUIRED_ISSUE);
+      if (sandboxIssue || !transport.openDuplex) {
+        throw createNodeRunnerInventoryIssueError(
+          node.nodeId,
+          sandboxIssue ?? NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
+        );
+      }
+      let started = false;
+      const channel = await transport.openDuplex({
+        node,
+        command: NODE_WORKER_SANDBOX_EXEC_COMMAND,
+        params: {
+          gatewayNamespace,
+          environmentId: binding.environmentId,
+          sessionId: binding.sessionId,
+          sessionKey: binding.sessionKey,
+          ownerEpoch: binding.ownerEpoch,
+          workspaceDir: binding.workspaceDir,
+          cwd: request.cwd,
+          argv: request.argv,
+          env: request.env,
+          stdin: request.stdin,
+          pty: request.pty,
+        } satisfies NodeWorkerSandboxExecRequest,
+        signal,
+        maxMessageBytes: NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES,
+        isDispatchAuthorized: () =>
+          isEnvironmentOwner(entry) &&
+          entry.ownerEpoch === binding.ownerEpoch &&
+          entry.sessionId === binding.sessionId &&
+          (started || assertionSucceeds(authorize)),
+      });
+      started = true;
+      return channel;
     },
     bindWorkspaceBindingResolver(resolver: NodeWorkerWorkspaceBindingResolver): void {
       resolveWorkspaceBinding = resolver;
     },
-    async start(request: NodeWorkerTunnelStartRequest): Promise<WorkerTurnTunnelHandle> {
+    async start(request: NodeWorkerTunnelStartRequest): Promise<WorkerWorkspaceTunnelHandle> {
       request.authorize?.();
       const current = entries.get(request.environmentId);
       const retiring = [...retiredEntries].filter(
@@ -630,11 +628,10 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           throw new Error("node worker tunnel owner binding changed within one epoch");
         }
         const handle = await current.readiness.promise;
-        // Recheck the joining caller without stopping the independently owned tunnel.
         request.authorize?.();
         return handle;
       }
-      const readiness = createDeferredCore<WorkerTurnTunnelHandle>();
+      const readiness = createDeferredCore<WorkerWorkspaceTunnelHandle>();
       void readiness.promise.catch(() => undefined);
       const entry: NodeTunnelEntry = {
         executionMode: request.executionMode,
@@ -644,7 +641,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         sessionId: request.sessionId,
         expectedBuild: request.expectedBuild,
         abortController: new AbortController(),
-        launchTasks: new Set(),
         workspaceTasks: new Set(),
         nativeWorkspaceLeases: new Map(),
         readiness,
@@ -653,15 +649,10 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         await measureGatewayCloseStep("shutdown.worker-environment.node-initialization", () =>
           entry.initialization?.catch(() => undefined),
         );
-        await measureGatewayCloseStep("shutdown.worker-environment.node-launches", () =>
-          Promise.allSettled(entry.launchTasks),
-        );
         await measureGatewayCloseStep("shutdown.worker-environment.node-workspace-operations", () =>
           Promise.allSettled(entry.workspaceTasks),
         );
       };
-      // Publish the new epoch before any teardown or initialization await so stop and replacement
-      // can fence it, while exact same-owner callers share this readiness barrier.
       entries.set(entry.environmentId, entry);
       entry.initialization = (async () => {
         if (current) {
@@ -706,8 +697,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       })();
       void entry.initialization.catch((error: unknown) => {
         readiness.reject(error);
-        // Startup already reports the owning error through readiness. Keep secondary cleanup
-        // failures visible without replacing that shared result for concurrent callers.
         void stopEntry(entry).catch((cleanupError: unknown) => {
           tunnelLog.warn("node worker tunnel cleanup failed after initialization error", {
             environmentId: entry.environmentId,
@@ -721,21 +710,30 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     beginClose,
     cleanupSignal: shutdown.signal,
     stop,
-    async stopAll(): Promise<void> {
+    async stopAll(retryPendingAfter?: Promise<void>): Promise<void> {
       const live = new Set(
         [...entries.values(), ...retiredEntries].map((entry) => entry.environmentId),
       );
       const tunnelStops = joinWorkerTunnelStops([
         ...[...live].map((environmentId) => stop(environmentId)),
-        // Retained owners drain above even after their inventory retires.
         (async () => {
           try {
-            // Return without awaiting so teardown failures stay outside this lookup catch.
             return joinWorkerTunnelStops(
               options
                 .listEnvironments()
                 .filter((record) => record.nodeDeviceId && !live.has(record.environmentId))
-                .map((record) => stop(record.environmentId)),
+                .map((record) =>
+                  stop(record.environmentId).catch(async (error: unknown) => {
+                    if (
+                      !retryPendingAfter ||
+                      !(error instanceof WorkerEnvironmentMutationPendingError)
+                    ) {
+                      throw error;
+                    }
+                    await retryPendingAfter;
+                    await stop(record.environmentId);
+                  }),
+                ),
             );
           } catch (error) {
             if (!(error instanceof WorkerEnvironmentInventoryClosedError)) {
@@ -744,7 +742,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           }
         })(),
       ]);
-      // Shared transfer state outlives every tunnel, even when a sibling's cleanup fails.
       const closeTransfers = () => options.workspaceTransfer.closeAll();
       await joinWorkerTunnelStops([tunnelStops, tunnelStops.then(closeTransfers, closeTransfers)]);
     },
@@ -756,6 +753,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       return entry.handle ? "connected" : "connecting";
     },
   };
+  return manager;
 }
 
 export type NodeWorkerTunnelManager = ReturnType<typeof createNodeWorkerTunnelManager>;

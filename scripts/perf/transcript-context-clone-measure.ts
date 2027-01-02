@@ -1,4 +1,3 @@
-// Owner-boundary allocation proof; run on the approved benchmark host with scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -220,7 +219,6 @@ function mutateMessage(snapshot: Bounded["snapshot"]) {
   assert(block && typeof block === "object");
   Object.assign(block, { text: "caller mutation" });
 }
-// Baseline readers detach writable views; immutable readers must reject the same writes.
 let mutationAttempts = 0;
 let rejectedMutations = 0;
 function attemptMutation(mutate: () => void): void {
@@ -232,7 +230,6 @@ function attemptMutation(mutate: () => void): void {
     rejectedMutations++;
   }
 }
-// Check ownership before capture, including mutable maps, arrays, and nested message payloads.
 const proof = fixture();
 const proofRetained = seed(undefined, hot, proof, limits);
 requireMode(proofRetained);
@@ -254,7 +251,6 @@ assert.equal(json(requireRead(proofRetained)), golden, "Reading leaked the retai
 const prepared = fixture();
 let latest = requireRead(seed(undefined, hot, prepared, limits));
 const operation = () => {
-  // Fresh mode includes transport materialization and producer freezing on every seed.
   const input = inputMode === "fresh" ? structuredClone(prepared) : prepared;
   const retained = seed(undefined, hot, input, limits);
   for (let reader = 0; reader < readers; reader++) {

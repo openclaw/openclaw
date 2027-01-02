@@ -72,7 +72,6 @@ function privateDirectory(directory: string) {
   return stat;
 }
 
-/** Validate the caller-owned directory and every SQLite filename before native open. */
 function assertManagedHandoffTestPath(binding: Binding, databasePath = binding.databasePath) {
   assert.equal(databasePath, path.join(binding.directory, "managed-update-handoffs.sqlite"));
   assert.equal(databasePath, binding.databasePath, "Handoff test database changed");
@@ -114,7 +113,6 @@ function writeExactPrivateModule(file: string, source: string) {
   }
 }
 
-/** The fixture lifetime owns this directory until all consumers have joined. */
 export function createManagedHandoffTestBinding(directory: string) {
   const stat = privateDirectory(directory);
   const binding: Binding = Object.freeze({
@@ -139,14 +137,12 @@ export function createManagedHandoffTestBinding(directory: string) {
   };
 }
 
-/** Explicit argv/source binding survives replaced env and deleted NODE_OPTIONS. */
 export function installManagedHandoffTestBinding(binding: Binding) {
   assertManagedHandoffTestPath(binding);
   const shimFor = (originalUrl: string, consumer: string) => {
     assertManagedHandoffTestPath(binding);
     const phase = consumer === helperUrl ? "preload" : "consumer";
     const id = createHash("sha256").update(`${originalUrl}\0${consumer}`).digest("hex");
-    // Each execution context publishes its own shim; another worker may still be writing.
     const shim = path.join(binding.directory, `fs-safe-temp-${process.pid}-${threadId}-${id}.mjs`);
     writeExactPrivateModule(
       shim,
@@ -158,7 +154,6 @@ export function installManagedHandoffTestBinding(binding: Binding) {
     );
     return shim;
   };
-  // Resolve at the consumer's package boundary, never through the parent's dependencies.
   if (process.versions.bun) {
     const bun = (globalThis as typeof globalThis & { Bun: BunBindingRuntime }).Bun;
     let resolving = false;
@@ -168,7 +163,6 @@ export function installManagedHandoffTestBinding(binding: Binding) {
         builder.onResolve(
           { filter: /^@openclaw\/fs-safe\/(?:temp|secure-temp-root)$/u, namespace: "file" },
           ({ path: specifier, importer, kind }) => {
-            // The original dependency lookup must bypass this same resolver hook.
             if (resolving) {
               return undefined;
             }
@@ -206,8 +200,6 @@ export function installManagedHandoffTestBinding(binding: Binding) {
       },
     });
   }
-  // Refuse the invocation before its entrypoint if the actual dependency cannot
-  // honor this binding. Consumer copies are separately resolved by the hook above.
   const temp = createRequire(import.meta.url)(
     "@openclaw/fs-safe/secure-temp-root",
   ) as typeof import("@openclaw/fs-safe/secure-temp-root");
@@ -227,9 +219,6 @@ export function resolveManagedHandoffTestTempRoot(
   options: Parameters<SecureTempResolver>[0],
   witness: { id: string; phase: string; consumer: string },
 ) {
-  // Explicit application caches keep their selected path. Rebind both the shared
-  // scratch default and the private per-user lease default, including the macOS
-  // lease root under the service TMPDIR, to this fixture.
   const perUserLeaseRoot = path.join(
     (options.tmpdir ?? tmpdir)(),
     process.getuid ? `openclaw-${process.getuid()}` : "openclaw",
@@ -265,7 +254,6 @@ export function resolveManagedHandoffTestTempRoot(
   return resolved;
 }
 
-/** Setup-only resolver calls cannot prove the target consumer honored the binding. */
 export function assertManagedHandoffTestConsumer(
   binding: Binding,
   pid: number | undefined,

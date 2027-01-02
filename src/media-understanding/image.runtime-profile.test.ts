@@ -166,7 +166,6 @@ describe("describeImageWithModelCore", () => {
   it("rematerializes image metadata for the profile auth selects when none was requested", async () => {
     const authStorage = preparedAuthStorage;
     const modelRegistry = {};
-    // Two Copilot-like accounts: the unscoped catalog describes the first, auth selects the second.
     const unscopedModel = {
       provider: "github-copilot",
       id: "gpt-5.6-sol",

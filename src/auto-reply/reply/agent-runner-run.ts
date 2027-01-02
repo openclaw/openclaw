@@ -18,6 +18,8 @@ import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
+import { notifySessionControllerInputSteering } from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -50,6 +52,8 @@ import {
 import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { touchQueuedReplySessionActivity } from "./agent-runner-session-activity.js";
 import {
+  isInboundUserFollowup,
+  recordReplyFollowupAdmission,
   runActiveReplySteer,
   yieldPlanFollowupToQueuedInput,
 } from "./agent-runner-steer-adoption.js";
@@ -75,7 +79,10 @@ import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-
 import { resolveReplyTurnKind } from "./reply-turn-kind.js";
 import { createReplyTurnRotationEvidence } from "./reply-turn-rotation.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
-import { resolveSourceReplyExpectation } from "./source-reply-delivery-mode.js";
+import {
+  resolveEffectiveRunTerminalReplyExpectation,
+  resolveSourceReplyExpectation,
+} from "./source-reply-delivery-mode.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createTypingSignaler } from "./typing-mode.js";
 export async function runReplyAgent(
@@ -158,12 +165,15 @@ export async function runReplyAgent(
           "reply:partial_delivered",
         ),
     });
-    if (replyOperationRunState && isRequiredReplyExpectation(replyExpectation)) {
+    const effectiveReplyExpectation =
+      resolveEffectiveRunTerminalReplyExpectation(followupRun.run, replyExpectation) ??
+      replyExpectation;
+    if (replyOperationRunState && isRequiredReplyExpectation(effectiveReplyExpectation)) {
       replyOperationRunState.continueStalledTurn = () => false;
     }
     if (replyOperationRunState) {
       replyOperationRunState.replyCompletion = resolveReplyCompletion(
-        followupRun.run.terminalReplyExpectation,
+        effectiveReplyExpectation,
         "empty",
       );
     }
@@ -294,11 +304,24 @@ export async function runReplyAgent(
     const activeRunQueueAction = resolveActiveRunQueueAction({
       hasQueuedFollowups,
       interrupt: resolvedQueue.mode === "interrupt",
-      isActive: isActive || questionRequesterMismatch,
+      isActive: isActive || questionRequesterMismatch || waitsForChatResult(controllerInput),
       shouldFollowup: shouldFollowup || shouldQueueUnavailableSteer || questionRequesterMismatch,
       resetTriggered,
     });
     if (activeRunQueueAction === "enqueue-followup") {
+      if (followupRun.run.scheduledAutomation) {
+        const rotations = createReplyTurnRotationEvidence({
+          sessionKey: sessionKey ?? followupRun.run.sessionKey ?? "",
+          controller: controllerInput.mailbox.owner,
+          activeAtAdmission: activeReplyOperation,
+        });
+        const waiting = rotations.observeAdmission();
+        followupRun.queuedRotationEvidence = () => {
+          waiting.recordCompletions();
+          return rotations;
+        };
+        void controllerInput.settlement.promise.then(waiting.dispose, waiting.dispose);
+      }
       bindReplyOperationQueueDisposition(followupRun, replyOperationRunState);
       const enqueued = await enqueueReplySourceAdmission({
         options: explicitFollowup ? opts : undefined,
@@ -317,6 +340,13 @@ export async function runReplyAgent(
           ),
       });
       if (shouldQueueUnavailableSteer) {
+        if (
+          enqueued &&
+          controllerInput.steer?.timing === "after-tool" &&
+          messageInjectionDisposition !== "none"
+        ) {
+          notifySessionControllerInputSteering(controllerInput);
+        }
         const supersededPlanFollowup =
           enqueued && yieldPlanFollowupToQueuedInput(followupRun, activeReplyOperation);
         diagnosticLogger.warn("steering rejected; applying follow-up policy", {
@@ -351,16 +381,19 @@ export async function runReplyAgent(
         typing.cleanup();
         return undefined;
       }
-      replyRunState.recordReplyFollowupAdmission(replyOperationRunState, {
-        explicitFollowup,
-        requesterMismatch: questionRequesterMismatch,
-        collaborationBlocked,
-        unavailableSteer:
-          effectiveShouldSteer && (isActive || messageInjectionDisposition === "rejected"),
-        followupRun,
-      });
       const queuedOperationOwner =
         controllerInput.mailbox.owner.active ?? activeReplyOperation ?? providedReplyOperation;
+      recordReplyFollowupAdmission(replyOperationRunState, {
+        explicitFollowup,
+        collaborationBlocked,
+        requesterMismatch: questionRequesterMismatch,
+        steeringUnavailableForUser:
+          effectiveShouldSteer &&
+          (isActive || messageInjectionDisposition === "rejected") &&
+          isInboundUserFollowup(followupRun),
+        queuedBehind: queuedOperationOwner,
+        controllerInput,
+      });
       if (queuedOperationOwner) {
         scheduleFollowupDrainAfterReplyOperationClear({
           operation: queuedOperationOwner,
@@ -385,6 +418,7 @@ export async function runReplyAgent(
     const replySessionKey = sessionKey ?? followupRun.run.sessionKey;
     const replyRouteThreadId = resolveRoutedDeliveryThreadId({
       ctx: sessionCtx,
+      replyChannel: followupRun.originatingChannel,
       sessionKey: replySessionKey,
     });
     const replyTurnKind = resolveReplyTurnKind(opts);
@@ -561,6 +595,12 @@ export async function runReplyAgent(
       const executePrepared = () =>
         executePreparedReplyAgentRun({
           ...params,
+          ...(turn.queued.restoredVoicePrompt
+            ? {
+                commandBody: turn.queued.prompt,
+                transcriptCommandBody: turn.queued.transcriptPrompt,
+              }
+            : {}),
           activeSessionStore,
           admitUserTurn,
           recordPendingDelivery,
@@ -617,6 +657,9 @@ export async function runReplyAgent(
         config: cfg,
         resolveVisibleReplyDelivery,
         userTurnAccepted: followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,
+        ...(followupRun.run.sourceReplyDeliveryMode === "message_tool_only"
+          ? {}
+          : { onObservedReplyDelivery: runOpts.onObservedReplyDelivery }),
         replyExpectation,
         replyOperation,
         resolvedVerboseLevel,

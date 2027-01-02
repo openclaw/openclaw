@@ -95,9 +95,6 @@ export const limitHistoryTurnsMock = vi.fn<typeof import("./history.js").limitHi
 );
 export const sessionManualCompactionMock = vi.fn();
 export const sessionAutomaticCompactionMock = vi.fn();
-// Bootstrap context for prepared compaction. Returns the production
-// BootstrapContext shape so the budget chain runs; tests override with
-// mockResolvedValueOnce to inject aggregate-exhaustion scenarios.
 export const resolveBootstrapContextForRunMock = vi.fn<
   typeof import("../bootstrap-files.js").resolveBootstrapContextForRun
 >(async () => ({
@@ -321,8 +318,6 @@ function createCompactHooksRuntimePlan(params: BuildAgentRuntimePlanParams): Age
         : {}),
       ...(params.sessionAuthProfileId && params.sessionAuthProfileSource
         ? {
-            // Person-linked pins forward at user-pin strength, matching
-            // buildAgentRuntimeAuthPlan.
             forwardedAuthProfileSource:
               params.sessionAuthProfileSource === "auto" ? ("auto" as const) : ("user" as const),
           }
@@ -704,11 +699,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     })),
   }));
 
-  // mock-isolation: Compaction hooks use fixture tools without consulting the active channel registry.
-  vi.doMock("../channel-tools.js", () => ({
-    resolveChannelMessageToolHints: vi.fn(() => undefined),
-  }));
-
   mockCompactHooksTools(createOpenClawCodingToolsMock);
 
   vi.doMock("./replay-history.js", () => ({
@@ -735,7 +725,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     return {
       compactWithSafetyTimeout: actual.compactWithSafetyTimeout,
       resolveCompactionTimeoutMs: vi.fn(() => 30_000),
-      // Exercise delegate tagging, progress resets, and caller cancellation at their real owner.
       compactContextEngineWithSafetyTimeout: vi.fn(actual.compactContextEngineWithSafetyTimeout),
     };
   });
@@ -822,12 +811,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     };
   });
 
-  vi.doMock("../defaults.js", () => ({
-    DEFAULT_MODEL: "fake-model",
-    DEFAULT_PROVIDER: "openai",
-    DEFAULT_CONTEXT_TOKENS: 128_000,
-  }));
-
   vi.doMock("../utils.js", () => ({
     resolveUserPath: vi.fn((p: string) => p),
   }));
@@ -839,16 +822,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   vi.doMock("../../config/channel-capabilities.js", () => ({
     resolveChannelCapabilities: vi.fn(() => undefined),
   }));
-
-  vi.doMock("../../utils/message-channel.js", async () => {
-    const actual = await vi.importActual<typeof import("../../utils/message-channel.js")>(
-      "../../utils/message-channel.js",
-    );
-    return {
-      ...actual,
-      normalizeMessageChannel: vi.fn(() => undefined),
-    };
-  });
 
   vi.doMock("../embedded-agent-helpers/turns.js", async () => {
     const actual = await vi.importActual<typeof import("../embedded-agent-helpers/turns.js")>(
@@ -879,7 +852,8 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   }));
 
   // mock-isolation: Compaction fixtures capture prepared prompt inputs without loading ambient prompt owners.
-  vi.doMock("../system-prompt-config.js", () => ({
+  vi.doMock("../system-prompt-config.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../system-prompt-config.js")>()),
     buildConfiguredAgentSystemPrompt: buildConfiguredAgentSystemPromptMock,
   }));
 

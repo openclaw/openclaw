@@ -12,6 +12,8 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
+import { SESSION_CREATE_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import { captureSourcePolicy } from "../../sessions/source-policy.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
@@ -38,7 +40,10 @@ import {
   publishConsumedSessionPendingInputSources,
   publishSessionPendingInputWorkerReceipt,
 } from "./session-pending-input-live-owner.js";
-import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
+import type {
+  SessionPendingInputOwner,
+  SessionPendingInputTransactionOwner,
+} from "./session-pending-input-owner.types.js";
 import {
   isFinalInputCompletion,
   parseSessionPendingInputMessage,
@@ -64,7 +69,7 @@ export type {
 } from "./session-pending-input.types.js";
 
 const workerCustody = new AsyncContext<{
-  owner: SessionPendingInputOwner;
+  owner: SessionPendingInputTransactionOwner;
   assertCurrent(): void;
   consumed: Set<string>;
 }>(Symbol.for("openclaw.sessionPendingInputWorkerCustody"));
@@ -126,21 +131,28 @@ export function readSessionPendingInputWorkerReceipt(
 
 const owners = resolveGlobalSingleton(Symbol.for("openclaw.sessionPendingInputOwners"), () => ({
   live: new Map<string, SessionPendingInputOwner>(),
-  current: new AsyncContext<SessionPendingInputOwner>(
+  current: new AsyncContext<SessionPendingInputTransactionOwner>(
     Symbol.for("openclaw.sessionPendingInputOwners.current"),
   ),
   relocation: new AsyncContext<{
-    owner: SessionPendingInputOwner;
+    owner: SessionPendingInputTransactionOwner;
     sourceInputId: string;
   }>(Symbol.for("openclaw.sessionPendingInputOwners.relocation")),
-  transactionRelocations: new WeakMap<EngineConnection, Map<SessionPendingInputOwner, string>>(),
+  transactionRelocations: new WeakMap<
+    EngineConnection,
+    Map<SessionPendingInputTransactionOwner, string>
+  >(),
 }));
 
 registerAgentEventLifecycleRotationHandler("session-pending-inputs", () => {
   const failures: unknown[] = [];
   for (const owner of owners.live.values()) {
     try {
-      owner.finish("cancelled", "reset");
+      if (owner.preserveQueuedForRestart) {
+        owner.relinquish();
+      } else {
+        owner.finish("cancelled", "reset");
+      }
     } catch (error) {
       failures.push(error);
     }
@@ -163,6 +175,7 @@ export function releaseSessionPendingInputOwner(owner: SessionPendingInputOwner)
   }
   owner.assertCurrent = assertPendingInputOwnerActive.bind(undefined, owner);
   owner.assertReadCurrent = owner.assertCurrent;
+  owner.preparePendingClaim = undefined;
   owner.assertMentionInvitationCurrent = undefined;
   owner.finish = () => {};
   owner.release = () => {};
@@ -177,7 +190,7 @@ export function assertRegisteredSessionPendingInputOwner(owner: SessionPendingIn
   }
 }
 
-function assertPendingInputOwnerActive(owner: SessionPendingInputOwner): void {
+function assertPendingInputOwnerActive(owner: SessionPendingInputTransactionOwner): void {
   if (
     owners.live.get(owner.inputId) !== owner ||
     owner.settling ||
@@ -190,7 +203,7 @@ function assertPendingInputOwnerActive(owner: SessionPendingInputOwner): void {
 }
 
 function assertPendingInputOwnerCurrent(
-  owner: SessionPendingInputOwner,
+  owner: SessionPendingInputTransactionOwner,
   facts?: SessionPendingInputAuthorityFacts,
   assertSourceCurrent?: () => void,
 ): void {
@@ -219,7 +232,9 @@ function assertPendingInputOwnerCurrent(
   }
 }
 
-export function assertSessionPendingInputLifetimeCurrent(owner: SessionPendingInputOwner): void {
+export function assertSessionPendingInputLifetimeCurrent(
+  owner: SessionPendingInputTransactionOwner,
+): void {
   if (owner.sources) {
     for (const source of owner.sources) {
       assertSessionPendingInputLifetimeCurrent(source);
@@ -287,6 +302,24 @@ export function hasRegisteredSessionPendingInputOwner(
       owner.lifecycleGeneration === row.lifecycle_generation) &&
     (owner.settling || isAgentEventLifecycleGenerationCurrent(owner.lifecycleGeneration))
   );
+}
+
+export function projectLivePendingInputMedia(
+  databasePath: string,
+  row: SessionPendingInputRow,
+): SessionPendingInputRow {
+  const owner = owners.live.get(row.input_id);
+  if (
+    row.state !== "queued" ||
+    !owner?.redeliveredMedia ||
+    owner.consumed ||
+    owner.messageJson !== row.message_json ||
+    !hasRegisteredSessionPendingInputOwner(databasePath, row)
+  ) {
+    return row;
+  }
+  const message = parseSessionPendingInputMessage(row.message_json, owner.redeliveredMedia);
+  return { ...row, message_json: JSON.stringify(message) };
 }
 
 export function listLiveSessionPendingInputs(
@@ -672,6 +705,17 @@ export function resolveSessionPendingInputAppend(
           }
         }
       : undefined;
+  const deferredChatRecovery = owner.deferredChatRecovery;
+  const chatRecovery =
+    deferredChatRecovery?.admittedSource && deferredChatRecovery.sourceRunId
+      ? {
+          runId: deferredChatRecovery.sourceRunId,
+          originSourceJson: JSON.stringify(deferredChatRecovery.admittedSource),
+          independentSessionOnly: false,
+          deferredChatRecovery,
+          sourcePolicy: deferredChatRecovery.sourcePolicy,
+        }
+      : undefined;
   if (owner.sources) {
     const acceptedByKey = new Map<string, SessionPendingInputRow>(
       executeSqliteQuerySync(
@@ -719,6 +763,7 @@ export function resolveSessionPendingInputAppend(
       alreadyPromoted,
       ...(!alreadyPromoted
         ? {
+            requesterRecovery: chatRecovery,
             mentionInvitations: owner.sources.flatMap((source) =>
               source.mentionInvitation ? [source.mentionInvitation] : [],
             ),
@@ -731,10 +776,35 @@ export function resolveSessionPendingInputAppend(
   if (row) {
     assertPendingInputOwnerCurrent(owner);
   }
+  const input = parseSessionPendingInputMessage(
+    row?.message_json ?? owner.messageJson,
+    owner.redeliveredMedia,
+  );
+  delete asOptionalRecord(asOptionalRecord(input)?.originFacts)?.sourcePolicy;
+  const sourceTool =
+    input.provenance?.kind === "inter_session" ? input.provenance.sourceTool : undefined;
+  const requesterRecovery =
+    (row && chatRecovery) ||
+    (row?.origin_source_json &&
+    idempotencyKey === `${row.run_id}:user` &&
+    (sourceTool === "subagent_settle"
+      ? row.run_id.startsWith("announce:requester-settle:")
+      : !input.provenance ||
+        sourceTool === "sessions_send" ||
+        sourceTool === SESSION_CREATE_SOURCE_TOOL)
+      ? {
+          runId: row.run_id,
+          originSourceJson: row.origin_source_json,
+          independentSessionOnly: sourceTool === "sessions_send",
+          directAgentRequest: !input.provenance,
+          sourcePolicy: captureSourcePolicy({}, input["__openclaw"]?.requesterOrigin),
+        }
+      : undefined);
   return {
     inputId: transcriptInputId,
-    message: parseSessionPendingInputMessage(row?.message_json ?? owner.messageJson),
+    message: input,
     alreadyPromoted: !row,
+    requesterRecovery,
     ...(row && owner.mentionInvitation ? { mentionInvitations: [owner.mentionInvitation] } : {}),
     ...(!row && stageRelocation ? { stageRelocation } : {}),
   };

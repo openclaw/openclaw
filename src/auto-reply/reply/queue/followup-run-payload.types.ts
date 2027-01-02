@@ -14,11 +14,15 @@ import type { ChannelAdmissionEvidence } from "../../../channels/message-access/
 import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import type { ReplyToMode } from "../../../config/types.base.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { CronCreatorAuthorityRunScope as CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.types.js";
+import type {
+  CronAuthorityReadmission,
+  CronCreatorAuthorityRunScope as CronCreatorAuthorityCapability,
+} from "../../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
 import type { MediaFact } from "../../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
+import type { ToolGrant } from "../../../shared/tool-grant.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type {
   GetReplyOptions,
@@ -60,10 +64,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     runId: string,
     isCurrentOwner?: () => boolean,
   ) => CronCreatorAuthorityCapability | undefined;
-  createPersonalCronEditor?: (
-    runId: string,
-    authority?: AdmittedRunOperatorAuthority,
-  ) => CronCreatorAuthorityCapability | undefined;
+  readmitCronAuthority?: CronAuthorityReadmission;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   memoryAudienceSenderIsOwner?: boolean;
   providerFailureAudience?: "owner" | "member";
@@ -97,8 +98,9 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     onDeliberateSilentTerminalReply?: () => void;
   };
   messageId?: string;
+  messageIdChannel?: string | null;
   summaryLine?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools?: boolean;
   disableCollectBatching?: boolean;
   goalContinuation?: GoalContinuation;
@@ -150,6 +152,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
     autoFallbackPrimaryProbe?: AutoFallbackPrimaryProbe;
     thinkingCatalog?: ThinkingCatalogEntry[];
     readonly thinkLevelOverride?: ThinkLevel | "default";
+    thinkLevelOverrideTarget?: { readonly provider: string; readonly model: string };
+    readonly normalizeThinkingLevelOverride?: boolean;
     fastModeOverride?: boolean;
     fastModeAutoOnSecondsOverride?: boolean;
     verboseLevelOverride?: VerboseLevel;

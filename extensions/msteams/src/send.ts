@@ -48,11 +48,9 @@ type MSTeamsSendOptions = MSTeamsSendHandoff & {
 type SendMSTeamsMessageParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
-  /** Conversation ID or user ID to send to */
   to: string;
   text: string;
   mediaUrl?: string;
-  /** Optional filename override for uploaded media/files */
   filename?: string;
   mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
   mediaLocalRoots?: readonly string[];
@@ -63,7 +61,6 @@ type SendMSTeamsMessageResult = {
   messageId: string;
   conversationId: string;
   receipt: MessageReceipt;
-  /** If a FileConsentCard was sent instead of the file, this contains the upload ID */
   pendingUploadId?: string;
 };
 
@@ -104,7 +101,7 @@ async function finishMSTeamsSend(
 }
 
 function createMSTeamsSendReceipt(params: {
-  conversationId: string;
+  ctx: MSTeamsProactiveContext;
   platformMessageIds: readonly string[];
   kind: MessageReceiptPartKind;
   kinds?: readonly MessageReceiptPartKind[];
@@ -114,7 +111,15 @@ function createMSTeamsSendReceipt(params: {
     results: params.platformMessageIds.map((messageId) => ({
       channel: "msteams",
       messageId,
-      conversationId: params.conversationId,
+      conversationId: params.ctx.conversationId,
+      meta: {
+        msteamsPreparedRoute: {
+          accountId: params.ctx.accountId,
+          conversationId: params.ctx.conversationId,
+          userId: params.ctx.deliveryUserId,
+          threadId: params.ctx.threadActivityId,
+        },
+      },
     })),
   });
   if (params.kinds) {
@@ -126,7 +131,7 @@ function createMSTeamsSendReceipt(params: {
 }
 
 function createMSTeamsSendResult(params: {
-  conversationId: string;
+  ctx: MSTeamsProactiveContext;
   messageId: string;
   kind: MessageReceiptPartKind;
   pendingUploadId?: string;
@@ -134,9 +139,9 @@ function createMSTeamsSendResult(params: {
   const platformMessageId = params.messageId.trim();
   return {
     messageId: params.messageId,
-    conversationId: params.conversationId,
+    conversationId: params.ctx.conversationId,
     receipt: createMSTeamsSendReceipt({
-      conversationId: params.conversationId,
+      ctx: params.ctx,
       platformMessageIds:
         platformMessageId && platformMessageId !== "unknown" ? [platformMessageId] : [],
       kind: params.kind,
@@ -148,11 +153,9 @@ function createMSTeamsSendResult(params: {
 type SendMSTeamsPollParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
-  /** Conversation ID or user ID to send to */
   to: string;
   question: string;
   options: string[];
-  /** Max selections (defaults to 1) */
   maxSelections?: number;
 } & MSTeamsSendHandoff;
 
@@ -170,7 +173,6 @@ function resolveMSTeamsMarkdownTableMode(cfg: OpenClawConfig, accountId?: string
   });
 }
 
-/** Proactive delivery requires a conversation reference captured from an earlier inbound turn. */
 export async function sendMessageMSTeams(
   params: SendMSTeamsMessageParams,
 ): Promise<SendMSTeamsMessageResult> {
@@ -208,7 +210,6 @@ export async function sendMessageMSTeams(
     const fallbackFileName = await extractFilename(mediaUrl);
     const fileName = filename?.trim() || media.fileName || fallbackFileName;
 
-    // Personal chats: base64 only works for images; use FileConsentCard for large files or non-images
     if (
       requiresFileConsent({
         conversationType,
@@ -233,7 +234,7 @@ export async function sendMessageMSTeams(
 
       const result = createMSTeamsSendResult({
         messageId,
-        conversationId,
+        ctx,
         kind: "card",
         pendingUploadId: uploadId,
       });
@@ -247,8 +248,6 @@ export async function sendMessageMSTeams(
     }
 
     if (conversationType === "personal" || (isImage && !sharePointSiteId)) {
-      // Personal-chat files needing consent were handled above.
-      // Group chat/channel images can be sent inline without SharePoint storage.
       const base64 = media.buffer.toString("base64");
       const finalMediaUrl = `data:${media.contentType};base64,${base64}`;
       return sendTextWithMedia(ctx, messageText, finalMediaUrl, params);
@@ -296,7 +295,7 @@ export async function sendMessageMSTeams(
 
       const result = createMSTeamsSendResult({
         messageId,
-        conversationId,
+        ctx,
         kind: "media",
       });
       return await finishMSTeamsSend(result, async () => {
@@ -341,9 +340,7 @@ async function sendTextWithMedia(
         const kind = messages[messageIndex]?.mediaUrl ? "media" : "text";
         acceptedIds.push(messageId);
         acceptedKinds.push(kind);
-        await options.onDeliveryResult?.(
-          createMSTeamsSendResult({ conversationId, messageId, kind }),
-        );
+        await options.onDeliveryResult?.(createMSTeamsSendResult({ ctx, messageId, kind }));
       },
       replyStyle,
       app,
@@ -363,7 +360,7 @@ async function sendTextWithMedia(
       throw createMSTeamsPartialSendError(
         error,
         createMSTeamsSendReceipt({
-          conversationId,
+          ctx,
           platformMessageIds: acceptedIds,
           kind: mediaUrl ? "media" : "text",
           kinds: acceptedKinds,
@@ -379,7 +376,7 @@ async function sendTextWithMedia(
     messageId,
     conversationId,
     receipt: createMSTeamsSendReceipt({
-      conversationId,
+      ctx,
       platformMessageIds,
       kind: mediaUrl ? "media" : "text",
       ...(text && mediaUrl ? { kinds: ["text", "media"] } : {}),
@@ -439,7 +436,6 @@ export async function sendPollMSTeams(params: SendMSTeamsPollParams) {
 
   const activity = buildMSTeamsAdaptiveCardActivity(pollCard.card);
 
-  // Teams can deliver the card action before the Connector returns the activity ID.
   const pollStore = createMSTeamsPollStoreState({ accountId: ctx.accountId });
   assertMSTeamsSendHandoff(params);
   await pollStore.createPoll(
@@ -474,9 +470,8 @@ export async function sendPollMSTeams(params: SendMSTeamsPollParams) {
     throw createMSTeamsSendError("msteams poll send", error);
   }
 
-  await finishMSTeamsSend(
-    createMSTeamsSendResult({ conversationId, messageId, kind: "poll" }),
-    () => pollStore.setPollMessageId(pollCard.pollId, messageId),
+  await finishMSTeamsSend(createMSTeamsSendResult({ ctx, messageId, kind: "poll" }), () =>
+    pollStore.setPollMessageId(pollCard.pollId, messageId),
   );
 
   return {
@@ -497,8 +492,6 @@ export async function sendAdaptiveCardMSTeams(
     to,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
   });
-  const { conversationId } = ctx;
-
   const activity = buildMSTeamsAdaptiveCardActivity(card);
 
   const messageId = await sendProactiveActivity({
@@ -511,7 +504,7 @@ export async function sendAdaptiveCardMSTeams(
 
   const result = createMSTeamsSendResult({
     messageId,
-    conversationId,
+    ctx,
     kind: "card",
   });
   return finishMSTeamsSend(result, async () => {
@@ -522,9 +515,7 @@ export async function sendAdaptiveCardMSTeams(
 type MSTeamsMessageMutationParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
-  /** Conversation ID or user ID */
   to: string;
-  /** Activity ID of the message to edit or delete */
   activityId: string;
 };
 

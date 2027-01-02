@@ -1,3 +1,4 @@
+/// <reference lib="es2026.typedarrays" />
 import type { FeatureClient, FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
@@ -6,13 +7,24 @@ import { icon } from "./ui-icons.js";
 
 declare global {
   interface Window {
-    /** File System Access save picker; absent in browsers without the API. */
     showSaveFilePicker?: (options?: { suggestedName?: string }) => Promise<FileSystemFileHandle>;
   }
 }
 
 type Detail = FeatureOutput<FullOutputContract, "record_detail">;
 type FileEvidence = NonNullable<Detail["evidence"]>[number];
+function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return Uint8Array.fromBase64(data);
+  }
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => {
   const n = document.createElement(tag);
   if (text) {
@@ -127,7 +139,6 @@ export function evidenceView(
       );
     } else if (e.excerpt) {
       quote.append(excerptQuote(e.excerpt));
-      // Long excerpts preview behind a toggle so one citation can't fill the page.
       if (e.excerpt.split("\n").length > 6 || e.excerpt.length > 600) {
         const toggle = el("details"),
           summary = el("summary"),
@@ -156,8 +167,6 @@ export function evidenceView(
       el("span", attribution ?? t("knowledge.evidence.speakerUnknown")),
       confidenceView(result.record?.metadata?.attribution_confidence),
     );
-    // The filename is the disclosure: hashes and other file mechanics stay out
-    // of the quote-first reading path without losing inspection access.
     const details = el("details"),
       sourceName = el("summary", e.filename ?? e.path.split("/").at(-1)!);
     details.dataset.readingKey = `${id}:source:${e.path}:${e.sha256}:${e.start_line ?? ""}:${e.end_line ?? ""}`;
@@ -227,7 +236,6 @@ export function evidenceView(
     group.node.append(article);
   };
   result.evidence?.forEach(append);
-  // A lone citation needs no per-file heading; its excerpt line names the file.
   if (
     sources.size === 1 &&
     [...sources.values()][0]!.count === 1 &&
@@ -295,8 +303,6 @@ export function evidenceView(
   return root;
 }
 
-/** Download control for one retained original, streamed through `id`'s attachment authority.
- * `compact` renders an icon-only button for dense lists such as the Sources rail. */
 export function originalDownload(
   feature: FeatureClient<FullOutputContract>,
   id: string,
@@ -321,44 +327,100 @@ export function originalDownload(
     let writer: FileSystemWritableFileStream | undefined;
     let failureKey = "knowledge.evidence.downloadFailed";
     try {
-      // Stream to disk when the browser supports it; otherwise use its Blob
-      // download facility. Never render source HTML/SVG in the app's origin.
       const picker = window.showSaveFilePicker;
       if (picker) {
         writer = await (await picker.call(window, { suggestedName: name })).createWritable();
       }
-      const chunks: ArrayBuffer[] = [];
-      let offset = 0;
-      while (true) {
+      const DOWNLOAD_CONCURRENCY = 4;
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      const fetchChunk = (chunkOffset: number) =>
+        feature.invoke("attachment", {
+          id,
+          path: e.path,
+          sha256: e.sha256,
+          offset: chunkOffset,
+        });
+      const consume = async (
+        page: Awaited<ReturnType<typeof fetchChunk>>,
+        expectedOffset: number,
+        expectedSize?: number,
+      ): Promise<number> => {
         if (!alive()) {
           failureKey = "knowledge.evidence.downloadCanceled";
           throw new Error();
         }
-        const page = await feature.invoke("attachment", {
-          id,
-          path: e.path,
-          sha256: e.sha256,
-          offset,
-        });
-        const binary = atob(page.data),
-          bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-        if (page.offset !== offset || page.sha256 !== e.sha256) {
+        const bytes = decodeBase64(page.data);
+        if (
+          page.offset !== expectedOffset ||
+          page.sha256 !== e.sha256 ||
+          (expectedSize !== undefined && page.size !== expectedSize)
+        ) {
           failureKey = "knowledge.evidence.downloadSourceChanged";
           throw new Error();
         }
         if (writer) {
           await writer.write(bytes);
         } else {
-          chunks.push(bytes.buffer);
+          chunks.push(bytes);
         }
         status.textContent = t("knowledge.evidence.progress", {
-          done: (offset + bytes.length).toLocaleString(),
+          done: (expectedOffset + bytes.length).toLocaleString(),
           total: page.size.toLocaleString(),
         });
-        if (page.nextOffset === null) {
-          break;
+        return bytes.length;
+      };
+      if (!alive()) {
+        failureKey = "knowledge.evidence.downloadCanceled";
+        throw new Error();
+      }
+      const first = await fetchChunk(0);
+      const firstLength = await consume(first, 0);
+      if (first.nextOffset !== null) {
+        const chunkSize = first.nextOffset;
+        if (chunkSize <= 0 || chunkSize !== firstLength || chunkSize >= first.size) {
+          failureKey = "knowledge.evidence.downloadSourceChanged";
+          throw new Error();
         }
-        offset = page.nextOffset;
+        const pending = new Map<number, ReturnType<typeof fetchChunk>>();
+        let nextDispatch = chunkSize;
+        const fill = () => {
+          while (alive() && pending.size < DOWNLOAD_CONCURRENCY && nextDispatch < first.size) {
+            const target = nextDispatch;
+            nextDispatch += chunkSize;
+            const request = fetchChunk(target);
+            void request.catch(() => {});
+            pending.set(target, request);
+          }
+        };
+        let expectedOffset = chunkSize;
+        fill();
+        while (expectedOffset < first.size) {
+          if (!alive()) {
+            failureKey = "knowledge.evidence.downloadCanceled";
+            throw new Error();
+          }
+          const request = pending.get(expectedOffset) ?? fetchChunk(expectedOffset);
+          const page = await request;
+          pending.delete(expectedOffset);
+          const length = await consume(page, expectedOffset, first.size);
+          if (page.nextOffset === null) {
+            if (expectedOffset + length !== first.size) {
+              failureKey = "knowledge.evidence.downloadSourceChanged";
+              throw new Error();
+            }
+            break;
+          }
+          if (page.nextOffset !== expectedOffset + length || page.nextOffset >= first.size) {
+            failureKey = "knowledge.evidence.downloadSourceChanged";
+            throw new Error();
+          }
+          if (length !== chunkSize) {
+            pending.clear();
+            nextDispatch = page.nextOffset;
+          }
+          expectedOffset = page.nextOffset;
+          fill();
+        }
       }
       if (writer) {
         await writer.close();
@@ -390,9 +452,6 @@ export function originalDownload(
   return { download, status };
 }
 
-/** Excerpt block. Transcript lines that open with an ISO timestamp show it as a
- * muted local time, and a bracketed recorder label as a muted speaker tag; both
- * keep the recorded text in their tooltips. */
 function excerptQuote(text: string) {
   const quote = el("blockquote"),
     lines = text.split("\n"),
@@ -428,7 +487,6 @@ function excerptQuote(text: string) {
     }
     quote.append(row);
   }
-  // Timestamped transcript lines read as a transcript; plain excerpts keep quotation marks.
   if (!stamped) {
     quote.prepend("“");
     quote.append("”");
@@ -436,8 +494,5 @@ function excerptQuote(text: string) {
   }
   return quote;
 }
-// Escaped dashes keep the pattern intact however the bundle is decoded.
-// Recorders write "[start–end]", "[start — end]" or "[start]", optionally followed
-// by "[label; source=…]" or "[speaker / them]".
 const timestamp = /^\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z)(?:\s*[\u2013\u2014-]\s*[^\]]*)?\]\s*/;
 const speakerLabel = /^\[([^\]\n]{1,80})\]\s*/;

@@ -3,8 +3,6 @@ import OpenClawKit
 import SwiftUI
 
 struct CommandSessionActionsModifier: ViewModifier {
-    typealias Mutation = (any OpenClawChatTransport) async throws -> Void
-
     private enum Editor {
         case rename
         case newGroup
@@ -15,10 +13,9 @@ struct CommandSessionActionsModifier: ViewModifier {
     let categories: [String]
     let isArchived: Bool
     let isEnabled: Bool
-    let canArchive: Bool
     let canDelete: Bool
     let archivesSession: () -> Bool
-    let performMutation: (String?, @escaping Mutation) -> Void
+    let refresh: () async -> Void
     let fork: () -> Void
     let preview: (() -> AnyView)?
 
@@ -108,7 +105,12 @@ struct CommandSessionActionsModifier: ViewModifier {
                 systemImage: "archivebox",
                 action: .undo { self.patch(archived: false) })
             : nil
-        self.run(failure, resetActiveSessionKey: archived == true ? self.session.key : nil, success: success) {
+        self.run(
+            failure,
+            resetActiveSessionKey: archived == true ? self.session.key : nil,
+            archives: archived == true,
+            success: success)
+        {
             if let pinned {
                 try await self.appModel.setPersonalSidebarPin(self.session.key, pinned: pinned)
                 return
@@ -122,6 +124,17 @@ struct CommandSessionActionsModifier: ViewModifier {
                 pinned: nil,
                 archived: archived,
                 unread: unread)
+            for chat in unread == false ? self.session.unreadSideChats : [] {
+                try await $0.patchSession(
+                    key: chat.key,
+                    expectedSessionID: chat.sessionId,
+                    label: nil,
+                    category: nil,
+                    color: nil,
+                    pinned: nil,
+                    archived: nil,
+                    unread: false)
+            }
         }
     }
 
@@ -153,27 +166,32 @@ struct CommandSessionActionsModifier: ViewModifier {
         String(format: format, SessionPresentation.title(self.session))
     }
 
-    /// Runs a row action through the screen that owns the list. A failure is a toast with Try again,
-    /// which repeats the same action; `success` shows once the action lands.
     private func run(
         _ failure: String,
         resetActiveSessionKey: String?,
+        archives: Bool = false,
         success: OpenClawToast? = nil,
-        _ operation: @escaping Mutation)
+        _ operation: @escaping (any OpenClawChatTransport) async throws -> Void)
     {
+        let appModel = self.appModel
         let toasts = self.toastPresenter
-        let perform = self.performMutation
+        let refresh = self.refresh
         func attempt() {
-            perform(resetActiveSessionKey) { transport in
+            Task { @MainActor in
                 do {
-                    try await operation(transport)
+                    try await operation(appModel.makeChatTransport())
                 } catch {
                     if !(error is CancellationError) {
-                        await toasts?.post(.failure(failure, retry: attempt))
+                        toasts?.post(.failure(failure, retry: attempt))
                     }
-                    throw error
+                    return
                 }
-                if let success { await toasts?.post(success) }
+                if let success { toasts?.post(success) }
+                if resetActiveSessionKey == appModel.chatSessionKey {
+                    appModel.focusChatSession(nil)
+                    if archives { appModel.openChatWasArchived() }
+                }
+                await refresh()
             }
         }
         attempt()
@@ -259,12 +277,12 @@ struct CommandSessionActionsModifier: ViewModifier {
                 self.snoozeMenu
             }
             self.actionButton(
-                self.session.unread == true
+                self.session.canMarkRead
                     ? OpenClawTextValue.localized("Mark as Read")
                     : OpenClawTextValue.localized("Mark as Unread"),
-                systemImage: self.session.unread == true ? "envelope.open" : "envelope.badge")
+                systemImage: self.session.canMarkRead ? "envelope.open" : "envelope.badge")
             {
-                self.patch(unread: self.session.unread != true)
+                self.patch(unread: !self.session.canMarkRead)
             }
             self.actionButton("Rename…", systemImage: "pencil") {
                 self.beginRename()
@@ -274,13 +292,16 @@ struct CommandSessionActionsModifier: ViewModifier {
             }
             self.groupMenu
         }
-        if self.canArchive {
+        if ChatSessionSidebarModel.offersArchive(self.session, mainSessionKey: self.mainSessionKey) {
             self.actionButton(
                 self.isArchived ? .localized("Unarchive") : .localized("Archive"),
                 systemImage: "archivebox")
             {
                 self.patch(archived: self.archivesSession())
             }
+            .disabled(!ChatSessionSidebarModel.canArchiveSession(
+                self.session,
+                mainSessionKey: self.mainSessionKey))
         }
         if self.canDelete {
             self.deleteButton
@@ -391,10 +412,9 @@ extension View {
         categories: [String],
         isArchived: Bool = false,
         isEnabled: Bool = true,
-        canArchive: Bool = true,
         canDelete: Bool = true,
         archivesSession: @escaping () -> Bool = { true },
-        performMutation: @escaping (String?, @escaping CommandSessionActionsModifier.Mutation) -> Void,
+        refresh: @escaping () async -> Void,
         fork: @escaping () -> Void,
         preview: (() -> AnyView)? = nil) -> some View
     {
@@ -404,10 +424,9 @@ extension View {
             categories: categories,
             isArchived: isArchived,
             isEnabled: isEnabled,
-            canArchive: canArchive,
             canDelete: canDelete,
             archivesSession: archivesSession,
-            performMutation: performMutation,
+            refresh: refresh,
             fork: fork,
             preview: preview))
     }

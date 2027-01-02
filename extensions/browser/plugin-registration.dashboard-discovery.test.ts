@@ -52,7 +52,6 @@ it.each(["stop", "replacement"] as const)("keeps cleanup service-scoped until %s
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     setRuntimeConfigSnapshot({});
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    // Native timers retain async context; keep that contract in the fake clock.
     const schedule = globalThis.setTimeout;
     vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) =>
       schedule(AsyncLocalStorage.bind(callback), delay, ...args),

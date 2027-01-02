@@ -1,16 +1,3 @@
-/**
- * Measure the actual SQLite broker reply owner on one checked-out revision.
- * Usage: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-worker-reply-measure.ts
- * Run unchanged on base and candidate; compare the JSON CPU/op and sampled bytes/op.
- * Synthetic replies and jobs are prepared outside every measured loop. Five untraced
- * timing passes are separate from allocation sampling, which includes collected objects.
- * Enable the Gateway task monitor so synchronous decode attribution is included.
- * Pass --reply-file <synthetic-reply.bin> to replay a V8-serialized reply captured
- * by sqlite-reply-census-preload.mjs instead of the default synthetic shapes.
- * Add --acknowledgement-only to replay that sample as an undefined command reply
- * when the domain already delivers its result through native commit settlement.
- * This measures receiver cost only; domain tests must prove receipt equivalence.
- */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

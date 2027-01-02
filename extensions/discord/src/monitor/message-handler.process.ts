@@ -11,6 +11,7 @@ import {
   resolveChannelMessageSourceReplyDeliveryMode,
   resolveTranscriptBackedChannelFinalText,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import {
   getReplyPayloadTtsSupplement,
@@ -27,7 +28,17 @@ import { danger, logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.js";
 import { chunkDiscordTextWithMode } from "../chunk.js";
+import { createDiscordRestClient } from "../client.js";
+import { getChannelMessage } from "../internal/api.messages.js";
+import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
+import { Message } from "../internal/structures.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
+import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
+import {
+  resolveDiscordMessageSnapshots,
+  resolveDiscordReferencedForwardMessage,
+  resolveDiscordReferencedReplyMessage,
+} from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 import { createDiscordMessageReactionRuntime } from "./message-handler.process-reactions.js";
@@ -38,6 +49,7 @@ import {
   formatDiscordGroupThreadReply,
 } from "./message-handler.process-reply-runtime.js";
 import { completeDiscordSessionConflict } from "./message-handler.retry.js";
+import { resolveDiscordMessageText } from "./message-text.js";
 import { sendDiscordPreflightAudioTranscriptEcho } from "./preflight-audio.js";
 import {
   deliverDiscordReply,
@@ -63,7 +75,33 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
   assertPlatformSendAuthorized: () => void;
 };
 
-export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
+export async function processDiscordMessage(
+  ctx: DiscordMessagePreflightContext,
+  bufferedEdits?: DiscordHistoryEditWindow,
+) {
+  if (
+    ctx.inboundEventKind !== "user_request" ||
+    ((!ctx.isGuildMessage || ctx.historyLimit <= 0) &&
+      !resolveDiscordReferencedReplyMessage(ctx.message))
+  ) {
+    return await processDiscordMessageWithHistory(ctx);
+  }
+  if (bufferedEdits) {
+    return await processDiscordMessageWithHistory(ctx, bufferedEdits);
+  }
+  const historyEdits = createDiscordHistoryEditWindow(ctx.client, ctx.messageChannelId);
+  const stop = historyEdits.subscribe();
+  try {
+    return await processDiscordMessageWithHistory(ctx, historyEdits);
+  } finally {
+    stop();
+  }
+}
+
+async function processDiscordMessageWithHistory(
+  ctx: DiscordMessagePreflightContext,
+  historyEdits?: DiscordHistoryEditWindow,
+) {
   const dispatchStartedAt = Date.now();
   const {
     cfg,
@@ -98,7 +136,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     try {
       await threadBindings.touchThread({ threadId: boundThreadId });
     } catch (error) {
-      // Activity persistence must not suppress an otherwise authorized inbound turn.
       runtime.error(
         danger(
           `discord: failed to refresh thread binding activity (${boundThreadId}): ${String(error)}`,
@@ -141,18 +178,26 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     ctx,
     text,
     mediaList,
+    historyEdits,
   });
   if (!processContext) {
     return;
   }
   const { ctxPayload, persistedSessionKey, record, replyPlan } = processContext;
+  const referenced = historyEdits ? resolveDiscordReferencedReplyMessage(message) : null;
+  const referenceChannel = message.messageReference?.channel_id;
+  const referenceAuthor = referenced?.author;
+  const replyTarget =
+    referenced?.channelId === messageChannelId &&
+    (!referenceChannel || referenceChannel === messageChannelId) &&
+    referenced.id === ctxPayload.ReplyToId &&
+    referenceAuthor
+      ? referenced
+      : undefined;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;
-  // Notices and queued answers need the eligible source without consuming the live reply slot.
   const sourceReplyToId = sourceReplyReference.peek();
   let adoptedThreadId: string | undefined;
-  // Delivery is dispatch-scoped: the model may continue after the message tool
-  // returns, but that continuation cannot undo the visible thread reply.
   let threadReplyDelivered = false;
   const currentReplyReference = () => (adoptedThreadId ? undefined : sourceReplyReference);
   const {
@@ -183,8 +228,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       sourceChannelId: messageChannelId,
       sourceMessageId: message.id,
       onThreadAdopted: async (threadId) => {
-        // Route identity must change before migration so a successful thread
-        // reply remains current-source even when moving the draft later fails.
         adoptedThreadId = threadId;
         deliverTarget = `channel:${threadId}`;
         await draftPreview.retarget(threadId);
@@ -212,7 +255,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
             logVerbose(`discord: failed to finalize adopted thread progress (${String(error)})`);
           })
         : undefined;
-    // This callback records a confirmed source send, not the draft's message ID.
     await lifecycle.observeDelivery({ visibleReplySent: true });
     await retainedProgress;
   };
@@ -223,7 +265,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         deliverySession: ReturnType<typeof getGroupThreadDeliverySession>;
       }
     | undefined;
-  // Reasoning delivery follows the session /reasoning level, not streaming config.
   const reasoningLevel = await (async (): Promise<"on" | "stream" | "off"> => {
     const agentEntryDefault = resolveAgentConfig(cfg, route.agentId ?? "main")?.reasoningDefault;
     const cfgDefault = agentEntryDefault ?? cfg.agents?.defaults?.reasoningDefault;
@@ -250,8 +291,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     return configDefault;
   })();
   const reasoningWindowEnabled = reasoningLevel === "stream";
-  // The durable verbose lane mirrors commentary, not tool lifecycle rows.
-  // Yield only the draft content that has a durable counterpart.
   let shouldYieldDraftCommentary = async () => false;
   let turnCommentaryVisible = false;
   const progressReplyOptions: Partial<Omit<GetReplyOptions, "onBlockReply">> = {
@@ -277,7 +316,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           }
         }
       : undefined,
-    // Queued turns can finish after dispatch closeout has already cleaned up.
     onQueuedFollowupSettled: draftPreview.draftStream ? () => draftPreview.cleanup() : undefined,
     suppressDefaultToolProgressMessages:
       (sourceRepliesAreToolOnly && reactions.statusReactionsExplicitlyEnabled) ||
@@ -331,7 +369,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       if (abortSignal?.aborted) {
         return false;
       }
-      await reactions.maybeBindToToolReaction(payload);
       await reactions.controller.setTool(payload.name);
       return await draftPreview.pushToolEvent(payload);
     },
@@ -344,15 +381,17 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       }
       return await draftPreview.pushItemEvent(payload);
     },
-    onPlanUpdate: async (payload) => {
-      if (payload.phase === "update") {
-        return await draftPreview.pushPlanProgress(payload.steps, {
-          explanation: payload.explanation,
-          explanationFormat: payload.explanationFormat,
-        });
-      }
-      return false;
-    },
+    onPlanUpdate: draftPreview.canStreamDraft
+      ? async (payload) => {
+          if (payload.phase === "update") {
+            return await draftPreview.pushPlanProgress(payload.steps, {
+              explanation: payload.explanation,
+              explanationFormat: payload.explanationFormat,
+            });
+          }
+          return false;
+        }
+      : undefined,
     onApprovalEvent: async (payload) => {
       return await draftPreview.pushApprovalEvent(payload);
     },
@@ -398,8 +437,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         }),
       );
     if (abortSignal?.aborted) {
-      // Surface so operators don't chase missing replies when an abort
-      // drops a model-produced text payload.
       logSkippedDelivery("aborted before delivery");
       return { visibleReplySent: false };
     }
@@ -469,7 +506,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       isFallbackOnlyToolWarningFinal(payload)
     ) {
       if (!hasCompletedFinalReply() && (!lifecycle.finalStarted || lifecycle.finalFailed)) {
-        // Root settlement can outlive this participant's dispatch scope.
         pendingToolWarningFinal = { payload, info, deliverySession };
       }
       return { visibleReplySent: false };
@@ -498,8 +534,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       return { visibleReplySent: true };
     }
     if (isFinal && !replyLifecycleStarted && !isRoomEvent && configuredTypingMode !== "never") {
-      // Fast replies can bypass the normal resolver lifecycle. Start feedback
-      // only after a deliverable final survives every suppression boundary.
       await onDiscordReplyStart();
     }
     const draftStream = draftPreview.draftStream;
@@ -524,7 +558,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           logSkippedDelivery("aborted before delivery");
           return deliveryResult;
         }
-        // Final replies need MESSAGE_CREATE so Discord advances unread state.
         const freshPreviewFinal =
           draftStream && isFinal && !draftPreview.isProgressMode && !deliverablePayload.isError;
         const ttsSupplement = freshPreviewFinal
@@ -536,7 +569,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           !deliverablePayload.text?.trim()
             ? { ...deliverablePayload, text: ttsSupplement.spokenText }
             : deliverablePayload;
-        // Preserve intended user/role pings without escalating broadcast mentions.
         const allowedMentions =
           freshPreviewFinal && discordTextHasBroadcastMention(finalPayload.text ?? "")
             ? TARGETED_ONLY_ALLOWED_MENTIONS
@@ -595,12 +627,30 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       return { visibleReplySent: false };
     }
   };
+  const titles =
+    replyPlan.onMediaTitleSource &&
+    resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
+    );
   try {
     if (abortSignal?.aborted || isPolicyCurrent?.() === false) {
       dispatchAborted = true;
       return;
     }
-    const preparedResult = await dispatchChannelInboundTurn({
+    if (
+      replyPlan.onMediaTitleSource &&
+      !resolveDiscordMessageSnapshots(message).length &&
+      !resolveDiscordReferencedForwardMessage(message) &&
+      !mediaList.some((item) => item.forwarded)
+    ) {
+      titles?.set(ctxPayload, replyPlan.onMediaTitleSource);
+    }
+    const dispatchTrackedTurn: typeof dispatchChannelInboundTurn = (input) =>
+      withDiscordReactionTracking(reactions.bindTrackedReaction, () =>
+        dispatchChannelInboundTurn(input),
+      );
+    const preparedResult = await dispatchTrackedTurn({
       cfg,
       channel: "discord",
       accountId: route.accountId,
@@ -648,11 +698,61 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
             isGroup: isGuildMessage,
             historyKey: messageChannelId,
             historyMap: ctx.guildHistories,
+            capturedEntries: processContext.capturedHistory,
             limit: ctx.historyLimit,
           },
       replyOptions: {
+        pendingGroupHistory: historyEdits?.replyOptions(ctxPayload, ctx.historyLimit, replyTarget),
         groupThreadReplyFormatter: formatDiscordGroupThreadReply,
-        ...(turnAdoptionLifecycle ? bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle) : {}),
+        ...(turnAdoptionLifecycle
+          ? {
+              turnAdoptionLifecycle: {
+                ...bindIngressLifecycleToReplyOptions(turnAdoptionLifecycle).turnAdoptionLifecycle,
+                queuedMessage:
+                  isDirectMessage &&
+                  !isRoomEvent &&
+                  !ctx.hasControlCommand &&
+                  ctx.preflightAudioTranscript === undefined &&
+                  (ctx.sourceMessageIds?.length ?? 1) === 1
+                    ? {
+                        original: text.trim(),
+                        read: async (signal) => {
+                          const { rest } = createDiscordRestClient({
+                            cfg,
+                            accountId,
+                            token,
+                            signal,
+                          });
+                          const latest = await getChannelMessage(
+                            rest,
+                            messageChannelId,
+                            message.id,
+                          );
+                          if (
+                            latest.id !== message.id ||
+                            latest.channel_id !== messageChannelId ||
+                            latest.author?.id !== message.author?.id ||
+                            typeof latest.content !== "string" ||
+                            latest.edited_timestamp === message.rawData.edited_timestamp
+                          ) {
+                            return undefined;
+                          }
+                          return resolveDiscordMessageText(
+                            new Message(ctx.client, {
+                              ...message.rawData,
+                              content: latest.content,
+                              mentions: latest.mentions,
+                              embeds: latest.embeds,
+                              components: latest.components,
+                            }),
+                            { includeForwarded: true },
+                          ).trim();
+                        },
+                      }
+                    : undefined,
+              },
+            }
+          : {}),
         abortSignal,
         skillFilter: ctx.channelConfig?.skills,
         sourceReplyDeliveryMode,
@@ -664,13 +764,10 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
             }
           : undefined,
         typingKeepalive: shouldDisableCoreTypingKeepalive ? false : undefined,
-        // The primary turn already owns one correlation; each queued followup
-        // needs a fresh owner so its eventual delivery clears room history.
         queuedDeliveryCorrelations: [
           ...(isRoomEvent ? [{ begin: beginQueuedDeliveryCorrelation }] : []),
           {
             begin: () => {
-              // Transfer the route before queued execution, even if dispatch is still closing.
               endActiveThreadRoute();
               return beginActiveThreadRoute();
             },
@@ -729,11 +826,11 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         `discord: reply session init conflict exhausted; terminal notice ${conflictOutcome} ` +
           `(sourceReplyDeliveryMode=${sourceReplyDeliveryMode}, message=${message.id}, session=${persistedSessionKey})`,
       );
-      // Both a delivered notice and recorded policy suppression consume the event.
       return;
     }
     throw err;
   } finally {
+    titles?.delete(ctxPayload);
     endActiveThreadRoute();
     endDeliveryCorrelation();
     dispatchError ||= readAgentRunTerminalOutcome(dispatchResult) === "failed";
@@ -741,6 +838,14 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
     const finalDeliveryFailed =
       (finalReceipt?.failedBeforeSend ?? 0) + (finalReceipt?.failedAfterSend ?? 0) > 0;
     await draftPreview.cleanup({ failed: finalDeliveryFailed || dispatchError });
-    await reactions.finish({ dispatchAborted, dispatchError, finalDeliveryFailed });
+    await reactions.finish({
+      dispatchAborted,
+      dispatchError,
+      finalDeliveryFailed,
+      joinedActiveRun:
+        dispatchResult?.deferredToActiveRun === "steer" &&
+        dispatchResult.sendPolicyDenied !== true &&
+        dispatchResult.sourceReplyDeliveryMode !== "message_tool_only",
+    });
   }
 }

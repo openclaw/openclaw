@@ -8,8 +8,17 @@ const MAX_BYTES = 16 * 1024 * 1024;
 export type PublicSessionRepresentation = {
   readonly body: string | Buffer;
   readonly etag: string;
+  readonly expiresAt?: number;
   isCurrent(): boolean;
 };
+
+function publicSessionRepresentationEtag(body: string | Buffer): string {
+  return `"${createHash("sha256").update(body).digest("base64url")}"`;
+}
+
+export function weakEtag(etag: string): string {
+  return etag.startsWith("W/") ? etag : `W/${etag}`;
+}
 
 export type PublicSessionRepresentationKind = "transcript" | "card";
 
@@ -20,7 +29,6 @@ type Entry = {
   representation?: PublicSessionRepresentation;
 };
 
-/** The route owns this bounded derived cache; publication authority is never cached here. */
 export function createPublicSessionRepresentationCache() {
   const entries = new Map<string, Entry>();
   let bytes = 0;
@@ -40,7 +48,6 @@ export function createPublicSessionRepresentationCache() {
   };
   const stop = [
     sessionChanges.subscribe((change) => {
-      // Run publications change live card facts, not published transcript or media content.
       const runtimeOnly =
         change.scope === "runtime" ||
         change.scope === "agent-runs" ||
@@ -55,6 +62,11 @@ export function createPublicSessionRepresentationCache() {
     get(key: string): PublicSessionRepresentation | undefined {
       const entry = entries.get(key);
       if (!entry) {
+        return undefined;
+      }
+      const expiresAt = entry.representation?.expiresAt;
+      if (expiresAt !== undefined && expiresAt <= Date.now()) {
+        remove(key, entry);
         return undefined;
       }
       if (entry.representation) {
@@ -84,13 +96,17 @@ export function createPublicSessionRepresentationCache() {
       const isCurrent = () => entries.get(key) === entry;
       return {
         isCurrent,
-        complete(body: string | Buffer): PublicSessionRepresentation | undefined {
+        complete(
+          body: string | Buffer,
+          maxAgeMs?: number,
+        ): PublicSessionRepresentation | undefined {
           if (!isCurrent()) {
             return undefined;
           }
           const representation: PublicSessionRepresentation = {
             body,
-            etag: `"${createHash("sha256").update(body).digest("base64url")}"`,
+            expiresAt: maxAgeMs === undefined ? undefined : Date.now() + maxAgeMs,
+            etag: publicSessionRepresentationEtag(body),
             isCurrent,
           };
           const size = Buffer.byteLength(body);
@@ -98,7 +114,6 @@ export function createPublicSessionRepresentationCache() {
             remove(key, entry);
             return representation;
           }
-          // Completion, not build admission, makes this representation most recently used.
           entries.delete(key);
           entries.set(key, entry);
           for (const [oldestKey, oldest] of entries) {

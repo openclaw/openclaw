@@ -1,4 +1,3 @@
-// Happy path prompt snapshot helper reads expected prompt snapshot files.
 import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import {
@@ -33,8 +32,6 @@ import {
   CODEX_PROMPT_SNAPSHOT_FILES,
   CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR,
 } from "./prompt-snapshot-paths.js";
-
-// Builds Codex happy-path prompt snapshot fixtures for agent prompt regression tests.
 
 const WORKSPACE_DIR = "/tmp/openclaw-happy-path/workspace";
 const AGENT_DIR = "/tmp/openclaw-happy-path/agent";
@@ -141,7 +138,6 @@ const CODEX_TEST_API_MODULE_ID = resolveRelativeBundledPluginPublicModuleId({
   artifactBasename: "test-api.js",
 });
 
-/** Load the Codex public test API without hardcoding plugin-private paths. */
 async function loadCodexPromptSnapshotApi(): Promise<CodexPromptSnapshotApi> {
   return (await import(CODEX_TEST_API_MODULE_ID)) as CodexPromptSnapshotApi;
 }
@@ -153,14 +149,6 @@ type ScenarioChannelPluginFixture = {
 
 const scenarioChannelPluginFixtures = new Map<string, Promise<ScenarioChannelPluginFixture>>();
 
-/**
- * Tool construction resolves the scenario's channel plugin for message-tool
- * schema data. Without a loaded channel registry that lookup falls back to the
- * bundled-channel jiti loader, which re-transpiles the core source graph and
- * stalls snapshot generation by minutes. Import the entry-declared channel
- * plugin surface through the ambient (tsx/vitest) module graph instead so the
- * already-evaluated core modules are reused.
- */
 function scenarioChannelPluginFixture(pluginId: string): Promise<ScenarioChannelPluginFixture> {
   const cached = scenarioChannelPluginFixtures.get(pluginId);
   if (cached) {
@@ -180,9 +168,6 @@ async function loadScenarioChannelPluginFixture(
     artifactBasename: "channel-plugin-api.js",
   });
   const moduleNamespace = (await import(moduleId)) as Record<string, unknown>;
-  // Bundled channel entries (extensions/<id>/index.ts) declare their channel
-  // plugin export from channel-plugin-api.js as `<id>Plugin`; the setup-only
-  // sibling export shares the channel id, so name selection stays exact.
   const exportName = `${pluginId}Plugin`;
   const plugin = moduleNamespace[exportName];
   if (!plugin || typeof plugin !== "object") {
@@ -193,11 +178,6 @@ async function loadScenarioChannelPluginFixture(
   return { pluginId, plugin };
 }
 
-/**
- * Pins exactly the scenario channel while its tools and prompt are built. Cross-channel
- * action discovery walks every loaded channel plugin, so registering more than
- * the scenario channel would change the generated message-tool schema bytes.
- */
 async function withScenarioChannelRegistry<T>(
   ctx: TemplateContext,
   build: () => T | Promise<T>,
@@ -298,17 +278,13 @@ const baseConfig: OpenClawConfig = {
 
 const dynamicToolsConfig: OpenClawConfig = {
   ...baseConfig,
-  // Happy-path channel tools need configured source adapters, not key-shaped routes.
   channels: {
     telegram: { botToken: "synthetic-telegram-token" },
     discord: { token: "synthetic-discord-token" },
   },
   tools: {
-    // Exclude optional media factories before they inspect ambient provider credentials.
     deny: ["image_generate", "video_generate", "music_generate", "pdf"],
-    // Snapshot the reply/reaction path rather than every configured channel action.
     message: { actions: { allow: ["react", "send"] } },
-    // This happy-path catalog includes search regardless of ambient credentials.
     web: { search: { provider: "duckduckgo" } },
   },
   plugins: {
@@ -480,7 +456,6 @@ function createDynamicTools(params: {
     modelProvider: "openai",
     modelId: MODEL_ID,
     modelApi: "responses",
-    // Codex owns hosted-search selection, matching its dynamic-tool builder.
     suppressManagedWebSearch: false,
     modelContextWindowTokens: 272_000,
     forceMessageTool: true,
@@ -504,8 +479,6 @@ function createDynamicTools(params: {
     modelId: MODEL_ID,
     modelApi: "responses",
     model: happyPathModel,
-    // Codex has no provider tool-schema hooks; keep that no-op registry-only
-    // rather than rediscovering it through the cold source loader.
     allowProviderRuntimePluginLoad: false,
   });
   return params.codexApi.createCodexDynamicToolSpecsForPromptSnapshot({
@@ -697,8 +670,6 @@ function renderModelBoundPromptLayers(params: {
       ? params.codexSnapshot.turnStartParams.collaborationMode.settings.developer_instructions
       : "";
   const turnInputText = readCodexTurnInputText(params.codexSnapshot.turnStartParams);
-  // Codex emits context in key order before user input. This reconstructs the
-  // supplied values; native truncation, deduplication and prior history stay native.
   const additionalContextLayers = Object.entries(
     params.codexSnapshot.turnStartParams.additionalContext ?? {},
   )
@@ -947,7 +918,6 @@ async function renderScenarioSnapshot(
 }
 
 async function withFixedDateNow<T>(nowMs: number, build: () => Promise<T>): Promise<T> {
-  // Scenarios run serially so their pinned clock stays active through asynchronous preparation.
   const readNow = Date.now;
   Date.now = () => nowMs;
   try {
@@ -1008,10 +978,7 @@ function renderReadme(scenarios: PromptScenario[]): string {
   ].join("\n");
 }
 
-/** Build all Codex happy-path prompt snapshot files without writing them. */
 export async function createHappyPathPromptSnapshotFiles(): Promise<PromptSnapshotFile[]> {
-  // Plugin-policy hashing reads machine state from the process state dir.
-  // Pin a fresh one so snapshot generation never reads the host's live database.
   return withStateDirEnv("openclaw-prompt-snapshot-", async () => {
     const codexApi = await loadCodexPromptSnapshotApi();
     const scenarios = await createScenarios(codexApi);

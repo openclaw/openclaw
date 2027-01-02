@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { withdrawCronReport } from "../../infra/agent-run-registry.automation.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -59,6 +60,25 @@ describe("automation invocation tools", () => {
     ownedClaim = undefined;
   });
 
+  it("limits an automation's report to that automation until another message joins", async () => {
+    registerAgentRunContext(runId, { cronReport: { jobId } });
+    const tool = createTestCronTool({ runId, selfRemoveOnlyJobId: jobId });
+    const use = (action: string, id = jobId) => tool.execute("report", { action, jobId: id });
+    const refusal =
+      "This turn allows only remove, and only for the automation that sent the message.";
+    callGatewayMock.mockResolvedValue({ ok: true, removed: true });
+
+    await tool.execute("report", { action: "remove" });
+    expect(readGatewayCall(0)).toMatchObject({ method: "cron.remove", params: { id: jobId } });
+    for (const action of ["status", "list", "get", "runs", "run", "update"]) {
+      await expect(use(action), action).rejects.toThrow(refusal);
+    }
+    await expect(use("remove", "another-job")).rejects.toThrow(refusal);
+    withdrawCronReport(runId);
+    await expect(use("remove")).rejects.toThrow("restricted to the current automation");
+    expect(callGatewayMock).toHaveBeenCalledOnce();
+  });
+
   it.each(["inactive", "active", "paced"] as const)(
     "describes available invocation actions for a %s automation",
     (state) => {
@@ -85,6 +105,12 @@ describe("automation invocation tools", () => {
       const conversation = { agentSessionKey: "agent:main:main" };
       const user = createTestCronTool(conversation);
       const scheduled = createTestCronTool({ ...conversation, runId, selfRemoveOnlyJobId: jobId });
+      expect(user.parameters).not.toHaveProperty("properties.checks");
+      if (invocation) {
+        expect(tool.parameters).toHaveProperty("properties.checks.items");
+      } else {
+        expect(tool.parameters).not.toHaveProperty("properties.checks");
+      }
       expect(scheduled.description).toBe(user.description);
       expect(scheduled.parameters).toEqual(user.parameters);
     },
@@ -122,8 +148,10 @@ describe("automation invocation tools", () => {
 
   it("accepts one concise structured result without dispatching another turn", async () => {
     const { invocation, tool } = createInvocation();
+    const checks = [{ id: "replies", requestRepair: "Reader stopped" }];
     await expect(
       tool.execute("result", {
+        checks,
         action: "record_result",
         outcome: "no_change",
         summary: "  Nothing new.  ",
@@ -132,8 +160,10 @@ describe("automation invocation tools", () => {
       details: { ok: true, outcome: "no_change", summary: "Nothing new." },
     });
     expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
+    expect(invocation.checks).toEqual(checks);
     await expect(
       tool.execute("repeat", {
+        checks,
         action: "record_result",
         outcome: "no_change",
         summary: "Nothing new.",
@@ -144,10 +174,21 @@ describe("automation invocation tools", () => {
     await expect(
       tool.execute("duplicate", {
         action: "record_result",
-        outcome: "done",
-        summary: "Changed my mind.",
+        outcome: "no_change",
+        summary: "Nothing new.",
+        checks: [{ id: "replies", verified: true }],
       }),
     ).rejects.toThrow("record_result already accepted");
+    await expect(
+      tool.execute("changed-result", {
+        action: "record_result",
+        outcome: "done",
+        summary: "Nothing new.",
+        checks,
+      }),
+    ).rejects.toThrow("record_result already accepted");
+    expect(invocation.result).toEqual({ outcome: "no_change", summary: "Nothing new." });
+    expect(invocation.checks).toEqual(checks);
     expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
@@ -187,6 +228,21 @@ describe("automation invocation tools", () => {
       tool.execute("quiet", { action: "record_result", outcome: "no_change" }),
     ).resolves.toMatchObject({ details: { ok: true, outcome: "no_change" } });
     expect(invocation.result).toEqual({ outcome: "no_change" });
+    expect(invocation.nextCheckMs).toBeUndefined();
+  });
+
+  it("asks why a finished automation is stopping before recording the stop", async () => {
+    const { invocation, tool } = createInvocation();
+    const stop = { action: "record_result", stop: true };
+    await expect(tool.execute("bare", { ...stop, outcome: "no_change" })).rejects.toThrow(
+      "add a summary",
+    );
+    expect(invocation.result).toBeUndefined();
+    await tool.execute("stop", { ...stop, outcome: "done", summary: "Shipped." });
+    await expect(tool.execute("next", { action: "next_check", in: "1h" })).rejects.toThrow(
+      "turns off after this run",
+    );
+    expect(invocation).toMatchObject({ result: { outcome: "done" }, nextCheckMs: Infinity });
   });
 
   it.each(["closed", "replacement", "released"] as const)(
@@ -287,7 +343,6 @@ describe("automation invocation tools", () => {
     const whole = await read({});
     expect(whole.nextRead).toBeUndefined();
     expect(whole.scratch.content).toBe(content);
-    // If only the length field overflows, prefer a verifiable page to an unmarked full reply.
     maxBytes = Buffer.byteLength(JSON.stringify(snapshot));
     expect(await read({})).toMatchObject({
       totalChars: content.length,
@@ -372,7 +427,6 @@ describe("automation invocation tools", () => {
       "dispatch",
     );
     const call = await dispatch.execute("dispatched", { id: tool.name, args: first });
-    // A quote-heavy snapshot that fits a direct call is not paged again for dispatch.
     expect(call.content).toEqual(direct.content);
   });
 

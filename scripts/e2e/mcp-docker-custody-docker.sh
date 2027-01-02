@@ -8,7 +8,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
 FUNCTIONAL_IMAGE="$(docker_e2e_resolve_image "openclaw-mcp-docker-custody-functional:local" OPENCLAW_MCP_DOCKER_CUSTODY_IMAGE)"
 RUNNER_IMAGE="openclaw-mcp-docker-custody-runner:${OPENCLAW_DOCKER_ALL_LANE_NAME:-local}"
-FIXTURE_IMAGE="node:24.22.1-alpine@sha256:6a1c190e17215d844926b0677f4bf87273ff7d5e54db06d3b5b5863ab0b09a3d"
+FIXTURE_IMAGE="node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
 DOCKER_SOCKET="${OPENCLAW_DOCKER_SOCKET:-/var/run/docker.sock}"
 SCENARIO_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-mcp-docker-custody.XXXXXX")"
 RUN_ID="$(node -e 'process.stdout.write(require("node:crypto").randomUUID())')"
@@ -30,7 +30,7 @@ trap cleanup EXIT
 docker_e2e_build_or_reuse "$FUNCTIONAL_IMAGE" mcp-docker-custody
 docker_e2e_docker_cmd pull "$FIXTURE_IMAGE"
 docker_e2e_docker_cmd run --rm "$FIXTURE_IMAGE" true
-# Desktop Docker engines can project a different socket GID than the host sees.
+
 SOCKET_GID="$(docker_e2e_docker_cmd run --rm \
   --label "openclaw.test.mcp-custody=$RUN_ID" \
   -v "$DOCKER_SOCKET:/var/run/docker.sock" "$FIXTURE_IMAGE" \
@@ -51,8 +51,8 @@ docker_build_run mcp-docker-custody-runner \
 cp "$ROOT_DIR/scripts/e2e/lib/mcp-docker-custody/server.cjs" "$SCENARIO_ROOT/server.cjs"
 chmod 0777 "$SCENARIO_ROOT"
 
-# Nested Docker resolves bind sources on the host. Use this one task root at the
-# same path in both containers; the installed app and its dependencies stay /app.
+
+
 docker_e2e_run_logged_print_with_harness mcp-docker-custody \
   --name "$CONTAINER_NAME" \
   --group-add "$SOCKET_GID" \

@@ -1,7 +1,4 @@
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
-// Native polls replace tapback controls when the imsg bridge supports them.
-// Poll delivery failures restore a bound tapback hint, so every prompt keeps
-// one canonical interactive control path.
 import {
   createApprovalReactionTargetStore,
   listApprovalReactionBindings,
@@ -30,12 +27,6 @@ const TARGET_NAMESPACE = "imessage.approval-polls";
 const TOMBSTONE_NAMESPACE = "imessage.approval-poll-tombstones";
 const MAX_ENTRIES = 1000;
 const DEFAULT_TARGET_TTL_MS = 24 * 60 * 60 * 1000;
-/**
- * Messages has no close-poll API, so a resolved approval's balloon stays
- * tappable forever. Tombstones outlive the binding so late taps are swallowed
- * instead of reaching the agent as "Poll vote: ..." prose. Persisted, because a
- * gateway restart must not turn old polls back into chat noise.
- */
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const APPROVAL_DECISIONS = new Set<ExecApprovalReplyDecision>([
@@ -44,7 +35,6 @@ const APPROVAL_DECISIONS = new Set<ExecApprovalReplyDecision>([
   "deny",
 ]);
 
-/** JSON-safe: option pairs stay an array so the persistent store round-trips. */
 type IMessageApprovalPollTarget = {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
@@ -115,11 +105,6 @@ const pollTombstones = createApprovalReactionTargetStore<IMessageApprovalPollTom
   },
 });
 
-/**
- * Poll option labels for an approval, in canonical decision order. Reuses the
- * tapback bindings so the two controls never disagree about which decisions
- * exist or what they are called.
- */
 export function buildApprovalPollOptions(params: {
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): Array<{ decision: ExecApprovalReplyDecision; text: string }> {
@@ -129,11 +114,6 @@ export function buildApprovalPollOptions(params: {
   }));
 }
 
-/**
- * Match the option ids Messages returned back to decisions. Text only pairs the
- * response against what we asked for; the id is what a later vote is authorized
- * against, since option text in a vote payload is attacker-shaped.
- */
 export function mapSentPollOptionsToDecisions(params: {
   requested: ReadonlyArray<{ decision: ExecApprovalReplyDecision; text: string }>;
   sent: ReadonlyArray<{ id: string; text: string }>;
@@ -197,9 +177,6 @@ async function registerIMessageApprovalPollTarget(params: {
   await Promise.all(
     keys.flatMap((key) => [
       pollTargets.register(key, target, { ttlMs }),
-      // The poll balloon outlives the approval and stays tappable. Keep its
-      // ownership marker for the full balloon lifetime even if the live target
-      // expires while the gateway is stopped.
       pollTombstones.register(key, { approvalId }, { ttlMs: TOMBSTONE_TTL_MS }),
     ]),
   );
@@ -231,10 +208,6 @@ async function unregisterIMessageApprovalPollTarget(params: {
   );
 }
 
-/**
- * Consume votes for a poll that was created but could not be safely bound.
- * Messages has no reliable retract primitive for this balloon.
- */
 async function registerIMessageApprovalPollTombstone(params: {
   accountId: string;
   conversation: IMessageApprovalConversationKey;
@@ -288,7 +261,6 @@ function enumeratePollTargetKeys(params: {
 type ApprovalPollVoteEvent = {
   conversation: IMessageApprovalConversationKey;
   pollGuid: string;
-  /** Transport row sender: the only authenticated identity on the event. */
   actorHandle: string;
   votes: Array<{
     optionId: string;
@@ -312,13 +284,7 @@ function readPollVoteEvent(message: IMessagePayload): ApprovalPollVoteEvent | nu
   if (!pollGuid || !actorHandle) {
     return null;
   }
-  // `votes` is the complete decoded set. `vote` is only the first entry and is
-  // retained by imsg for compatibility, so use it only when the full set is
-  // absent (older bridge versions).
   const rawVotes = Array.isArray(poll.votes) ? poll.votes : poll.vote ? [poll.vote] : [];
-  // The transport sender remains the authorization identity. participantHandle
-  // may be a different active-account alias, but it can still prove whether a
-  // complete multi-record set belongs to one participant or mixes users.
   let malformedVotes = false;
   const votes = rawVotes.flatMap((vote) => {
     if (!vote || typeof vote.option_id !== "string") {
@@ -377,11 +343,6 @@ async function lookupPollRecord<T>(
   return null;
 }
 
-/**
- * Outcomes for votes we own are logged at info, not verbose: an approval
- * decision is security-relevant, and diagnosing "the tap did nothing" must not
- * require re-running the gateway in debug.
- */
 function logPollVote(
   level: "info" | "warn",
   message: string,
@@ -393,16 +354,9 @@ function logPollVote(
       feature: "approval-polls",
     });
     logger?.[level](message, fields);
-  } catch {
-    // Logger surface is optional in tests; never let logging mask the outcome.
-  }
+  } catch {}
 }
 
-/**
- * Resolve a pending approval from an inbound native poll vote. Returns true when
- * the event belongs to an approval poll we own, so the monitor can stop it
- * before the ordinary dispatch pipeline renders it as prose.
- */
 export async function maybeResolveIMessageApprovalPollVote(params: {
   cfg: OpenClawConfig;
   accountId: string;
@@ -421,8 +375,6 @@ export async function maybeResolveIMessageApprovalPollVote(params: {
   };
   const target = await lookupPollRecord(pollTargets, lookupKey);
   if (!target) {
-    // Resolved/expired approval polls stay tappable; swallow late taps so they
-    // do not reach the agent as chat messages.
     return Boolean(await lookupPollRecord(pollTombstones, lookupKey));
   }
 
@@ -451,8 +403,6 @@ export async function maybeResolveIMessageApprovalPollVote(params: {
     return true;
   }
   const selectedVotes = actorVotes.filter((vote) => vote.selected);
-  // An un-vote is owned but never resolves: it must not emit "removed their
-  // vote" prose while the approval is still pending.
   if (selectedVotes.length === 0) {
     logPollVote("info", "approval poll deselect ignored; first selection decides", {
       approvalId: target.approvalId,
@@ -538,8 +488,6 @@ export async function maybeResolveIMessageApprovalPollVote(params: {
       });
       return true;
     }
-    // Keep the binding on a transient gateway/network failure so a retry can
-    // still land; only terminal and not-found outcomes clear it.
     logPollVote("warn", "approval poll vote failed", {
       approvalId: target.approvalId,
       senderId: event.actorHandle,

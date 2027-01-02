@@ -144,7 +144,6 @@ describe("requester settle routing and session authority", () => {
             resolveGatewayContext: () => context,
           }),
       );
-      // The settle turn binds the requester chat as it is now, also after a reset or replacement.
       expect(client.connect.scopes).toEqual(["operator.sessions.write"]);
       const registry = context.getGatewayMethodRegistry!();
       const authorization = authorizeGatewayMethod("agent", client, request, registry, context);

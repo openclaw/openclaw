@@ -52,7 +52,8 @@ extension OpenClawChatSQLiteTranscriptCache {
     static let maxHistoryPageBytesPerSession = 512 * 1024
     static let maxHistoryPageBytesPerInstallation = 24 * 1024 * 1024
     private static let maxHistoryPagesPerSession = 8
-    private static let maxHistoryPagesPerInstallation = maxHistoryPagesPerSession * maxCachedTranscripts
+    static let recentPageDepth = maxHistoryPagesPerSession
+    static let maxHistoryPagesPerInstallation = maxHistoryPagesPerSession * maxCachedTranscripts
 
     func loadHistoryPage(sessionKey: String, agentID: String?, cursor: String) async -> [OpenClawChatMessage]? {
         guard !self.isRetired, let queue = self.databases.historyPageQueue else { return nil }
@@ -79,17 +80,23 @@ extension OpenClawChatSQLiteTranscriptCache {
         sessionKey: String,
         agentID: String?,
         cursor: String,
-        depth: Int) async
+        depth requestedDepth: Int?) async
     {
         guard !self.isRetired, !Task.isCancelled, let queue = self.databases.historyPageQueue else { return }
         let count = messages.count
         let gateway = self.gatewayID
         let agent = Self.normalizedAgentID(agentID)
-        let now = Date().timeIntervalSince1970
-        let data: Data? = if depth < Self.maxHistoryPagesPerSession, count <= Self.maxHistoryPageMessagesPerSession {
-            try? JSONEncoder().encode(messages.map(Self.cacheableMessage))
+        let depth = requestedDepth ?? Self.recentPageDepth
+        let now = requestedDepth == nil ? 0 : Date().timeIntervalSince1970
+        let data: Data?
+        if requestedDepth == nil || depth < Self.maxHistoryPagesPerSession,
+           count <= Self.maxHistoryPageMessagesPerSession
+        {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            data = try? encoder.encode(messages.map(Self.cacheableMessage))
         } else {
-            nil
+            data = nil
         }
         do {
             try await queue.write { db in

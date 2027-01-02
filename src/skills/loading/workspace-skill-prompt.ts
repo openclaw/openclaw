@@ -29,7 +29,6 @@ export async function buildSkillSnapshot(
     workspaceDir,
     eligible,
     skillFilter,
-    // Eligibility is already selected. Rendering needs no channel, provider, or plugin config.
     config: opts?.config
       ? {
           skills: { limits: opts.config.skills?.limits },
@@ -62,6 +61,7 @@ export async function buildSkillSnapshot(
 type ResolveSkillsPromptParams = {
   contextTokenBudget?: number;
   skillsSnapshot?: SkillSnapshot;
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   entries?: SkillEntry[];
   config?: OpenClawConfig;
   workspaceDir: string;

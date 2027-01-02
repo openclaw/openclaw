@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { resolveChatModelSetup, requiresChatModelSetup } from "./chat-model-setup.ts";
 
@@ -98,6 +98,67 @@ it.each(["missing-auth", "auth-failed"] as const)(
   },
 );
 
+describe.each([
+  ["foo-1", "acme/foo-1"],
+  ["Voice", "voice"],
+  ["voice", "Voice"],
+])("checks Send for %s separately from %s", (selected, sibling) => {
+  it.each([true, false])("selected model ready: %s", (ready) => {
+    const model = (id: string, available: boolean) => ({
+      id,
+      name: id,
+      provider: "acme",
+      available,
+      ...(!available ? { unavailableReason: "missing-auth" as const } : {}),
+    });
+    const result = resolveChatModelSetup({
+      ...loaded,
+      selectedAgent: agentWithModel(`acme/${selected}`),
+      chatModelCatalog: [model(selected, ready), model(sibling, !ready)],
+      activeSession: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        modelProvider: "acme",
+        model: selected,
+      },
+      modelOverrides: {},
+      sessionKey: "main",
+      sessionsResult: null,
+      onSetup: () => {},
+      onOpenModels: () => {},
+    });
+    expect(Boolean(result.requiredReason)).toBe(!ready);
+  });
+});
+
+it("does not replace a hidden locked selection with a permitted default", () => {
+  const setup = (locked: boolean, visible: boolean) =>
+    resolveChatModelSetup({
+      ...loaded,
+      modelCatalogState: {
+        ...loaded.modelCatalogState,
+        modelSelectionPolicy: { restricted: true, defaultModel: "example/plain" },
+      },
+      chatModelCatalog: [{ provider: "example", id: "plain", name: "Plain", available: true }],
+      activeSession: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        modelSelectionLocked: locked,
+        ...(visible ? { model: "plain", modelProvider: "example" } : {}),
+      },
+      modelOverrides: {},
+      sessionKey: "main",
+      sessionsResult: null,
+      onSetup: () => {},
+      onOpenModels: () => {},
+    }).requiredReason;
+  expect(setup(true, false)).toContain("Start a new session with a permitted model");
+  expect(setup(false, false)).toBeUndefined();
+  expect(setup(true, true)).toBeUndefined();
+});
+
 it("reads credential readiness from the session's selected runtime route", () => {
   const route = (id: string, ready: boolean) => ({
     agentRuntime: { id, source: "model" as const },
@@ -137,6 +198,43 @@ it("reads credential readiness from the session's selected runtime route", () =>
   expect(banner(true, false, "claude-cli")).toBeDefined();
 });
 
+it.each([true, false])(
+  "reads a restricted replacement's selected runtime availability (%s)",
+  (available) => {
+    const result = resolveChatModelSetup({
+      ...loaded,
+      modelCatalogState: {
+        ...loaded.modelCatalogState,
+        modelSelectionPolicy: { restricted: true, defaultModel: "openai/voice" },
+      },
+      chatModelCatalog: [
+        {
+          id: "voice",
+          name: "Voice",
+          provider: "openai",
+          agentRuntime: { id: "codex", source: "model" },
+          available: !available,
+          ...(available ? { unavailableReason: "missing-auth" as const } : {}),
+          runtimeChoices: [
+            {
+              agentRuntime: { id: "openclaw", source: "session" },
+              available,
+              ...(!available ? { unavailableReason: "missing-auth" as const } : {}),
+            },
+          ],
+        },
+      ],
+      activeSession: { key: "main", kind: "direct", updatedAt: 1 },
+      modelOverrides: {},
+      sessionKey: "main",
+      sessionsResult: null,
+      onSetup: () => {},
+      onOpenModels: () => {},
+    });
+    expect(Boolean(result.requiredReason)).toBe(!available);
+  },
+);
+
 it("offers Models for a rejected sign-in instead of setup or chat commands", () => {
   const opened: Array<string | undefined> = [];
   const setup: string[] = [];
@@ -165,7 +263,6 @@ it("offers Models for a rejected sign-in instead of setup or chat commands", () 
       modelProvider: "gemini",
     },
   }).modelUnavailableBanner;
-  // The failed turn's reply asks for a new sign-in; the banner must not point elsewhere.
   expect(banner?.text).not.toMatch(/\/models|\/help/u);
   expect(banner?.actionLabel).toBe("Open Models");
   banner?.onAction?.();

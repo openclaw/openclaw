@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { listCliRuntimeModelBackendBindings } from "../../agents/cli-backends.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { createPickerListingPolicy } from "../../agents/model-catalog-account-outcomes.js";
 import {
   createModelCatalogDecisions,
   prepareModelCatalogDecisions,
@@ -38,6 +39,7 @@ import { getPreparedModelRuntimeAuthStore } from "../../agents/prepared-model-ru
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveProviderChannelLoginChoice } from "../../plugins/provider-login-options.js";
 import { resolveModelRuntimeRoute } from "../../shared/model-runtime-route.js";
@@ -171,8 +173,8 @@ export async function loadModelsProviderData(
     isCurrent: owner.isCurrent,
     preferredProfileId: options.sessionEntry?.authProfileOverride,
     pinnedProfileId:
-      options.sessionEntry?.authProfileOverrideSource === "user"
-        ? options.sessionEntry.authProfileOverride
+      resolveCollapsedSessionAuthPinSource(options.sessionEntry) === "user"
+        ? options.sessionEntry?.authProfileOverride
         : undefined,
     profileProvider: options.sessionEntry?.providerOverride ?? options.sessionEntry?.modelProvider,
     runtimeOverride: options.sessionEntry?.agentRuntimeOverride,
@@ -286,8 +288,26 @@ export async function loadModelsProviderData(
     visibilityPolicy.allowConfigPath === LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH;
 
   const byProvider = new Map<string, Set<string>>();
+  const canOffer = createPickerListingPolicy(owner.metadataSnapshot);
   const add = (p: string, m: string) => {
     const key = normalizeProviderId(p);
+    const ref = { provider: key, id: m };
+    if (!canOffer(ref)) {
+      const entry = catalog.find(
+        (row) => normalizeProviderId(row.provider) === key && row.id === m,
+      );
+      if (
+        !entry ||
+        !canOffer(
+          entry,
+          snapshot,
+          evaluateEntry(entry),
+          decisionsForEntry(entry).snapshot.providerOutcomes,
+        )
+      ) {
+        return;
+      }
+    }
     if (isRetiredModelPickerProvider(key)) {
       return;
     }

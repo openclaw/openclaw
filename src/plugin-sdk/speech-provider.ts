@@ -6,6 +6,7 @@ export {
   requireInRange,
   resolveSpeechProviderApiKey,
 } from "../tts/tts-provider-helpers.js";
+export { resolveSpeechModelApiKey } from "../tts/speech-model-api-key.js";
 export { parseSpeechDirectiveNumberOverride } from "../tts/directive-number.js";
 export { createSpeechDirectiveParser } from "../tts/directive-parser.js";
 export {
@@ -29,4 +30,5 @@ export {
 export {
   buildGradiumSpeechRequestBody,
   DEFAULT_GRADIUM_VOICE_ID,
+  resolveGradiumSpeechPlaybackFormat,
 } from "../tts/gradium-speech-payload.js";

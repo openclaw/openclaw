@@ -9,7 +9,7 @@ import { createDeferred, nextEventLoopTurn, withinTest } from "../helpers/promis
 import { runVitestShutdownCommand } from "../helpers/vitest-shutdown-command.js";
 
 it.runIf(process.platform === "linux").for(["compiler", "tracer"])(
-  "preserves the compiler result when the %s crashes",
+  "preserves the custom compiler environment and result when the %s crashes",
   async (crash, { skip }) => {
     if (spawnSync("strace", ["-k", "-o", "/dev/null", "true"]).status !== 0) {
       skip("Requires strace with native stack unwinding");
@@ -24,13 +24,14 @@ it.runIf(process.platform === "linux").for(["compiler", "tracer"])(
 test "$(cat /proc/$tracer/comm)" = strace
 kill -KILL "$tracer"
 exit 7`;
-    fs.writeFileSync(compiler, `#!/bin/sh -e\n${script}\n`, { mode: 0o700 });
-    const owner = createVitestWorkerRun(
-      { ...process.env, OPENCLAW_VITEST_COMPILER_TRACE_DIR: directory },
-      undefined,
-      "full",
-      compiler,
-    );
+    const checkEnv = 'test -z "${MIMALLOC_ALLOW_THP+x}" || exit 23';
+    fs.writeFileSync(compiler, `#!/bin/sh -e\n${checkEnv}\n${script}\n`, { mode: 0o700 });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      OPENCLAW_VITEST_COMPILER_TRACE_DIR: directory,
+    };
+    delete env.MIMALLOC_ALLOW_THP;
+    const owner = createVitestWorkerRun(env, undefined, "full", compiler);
     try {
       await expect(owner.prepare()).rejects.toThrow(
         `Compiled subprocess build failed with exit code ${crash === "compiler" ? 139 : 7}`,
@@ -83,8 +84,6 @@ it.for(["before-ready", "success", "failure"] as const)(
             await observed;
             if (expectedDisposalFailure) {
               await expect(acquiredOwner.dispose()).rejects.toBe(failure);
-              // No process or preparation existed. Remove only this exact
-              // empty generation retained for the rejected borrower.
               expect(child.pid).toBeUndefined();
               const directory = acquiredOwner.descriptor.directory;
               expect(await fs.promises.readdir(directory)).toEqual(["package.json"]);
@@ -135,7 +134,6 @@ it.for(["before-ready", "success", "failure"] as const)(
         command.resolve(value);
       }
 
-      // Only native Promise continuations remain; drain them before close.
       await nextEventLoopTurn();
       expect(events).toEqual(["attached"]);
       expect(child.listenerCount("message")).toBe(initialMessages + 1);

@@ -50,10 +50,12 @@ export type VoiceRealtimeSpeakerContext = {
   senderName?: string;
   senderUsername?: string;
   speakerLabel: string;
+  session: Pick<VoiceSessionEntry, "route" | "agentSessionContext">;
 };
 
 export type VoiceAgentSessionContext = {
   groupId?: string;
+  groupParentId?: string;
   groupSpace?: string;
   groupChannel?: string;
 };
@@ -65,7 +67,9 @@ export type VoiceRealtimeAgentTurnParams = {
   userId: string;
   isCurrent: () => boolean;
   signal?: AbortSignal;
-  voiceSelection?: import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceSelectionHandle;
+  selectVoice?: (
+    chat: VoiceRealtimeSpeakerContext["session"],
+  ) => import("openclaw/plugin-sdk/realtime-voice").RealtimeVoiceSelectionHandle | undefined;
 };
 
 export type VoiceRealtimeSpeakerTurn = {
@@ -96,6 +100,8 @@ export type VoiceGuildLifecycle =
   | { status: "stopped"; generation: number; reason: string };
 
 export type VoiceSessionEntry = {
+  voiceSession?: VoiceRealtimeSpeakerContext["session"] & { retryAt: Map<string, number> };
+  targetUserId?: string;
   generation: number;
   captureOnly: boolean;
   autoJoinWhenOccupied: boolean;
@@ -104,12 +110,12 @@ export type VoiceSessionEntry = {
   guildName?: string;
   channelId: string;
   channelName?: string;
+  renamedChannelIds: Set<string>;
   voiceSessionKey: string;
   agentSessionContext: VoiceAgentSessionContext;
   route: ReturnType<typeof resolveAgentRoute>;
   audio: import("./audio-transport.js").DiscordAudioTransport;
   playbackQueue?: Promise<void>;
-  // Conversation-only segments may retain their WAV after this recording frontier settles.
   processingQueue: Promise<void>;
   conversations: import("./voice-conversation-input.js").DiscordVoiceConversationQueue;
   readAudioInputBudget: ReturnType<

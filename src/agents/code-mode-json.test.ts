@@ -122,12 +122,9 @@ describe("Code Mode JSON normalization", () => {
       parseSpy.mockRestore();
     }
     expect(JSON.stringify(result)).toHaveLength(16_000);
-    // Trials measure captured JSON and changed prefix intervals, not whole envelopes.
     expect(serializedChars).toBeLessThan(210_000);
     expect(serializations).toBeLessThanOrEqual(5);
-    // Rejected complete channels must not be decoded before selecting their bounded prefix.
     expect(parsedChars).toBeLessThan(16_000);
-    // Decimal marker widths must not allocate one string per prefix byte.
     expect(stringConversions).toBeLessThan(100);
   });
 
@@ -160,9 +157,7 @@ describe("Code Mode JSON normalization", () => {
         value: "metadata value",
         error: "metadata error",
       };
-      // Exercise the production projector directly, without a test-only budget API.
       const project = state["createProjector"](params, metadata);
-      // Descending and ascending probes cover reuse of measured prefix intervals.
       for (const limit of [maxBytes, 0, 1, maxBytes - 1, 128, 4_096, 512]) {
         const measured = project(limit, "budget");
         const json = serializeToolSearchControlResult({ ...metadata, ...project(limit).channels });

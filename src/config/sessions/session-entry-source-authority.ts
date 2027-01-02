@@ -9,9 +9,12 @@ import { prepareSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
+  runWithSessionActorStorage,
+  runWithoutSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import {
+  bindPlainSessionEntrySource,
   releaseSessionSourceAuthorities,
   type PreparedSessionSourceAuthority,
   type PreparedSessionSourceAssertion,
@@ -52,6 +55,13 @@ export function captureSessionEntryMetadataRead(
   };
   return {
     assertCurrent,
+    storePath: memory.path,
+    withStorage<T>(run: () => T): T {
+      assertCurrent();
+      return memory.binding
+        ? runWithSessionActorStorage(memory.binding, run)
+        : runWithoutSessionActorStorage(run);
+    },
     readCurrent(): SessionEntry | undefined {
       assertCurrent();
       return readCapturedSessionActorEntry(memory, scope.sessionKey);
@@ -122,7 +132,7 @@ export function captureSessionEntrySourceAssertion(params: {
     : undefined;
   const env = captureSessionTranscriptStorageEnvironment(params.scope.env ?? process.env);
   const scope = { ...params.scope, env };
-  return Object.assign(() => params.assertCurrent(), {
+  const assertion = Object.assign(() => params.assertCurrent(), {
     async prepareSessionSource(): Promise<PreparedSessionSourceAuthority> {
       params.assertHostCurrent?.();
       if (![locator, ...candidates].every(isSessionStoreReadCandidateCurrent)) {
@@ -256,4 +266,11 @@ export function captureSessionEntrySourceAssertion(params: {
       }
     },
   });
+  if (!params.prepareConversations && !params.assertHostCurrent && candidates.length === 1) {
+    const key = identities.get(candidates[0]!.physicalPath)?.key;
+    if (key?.startsWith("file:")) {
+      bindPlainSessionEntrySource(assertion, key, scope.sessionKey);
+    }
+  }
+  return assertion;
 }

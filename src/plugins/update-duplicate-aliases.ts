@@ -2,7 +2,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { readInstalledPackageManifest } from "../infra/package-update-utils.js";
 import { resolveUserPath } from "../utils.js";
-import { resolvePluginInstallDir } from "./install.js";
+import { resolvePluginInstallDir } from "./install-paths.js";
 import type { PackageManifest } from "./manifest.js";
 import { isTrustedOfficialCatalogLookupDuplicate } from "./official-external-install-records.js";
 import { hasRunnableInstalledNpmPayload, migratePluginConfigId } from "./update-config.js";

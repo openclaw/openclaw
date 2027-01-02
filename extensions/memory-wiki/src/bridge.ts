@@ -57,14 +57,10 @@ export function filterMemoryWikiBridgeArtifacts(params: {
 }): MemoryPluginPublicArtifact[] {
   const vaultAgentId = resolveMemoryWikiVaultAgentId(params.config);
   const callerAgentId = params.callerAgentId?.trim();
-  // Agent-scoped vault ownership is authoritative. Global vaults remain shared,
-  // but agent tools still scope diagnostic metadata to their calling agent.
   const agentId = vaultAgentId ?? (callerAgentId ? normalizeAgentId(callerAgentId) : null);
   if (!agentId) {
     return params.artifacts;
   }
-  // Ownership metadata is mandatory only in agent scope. Global scope keeps
-  // accepting legacy providers that omit agentIds.
   return params.artifacts.filter((artifact) => {
     const artifactAgentIds = Array.isArray(artifact.agentIds) ? artifact.agentIds : [];
     return artifactAgentIds.some(
@@ -85,8 +81,6 @@ function shouldImportArtifact(
       return bridgeConfig.indexMemoryRoot;
     case "daily-note":
       return bridgeConfig.indexDailyNotes;
-    case "dream-report":
-      return bridgeConfig.indexDreamReports;
     case "event-log":
       return bridgeConfig.followMemoryEvents;
     default:
@@ -129,7 +123,6 @@ async function collectBridgeArtifacts(
     if (!isPathInside(sourceBase, absolutePath)) {
       continue;
     }
-    // A mutable source link must not claim another workspace's synchronization key.
     const sourceRelativePath = path.relative(sourceBase, absolutePath);
     const sourcePath = path.resolve(sourceRoot.rootReal, sourceRelativePath);
     const syncKey =
@@ -196,8 +189,6 @@ export async function syncMemoryWikiBridgeSources(params: {
     return emptySourceImportResult();
   }
 
-  // Filter before building active keys so each vault's pruning state tracks
-  // only artifacts that are visible to its resolved agent.
   const publicArtifacts = filterMemoryWikiBridgeArtifacts({
     config: params.config,
     artifacts: await listActiveMemoryPublicArtifacts({ cfg: params.appConfig }),
@@ -243,8 +234,6 @@ export async function syncMemoryWikiBridgeSources(params: {
         });
         const previous = state.entries[artifact.syncKey];
         if (previous?.group === "bridge" && previous.pagePath !== pagePath) {
-          // A legacy realpath key can belong to another workspace's page. Let
-          // normal pruning recover its Notes before reusing the key next sync.
           continue;
         }
         activeKeys.add(artifact.syncKey);
@@ -313,7 +302,6 @@ export async function syncMemoryWikiBridgeSources(params: {
         workspaces,
       };
     },
-    // CLI imports can lack the memory capability; absence cannot authorize pruning.
     canPrune: () => Boolean(getMemoryCapabilityRegistration()),
     logDetails: { workspaces },
   });

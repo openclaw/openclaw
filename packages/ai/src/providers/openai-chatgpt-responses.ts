@@ -1,4 +1,3 @@
-import type * as NodeZlib from "node:zlib";
 import { consumeResponseBytes } from "@openclaw/normalization-core";
 import {
   extractErrorCodeOrErrno,
@@ -12,9 +11,15 @@ import {
   resolveAiTransportHeaderSentinels,
   type AiTransportHost,
 } from "../host.js";
+import { providerRequestObservation, providerSnapshotText } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
 import { responsesPromptObserver } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
+import {
+  readOpenAIRequestServiceTier,
+  normalizeOpenAIWireServiceTier,
+  resolveOpenAIResponsesNativePricing,
+} from "../transports/openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
 import {
   isInvalidEncryptedContentError,
@@ -24,7 +29,6 @@ import {
 import { buildManagedResponsesFetch } from "../transports/openai-responses-request-fetch.js";
 import { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
-import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
 import {
   createOpenAIProviderAcceptanceHook,
   createOpenAIResponseHook,
@@ -55,6 +59,7 @@ import {
 } from "../utils/diagnostics.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
+import { getNodeZstd } from "../utils/node-zstd.js";
 import { resolveOpenAICodexAccountId } from "../utils/oauth/openai-chatgpt-jwt.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { WEBSOCKET_NON_RETRYABLE_CLOSE_ERROR_CODE } from "../utils/retryable-network-errors.js";
@@ -83,6 +88,7 @@ import {
   type CodexWebSocketAuthority,
 } from "./openai-chatgpt-responses-websocket-authority.js";
 import {
+  cacheWebSocketSession,
   closeAllOpenAICodexWebSocketStates,
   closeOpenAICodexWebSocketState,
   closeWebSocketSilently,
@@ -107,9 +113,7 @@ import {
 } from "./openai-responses-shared.js";
 import { buildBaseOptions } from "./simple-options.js";
 
-type DynamicImport = (specifier: string) => Promise<unknown>;
-
-const dynamicImport: DynamicImport = (specifier) => import(specifier);
+type ProxyFromEnv = { getProxyForUrl: (url: string | object | URL) => string };
 
 const REQUEST_COMPRESSION_ZSTD_LEVEL = 3;
 const WEBSOCKET_TRANSPORT_ERROR_CODE = "ERR_WEBSOCKET_TRANSPORT";
@@ -125,8 +129,10 @@ type ObserveResponsesPromptEgress = NonNullable<
 >;
 type ProcessCodexStream = (
   events: AsyncIterable<unknown>,
+  requestServiceTier: string | undefined,
   options?: OpenAICodexResponsesOptions,
   activitySignal?: AbortSignal,
+  responseHeaders?: Headers,
 ) => ReturnType<typeof processResponsesStream>;
 
 function isRequestTimeoutError(
@@ -172,16 +178,9 @@ function formatRequestTimeoutError(timeoutMs: number, cause: unknown): Error {
   });
 }
 
-type ProcessWithZlibBuiltinModule = typeof process & {
-  getBuiltinModule?: (id: "node:zlib") => typeof NodeZlib;
-};
-
 function compressRequestBodyZstd(bodyJson: string): Uint8Array<ArrayBuffer> | null {
-  if (typeof process === "undefined" || !(process.versions?.node || process.versions?.bun)) {
-    return null;
-  }
-  const zlib = (process as ProcessWithZlibBuiltinModule).getBuiltinModule?.("node:zlib");
-  if (!zlib || typeof zlib.zstdCompressSync !== "function") {
+  const zlib = getNodeZstd();
+  if (!zlib) {
     return null;
   }
   try {
@@ -212,6 +211,8 @@ export const streamOpenAICodexResponses: StreamFunction<
 
     try {
       const unresolvedApiKey = requireApiKey(model.provider, options?.apiKey);
+      const requestObservation = providerRequestObservation.get(options);
+      requestObservation?.onEndpoint?.(resolveCodexUrl(model.baseUrl));
       const transportHost = getAiTransportHost();
       const websocketState = getOpenAICodexWebSocketRuntimeState(transportHost);
       const apiKey = transportHost.resolveSecretSentinel(unresolvedApiKey);
@@ -238,32 +239,47 @@ export const streamOpenAICodexResponses: StreamFunction<
       activeSignal = firstEventAbort.signal;
       const requestOptions =
         activeSignal === options?.signal ? options : { ...options, signal: activeSignal };
-      const processStream: ProcessCodexStream = (events, streamOptions, activitySignal) =>
+      const processStream: ProcessCodexStream = (
+        events,
+        requestServiceTier,
+        streamOptions,
+        activitySignal,
+        responseHeaders,
+      ) =>
         processResponsesStream(events, output, stream, model, {
-          serviceTier: streamOptions?.serviceTier,
+          requestObservation,
+          projectSnapshotText: providerSnapshotText.get(options),
+          serviceTier: resolveOpenAIResponsesNativePricing(model)
+            ? normalizeOpenAIWireServiceTier(requestServiceTier)
+            : streamOptions?.serviceTier,
           firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
           abortFirstEventStream: firstEventAbort?.abort,
           onFirstEventTimeout: getFirstStreamEventTimeoutHandler(streamOptions),
           signal: activitySignal ?? streamOptions?.signal,
+          getResponseHeaders: () => responseHeaders,
           reasoningReplayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
             sessionId: streamOptions?.sessionId,
           }),
-          resolveServiceTier: resolveCodexServiceTier,
+          resolveServiceTier: (responseTier, requestedTier) =>
+            resolveCodexServiceTier(responseTier, requestedTier, streamOptions?.serviceTier),
           applyServiceTierPricing: (usage, serviceTier) =>
             applyResponsesServiceTierPricing(usage, serviceTier, model),
         });
-      const completeStream = (ErrorType: new (message: string) => Error) => {
+      const completeStream = (ErrorType: new (message: string) => Error, terminalAt: number) => {
         if (activeSignal?.aborted) {
           throw transportAbortError(activeSignal);
         }
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new ErrorType(output.errorMessage ?? "An unknown error occurred");
         }
-        stream.push({
-          type: "done",
-          reason: output.stopReason as "stop" | "length" | "toolUse",
-          message: output,
-        });
+        stream.push(
+          {
+            type: "done",
+            reason: output.stopReason as "stop" | "length" | "toolUse",
+            message: output,
+          },
+          terminalAt,
+        );
         stream.end();
       };
       const transport = options?.transport || "auto";
@@ -307,7 +323,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           const dispatch: { request?: RequestBody } = {};
           websocketStarted = false;
           try {
-            await processWebSocketStream(
+            const { terminalAt } = await processWebSocketStream(
               websocketState,
               websocketAuthority,
               activeAttempt.request,
@@ -326,7 +342,7 @@ export const streamOpenAICodexResponses: StreamFunction<
               },
               options?.signal,
             );
-            completeStream(CodexApiError);
+            completeStream(CodexApiError, terminalAt);
             return;
           } catch (error) {
             const aborted = activeSignal?.aborted;
@@ -386,6 +402,7 @@ export const streamOpenAICodexResponses: StreamFunction<
       }
 
       let response: Response | undefined;
+      let dispatchedServiceTier: string | undefined;
       while (true) {
         const activeAttempt = semanticAttempt;
         response = undefined;
@@ -397,6 +414,7 @@ export const streamOpenAICodexResponses: StreamFunction<
           sessionId,
         );
         const bodyJson = JSON.stringify(activeAttempt.request);
+        dispatchedServiceTier = readOpenAIRequestServiceTier(bodyJson);
         const canCompressSseBody =
           model.provider === "openai" && !sseHeaders.has("content-encoding");
         const compressedBody = canCompressSseBody ? compressRequestBodyZstd(bodyJson) : null;
@@ -507,8 +525,14 @@ export const streamOpenAICodexResponses: StreamFunction<
         hook: createOpenAIProviderAcceptanceHook(options, response, model),
         onReady: () => stream.push({ type: "start", partial: output }),
       });
-      await processStream(hookedResponseStream, options);
-      completeStream(Error);
+      const { terminalAt } = await processStream(
+        hookedResponseStream,
+        dispatchedServiceTier,
+        options,
+        undefined,
+        response.headers,
+      );
+      completeStream(Error, terminalAt);
     } catch (error) {
       await responsesRequestLifecycle
         .get(options)
@@ -576,12 +600,14 @@ export const streamSimpleOpenAICodexResponses: StreamFunction<
 function resolveCodexServiceTier(
   responseServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
   requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
+  configuredServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 ): ResponseCreateParamsStreaming["service_tier"] | undefined {
   if (
     responseServiceTier === "default" &&
-    (requestServiceTier === "flex" || requestServiceTier === "priority")
+    configuredServiceTier === (requestServiceTier === "fast" ? "priority" : requestServiceTier) &&
+    (configuredServiceTier === "flex" || configuredServiceTier === "priority")
   ) {
-    return requestServiceTier;
+    return configuredServiceTier;
   }
   return responseServiceTier ?? requestServiceTier;
 }
@@ -672,9 +698,8 @@ async function getWebSocketConstructor(): Promise<WebSocketConstructor | null> {
       process.env.http_proxy ||
       process.env.https_proxy)
   ) {
-    const m = await dynamicImport("proxy-from-env");
-    const getProxyForUrl = (m as { getProxyForUrl: (url: string | object | URL) => string })
-      .getProxyForUrl;
+    // @ts-expect-error proxy-from-env publishes no types.
+    const { getProxyForUrl }: ProxyFromEnv = await import("proxy-from-env");
 
     cachedWebsocket = class extends WebSocket {
       constructor(url: string | URL, options?: string | string[] | Record<string, unknown>) {
@@ -788,9 +813,6 @@ async function acquireWebSocket(
     release: ({ keep }: { keep?: boolean } = {}) => {
       if (!sessionId || !entry || !keep || !isWebSocketReusable(socket)) {
         closeWebSocketSilently(socket);
-        if (entry?.idleTimer) {
-          clearTimeout(entry.idleTimer);
-        }
         if (sessionId && entry) {
           deleteOwnedWebSocketSession(state, sessionId, entry);
         }
@@ -834,13 +856,7 @@ async function acquireWebSocket(
   if (state.sessionCache.has(sessionId)) {
     return lease(socket);
   }
-  const entry: CachedWebSocketConnection = {
-    socket,
-    authority,
-    busy: true,
-    createdAt: Date.now(),
-  };
-  state.sessionCache.set(sessionId, entry);
+  const entry = cacheWebSocketSession(state, sessionId, authority, socket);
   return lease(socket, entry);
 }
 
@@ -1042,7 +1058,7 @@ async function processWebSocketStream(
   payloadVariant: ResponsesEncryptedContentAttempt<RequestBody>["kind"] = "initial",
   onRequestSent?: (request: RequestBody) => void,
   activitySignal?: AbortSignal,
-): Promise<CompletedResponse | null | undefined> {
+): ReturnType<typeof processResponsesStream> {
   const { socket, entry, release } = await acquireWebSocket(
     state,
     authority,
@@ -1090,9 +1106,16 @@ async function processWebSocketStream(
       options?.signal?.throwIfAborted();
       lifecycle.assertCurrent();
     }
-    socket.send(JSON.stringify({ type: "response.create", ...requestBody }));
+    const bodyJson = JSON.stringify({ type: "response.create", ...requestBody });
+    const requestServiceTier = readOpenAIRequestServiceTier(bodyJson);
+    socket.send(bodyJson);
     onRequestSent?.(requestBody);
-    const terminal = await processStream(acceptedEvents(), options, activitySignal);
+    const terminal = await processStream(
+      acceptedEvents(),
+      requestServiceTier,
+      options,
+      activitySignal,
+    );
     if (options?.signal?.aborted) {
       keepConnection = false;
     } else if (useCachedContext && entry && output.responseId) {

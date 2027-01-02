@@ -6,6 +6,7 @@ import {
 import { prepareCanonicalSessionReaderContinuation } from "../config/sessions/session-canonical-key.js";
 import type {
   SessionMembershipFact,
+  SessionMembershipSeed,
   SessionParticipantProjection,
 } from "../config/sessions/session-membership-facts.types.js";
 import { withPreparedSessionParticipants } from "../config/sessions/session-participant-prepared-read.js";
@@ -27,12 +28,12 @@ type SessionMembershipProjectionTarget = {
 
 type Store = {
   target: SessionMembershipProjectionTarget;
-  /** Publications during the in-flight read replay over its snapshot. */
   read?: { changes: Extract<SessionRowChange, { sessionKey: string }>[]; rerun: boolean };
   initial: boolean;
   all: boolean;
   dirty: Set<string>;
   facts: Map<string, SessionMembershipFact>;
+  seed?: SessionMembershipSeed;
   publishedSource?: SessionEntryPublicationSource;
 };
 const noMembership: readonly string[] = Object.freeze([]);
@@ -55,7 +56,6 @@ function freezeFact(fact: SessionMembershipFact): SessionMembershipFact {
   return Object.freeze(fact);
 }
 
-// SQLite BINARY compares UTF-8; UTF-16 string sorting reverses supplementary/BMP keys.
 function compareSessionKeys(left: string, right: string): number {
   const length = Math.min(left.length, right.length);
   for (let index = 0; index < length; index++) {
@@ -66,13 +66,13 @@ function compareSessionKeys(left: string, right: string): number {
   return left.length - right.length;
 }
 
-/** Committed session publications are the only refresh clock for these derived facts. */
 export function createSessionMembershipProjection(options: { env?: NodeJS.ProcessEnv } = {}) {
   const env = { ...(options.env ?? process.env) };
   let stores = new Map<string | symbol, Store>();
   let aliases = new Map<string, Store>();
   let disposed = false;
   let pending: Promise<void> | undefined;
+  let pendingRevision = 0;
   let groups: ReadonlyMap<string, readonly GroupTarget[]> | undefined;
   const listeners = new Set<(sessionKey?: string) => void>();
   const publishMembership = (sessionKey?: string) => notifyListeners(listeners, sessionKey);
@@ -91,7 +91,23 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   };
   const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
   const needsPreparation = () => !disposed && [...stores.values()].some(storeNeedsPreparation);
-  function updateTargets(targets: readonly SessionMembershipProjectionTarget[]) {
+  function setKeyPending(store: Store, key: string, isPending: boolean) {
+    if (isPending === store.dirty.has(key)) {
+      return;
+    }
+    if (isPending) {
+      store.dirty.add(key);
+    } else {
+      store.dirty.delete(key);
+    }
+    if (!store.all) {
+      pendingRevision++;
+    }
+  }
+  function updateTargets(
+    targets: readonly SessionMembershipProjectionTarget[],
+    seeds?: ReadonlyMap<string, SessionMembershipSeed>,
+  ) {
     if (disposed) {
       return;
     }
@@ -111,7 +127,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           dirty: new Set<string>(),
           facts: new Map<string, SessionMembershipFact>(),
         };
-        // Preserve first-admitted physical-store order while every locator shares its facts.
         store.target = { ...target };
         next.set(target.identity, store);
       } else if (
@@ -126,6 +141,9 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           discoveryOrder: target.discoveryOrder,
         };
       }
+      if (store.initial) {
+        store.seed ??= seeds?.get(target.storePath);
+      }
       nextAliases.set(target.storePath, store);
       if (target.filename) {
         nextAliases.set(target.filename, store);
@@ -133,6 +151,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     }
     stores = next;
     aliases = nextAliases;
+    pendingRevision++;
     groups = undefined;
   }
   function matching(change: { agentId?: string; storePath?: string }) {
@@ -140,7 +159,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       const store = aliases.get(change.storePath);
       return store ? [store] : [];
     }
-    // Shared physical stores can contain keys from any logical agent.
     return stores.values();
   }
   function invalidate(change: SessionRowChange) {
@@ -155,20 +173,19 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         return;
       }
       if (typeof change.scope === "string") {
-        // Config/catalog/profile/model publications do not change compact facts.
-        // updateTargets admits config changes to physical store identity or birthtime.
         if (!change.factsInvalidated && change.scope !== "stores") {
           return;
         }
       }
       for (const store of matching(typeof change.scope === "string" ? {} : change.scope)) {
+        if (!store.all) {
+          pendingRevision++;
+        }
         store.all = true;
         if (change.factsInvalidated) {
-          // Uncertain facts stay revoked: the in-flight snapshot may predate the write.
           store.facts.clear();
           store.read = undefined;
         } else if (store.read) {
-          // The in-flight read still publishes, then the whole store reads again.
           store.read.rerun = true;
         }
       }
@@ -206,12 +223,12 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               structuredClone(prepared.projection.membership),
             ) || membershipChanged;
           store.publishedSource = source;
-          store.dirty.delete(change.sessionKey);
+          setKeyPending(store, change.sessionKey, false);
           continue;
         }
         if (change.factsInvalidated) {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
-          store.dirty.add(change.sessionKey);
+          setKeyPending(store, change.sessionKey, true);
           continue;
         }
         if (
@@ -224,7 +241,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         }
         if (facts.kind === "removed") {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
-          store.dirty.delete(change.sessionKey);
+          setKeyPending(store, change.sessionKey, false);
           continue;
         }
         const previous = store.facts.get(change.sessionKey);
@@ -241,7 +258,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           (facts.kind === "participants" && !facts.projection && facts.projectionChanged !== false)
         ) {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
-          store.dirty.add(change.sessionKey);
+          setKeyPending(store, change.sessionKey, true);
           continue;
         }
         let category = previous[1];
@@ -302,7 +319,9 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       const requests = selected.map((store) => {
         const read: NonNullable<Store["read"]> = { changes: [], rerun: false };
         store.read = read;
-        return { store, read, keys: store.all ? undefined : [...store.dirty] };
+        const seed = store.seed;
+        store.seed = undefined;
+        return { store, read, keys: store.all ? undefined : [...store.dirty], seed };
       });
       const nativeReaders = retainOpenClawAgentDatabaseReadCandidates(
         selected.flatMap(({ target }) => [
@@ -329,7 +348,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           })),
           async (owners) => {
             for (const [index, request] of requests.entries()) {
-              const { store, read, keys } = request;
+              const { store, read, keys, seed } = request;
               const continuation = continuations.find(
                 ({ receipt }) =>
                   receipt.identity === store.target.identity &&
@@ -340,6 +359,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
                 sessionKeys: keys,
                 env,
                 continuation: continuation?.receipt,
+                ...(seed ? { seed } : {}),
               });
               await continuation?.prepareCurrent();
               continuation?.assertCurrent();
@@ -357,10 +377,13 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               if (keys === undefined) {
                 store.facts.clear();
                 store.dirty.clear();
+                if (!read.rerun) {
+                  pendingRevision++;
+                }
               } else {
                 for (const key of keys) {
                   store.facts.delete(key);
-                  store.dirty.delete(key);
+                  setKeyPending(store, key, false);
                 }
               }
               for (const fact of result.facts) {
@@ -369,14 +392,11 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               store.initial = false;
               store.all = read.rerun;
               groups = undefined;
-              // Preparation can restore grants after an uncertain publication.
               if (keys === undefined) {
                 publishMembership();
               } else {
                 keys.forEach(publishMembership);
               }
-              // Publications during the read may postdate the snapshot; reapply them per key.
-              // Each was accepted on arrival, so replay skips the store-wide revision filter.
               const accepted = store.publishedSource;
               store.publishedSource = undefined;
               const readKeys = keys && new Set(keys);
@@ -406,10 +426,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       pending = undefined;
     }));
   }
-  /**
-   * Join the in-flight read, then at most one read covering this call's start. Later
-   * invalidations wait for the next caller or the background drain.
-   */
   function prepare(): Promise<void> {
     return pending ? pending.then(pass) : pass();
   }
@@ -437,6 +453,13 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         : undefined;
     },
     ready,
+    get pendingRevision() {
+      return pendingRevision;
+    },
+    pendingKeys(storePath: string): ReadonlySet<string> | undefined {
+      const store = aliases.get(storePath);
+      return !disposed && store && !store.initial && !store.all ? store.dirty : undefined;
+    },
     matchesSession(storePath: string, sessionKey: string, sessionId: string | undefined) {
       return (
         ready(storePath, sessionKey) &&
@@ -469,7 +492,6 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       }
       return false;
     },
-    /** Every admitted store has completed at least one read. */
     get published() {
       return !disposed && ![...stores.values()].some((store) => store.initial);
     },

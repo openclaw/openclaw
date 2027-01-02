@@ -375,7 +375,6 @@ it("copies a bundled plugin symlink without replacing current copies or removing
     path.join(activeCachePath, ".codex-plugin", "plugin.json"),
     JSON.stringify({ name: "computer-use", version: "1.0.857" }),
   );
-  // Resolving the source root must not recursively follow links outside the bundle.
   const externalLink = await fs.lstat(path.join(activeCachePath, "external-link"));
   expect(externalLink.isSymbolicLink()).toBe(true);
   await reconcile({ bundledMarketplacePath });

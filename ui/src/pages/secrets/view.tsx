@@ -144,7 +144,6 @@ function EntryMenu(props: { view: SecretsStoreViewProps; entry: SecretStoreEntry
 function SecretsTable(props: SecretsStoreViewProps) {
   const timestamp = createMemo(
     () => {
-      // Refresh the system timezone with the inventory.
       props.read();
       return new Intl.DateTimeFormat(getLocale(), { dateStyle: "medium", timeStyle: "short" });
     },
@@ -449,7 +448,7 @@ function AllowedHostsDialog(props: SecretsStoreViewProps) {
     <Show when={props.state.dialogMode === "hosts"}>
       <SecretDialog view={props} hosts initialFocus={() => hostsInput}>
         <p>
-          <code>{props.state.hostsEdit?.name}</code>
+          <code class="secrets-store__name">{props.state.hostsEdit?.name}</code>
           {" · "}
           {t("secretsStore.protectedSecret")}
         </p>

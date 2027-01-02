@@ -1,4 +1,3 @@
-// Config IO and Doctor must share a synchronous capture without loading Doctor's result protocol.
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -36,7 +35,6 @@ export function runWithUpdateDoctorConfigCapture<T>(
   );
 }
 
-/** The same authority covers include writers; only the root has a captured input hash. */
 export function getUpdateDoctorConfigWriteAuthority(
   configPath: string,
 ): { assertCurrent: () => void; inputHash?: string } | undefined {
@@ -62,7 +60,6 @@ export function assertUpdateDoctorConfigInputHash(configPath: string, inputHash:
   }
 }
 
-/** Retain the validated root input and live Doctor owner through include publication. */
 export async function runUpdateDoctorIncludeWrite<T>(
   configPath: string,
   inputHash: string,
@@ -79,7 +76,6 @@ export async function runUpdateDoctorIncludeWrite<T>(
   return result;
 }
 
-/** Retain one contiguous chain from the writer's input through its actual publications. */
 export function recordUpdateDoctorConfigFileWrite(
   configPath: string,
   inputHash: string | null,
@@ -97,13 +93,11 @@ export function recordUpdateDoctorConfigFileWrite(
   if (write.hash === "unchanged") {
     write.inputHash = inputHash ?? undefined;
   } else if (inputHash !== write.hash) {
-    // An outside write between Doctor passes breaks ownership permanently for this run.
     delete write.inputHash;
   }
   write.hash = hash;
 }
 
-/** Pair the consumed snapshot with the serialized payload at publication, never a later read. */
 export function recordUpdateDoctorConfigWrite(
   configPath: string,
   inputHash: string | null,
@@ -134,7 +128,6 @@ export function recordUpdateDoctorConfigWrite(
   }
 }
 
-/** Record migration notes only after their matching config write has committed. */
 export function recordUpdateDoctorConfigMigration(message: string): void {
   const capture = doctorConfigWrites.getStore()?.capture;
   if (

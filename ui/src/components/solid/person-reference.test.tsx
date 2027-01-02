@@ -366,11 +366,9 @@ const guestRoster = {
   truncated: false,
 };
 
-/** A guest holds session scopes only, so the people directory is never admitted. */
 async function mountPersonContext(options: {
   guest: boolean;
   handler: Parameters<typeof createSessionOwnerMenuHarness>[0];
-  /** Guests may start sessions unless a test removes that access. */
   methods?: string[];
 }) {
   const harness = createSessionOwnerMenuHarness(options.handler);
@@ -391,7 +389,6 @@ async function mountPersonContext(options: {
   onTestFinished(dispose);
   const session = document.createElement("section");
   session.dataset.chatSessionKey = welcomeKey;
-  // Inbox, side panels and pending creates render chips without an owning session key.
   const outside = document.createElement("section");
   provider.append(session, outside);
   const calls = (method: string) =>
@@ -445,7 +442,6 @@ it("resolves a guest's mention outside a session through the selected agent's ro
   expect(calls("users.list")).toEqual([]);
   expect(calls("users.mentionable")).toEqual([{ agentId, query: "josh" }]);
 
-  // The agent and session forms of one label keep separate cache entries.
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   openReference(host);
   const inSession = await createReference("profile-josh", "@josh", session);

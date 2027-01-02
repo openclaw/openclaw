@@ -60,14 +60,13 @@ type AcpThreadBindingHealthProbe = (params: {
   reason?: string;
 }>;
 
-// Cap startup fan-out so large binding sets do not create unbounded ACP probe spikes.
 const ACP_STARTUP_HEALTH_PROBE_CONCURRENCY_LIMIT = 8;
 
 export function listThreadBindingsForAccount(accountId?: string): ThreadBindingRecord[] {
   return getThreadBindingManager(accountId)?.listBindings() ?? [];
 }
 
-/** @deprecated Use listThreadBindingsBySessionKeyAsync; compatible through 2026-12-31, removed in the first January 2027 stable. */
+/** @deprecated Use listThreadBindingsBySessionKeyAsync; removal is pending until published plugins have migrated. */
 export function listThreadBindingsBySessionKey(params: {
   targetSessionKey: string;
   accountId?: string;
@@ -173,7 +172,7 @@ export async function autoBindSpawnedDiscordSubagent(params: {
   });
 }
 
-/** @deprecated Use unbindThreadBindingsBySessionKeyAsync; compatible through 2026-12-31, removed in the first January 2027 stable. */
+/** @deprecated Use unbindThreadBindingsBySessionKeyAsync; removal is pending until published plugins have migrated. */
 export function unbindThreadBindingsBySessionKey(params: {
   targetSessionKey: string;
   accountId?: string;
@@ -293,7 +292,6 @@ async function reconcileAcpThreadBindings(
       prepared.assertCurrent();
     }
     const session = prepared ? prepared.session : await readAcpSessionEntryAsync(input);
-    // Session store read failures are transient; never auto-unbind on uncertain reads.
     if (session?.storeReadFailed) {
       continue;
     }
@@ -323,7 +321,6 @@ async function reconcileAcpThreadBindings(
           return result?.status === "stale" ? binding : undefined;
         } catch (error) {
           rethrowIncognitoSessionError(error);
-          // Treat probe failures as uncertain and keep the binding.
           return undefined;
         }
       }),
@@ -369,7 +366,6 @@ async function reconcileAcpThreadBindings(
         removed += 1;
       }
     } finally {
-      // Persistence may acknowledge removal before later source revalidation fails.
       rethrowIncognitoSessionError(sourceFailure);
     }
   }

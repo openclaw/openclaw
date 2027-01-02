@@ -46,7 +46,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL worktree capacity reservation
     } finally {
       await lease.release();
     }
-    // The suite retires database workers before deleting its isolated state and Git roots.
   });
 
   it("admits and renews only the current owner capacity reservation", () =>
@@ -70,7 +69,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL worktree capacity reservation
         snapshot: false,
         leases: [lease],
       };
-      // Transport fixture only: SQL generation and database ownership checks stay real.
       const admission = vi
         .spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission")
         .mockImplementation(() => {});

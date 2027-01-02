@@ -42,7 +42,10 @@ import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.
 import { registerOpenClawAgentDatabaseAsyncResource } from "./openclaw-agent-db-lifecycle.js";
 import { getOpenClawAgentDatabaseIfOpen } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
-import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
+import type {
+  AgentDatabaseGenerationClaim,
+  AgentDatabaseRequestExecutionSource,
+} from "./openclaw-agent-execution-admission-contract.js";
 import type {
   AgentDatabaseExecutionScope,
   OpenClawAgentDatabaseExecution,
@@ -146,7 +149,7 @@ type AgentWorkerPublicationOptions = {
   onAdmitted?: (request: SqliteWorkerAdmissionRequest) => void;
 };
 
-/** @deprecated Use openOpenClawAgentSqliteWorkerStoreV2 without a native handle; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use openOpenClawAgentSqliteWorkerStoreV2 without a native handle; removal is pending until published plugins have migrated. */
 export function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   inputOptions: OpenClawAgentDatabaseOptions,
   publicationSource: EngineConnection,
@@ -162,8 +165,9 @@ export function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWork
   publicationSource:
     | EngineConnection
     | {
-        execution: AgentWorkerPublicationExecution &
-          Pick<OpenClawAgentDatabaseExecution, "capturePreparedGenerationClaim">;
+        execution: AgentWorkerPublicationExecution & {
+          capturePreparedGenerationClaim(): AgentDatabaseGenerationClaim | undefined;
+        };
       },
   worker: AgentWorkerPublicationOptions,
 ): Promise<OpenClawAgentSqliteWorkerStore<Operations>>;
@@ -678,11 +682,12 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
               { retireNativeOnFailure: true },
             );
           } catch (error) {
-            if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
-            } else if (outcome.ok && failures.length === 0) {
-              reportCompletedPublicationCleanupFailure(error);
-            } else {
-              failures.push(error);
+            if (!(error instanceof AgentDatabaseExecutionAdmissionClosedError)) {
+              if (outcome.ok && failures.length === 0) {
+                reportCompletedPublicationCleanupFailure(error);
+              } else {
+                failures.push(error);
+              }
             }
           }
         }

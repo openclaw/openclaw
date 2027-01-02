@@ -1,4 +1,5 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { MAX_TIMER_TIMEOUT_SECONDS } from "@openclaw/normalization-core/number-coercion";
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { AgentModelSchema, DecisionModelSchema } from "./zod-schema.agent-model.js";
@@ -73,6 +74,18 @@ const AgentRuntimeSchema = z
   ])
   .optional();
 
+/** Canonical agentprofiles namespace/name ref, or automatic selection. */
+export const AgentModelProfileSchema = z.union([
+  z.literal("auto"),
+  z.string().regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/),
+]);
+
+export const ActivityRecapTimeoutSecondsSchema = z
+  .number()
+  .int()
+  .positive()
+  .max(MAX_TIMER_TIMEOUT_SECONDS);
+
 export const AgentEntryBaseSchema = z.strictObject({
   id: z.string(),
   name: z.string().optional(),
@@ -83,7 +96,9 @@ export const AgentEntryBaseSchema = z.strictObject({
   cwd: z.string().optional(),
   agentDir: z.string().optional(),
   model: AgentModelSchema.optional(),
+  modelProfile: AgentModelProfileSchema.optional(),
   utilityModel: AgentModelSchema.optional(),
+  activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   models: AgentModelMapSchema.optional(),
   modelPolicy: AgentModelPolicySchema.optional(),
@@ -98,6 +113,7 @@ export const AgentEntryBaseSchema = z.strictObject({
     .optional(),
   bootstrapMaxChars: z.number().int().positive().optional(),
   bootstrapTotalMaxChars: z.number().int().positive().optional(),
+  sharedAgentsDir: z.string().trim().min(1).optional(),
   sharedUserDir: z.string().trim().min(1).optional(),
   experimental: z
     .strictObject({

@@ -239,7 +239,7 @@ it.each(["read", "refused-read", "closed-writer"] as const)(
     await fixture(
       async ({ empty, read: readPath, open, statePath, databasePath, store: keyedStore }) => {
         const inspectedPath = empty(
-          kind === "refused-read" ? OPENCLAW_STATE_SCHEMA_VERSION + 1 : 0,
+          kind === "refused-read" ? OPENCLAW_STATE_SCHEMA_VERSION + 2 : 0,
         );
         const retiredIdentity = databaseIdentity.readDatabasePathIdentitySync(inspectedPath);
         const read = () => readPath(inspectedPath);

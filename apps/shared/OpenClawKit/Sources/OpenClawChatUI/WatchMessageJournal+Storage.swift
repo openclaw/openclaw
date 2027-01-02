@@ -32,6 +32,7 @@ extension OpenClawWatchMessageJournal {
         _ db: Database,
         entry: OpenClawWatchMessageEntry,
         outcome: OpenClawWatchChatDeliveryOutcome,
+        isSideAnswer: Bool = false,
         nowMs: Int64) throws
     {
         guard let command = entry.command else { throw DatabaseError(message: "The Watch command is missing.") }
@@ -39,7 +40,10 @@ extension OpenClawWatchMessageJournal {
             context: command.context,
             commandId: command.commandId,
             state: .terminal(OpenClawWatchChatDeliveryTerminal(
-                receiptId: UUID().uuidString, outcome: outcome, runId: entry.acceptedRunID, completedAtMs: nowMs)))
+                receiptId: OpenClawWatchChatDeliveryTerminal.makeReceiptID(isSideAnswer: isSideAnswer),
+                outcome: outcome,
+                runId: entry.acceptedRunID,
+                completedAtMs: nowMs)))
         try OpenClawWatchChatDeliveryCodec.validateReceipt(receipt)
         try db.execute(
             sql: """

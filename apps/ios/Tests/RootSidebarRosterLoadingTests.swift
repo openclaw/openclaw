@@ -220,6 +220,51 @@ struct RootSidebarRosterLoadingTests {
         }
     }
 
+    @Test func `roster reload transfers only what changed`() async throws {
+        func row(_ index: Int, _ label: String) -> String {
+            #"{"key":"agent:alpha:session-\#(index)","kind":"direct","agentId":"alpha","label":"\#(label)"}"#
+        }
+        func page(_ revision: String, _ rows: [String], total: Int, extra: String = "") -> String {
+            #"{"rowsRevision":"\#(revision)","sessions":[\#(rows.joined(separator: ","))],"#
+                + #""totalCount":\#(total),"hasMore":false\#(extra)}"#
+        }
+        let replies = Mutex([
+            page("r1", [row(0, "a"), row(1, "b"), row(2, "c")], total: 3),
+            page("r1", [], total: 3, extra: #","rowsUnchanged":true"#),
+            page("r2", [row(2, "renamed")], total: 2, extra: #","rowsDelta":{"baseRevision":"r1","order":[3,0]}"#),
+            page("r9", [], total: 2, extra: #","rowsUnchanged":true"#),
+            page("r3", [row(4, "full")], total: 1),
+            page("r4", [row(5, "other agent")], total: 1),
+            page("r5", [row(6, "other person")], total: 1),
+            page("r6", [row(7, "archived")], total: 1),
+            page("r7", [row(7, "archived")], total: 1),
+        ])
+        try await self.withGateway(reply: { _ in replies.withLock { $0.removeFirst() } }) { appModel, requests in
+            var labels: [[String?]] = []
+            for _ in 0..<4 {
+                let roster = try await appModel.loadChatSessionRoster(limit: 200)
+                #expect(roster.isComplete && !roster.isCached)
+                labels.append(roster.sessions.map(\.label))
+                appModel.apply(.dropped, to: .operator, route: nil)
+                appModel.apply(.connected(GatewaySessionInfo(profileID: "viewer")), to: .operator, route: nil)
+            }
+            appModel.selectedAgentId = "beta"
+            try await labels.append(appModel.loadChatSessionRoster(limit: 200).sessions.map(\.label))
+            appModel.apply(.connected(GatewaySessionInfo(profileID: "someone else")), to: .operator, route: nil)
+            try await labels.append(appModel.loadChatSessionRoster(limit: 200).sessions.map(\.label))
+            for _ in 0..<2 {
+                let archive = try await appModel.loadChatSessionRoster(limit: 200, archived: true)
+                #expect(archive.sessions.map(\.label) == ["archived"])
+            }
+
+            #expect(labels == [
+                ["a", "b", "c"], ["a", "b", "c"], ["renamed", "a"], ["full"], ["other agent"], ["other person"],
+            ])
+            let revisions = await requests.values.map(\.params.ifRowsRevision)
+            #expect(revisions == ["", "delta:r1", "delta:r1", "delta:r2", "", "", "", "", ""])
+        }
+    }
+
     @Test(arguments: [0, 200])
     func `malformed wire page throws first or retains earlier decoded rows`(failedOffset: Int) async throws {
         try await self.withGateway(reply: { offset in

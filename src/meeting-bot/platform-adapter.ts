@@ -547,7 +547,6 @@ function createMeetingPlatformAdapter<
                 const source = meetingCaptionSourceSchema.safeParse(line.source);
                 const identity =
                   source.success && source.data.epoch === payload.epoch ? source.data : undefined;
-                // Legacy rows keep their shape; observation facts do not grant action authority.
                 const transcriptLine: MeetingTranscriptLine = { text: line.text };
                 if (line.at !== undefined) {
                   transcriptLine.at = line.at;

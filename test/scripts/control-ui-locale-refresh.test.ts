@@ -116,7 +116,6 @@ async function createFixture() {
   const identity = { sourceCommit, runId: "123", runAttempt: "1" };
   for (const locale of locales) {
     for (const assets of assetRoots) {
-      // Artifact transport owns opaque bytes; actual translation is proved by the finalizer suite.
       put(root, assets + "/" + locale + ".tm.jsonl", workerMemory(locale));
       put(
         root,
@@ -126,7 +125,6 @@ async function createFixture() {
     }
     await packControlUiLocaleArtifact({ root, directory, locale, identity });
   }
-  // A new finalizer checkout has canonical metadata and memory, never workers' files.
   runGit(root, ["restore", "--worktree", "--", ...assetRoots]);
   return {
     root,
@@ -289,14 +287,46 @@ it.each(["control-ui", "native-app"])(
   },
 );
 
-it("uses only same-run transport and the unchanged terminal publisher", () => {
-  expect(workflow.permissions).toEqual({ contents: "read" });
-  for (const sourcePath of [
+it("ignores plugin code edits but detects moves across the locale input boundary", () => {
+  const root = tempDirs.make("locale-plugin-inputs-");
+  runGit(root, ["init", "--quiet"]);
+  const empty = runGit(root, ["write-tree"]);
+  const moves = [
+    ["extensions/example/api.ts", "extensions/example/browser/i18n/locales/en-records.ts"],
+    ["extensions/example/browser/panel.tsx", "extensions/example/browser/i18n/locales/en.ts"],
+  ] as const;
+  for (const [code] of moves) {
+    put(root, code, code);
+  }
+  runGit(root, ["add", "."]);
+  const codeTree = runGit(root, ["write-tree"]);
+  for (const [code, locale] of moves) {
+    put(root, locale, "");
+    runGit(root, ["mv", "-f", code, locale]);
+  }
+  const localeTree = runGit(root, ["write-tree"]);
+  const inputs = moves.map(([, locale]) => locale);
+  for (const file of [
+    ...moves.flat(),
     "extensions/beam/src/http.ts",
     "extensions/example/browser/styles.css",
   ]) {
-    expect(acceptsWorkflowPaths(workflow.on.push.paths, [sourcePath]), sourcePath).toBe(true);
+    expect(acceptsWorkflowPaths(workflow.on.push.paths, [file]), file).toBe(true);
   }
+  for (const job of ["publisher-preflight", "finalize"]) {
+    const steps: WorkflowStep[] = workflow.jobs[job].steps;
+    const publisher = steps.find((step) => step.uses === "./.github/actions/publish-generated-pr");
+    const paths = String(publisher?.with?.["invalidation-paths"]).trim().split("\n");
+    const changed = (from: string, to: string) =>
+      runGit(root, ["diff", "--name-only", from, to, "--", ...paths]);
+    expect(changed(empty, codeTree), job).toBe("");
+    expect(changed(codeTree, localeTree), job).toBe(inputs.join("\n"));
+    expect(changed(localeTree, codeTree), job).toBe(inputs.join("\n"));
+  }
+});
+
+it("uses only same-run transport and the unchanged terminal publisher", () => {
+  expect(workflow.permissions).toEqual({ contents: "read" });
   const finalize: WorkflowStep[] = workflow.jobs.finalize.steps;
   expect(finalize.find((step) => step.uses?.startsWith("actions/checkout@"))?.with?.ref).toBe(
     "${{ github.event.repository.default_branch }}",

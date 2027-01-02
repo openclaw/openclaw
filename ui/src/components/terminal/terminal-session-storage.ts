@@ -1,12 +1,12 @@
-// Session ids deliberately use per-tab storage: attach is a takeover, so shared
-// local storage could let one Control UI window steal another window's shells.
-
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { TerminalPanelAction } from "./terminal-panel-session-types.ts";
 
 const TERMINAL_SESSIONS_KEY = "openclaw.terminal.sessions.v1";
 const TERMINAL_ACTIONS_KEY = "openclaw.terminal.actions.v1";
+const TERMINAL_DETAILS_KEY = "openclaw.terminal.details.v1";
+
+export type TerminalSessionDetails = { id: string; name: string; inputUncertain: boolean };
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -48,8 +48,6 @@ function terminalAction(value: unknown): TerminalPanelAction | null {
   if (value.kind === "restore" || value.kind === "open") {
     return { kind: value.kind, agentId };
   }
-  // v2026.9.4 persisted pending catalog requests. Drain those once through the
-  // existing dock owner; new catalog requests use non-persistent page queues.
   if (value.kind === "catalog") {
     const catalog = catalogReference(value.catalog);
     return catalog ? { kind: "catalog", agentId, catalog } : null;
@@ -57,9 +55,13 @@ function terminalAction(value: unknown): TerminalPanelAction | null {
   return null;
 }
 
-function loadPersistedArray(key: string): unknown[] {
+function terminalStorage(durable: boolean): Storage | undefined {
+  return durable ? globalThis.localStorage : globalThis.sessionStorage;
+}
+
+function loadPersistedArray(key: string, durable = false): unknown[] {
   try {
-    const raw = globalThis.sessionStorage?.getItem(key);
+    const raw = terminalStorage(durable)?.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -67,16 +69,41 @@ function loadPersistedArray(key: string): unknown[] {
   }
 }
 
-export function loadPersistedTerminalSessionIds(scope = ""): string[] {
-  return loadPersistedArray(TERMINAL_SESSIONS_KEY + scope).filter(nonEmptyString);
+export function loadPersistedTerminalSessionIds(scope = "", durable = false): string[] {
+  return loadPersistedArray(TERMINAL_SESSIONS_KEY + scope, durable).filter(nonEmptyString);
 }
 
-export function persistTerminalSessionIds(ids: readonly string[], scope = ""): void {
+export function persistTerminalSessionIds(
+  ids: readonly string[],
+  scope = "",
+  durable = false,
+): void {
   try {
-    globalThis.sessionStorage?.setItem(TERMINAL_SESSIONS_KEY + scope, JSON.stringify(ids));
-  } catch {
-    // Storage may be unavailable (private mode); reattach just won't work.
+    terminalStorage(durable)?.setItem(TERMINAL_SESSIONS_KEY + scope, JSON.stringify(ids));
+  } catch {}
+}
+
+export function loadTerminalSessionDetails(scope = ""): Map<string, TerminalSessionDetails> {
+  const details = new Map<string, TerminalSessionDetails>();
+  for (const value of loadPersistedArray(TERMINAL_DETAILS_KEY + scope, true)) {
+    if (isRecord(value) && nonEmptyString(value.id) && nonEmptyString(value.name)) {
+      details.set(value.id, {
+        id: value.id,
+        name: value.name,
+        inputUncertain: value.inputUncertain === true,
+      });
+    }
   }
+  return details;
+}
+
+export function persistTerminalSessionDetails(
+  details: readonly TerminalSessionDetails[],
+  scope = "",
+): void {
+  try {
+    terminalStorage(true)?.setItem(TERMINAL_DETAILS_KEY + scope, JSON.stringify(details));
+  } catch {}
 }
 
 export function loadPersistedTerminalActions(): TerminalPanelAction[] {
@@ -90,7 +117,5 @@ export function persistTerminalActions(actions: readonly TerminalPanelAction[]):
       return;
     }
     globalThis.sessionStorage?.setItem(TERMINAL_ACTIONS_KEY, JSON.stringify(actions));
-  } catch {
-    // In-memory replay still covers an unchanged document when storage is unavailable.
-  }
+  } catch {}
 }

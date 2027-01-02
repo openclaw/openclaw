@@ -17,7 +17,7 @@ scenario:
   docsRefs:
     - docs/plugins/sdk-agent-harness.md
     - docs/gateway/configuration-reference.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/harness/selection.ts
     - src/agents/harness/builtin-openclaw.ts

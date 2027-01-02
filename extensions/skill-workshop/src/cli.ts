@@ -1,5 +1,3 @@
-// `openclaw skills workshop ...`: inspect, archive and restore learned skills. Requests go to
-// the running Gateway; the CLI reads or writes locally only when no Gateway owns the state.
 import type {
   SkillsWorkshopChangeResult,
   SkillsWorkshopChangesResult,
@@ -12,6 +10,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime";
 import {
   applyParentDefaultHelpAction,
+  displayPath,
   formatCliCommand,
   formatTimeAgo,
   routeSkillsCliRequest,
@@ -21,7 +20,6 @@ import {
   type SkillsRequestTarget,
 } from "openclaw/plugin-sdk/skill-workshop-host-cli";
 import { WORKSHOP_CHANGES_MAX_LIMIT } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
-import { displayPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   archiveWorkshopSkill,
   listWorkshopChanges,
@@ -48,7 +46,6 @@ function resolveAgentOption(command: Command | undefined): string | undefined {
 function parseChangesLimit(value: string): number {
   const parsed = parseStrictPositiveInteger(value);
   if (parsed === undefined) {
-    // Commander recognizes parser failures by code; keep its import type-only.
     throw Object.assign(new Error("--limit must be a positive integer."), {
       name: "InvalidArgumentError",
       code: "commander.invalidArgument",
@@ -117,9 +114,7 @@ function callSkillsWorkshop<T>(
   });
 }
 
-/** Builds `skills workshop` under the core `skills` command. */
 function registerSkillsWorkshopCommands(skills: Command): void {
-  // `openclaw skills --json workshop ...` keeps working like the core skills subcommands.
   const hasJsonOutput = (opts?: { json?: boolean }): boolean =>
     Boolean(opts?.json || skills.opts<{ json?: boolean }>().json);
   const workshop = skills
@@ -200,8 +195,14 @@ function registerSkillsWorkshopCommands(skills: Command): void {
         runWorkshopAction(
           opts,
           command,
-          (agentId) =>
-            callSkillsWorkshop<SkillsWorkshopReadResult>(
+          (agentId) => {
+            if (opts.version !== undefined && !opts.version.trim()) {
+              throw new Error("--version must not be blank");
+            }
+            if (opts.file !== undefined && !opts.file.trim()) {
+              throw new Error("--file must not be blank");
+            }
+            return callSkillsWorkshop<SkillsWorkshopReadResult>(
               agentId,
               "read",
               {
@@ -217,7 +218,8 @@ function registerSkillsWorkshopCommands(skills: Command): void {
                   opts.file,
                   opts.version,
                 ),
-            ),
+            );
+          },
           (skill) => (skill.content.endsWith("\n") ? skill.content : `${skill.content}\n`),
         ),
     );
@@ -284,7 +286,7 @@ function registerSkillsWorkshopCommands(skills: Command): void {
   for (const command of workshop.commands) {
     command.option("--agent <id>", AGENT_OPTION_HELP);
   }
-  applyParentDefaultHelpAction(workshop);
+  applyParentDefaultHelpAction(workshop.helpCommand(true));
 }
 
 export function registerSkillWorkshopCli(api: OpenClawPluginApi): void {

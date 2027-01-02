@@ -1,4 +1,3 @@
-// Line tests cover signature plugin behavior.
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { validateLineSignature } from "./signature.js";

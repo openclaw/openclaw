@@ -576,8 +576,6 @@ describe("memory host SDK package internals", () => {
       const outsideDir = path.join(tmpDir, "outside");
       fsSync.mkdirSync(outsideDir, { recursive: true });
       fsSync.writeFileSync(path.join(outsideDir, "shared-user.md"), "# Outside user profile");
-      fsSync.writeFileSync(path.join(tmpDir, "USER.md"), "# placeholder, replaced below");
-      fsSync.unlinkSync(path.join(tmpDir, "USER.md"));
       expect(
         tryCreateSymlink(path.join(outsideDir, "shared-user.md"), path.join(tmpDir, "USER.md")),
       ).toBe(true);
@@ -610,10 +608,9 @@ describe("memory host SDK package internals", () => {
     },
   );
 
-  it("allows top-level dreams path casing variants", () => {
+  it("allows user notes but excludes retired diaries", () => {
     expect(isMemoryPath("USER.md")).toBe(true);
-    expect(isMemoryPath("dreams.md")).toBe(true);
-    expect(isMemoryPath("DREAMS.md")).toBe(true);
+    expect(isMemoryPath("DREAMS.md")).toBe(false);
   });
 
   it("builds markdown and multimodal file entries", async () => {
@@ -765,6 +762,43 @@ describe("memory host SDK package internals", () => {
     expect(chunks.map((chunk) => chunk.text).join("")).toContain("a".repeat(100));
   });
 
+  it("keeps split pieces of one line contiguous in the overlap", () => {
+    const content = ["intro", `${"note ".repeat(319)}Silverbrook was chosen.`, "outro"].join("\n");
+
+    const chunks = chunkMarkdown(content, { tokens: 400, overlap: 80 });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(content).toContain(chunk.text);
+    }
+    expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
+  });
+
+  it.each([
+    `${"note ".repeat(319)}Silverbrook was chosen for the next workshop.${" more".repeat(350)}`,
+    `${"note ".repeat(320)}中 ${"note ".repeat(254)}ok Silverbrook${" more".repeat(260)}`,
+    `${"note ".repeat(573)}yes Silverbrookz${" more".repeat(100)}`,
+    `${"note ".repeat(511)}project${"x".repeat(323)}${" more".repeat(100)}`,
+    `${"note ".repeat(320)}${"tag,".repeat(240)}project${"x".repeat(323)}${" more".repeat(100)}`,
+    `${"note ".repeat(512)}𐐀Silverbrook ${"x ".repeat(1500)}`,
+  ])("keeps every word whole where a long line is cut into chunks (case %#)", (line) => {
+    const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
+    const split = (text: string) => text.split(/[^\p{L}\p{N}\p{M}_]+/u).filter(Boolean);
+    const words = new Set(split(line));
+    const chunkWords = chunks.map((chunk) => split(chunk.text));
+
+    for (const chunk of chunks) {
+      expect(chunk.text.length).toBeLessThanOrEqual(1600);
+      expect(line).toContain(chunk.text);
+    }
+    for (const word of chunkWords.flat()) {
+      expect(words).toContain(word);
+    }
+    for (const word of words) {
+      expect(chunkWords.some((list) => list.includes(word))).toBe(true);
+    }
+  });
+
   it("keeps chunks within budget for mixed short and long lines", () => {
     const content = ["intro line", "b".repeat(3000), "outro line"].join("\n");
 
@@ -786,9 +820,6 @@ describe("memory host SDK package internals", () => {
       `${"a".repeat(900)}\n${"b".repeat(100)}`,
       `${"b".repeat(100)}\n${"c".repeat(1450)}`,
     ]);
-    for (const chunk of chunks) {
-      expect(chunk.text.length).toBeLessThanOrEqual(1600);
-    }
   });
 
   it.each([

@@ -55,7 +55,6 @@ export type MonitorSlackOpts = {
   channelRuntime?: ChannelRuntimeSurface;
   abortSignal?: AbortSignal;
   slashCommand?: SlackSlashCommandConfig;
-  /** Callback to update app-level channel account activity (e.g. lastEventAt). */
   setStatus?: (next: Record<string, unknown>) => void;
 };
 

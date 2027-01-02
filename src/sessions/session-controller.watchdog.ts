@@ -1,14 +1,19 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import {
   createWatchdogAssessment,
   type WatchdogAssessmentBackend,
 } from "./session-controller.watchdog-assessment.js";
-import { SessionWatchdogError } from "./session-controller.watchdog-error.js";
+import {
+  describeWatchdogStop,
+  type SessionWatchdogError,
+} from "./session-controller.watchdog-error.js";
 import {
   decideSessionWatchdog,
   SESSION_WATCHDOG_ABORT_FLOOR_MS,
   SESSION_WATCHDOG_CLEANUP_MS,
   SESSION_WATCHDOG_QUIET_TOOL_MS,
+  SESSION_WATCHDOG_SUSPEND_GAP_MS,
   SESSION_WATCHDOG_WARNING_MS,
   type OwnedExecution,
   type OwnedWait,
@@ -60,6 +65,15 @@ export function createSessionControllerWatchdog(params: {
   onRecovery?: (decision: SessionWatchdogDecision) => void;
 }): SessionControllerWatchdog {
   const now = Date.now;
+  let awakeMs = 0;
+  let lastAwakeSampleMs = monotonicNow();
+  const readAwakeMs = () => {
+    const sampledAtMs = monotonicNow();
+    const gapMs = Math.max(0, sampledAtMs - lastAwakeSampleMs);
+    awakeMs += gapMs <= SESSION_WATCHDOG_SUSPEND_GAP_MS ? gapMs : 0;
+    lastAwakeSampleMs = sampledAtMs;
+    return awakeMs;
+  };
   const abortMs = Math.max(SESSION_WATCHDOG_ABORT_FLOOR_MS, 3 * SESSION_WATCHDOG_WARNING_MS);
   let closed = false;
   let semanticAt = params.startedAtMs;
@@ -79,7 +93,9 @@ export function createSessionControllerWatchdog(params: {
   let blockedReported = false;
   let recovery: SessionWatchdogSnapshot["recovery"];
   let recoveryPendingTools: SessionWatchdogError["pendingTools"] | undefined;
-  let recoveryAction: "stop" | "expire_cleanup" | undefined;
+  let recoveryDecision: SessionWatchdogDecision | undefined;
+  /** The recovery whose stop or cleanup expiry itself returned blocked, not just its deadline. */
+  let blockedOutcome: SessionWatchdogSnapshot["recovery"];
   let pendingTick:
     | { decision: SessionWatchdogDecision; resolve: (decision: SessionWatchdogDecision) => void }
     | undefined;
@@ -131,8 +147,24 @@ export function createSessionControllerWatchdog(params: {
     }
     waits.add(wait);
     return {
-      close() {
-        waits.delete(wait);
+      close(completed = false) {
+        if (
+          waits.delete(wait) &&
+          completed &&
+          wait.kind === "retry" &&
+          wait.isCurrent() &&
+          !recovery
+        ) {
+          const resumedAt = Math.min(
+            now(),
+            wait.deadlineAtMs!,
+            retryAllowanceAt ?? wait.deadlineAtMs!,
+          );
+          requestRecoveryAt = Math.max(
+            requestRecoveryAt ?? 0,
+            resumedAt + SESSION_WATCHDOG_WARNING_MS,
+          );
+        }
       },
       updateDeadline(deadlineAtMs) {
         if (waits.has(wait) && wait.isCurrent() && Number.isFinite(deadlineAtMs)) {
@@ -212,13 +244,19 @@ export function createSessionControllerWatchdog(params: {
             deadlineAtMs,
           }))
         : undefined,
+      hasRunningExecWithoutDeadline: [...tools].some((tool) =>
+        tool.awaiting?.some(
+          (wait) =>
+            wait.kind === "exec" && wait.phase === "running" && wait.deadlineSource === "none",
+        ),
+      ),
       tools: [...tools].map(
-        ({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, deadlineAtMs }) => ({
+        ({ toolName, toolCallId, startedAtMs, explicitDeadlineAtMs, getDeadlineAtMs }) => ({
           toolName,
           toolCallId,
           startedAtMs,
           explicitDeadlineAtMs,
-          deadlineAtMs,
+          deadlineAtMs: getDeadlineAtMs(at),
         }),
       ),
       recovery: recovery && { ...recovery },
@@ -242,20 +280,27 @@ export function createSessionControllerWatchdog(params: {
         return pending;
       });
   };
+  /** A blocked stop of a finishing or terminal owner still gets cleanup expiry at its deadline. */
+  const stopCleanupExpiryDue = () => {
+    const phase = params.readPhase();
+    return (
+      recoveryDecision?.action === "stop" &&
+      cleanupAt !== undefined &&
+      (phase === "finishing" || phase === "terminal")
+    );
+  };
   const tick = async (at = now()): Promise<SessionWatchdogDecision> => {
     assessment.check(at);
     const cleanupDeadlineAtMs = snapshot(at).cleanupDeadlineAtMs;
-    const phase = params.readPhase();
     if (
       recovery?.status === "blocked" &&
-      recoveryAction === "stop" &&
-      (phase === "finishing" || phase === "terminal") &&
+      stopCleanupExpiryDue() &&
       cleanupDeadlineAtMs !== undefined &&
       at >= cleanupDeadlineAtMs
     ) {
       recovery = undefined;
       recoveryPendingTools = undefined;
-      recoveryAction = undefined;
+      recoveryDecision = undefined;
       blockedReported = false;
     }
     const decision = decide(at);
@@ -339,7 +384,7 @@ export function createSessionControllerWatchdog(params: {
     };
     recovery = ownedRecovery;
     recoveryPendingTools = readPendingTools();
-    recoveryAction = decision.action;
+    recoveryDecision = decision;
     params.onRecovery?.(decision);
     let ownedPendingTick: typeof pendingTick;
     const deadlineResult = new Promise<SessionWatchdogDecision>((resolve) => {
@@ -355,7 +400,7 @@ export function createSessionControllerWatchdog(params: {
           if (recovery === ownedRecovery && current()) {
             recovery = undefined;
             recoveryPendingTools = undefined;
-            recoveryAction = undefined;
+            recoveryDecision = undefined;
             if (!effect.isCurrent()) {
               assessment.clear();
             } else {
@@ -379,11 +424,15 @@ export function createSessionControllerWatchdog(params: {
           (result === "settled" || current())
         ) {
           recovery.status = result;
+          if (result === "blocked") {
+            blockedOutcome = ownedRecovery;
+          }
         }
       } catch (error) {
         if (recovery === ownedRecovery && recovery.status !== "settled" && current()) {
           recovery.status = "blocked";
           recovery.error = String(error);
+          blockedOutcome = ownedRecovery;
         }
       } finally {
         if (pendingTick === ownedPendingTick) {
@@ -402,6 +451,7 @@ export function createSessionControllerWatchdog(params: {
     }
     timer = setTimeout(() => {
       timer = undefined;
+      readAwakeMs();
       void tick().catch(() => {});
       schedule();
     }, 1_000);
@@ -417,6 +467,7 @@ export function createSessionControllerWatchdog(params: {
     start() {
       if (!started && !closed) {
         started = true;
+        lastAwakeSampleMs = monotonicNow();
         schedule();
       }
     },
@@ -428,7 +479,7 @@ export function createSessionControllerWatchdog(params: {
       pendingTick = undefined;
       closed = true;
       assessment.clear();
-      recoveryAction = undefined;
+      recoveryDecision = undefined;
       recoveryPendingTools = undefined;
       started = false;
       clearTimeout(timer);
@@ -444,6 +495,14 @@ export function createSessionControllerWatchdog(params: {
     },
     snapshot,
     decide,
+    isCleanupExhausted(at = now()) {
+      return (
+        recovery !== undefined &&
+        blockedOutcome === recovery &&
+        decide(at).action === "blocked" &&
+        !stopCleanupExpiryDue()
+      );
+    },
     tick,
     progress,
     beginWait: (input) => beginWait(input),
@@ -452,21 +511,13 @@ export function createSessionControllerWatchdog(params: {
         (wait) =>
           wait.kind === "retry" && wait.rateLimitStopMessage !== undefined && live(wait.isCurrent),
       )?.rateLimitStopMessage;
-      const result = assessment.result();
-      const staleReason = rateLimitMessage === undefined ? "no_activity" : "rate_limited";
-      const pendingTools = recoveryPendingTools ?? readPendingTools();
-      return {
-        staleReason,
-        error: new SessionWatchdogError(
-          rateLimitMessage ??
-            (result?.state === "closed"
-              ? "Reply backend closed before completing"
-              : "Reply operation stalled"),
-          staleReason,
-          pendingTools,
-          result,
-        ),
-      };
+      const error = describeWatchdogStop(
+        recoveryPendingTools ?? readPendingTools(),
+        assessment.result(),
+        rateLimitMessage,
+        recoveryDecision?.reason === "execution_deadline",
+      );
+      return { staleReason: error.staleReason, error };
     },
     beginFinalization: beginCleanup,
     beginTerminal(deadlineAtMs) {
@@ -524,7 +575,7 @@ export function createSessionControllerWatchdog(params: {
       } else {
         previousAttempt?.close();
       }
-      const maintenanceExecution: OwnedExecution | undefined = parent ? {} : undefined;
+      const maintenanceExecution: OwnedExecution | undefined = nested ? {} : undefined;
       if (maintenanceExecution) {
         executions.add(maintenanceExecution);
         maintenance.add(maintenanceExecution);
@@ -582,8 +633,8 @@ export function createSessionControllerWatchdog(params: {
         },
         beginWait(input) {
           const wait = beginWait(input, valid);
-          const close = () => {
-            wait.close();
+          const close = (completed = false) => {
+            wait.close(completed);
             ownedReleases.delete(close);
           };
           ownedReleases.add(close);
@@ -594,7 +645,7 @@ export function createSessionControllerWatchdog(params: {
             return noop;
           }
           const startedAtMs = now();
-          let lastProgressAtMs = startedAtMs;
+          let lastProgressAwakeMs = readAwakeMs();
           const record = {
             toolName: tool.toolName,
             toolCallId: tool.toolCallId,
@@ -603,13 +654,16 @@ export function createSessionControllerWatchdog(params: {
               return tool.awaiting;
             },
             touch() {
-              lastProgressAtMs = now();
+              lastProgressAwakeMs = readAwakeMs();
             },
             get explicitDeadlineAtMs() {
               return tool.deadlineAtMs;
             },
-            get deadlineAtMs() {
-              return (tool.deadlineAtMs ?? lastProgressAtMs) + SESSION_WATCHDOG_QUIET_TOOL_MS;
+            getDeadlineAtMs(at: number) {
+              return (
+                (tool.deadlineAtMs ?? at - Math.max(0, readAwakeMs() - lastProgressAwakeMs)) +
+                SESSION_WATCHDOG_QUIET_TOOL_MS
+              );
             },
           };
           tools.add(record);

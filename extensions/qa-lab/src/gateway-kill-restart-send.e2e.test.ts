@@ -74,7 +74,6 @@ it.skipIf(process.platform === "win32").each([
         tools: {
           ...cfg.tools,
           alsoAllow: ["qa_restart_wait"],
-          // Suspend the 30-second tool so the model's wait is pending at SIGKILL.
           codeMode: { enabled: true, timeoutMs: 10_000 },
         },
       }),
@@ -100,8 +99,6 @@ it.skipIf(process.platform === "win32").each([
     const prompt = "Code Mode restart wait QA check. Original prompt marker: KILL-RESTART-PROMPT.";
     const runId = randomUUID();
     if (recoverable) {
-      // The bus asserts sender IDs. Use the authenticated Gateway client for the original
-      // request and give it the real QA channel route, not the DM sender's identity.
       expect(
         await gateway.call("chat.send", {
           sessionKey: key,
@@ -135,7 +132,6 @@ it.skipIf(process.platform === "win32").each([
         ? { entry, transcript }
         : undefined;
     });
-    // Only the shell owner can record the original requester for an unmarked crash.
     await vi.waitFor(
       () => {
         const interrupted = readRestartSession(
@@ -143,8 +139,11 @@ it.skipIf(process.platform === "win32").each([
           key,
         );
         expect(interrupted?.sessionId).toBe(pending.entry.sessionId);
-        expect(interrupted?.resumeAfterRestart).toBeUndefined();
         if (recoverable) {
+          expect(interrupted?.resumeAfterRestart).toMatchObject({
+            sourceRunId: runId,
+            admittedSource: { kind: "gateway" },
+          });
           expect(interrupted?.lifecycleRunId).toBe(runId);
           expect(interrupted?.pendingShellCalls).toMatchObject({
             runId,
@@ -160,6 +159,7 @@ it.skipIf(process.platform === "win32").each([
             },
           });
         } else {
+          expect(interrupted?.resumeAfterRestart).toBeUndefined();
           expect(interrupted?.pendingShellCalls).toBeUndefined();
         }
       },
@@ -194,15 +194,12 @@ it.skipIf(process.platform === "win32").each([
       await poll(async () => {
         const history = await gateway.call("chat.history", { sessionKey: key });
         return isRecord(history) &&
-          JSON.stringify(history.messages).includes(
-            "The original requester's sign-in was not saved",
-          )
+          JSON.stringify(history.messages).includes("the permissions it ran with were not saved")
           ? true
           : undefined;
       });
       expect(await requestsAfterCrash()).toEqual([]);
     } else {
-      // Crash recovery sends one ordinary input; it does not replay the old prompt.
       await poll(async () => {
         const transcript = await readTranscript({
           afterEventCursor: pending.transcript.eventCursor,
@@ -220,7 +217,6 @@ it.skipIf(process.platform === "win32").each([
       ]).toHaveLength(1);
       expect(resumedInput.match(/KILL-RESTART-PROMPT/g)).toHaveLength(1);
       await transport.waitForNoOutbound({ sinceIndex });
-      // This fixture normally waits for three restarts; stop this test's resumed run.
       expect(await gateway.call("chat.abort", { sessionKey: key })).toMatchObject({
         ok: true,
         aborted: true,

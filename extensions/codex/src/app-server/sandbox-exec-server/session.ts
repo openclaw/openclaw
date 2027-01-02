@@ -1,12 +1,13 @@
-/** Owns the JSON-RPC protocol and resources of one sandbox execution connection. */
 import { randomUUID } from "node:crypto";
 import { posix as pathPosix } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
+import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
   assertNoReadOnlyDescendant,
+  assertNoExplicitFsSandboxReadDeny,
   assertResolvedFsSandboxAccess,
   joinSandboxChildPath,
   normalizeSandboxAbsolutePath,
@@ -55,7 +56,6 @@ type CodexSandboxFileReadHandle = {
   data?: Buffer;
 };
 
-/** Sandboxed file contents and pending reservations owned by one connection. */
 type CodexSandboxFileReadHandles = Map<string, CodexSandboxFileReadHandle> & {
   closed?: boolean;
 };
@@ -94,6 +94,54 @@ async function authorizePhysicalReadPath(
   return { expectedPolicyPath };
 }
 
+async function authorizePhysicalCopySourceReadPath(
+  fsBridge: OpenClawExecServer["fsBridge"],
+  policy: ResolvedFsSandboxPolicy | undefined,
+  sourcePath: string,
+  recursive: boolean,
+  copyScope: object,
+  signal?: AbortSignal,
+): Promise<{ expectedPolicyPath?: string; expectedPolicyPaths?: readonly string[] }> {
+  if (!policy || policy.unrestricted) {
+    return {};
+  }
+  const admission = fsBridge.copySourceAdmission;
+  const resolveCopySourcePolicyPaths = admission?.resolvePolicyPaths.bind(admission);
+  if (!resolveCopySourcePolicyPaths) {
+    return {};
+  }
+  try {
+    const policyPaths = await resolveCopySourcePolicyPaths({
+      filePath: sourcePath,
+      recursive,
+      copyScope,
+      signal,
+    });
+    const [requiredPolicyPath, ...alternatePolicyPaths] = policyPaths;
+    if (!requiredPolicyPath) {
+      throw new Error(
+        `Cannot authorize copy source ${sourcePath}: copy source admission returned no policy path.`,
+      );
+    }
+    assertResolvedFsSandboxAccess(policy, [
+      { path: sourcePath, access: "read" },
+      { path: requiredPolicyPath, access: "read" },
+    ]);
+    for (const alternatePolicyPath of alternatePolicyPaths) {
+      assertNoExplicitFsSandboxReadDeny(policy, alternatePolicyPath);
+    }
+    return { expectedPolicyPath: requiredPolicyPath, expectedPolicyPaths: policyPaths };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Codex fs sandbox denied read access to ")
+    ) {
+      throw new Error(`Codex fs sandbox denied read access to ${sourcePath}`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
   if (stat.type === "file" && stat.size > CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES) {
     throw new Error(
@@ -102,7 +150,6 @@ function assertSandboxFileReadWithinLimit(stat: SandboxFsStat): void {
   }
 }
 
-/** Connection-local execution state; closing it never enables session resumption. */
 export class CodexSandboxExecSession {
   private readonly processes = new Map<string, ManagedProcess>();
   private readonly fileReads: CodexSandboxFileReadHandles = new Map();
@@ -153,7 +200,6 @@ export class CodexSandboxExecSession {
 
   close(): Promise<void> {
     if (!this.cleanup) {
-      // Abort streamed HTTP and file reservations before reaping connection-owned processes.
       this.closeController.abort();
       this.closeAllFileReads();
       this.cleanup = Promise.allSettled([
@@ -178,7 +224,6 @@ export class CodexSandboxExecSession {
       case "initialize":
         return { sessionId: randomUUID() };
       case "environment/info":
-        // Shell and cwd describe the sandbox target, never the Gateway host.
         return {
           shell: { name: "sh", path: "/bin/sh" },
           cwd: pathToFileURL(this.execServer.sandbox.containerWorkdir, { windows: false }).href,
@@ -186,7 +231,6 @@ export class CodexSandboxExecSession {
         };
       case "environment/status":
         return { status: "ready" };
-      // Registered exec-server URLs use these process methods, not app-server process/spawn.
       case "process/start":
         return startProcess(
           this.execServer,
@@ -234,7 +278,6 @@ export class CodexSandboxExecSession {
     }
   }
 
-  /** Opens a policy-checked sandbox file under a bounded, connection-owned handle. */
   private async openFile(params: JsonValue | undefined): Promise<JsonObject> {
     const record = requireObject(params, "fs/open params");
     const handleId = requireFileReadHandleId(record.handleId);
@@ -258,8 +301,6 @@ export class CodexSandboxExecSession {
     const fsSandboxPolicy = resolveFsSandboxPolicy(this.execServer, record);
     assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
     const fsBridge = this.execServer.fsBridge;
-    // Claim the handle before even stat so slow or cancelled stats cannot bypass
-    // the connection's handle cap or lose their cancellation and ownership.
     const handle: CodexSandboxFileReadHandle = {
       abortController: new AbortController(),
       closeRequested: false,
@@ -309,8 +350,6 @@ export class CodexSandboxExecSession {
           "sandbox file read exceeds the per-connection buffered file limit",
         );
       }
-      // Charge actual bytes before awaiting the bounded read; concurrent stats
-      // cannot overbook memory, even when a backend ignores cancellation.
       handle.reservedBytes = stat.size;
       const data = await fsBridge.readFile({
         filePath,
@@ -336,7 +375,6 @@ export class CodexSandboxExecSession {
     }
   }
 
-  /** Reads a bounded base64 block from a handle belonging to this connection. */
   private readFileBlock(params: JsonValue | undefined): JsonObject {
     const record = requireObject(params, "fs/readBlock params");
     const handleId = requireFileReadHandleId(record.handleId);
@@ -366,21 +404,18 @@ export class CodexSandboxExecSession {
       );
     }
     const chunk = handle.data.subarray(offset, Math.min(offset + length, handle.data.byteLength));
-    // The complete buffered file makes exactly filled final blocks terminal without another RPC.
     return {
       chunk: chunk.toString("base64"),
       eof: offset + chunk.byteLength >= handle.data.byteLength,
     };
   }
 
-  /** Closes one connection-owned file handle; repeated closes are harmless. */
   private closeFile(params: JsonValue | undefined): JsonObject {
     const record = requireObject(params, "fs/close params");
     this.closeFileReadHandle(requireFileReadHandleId(record.handleId));
     return {};
   }
 
-  /** Cancels a disconnected socket without releasing unsettled read reservations. */
   private closeAllFileReads(): void {
     this.fileReads.closed = true;
     for (const handleId of this.fileReads.keys()) {
@@ -398,7 +433,6 @@ export class CodexSandboxExecSession {
       this.fileReads.delete(handleId);
       return;
     }
-    // A backend may not honor abort; retain its reservation until readFile settles.
     handle.abortController.abort();
   }
 
@@ -424,7 +458,6 @@ export class CodexSandboxExecSession {
     assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
     const fsBridge = this.execServer.fsBridge;
     const readPolicy = await authorizePhysicalReadPath(fsBridge, fsSandboxPolicy, filePath);
-    // Content reads retain their bridge; metadata reads observe the current bridge after authorization.
     const stat = await (metadataOnly ? this.execServer.fsBridge : fsBridge).stat({
       filePath,
       ...readPolicy,
@@ -448,6 +481,16 @@ export class CodexSandboxExecSession {
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
       ...readPolicy,
     });
+    const { sandbox } = this.execServer;
+    const reads = sandboxExecServerRegistry.instructionReads.get(sandbox);
+    if (
+      reads &&
+      (filePath === pathPosix.join(sandbox.containerWorkdir, "AGENTS.md") ||
+        filePath === pathPosix.join(sandbox.containerWorkdir, "AGENTS.override.md"))
+    ) {
+      const startsWithContent = /^\P{White_Space}/u.test(data.toString("utf8", 0, 4));
+      reads.add(startsWithContent ? filePath : null);
+    }
     return { dataBase64: data.toString("base64") };
   }
 
@@ -462,8 +505,6 @@ export class CodexSandboxExecSession {
       directory ? "create-directory path" : "write path",
     );
     const fsBridge = this.execServer.fsBridge;
-    // Authorize the canonical destination before pinning the mutation so a
-    // symlinked parent cannot redirect an approved write into a protected path.
     const canonicalDestination = await fsBridge.resolvePinnedMutationTarget?.({
       filePath,
       action: directory ? "mkdir" : "write",
@@ -507,6 +548,7 @@ export class CodexSandboxExecSession {
   private async listDirectoryEntries(
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
+    signal?: AbortSignal,
   ): Promise<DirectoryEntry[]> {
     assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
     const resolved = this.execServer.fsBridge.resolvePath({
@@ -520,12 +562,12 @@ export class CodexSandboxExecSession {
         'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
       args: [resolved.containerPath],
       allowFailure: true,
+      signal,
     });
     if (result.code !== 0) {
       const stderr = result.stderr.toString("utf8").trim();
       throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
     }
-    // POSIX basenames can contain tabs and newlines, but never a NUL byte.
     return result.stdout
       .toString("utf8")
       .split("\0")
@@ -580,7 +622,10 @@ export class CodexSandboxExecSession {
       sourcePath,
       destinationPath,
       recursive: record.recursive === true,
+      copyScope: {},
+      directSource: true,
       fsSandboxPolicy,
+      signal: this.closeController.signal,
     });
   }
 
@@ -588,27 +633,40 @@ export class CodexSandboxExecSession {
     sourcePath: string;
     destinationPath: string;
     recursive: boolean;
+    directSource: boolean;
+    copyScope: object;
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined;
+    signal: AbortSignal;
   }): Promise<void> {
     const fsBridge = this.execServer.fsBridge;
-    // Lexical policy checks run before any filesystem access so denied sources
-    // and destinations fail without side effects.
     assertResolvedFsSandboxAccess(params.fsSandboxPolicy, [
       { path: params.sourcePath, access: "read" },
       { path: params.destinationPath, access: "write" },
     ]);
-    const sourceStat = await fsBridge.stat({ filePath: params.sourcePath });
+    const readPolicy = await authorizePhysicalCopySourceReadPath(
+      fsBridge,
+      params.fsSandboxPolicy,
+      params.sourcePath,
+      params.recursive,
+      params.copyScope,
+      params.signal,
+    );
+    const { expectedPolicyPath, expectedPolicyPaths } = readPolicy;
+    const sourceStat =
+      expectedPolicyPath !== undefined && fsBridge.statCopySource
+        ? await fsBridge.statCopySource({
+            filePath: params.sourcePath,
+            signal: params.signal,
+            ...(params.directSource ? { expectedPolicyPath } : {}),
+          })
+        : await fsBridge.stat({ filePath: params.sourcePath, signal: params.signal });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
     }
-    // Authorize the canonical copy destination before pinning the mutation so a
-    // symlinked parent cannot redirect an approved copy into a protected path.
-    // Recursive directory copies authorize the destination directory itself (an
-    // alias may rename it and an existing mount root stays valid); file copies
-    // authorize the canonical parent plus the requested basename.
     const canonicalDestination = await fsBridge.resolvePinnedMutationTarget?.({
       filePath: params.destinationPath,
       action: sourceStat.type === "directory" ? "mkdir" : "copy-destination",
+      signal: params.signal,
     });
     const canonicalPolicyEntries = canonicalDestination
       ? [{ path: canonicalDestination.policyPath, access: "write" as const }]
@@ -618,13 +676,10 @@ export class CodexSandboxExecSession {
       if (!params.recursive) {
         throw new Error(`Cannot copy directory without recursive=true: ${params.sourcePath}`);
       }
-      // Directory target resolution is side-effect free, so use the same
-      // canonical directory view for the source containment check. Comparing
-      // only lexical paths lets an alias hide that the destination is inside
-      // the source and can make recursive copy enumerate its own output.
       const canonicalSource = await fsBridge.resolvePinnedMutationTarget?.({
         filePath: params.sourcePath,
         action: "mkdir",
+        signal: params.signal,
       });
       if (
         pathContains(
@@ -640,22 +695,85 @@ export class CodexSandboxExecSession {
       ) {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
-      await fsBridge.mkdirp({
-        filePath: params.destinationPath,
-        pinnedPath: canonicalDestination?.pinnedPath,
-      });
-      for (const entry of await this.listDirectoryEntries(
-        params.sourcePath,
-        params.fsSandboxPolicy,
-      )) {
+      const admission = fsBridge.copySourceAdmission;
+      const readAdmittedDirectory = admission?.readDirectory.bind(admission);
+      let entries: DirectoryEntry[];
+      if (expectedPolicyPath !== undefined) {
+        if (!readAdmittedDirectory) {
+          throw new Error(
+            `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
+          );
+        }
+        const published = await admission?.readPublishedDirectory?.({
+          filePath: params.sourcePath,
+          signal: params.signal,
+        });
+        const refreshed = published
+          ? await authorizePhysicalCopySourceReadPath(
+              fsBridge,
+              params.fsSandboxPolicy,
+              params.sourcePath,
+              true,
+              params.copyScope,
+              params.signal,
+            )
+          : readPolicy;
+        if (!refreshed.expectedPolicyPath) {
+          throw new Error("Sandbox copy source lost authorization");
+        }
+        const listed = await readAdmittedDirectory({
+          ...(published ? { publishedNames: new Set(published.map((entry) => entry.name)) } : {}),
+          filePath: params.sourcePath,
+          expectedPolicyPath: refreshed.expectedPolicyPath,
+          ...(refreshed.expectedPolicyPaths === undefined
+            ? {}
+            : { expectedPolicyPaths: refreshed.expectedPolicyPaths }),
+          signal: params.signal,
+        });
+        const admitted = new Map(listed.map((entry) => [entry.name, entry]));
+        for (const entry of published ?? []) {
+          const match = admitted.get(entry.name);
+          if (!match || match.isDirectory !== entry.isDirectory || match.isFile !== entry.isFile) {
+            throw new Error(
+              "The published copy source could not be verified. Retry after the mirror syncs or select another source.",
+            );
+          }
+        }
+        entries = (published ?? listed).map((entry) => ({
+          fileName: entry.name,
+          isDirectory: entry.isDirectory,
+          isFile: entry.isFile,
+        }));
+      } else {
+        entries = await this.listDirectoryEntries(
+          params.sourcePath,
+          params.fsSandboxPolicy,
+          params.signal,
+        );
+      }
+      for (const entry of entries) {
         if (!entry.isDirectory && !entry.isFile) {
           throw new Error(`Cannot copy unsupported filesystem entry: ${entry.fileName}`);
         }
+      }
+      const childPaths = entries.map((entry) => ({
+        sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
+        destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+      }));
+      await fsBridge.mkdirp({
+        filePath: params.destinationPath,
+        pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
+      });
+      for (const child of childPaths) {
         await this.copySandboxPath({
-          sourcePath: joinSandboxChildPath(params.sourcePath, entry.fileName),
-          destinationPath: joinSandboxChildPath(params.destinationPath, entry.fileName),
+          sourcePath: child.sourcePath,
+          destinationPath: child.destinationPath,
           recursive: true,
+          copyScope: params.copyScope,
+          directSource: false,
           fsSandboxPolicy: params.fsSandboxPolicy,
+          signal: params.signal,
         });
       }
       return;
@@ -667,22 +785,26 @@ export class CodexSandboxExecSession {
         destinationPath: params.destinationPath,
         mkdir: true,
         pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
+        ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
       });
       return;
     }
 
-    // Shipped third-party bridges may not expose streaming copy yet. Keep their
-    // buffered fallback bounded while built-in bridges use the path-native copy above.
     assertSandboxFileReadWithinLimit(sourceStat);
     const data = await fsBridge.readFile({
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
+      signal: params.signal,
+      ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
+      ...(expectedPolicyPaths === undefined ? {} : { expectedPolicyPaths }),
     });
     await fsBridge.writeFile({
       filePath: params.destinationPath,
       data,
       mkdir: true,
       pinnedPath: canonicalDestination?.pinnedPath,
+      signal: params.signal,
     });
   }
 }
