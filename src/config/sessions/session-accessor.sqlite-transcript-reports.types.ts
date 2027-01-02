@@ -24,7 +24,13 @@ export type AbortedSessionTranscriptPartialResult =
       messageSeq?: number;
     };
 
-export type CustomMessageReport = { customType: string; content: unknown; details?: unknown };
+export type CustomMessageReport = {
+  customType: string;
+  content: unknown;
+  details?: unknown;
+  display?: unknown;
+  timestamp?: unknown;
+};
 export type CustomMessageReportAppend = {
   customType: string;
   content: string;
@@ -79,7 +85,9 @@ export type TranscriptReportWorkerOperations = {
     output: Result<PreparedTranscriptReport | "cold", TranscriptAppendRefusal>;
   };
   append: {
-    input: Extract<SelectedTranscriptReport, { kind: "custom" }>;
+    input: Extract<SelectedTranscriptReport, { kind: "custom" }> & {
+      advanceUnreadActivity?: true;
+    };
     output: Result<TranscriptReportCommit, TranscriptAppendRefusal>;
   };
   assistant: {

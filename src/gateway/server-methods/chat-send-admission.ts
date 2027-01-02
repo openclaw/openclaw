@@ -32,6 +32,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import {
+  isGoalContinuationInputProvenance,
   isProgressCardRefreshInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
@@ -303,6 +304,9 @@ export async function admitChatSend(
     kind: "chat-send",
     turnKind,
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
+    ...(request.goalContinuation || isGoalContinuationInputProvenance(request.systemInputProvenance)
+      ? { unreadVisible: false }
+      : {}),
     lifecycleGeneration,
   });
   if (admittedRunAbort.registered) {
@@ -887,6 +891,9 @@ export async function admitChatSend(
     sessionId: admittedSessionId,
     lifecycleGeneration,
     ...internalTurnRunProjection(request.systemInputProvenance),
+    ...(request.goalContinuation || isGoalContinuationInputProvenance(request.systemInputProvenance)
+      ? { unreadVisible: false as const }
+      : {}),
   });
 
   return {

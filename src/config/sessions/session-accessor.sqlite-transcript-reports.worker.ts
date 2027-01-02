@@ -24,8 +24,10 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import {
   appendAbortedSessionTranscriptPartialInTransaction,
+  advanceUnreadActivityInTransaction,
   appendSelectedTranscriptReportInTransaction,
   prepareTranscriptReportSelection,
+  readTranscriptReportTimestampMs,
 } from "./session-accessor.sqlite-transcript-reports.kernel.js";
 import type {
   AbortedSessionTranscriptPartialResult,
@@ -213,6 +215,20 @@ export function bindSqliteWorkerBackend(
               command.input,
               projection,
             );
+            if (command.input.advanceUnreadActivity) {
+              const event: unknown = JSON.parse(command.input.eventJson);
+              const noticeAt = readTranscriptReportTimestampMs(
+                event && typeof event === "object" && "timestamp" in event
+                  ? event.timestamp
+                  : undefined,
+              );
+              if (noticeAt !== undefined) {
+                const updated = advanceUnreadActivityInTransaction(database, resolved, noticeAt);
+                if (updated) {
+                  onEntryUpdated(updated);
+                }
+              }
+            }
             if (plan.reportRuns) {
               writeTranscriptReportRunsInTransaction(database, resolved.sessionId, plan.reportRuns);
             }
@@ -243,6 +259,13 @@ export function bindSqliteWorkerBackend(
               ? {
                   abortedPartial,
                   sessionEntryChanged: !abortedPartial.skipped && abortedPartial.append.appended,
+                }
+              : {}),
+            ...(fullEntry
+              ? {
+                  entry: fullEntry,
+                  fullEntry,
+                  sessionEntryChanged: true,
                 }
               : {}),
           });

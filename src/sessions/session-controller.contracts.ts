@@ -724,6 +724,7 @@ export type SessionControllerSourceAdapter = {
   }>;
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   readonly controlUiVisible?: boolean;
+  readonly unreadVisible?: boolean;
   readonly projectSessionActive?: boolean;
   readonly optionalMaintenance?: true;
   readonly turnKind?: "main" | "btw";

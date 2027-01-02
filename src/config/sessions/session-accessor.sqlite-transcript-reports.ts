@@ -475,6 +475,7 @@ export async function appendSessionTranscriptReport(
   report: TranscriptReport,
   options?: {
     sessionEntryCurrent?: SessionEntryCurrentCheck;
+    advanceUnreadActivity?: true;
   },
 ): Promise<Result<void, TranscriptAppendRefusal>> {
   if (report.kind === "assistant") {
@@ -538,7 +539,10 @@ export async function appendSessionTranscriptReport(
         if (!selected) {
           return ok(undefined);
         }
-        const input = prepareCustomTranscriptReport(selected, prepared.value.appendParentId);
+        const input = {
+          ...prepareCustomTranscriptReport(selected, prepared.value.appendParentId),
+          ...(options?.advanceUnreadActivity ? { advanceUnreadActivity: true as const } : {}),
+        };
         assertCurrent();
         const result = await operation.execute({ type: "append", input });
         if (!result.ok) {

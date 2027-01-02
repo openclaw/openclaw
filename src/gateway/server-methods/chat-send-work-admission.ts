@@ -452,7 +452,15 @@ export function createChatSendWorkAdmission(params: {
         storePath: terminal.target.storePath,
         sessionKey: terminal.target.storeKey,
         sessionId: getRpcSourceIdentity(terminal.sourceRef).sessionId,
-        expectedOwner: { lifecycleRevision: expectedLifecycleRevision },
+        expectedOwner: {
+          lifecycleRevision: expectedLifecycleRevision,
+          // Staged input has no writer until lifecycle start. Undefined requires
+          // an idle session, so a replacement writer still blocks this notice.
+          activeWriterRunId:
+            terminal.sourceRef.adapter.sessionLifecycleState === "started"
+              ? terminal.sourceRef.input.protocolRunId
+              : undefined,
+        },
       };
       const assertCommitAllowed = () => {
         if (references === 0 || !terminal.isActive()) {
@@ -466,6 +474,9 @@ export function createChatSendWorkAdmission(params: {
             recordGatewaySessionRunFailure({
               ...failure,
               target,
+              controlUiVisible:
+                terminal.sourceRef.adapter.unreadVisible ??
+                terminal.sourceRef.adapter.controlUiVisible,
               assertCommitAllowed,
               sessionEntryCurrent: admittedSource
                 ? {

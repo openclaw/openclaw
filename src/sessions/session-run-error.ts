@@ -17,6 +17,7 @@ import {
 import type { CustomMessageReportAppend } from "../config/sessions/session-accessor.sqlite-transcript-reports.types.js";
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   formatProviderCyberPolicyText,
@@ -57,6 +58,8 @@ type GatewaySessionRunFailure = {
   errorObservation?: unknown;
   assertCommitAllowed?: () => void;
   sessionEntryCurrent?: SessionEntryCurrentCheck;
+  controlUiVisible?: boolean;
+  preserveSessionActivity?: true;
 };
 
 export async function recordGatewaySessionRunFailure(
@@ -176,6 +179,8 @@ export async function recordGatewaySessionRunFailure(
       ...(cause ? { cause } : {}),
     },
   };
+  const advanceUnreadActivity =
+    report.display && isFailureNoticeUnreadVisible(params) ? (true as const) : undefined;
   const result = await withSessionTranscriptWriteAssertion(
     params.target,
     () => params.assertCommitAllowed?.(),
@@ -185,15 +190,32 @@ export async function recordGatewaySessionRunFailure(
         {
           kind: "custom",
           customTypes: [RUN_FAILED_BEFORE_REPLY_TRANSCRIPT_TYPE],
+          customRunId: runId,
           selectReport: (latest) => {
             params.assertCommitAllowed?.();
             return isRecord(latest?.details) && latest.details.runId === runId ? undefined : report;
           },
         },
-        { sessionEntryCurrent: params.sessionEntryCurrent },
+        {
+          sessionEntryCurrent: params.sessionEntryCurrent,
+          ...(advanceUnreadActivity ? { advanceUnreadActivity } : {}),
+        },
       ),
   );
   if (!result.ok) {
     throw new Error(`Failed run notice could not be appended: ${result.error.code}`);
   }
+}
+
+function isFailureNoticeUnreadVisible(params: GatewaySessionRunFailure): boolean {
+  if (params.preserveSessionActivity || params.controlUiVisible === false) {
+    return false;
+  }
+  const runContext = getAgentRunContext(params.runId);
+  return !(
+    runContext?.preserveSessionActivity ||
+    runContext?.unreadVisible === false ||
+    runContext?.isControlUiVisible === false ||
+    runContext?.projectSessionMessages === false
+  );
 }

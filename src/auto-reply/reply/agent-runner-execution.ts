@@ -42,6 +42,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
+  isGoalContinuationInputProvenance,
   internalTurnRunProjection,
   readHiddenWakeSource,
 } from "../../sessions/input-provenance.js";
@@ -186,6 +187,9 @@ async function executeAgentTurnInternalLoop(
       ),
       ...(isCronExecutionInputProvenance(params.followupRun.run.inputProvenance) && {
         preserveSessionActivity: true,
+      }),
+      ...(isGoalContinuationInputProvenance(params.followupRun.run.inputProvenance) && {
+        unreadVisible: false as const,
       }),
       completionSource: params.completionSource,
       ...(params.opts?.onRestartResumeSaved &&

@@ -31,6 +31,17 @@ export function isHostGeneratedInputProvenance(provenance: InputProvenance | und
 
 export const PROGRESS_CARD_REFRESH_SOURCE_TOOL = "progress_card_refresh" as const;
 export const GOAL_CONTINUATION_SOURCE_TOOL = "session_goal_continue";
+export const GOAL_RESUME_SOURCE_TOOL = "session_goal_resume";
+
+export function isGoalContinuationInputProvenance(
+  provenance: InputProvenance | undefined,
+): boolean {
+  return (
+    provenance?.kind === "internal_system" &&
+    (provenance.sourceTool === GOAL_CONTINUATION_SOURCE_TOOL ||
+      provenance.sourceTool === GOAL_RESUME_SOURCE_TOOL)
+  );
+}
 
 export const SESSION_FORK_SOURCE_TOOL = "session_fork" as const;
 export const SESSION_CREATE_SOURCE_TOOL = "sessions_create" as const;

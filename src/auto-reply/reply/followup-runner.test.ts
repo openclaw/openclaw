@@ -742,7 +742,12 @@ describe("createFollowupRunner", () => {
         "OpenClaw did not continue this work automatically. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.";
       expect(state.execute).not.toHaveBeenCalled();
       expect(state.recordFailure).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ runId: "plan:session:source-run", notice, summaryAsTitle: true }),
+        expect.objectContaining({
+          runId: "plan:session:source-run",
+          notice,
+          summaryAsTitle: true,
+          ...(successor === "goalContinuation" ? { preserveSessionActivity: true } : {}),
+        }),
       );
       expect(deliver).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({

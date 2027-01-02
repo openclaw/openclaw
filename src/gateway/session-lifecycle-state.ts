@@ -49,7 +49,7 @@ type GatewaySessionLifecycleEventParams = {
   stopRequested?: boolean;
   agentId?: string;
   clientRunId?: string;
-  event: LifecycleEventLike & { preserveSessionActivity?: true };
+  event: LifecycleEventLike & { preserveSessionActivity?: true; controlUiVisible?: boolean };
   assertCommitAllowed?: () => void;
   expectedStart?: { at: number | undefined; runId: string | undefined };
   recordFailureNotice?: false;
@@ -410,6 +410,14 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       summaryAsTitle,
       errorObservation,
       assertCommitAllowed: params.assertCommitAllowed,
+      controlUiVisible:
+        params.event.controlUiVisible ??
+        (getAgentRunContext(runId)?.unreadVisible === false ||
+        getAgentRunContext(runId)?.isControlUiVisible === false
+          ? false
+          : undefined),
+      preserveSessionActivity:
+        params.event.preserveSessionActivity ?? getAgentRunContext(runId)?.preserveSessionActivity,
     };
     await measureDiagnosticsTimelineSpan(
       "gateway.session_lifecycle.failure_notice",

@@ -66,6 +66,7 @@ import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import * as runErrors from "../sessions/session-run-error.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { deriveSessionUnread } from "../shared/session-unread.js";
 import {
   readAgentDatabaseAdmissionRefusal,
   recordAgentDatabaseAdmissions,
@@ -208,7 +209,14 @@ it("records a refusal when a saved Gateway requester has no snapshot", () =>
     });
     const operatorSource = { kind: "gateway" as const, snapshot };
     Reflect.deleteProperty(operatorSource, "snapshot");
-    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const readAt = Date.now() - 5_000;
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      createdAt: readAt - 1_000,
+      lastActivityAt: readAt - 500,
+      lastReadAt: readAt,
+    });
     replaceSessionEntrySync(target, {
       ...loadExactSessionEntry(target)!.entry,
       resumeAfterRestart: { operatorSource },
@@ -220,7 +228,10 @@ it("records a refusal when a saved Gateway requester has no snapshot", () =>
     });
     const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
     expect(report.ok && report.value).toBeTruthy();
-    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+    const entry = loadExactSessionEntry(target)?.entry;
+    expect(entry?.resumeAfterRestart).toBeUndefined();
+    expect(entry?.lastActivityAt).toBeGreaterThan(readAt);
+    expect(deriveSessionUnread(entry)).toBe(true);
   }));
 
 it.each([

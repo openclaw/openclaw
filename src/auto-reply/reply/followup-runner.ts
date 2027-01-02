@@ -548,6 +548,7 @@ export function createFollowupRunner(
                 runId,
                 error,
                 notice,
+                ...(queued.goalContinuation ? { preserveSessionActivity: true as const } : {}),
                 ...(refusalNotice ? { summaryAsTitle: true as const } : {}),
               }),
           });

@@ -163,6 +163,7 @@ export function registerAgentRunContext(
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
+    "unreadVisible",
     "webchatCompactionNotices",
     "projectSessionActive",
     "projectSessionLifecycle",
@@ -173,7 +174,7 @@ export function registerAgentRunContext(
     "hiddenHelper",
   ] as const) {
     if (context[key] !== undefined) {
-      existing[key] = context[key];
+      Object.assign(existing, { [key]: context[key] });
     }
   }
   if (context.mainSessionRestartRecovery === true) {

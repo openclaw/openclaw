@@ -323,6 +323,9 @@ export async function handleChatSendSetupError(params: {
           sessionId: writer.sessionId,
           lifecycleGeneration,
           ts: endedAt,
+          controlUiVisible:
+            params.admission.activeRunAbort.entry.adapter.unreadVisible ??
+            params.admission.activeRunAbort.entry.adapter.controlUiVisible,
           data: {
             phase: "error",
             startedAt: getRpcSourceStartedAt(params.admission.activeRunAbort.entry),
@@ -677,6 +680,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
           sessionId: dispatchError.sessionId,
           lifecycleGeneration,
           ts: dispatchError.endedAt,
+          controlUiVisible:
+            activeRunAbort.entry.adapter.unreadVisible ??
+            activeRunAbort.entry.adapter.controlUiVisible,
           data: {
             phase: "error",
             startedAt: dispatchError.startedAt,

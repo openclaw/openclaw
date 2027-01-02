@@ -219,3 +219,34 @@ export function appendSelectedTranscriptReportInTransaction(
   }
   return undefined;
 }
+
+export function readTranscriptReportTimestampMs(timestamp: unknown): number | undefined {
+  if (typeof timestamp === "number" && Number.isFinite(timestamp)) {
+    return timestamp;
+  }
+  if (typeof timestamp === "string") {
+    const parsed = Date.parse(timestamp);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+export function advanceUnreadActivityInTransaction(
+  database: OpenClawAgentDatabase,
+  resolved: ResolvedTranscriptScope,
+  noticeAt: number,
+): InternalSessionEntry | undefined {
+  const current = readSessionEntryRow(database, resolved.sessionKey)?.entry;
+  if (!current || current.sessionId !== resolved.sessionId || current.incognito) {
+    return undefined;
+  }
+  if (noticeAt <= (current.lastActivityAt ?? 0)) {
+    return undefined;
+  }
+  return writeSessionEntry(
+    database,
+    resolved.sessionKey,
+    { ...current, lastActivityAt: noticeAt },
+    { canonicalPreviousEntry: current },
+  );
+}
