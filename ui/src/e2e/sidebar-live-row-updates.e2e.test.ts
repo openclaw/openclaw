@@ -66,9 +66,22 @@ suite.define(() => {
         await sessionRow(renamed.key).getByText("Renamed live", { exact: true }).waitFor();
         expect((await rootKeys(page)).indexOf(renamed.key)).toBe(5);
 
-        // Activity moves a row to the top of the updated-order list.
-        const active = { ...others[9]!, updatedAt: 2000, lastActivityAt: 2000 };
+        await sessionRow(renamed.key).click({ button: "right" });
+        await page
+          .locator('openclaw-session-menu [role="menu"]')
+          .first()
+          .waitFor({ state: "visible" });
+        const active = {
+          ...others[9]!,
+          label: "Active worker",
+          displayName: "Active worker",
+          updatedAt: 2000,
+          lastActivityAt: 2000,
+        };
         await publishRow(gateway, active, "run");
+        await sessionRow(active.key).getByText("Active worker", { exact: true }).waitFor();
+        expect((await rootKeys(page)).indexOf(renamed.key)).toBe(5);
+        await page.keyboard.press("Escape");
         await expect.poll(async () => (await rootKeys(page))[0]).toBe(active.key);
 
         // A new child nests under its parent instead of appearing as a root.
