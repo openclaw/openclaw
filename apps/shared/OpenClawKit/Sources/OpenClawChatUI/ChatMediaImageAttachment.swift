@@ -55,26 +55,96 @@ enum ChatMediaImageDecoder {
     }
 }
 
-#if os(iOS)
 @MainActor
-enum ChatMediaImageMemory {
-    private final class Entry {
-        let image: UIImage
-        let isPreview: Bool
+public final class OpenClawChatImageMemory {
+    public nonisolated init() {}
 
-        init(image: UIImage, isPreview: Bool) {
+    #if os(iOS)
+    @MainActor @Observable
+    final class Tile {
+        private weak var memory: OpenClawChatImageMemory?
+        private let key: NSString
+        private(set) var image: UIImage?
+        private(set) var isPreview = false
+        private(set) var removed = false
+        private(set) var cleared = false
+
+        init(memory: OpenClawChatImageMemory? = nil, key: NSString = "") {
+            self.memory = memory
+            self.key = key
+        }
+
+        func store(_ image: UIImage, isPreview: Bool = false) {
+            guard !self.cleared, !self.removed, !isPreview || self.image == nil else { return }
             self.image = image
             self.isPreview = isPreview
+            let cost = image.cgImage.map { $0.bytesPerRow * $0.height }
+                ?? Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+            self.memory?.images.setObject(self, forKey: self.key, cost: cost)
+        }
+
+        func invalidate(removed: Bool = false) {
+            self.image = nil
+            self.removed = removed
+            self.cleared = !removed
+            self.memory?.images.removeObject(forKey: self.key)
         }
     }
 
-    private static var sizes = ChatMediaImageSizes(capacity: 512)
-    private static let images: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>()
+    private lazy var live = NSMapTable<NSString, Tile>.strongToWeakObjects()
+    private lazy var images: NSCache<NSString, Tile> = {
+        let cache = NSCache<NSString, Tile>()
         cache.countLimit = 64
         cache.totalCostLimit = 48 * 1024 * 1024
         return cache
     }()
+
+    private func key(_ value: OpenClawChatMediaCacheKey) -> NSString {
+        "\(value.gatewayID.utf8.count):\(value.gatewayID)\(value.scope)\(value.artifactID)" as NSString
+    }
+
+    fileprivate func tile(_ value: OpenClawChatMediaCacheKey, preview: OpenClawChatMediaCacheKey?) -> Tile {
+        let key = self.key(value)
+        if let existing = self.live.object(forKey: key) { return existing }
+        let tile = Tile(memory: self, key: key)
+        self.live.setObject(tile, forKey: key)
+        if let preview, let previous = self.live.object(forKey: self.key(preview)), let image = previous.image {
+            tile.store(image, isPreview: previous.isPreview)
+            self.images.removeObject(forKey: self.key(preview))
+            self.live.removeObject(forKey: self.key(preview))
+        }
+        return tile
+    }
+    #endif
+
+    func clear() {
+        #if os(iOS)
+        for case let tile as Tile in self.live.objectEnumerator()?.allObjects ?? [] {
+            tile.invalidate()
+        }
+        self.live.removeAllObjects()
+        self.images.removeAllObjects()
+        #endif
+    }
+
+    func remove(_ value: OpenClawChatMediaCacheKey) {
+        #if os(iOS)
+        self.live.object(forKey: self.key(value))?.invalidate(removed: true)
+        #endif
+    }
+}
+
+#if os(iOS)
+extension OpenClawChatImageScope {
+    @MainActor
+    func tile(_ id: String, preview: String? = nil) -> OpenClawChatImageMemory.Tile {
+        self.memory.tile(self.key(id), preview: preview.map(self.key))
+    }
+}
+
+@MainActor
+enum ChatMediaImageMemory {
+    private static var sizes = ChatMediaImageSizes(capacity: 512)
 
     static func size(for artifactId: String) -> CGSize? {
         self.sizes[artifactId]
@@ -82,32 +152,6 @@ enum ChatMediaImageMemory {
 
     static func storeSize(_ size: CGSize, for artifactId: String) {
         self.sizes.store(size, for: artifactId)
-    }
-
-    static func image(for artifactId: String) -> (image: UIImage, isPreview: Bool)? {
-        self.images.object(forKey: artifactId as NSString).map { ($0.image, $0.isPreview) }
-    }
-
-    static func storeImage(_ image: UIImage, for artifactId: String, isPreview: Bool = false) {
-        if isPreview, let existing = self.images.object(forKey: artifactId as NSString), !existing.isPreview {
-            return
-        }
-        self.images.setObject(
-            Entry(image: image, isPreview: isPreview),
-            forKey: artifactId as NSString,
-            cost: self.imageCost(image))
-    }
-
-    static func removeImage(for artifactId: String) {
-        self.images.removeObject(forKey: artifactId as NSString)
-    }
-
-    private static func imageCost(_ image: UIImage) -> Int {
-        if let cgImage = image.cgImage {
-            return max(1, cgImage.bytesPerRow * cgImage.height)
-        }
-        let pixels = Int(image.size.width * image.scale) * Int(image.size.height * image.scale)
-        return max(1, pixels * 4)
     }
 }
 
@@ -195,10 +239,6 @@ struct ChatImageLoadFailure: View {
     }
 }
 
-/// A user's sent image, drawn as the Control UI draws it: from the bytes the phone still holds while
-/// the message is on its way, then from the upload history names (`media://inbound/<id>`, read
-/// through the Gateway's assistant-media route). Both share one memory entry (file name and size),
-/// so the confirmed message keeps the picture already on screen.
 struct ChatUserImageSource {
     let loadID: String
     let memoryAlias: String?
@@ -208,18 +248,12 @@ struct ChatUserImageSource {
         self.pageID(att) != nil
     }
 
-    /// The photo's key in the memory cache and the viewer: its upload source once history names
-    /// it, else the alias of the bytes the phone holds.
     static func pageID(_ att: OpenClawChatMessageContent) -> String? {
         guard att.mediaKind == .image else { return nil }
-        if let source = OpenClawChatInboundMedia.canonicalSource(att.url) {
-            return att.localImageData == nil ? source : "sent:\(source)"
+        if let source = OpenClawChatInboundMedia.canonicalSource(att.url), att.localImageData == nil {
+            return source
         }
-        return att.hasInlineImagePayload ? self.alias(att) : nil
-    }
-
-    private static func alias(_ att: OpenClawChatMessageContent) -> String {
-        "sent:\(att.fileName ?? ""):\(att.sizeBytes ?? -1)"
+        return att.hasInlineImagePayload ? att.photoPreviewID.map { "sent:\($0)" } : nil
     }
 
     @MainActor
@@ -235,7 +269,7 @@ struct ChatUserImageSource {
             }
         } else {
             guard OpenClawChatInboundMedia.canonicalSource(att.url) != nil else { return nil }
-            self.memoryAlias = Self.alias(att)
+            self.memoryAlias = att.photoPreviewID.map { "sent:\($0)" }
             self.local = nil
         }
     }
@@ -315,17 +349,31 @@ struct ChatMediaImageAttachment: View {
     let loadingLabel: String?
     /// The viewer's loader, when the transcript's reads a smaller rendition than the original.
     let viewerLoad: (@MainActor @Sendable (String) async throws -> OpenClawChatLoadedMedia?)?
-    private let memoryAlias: String?
+    private let imageScope: OpenClawChatImageScope?
+    private let scopedTile: OpenClawChatImageMemory.Tile?
+    @State private var uncachedTile = OpenClawChatImageMemory.Tile()
+    private var tile: OpenClawChatImageMemory.Tile {
+        self.scopedTile ?? self.uncachedTile
+    }
+
     /// Keeps the last known size while an evicted image reloads.
     @State private var rememberedSize: CGSize?
-    @State private var needsFullDecode: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openClawChatGateway) private var gateway
     @Environment(\.imageComment) private var imageComment
     @Environment(\.openClawReadingPosition) private var readingPosition
     #endif
 
+    #if os(iOS)
+    @State private var failed = false
+    private var state: LoadState {
+        if self.tile.removed { return .removed }
+        if let image = self.tile.image { return .loaded(image) }
+        return self.failed || self.tile.cleared ? .unavailable : .loading
+    }
+    #else
     @State private var state: LoadState
+    #endif
     @State private var retryGeneration = 0
     #if os(macOS)
     @State private var showsFullImage = false
@@ -338,6 +386,7 @@ struct ChatMediaImageAttachment: View {
         height: Int?,
         tileSide: CGFloat? = nil,
         maxWidth: CGFloat = .infinity,
+        imageScope: OpenClawChatImageScope? = nil,
         memoryAlias: String? = nil,
         loadingLabel: String? = nil,
         resolverReady: Bool,
@@ -360,22 +409,10 @@ struct ChatMediaImageAttachment: View {
         } else {
             self.gatewaySize = nil
         }
-        let alias = memoryAlias
-        self.memoryAlias = alias
+        self.imageScope = imageScope
+        self.scopedTile = imageScope?.tile(artifactId, preview: memoryAlias)
         self._rememberedSize = State(initialValue: ChatMediaImageMemory.size(for: artifactId)
-            ?? alias.flatMap(ChatMediaImageMemory.size(for:)))
-        if let cached = ChatMediaImageMemory.image(for: artifactId)
-            ?? alias.flatMap(ChatMediaImageMemory.image(for:))
-        {
-            self._state = State(initialValue: .loaded(cached.image))
-            self._needsFullDecode = State(initialValue: cached.isPreview)
-            if ChatMediaImageMemory.image(for: artifactId) == nil {
-                ChatMediaImageMemory.storeImage(cached.image, for: artifactId, isPreview: cached.isPreview)
-            }
-        } else {
-            self._state = State(initialValue: .loading)
-            self._needsFullDecode = State(initialValue: false)
-        }
+            ?? memoryAlias.flatMap(ChatMediaImageMemory.size(for:)))
         #else
         self._state = State(initialValue: .loading)
         #endif
@@ -384,7 +421,9 @@ struct ChatMediaImageAttachment: View {
     var body: some View {
         #if os(iOS)
         self.boxedImage
-            .task(id: "\(self.artifactId):\(self.resolverReady):\(self.retryGeneration)") {
+            .task(
+                id: "\(self.artifactId):\(self.resolverReady):\(self.retryGeneration):\(ObjectIdentifier(self.tile))")
+            {
                 await self.loadImage()
             }
         #else
@@ -425,17 +464,14 @@ struct ChatMediaImageAttachment: View {
                             thumbnail: image,
                             usesReducedThumbnails: self.viewerLoad != nil,
                             comment: self.imageComment,
-                            onReplacement: {
-                                if $0 == self.artifactId {
-                                    self.clearCachedImage()
-                                    self.needsFullDecode = true
-                                    self.retryGeneration &+= 1
-                                }
+                            onReplacement: { id in
+                                if id == self.artifactId { self.retryGeneration &+= 1 }
                             },
-                            onRemoval: {
-                                if $0 == self.artifactId {
-                                    self.clearCachedImage()
-                                    self.state = .removed
+                            onRemoval: { id in
+                                if let imageScope {
+                                    imageScope.memory.remove(imageScope.key(id))
+                                } else if id == self.artifactId {
+                                    self.tile.invalidate(removed: true)
                                 }
                             },
                             display: self.gateway?.displayImage,
@@ -482,29 +518,17 @@ struct ChatMediaImageAttachment: View {
         }
     }
 
-    private func clearCachedImage() {
-        ChatMediaImageMemory.removeImage(for: self.artifactId)
-        if let alias = self.memoryAlias {
-            ChatMediaImageMemory.removeImage(for: alias)
-        }
-    }
-
     private func displayDecodedImage(_ image: UIImage?) {
         guard !Task.isCancelled else { return }
         guard let image else {
-            if !self.isLoaded { self.state = .unavailable }
+            if !self.isLoaded { self.failed = true }
             return
         }
         let size = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
         if self.tileSide == nil, self.pixelSize == nil { self.readingPosition?.imageWillResize() }
         ChatMediaImageMemory.storeSize(size, for: self.artifactId)
-        ChatMediaImageMemory.storeImage(image, for: self.artifactId)
-        if let alias = self.memoryAlias {
-            ChatMediaImageMemory.storeImage(image, for: alias)
-        }
         self.rememberedSize = size
-        self.needsFullDecode = false
-        self.state = .loaded(image)
+        self.tile.store(image)
     }
     #else
     private var legacyBody: some View {
@@ -564,34 +588,33 @@ struct ChatMediaImageAttachment: View {
         switch update {
         case let .image(pixels, _): self.displayDecodedImage(UIImage(cgImage: pixels))
         case .removed:
-            self.clearCachedImage()
-            self.state = .removed
+            self.tile.invalidate(removed: true)
         case .unavailable:
-            if !self.isLoaded, self.resolverReady { self.state = .unavailable }
+            if !self.isLoaded, self.resolverReady { self.failed = true }
         }
     }
     #endif
 
     private func markUnavailableIfUnloaded() {
-        if !self.isLoaded { self.state = .unavailable }
+        #if os(iOS)
+        if !self.isLoaded { self.failed = true }
+        #else
+        self.state = .unavailable
+        #endif
     }
 
     private func loadImage() async {
         #if os(iOS)
-        if case let .loaded(existing) = self.state, !self.needsFullDecode,
-           ChatMediaImageMemory.image(for: self.artifactId) == nil
-        {
-            ChatMediaImageMemory.storeImage(existing, for: self.artifactId)
-        }
+        guard !self.tile.removed else { return }
         if let display = self.gateway?.displayImage,
            await display(self.artifactId, .intermediate, { self.handleDisplayUpdate($0) })
         {
             return
         }
-        if self.isLoaded, !self.needsFullDecode { return }
+        if self.isLoaded, !self.tile.isPreview { return }
         guard self.resolverReady else { return }
         let wasLoaded = self.isLoaded
-        if !wasLoaded { self.state = .loading }
+        if !wasLoaded { self.failed = false }
         #else
         guard self.resolverReady else {
             self.state = .unavailable
