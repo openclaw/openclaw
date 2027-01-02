@@ -238,9 +238,15 @@ defineDiscordVoiceTests((h) => {
     const voice = await join(`channel:${THREAD}`, { lobby: deny });
     voice.unavailable.add(PARENT);
     expect((await voice.connect()).ok).toBe(true);
-    expect(await voice.speak()).toMatchObject({ admitted: true, inTarget: false });
-    voice.unavailable.clear();
-    expect(await voice.speak()).toMatchObject({ inTarget: true, groupChannel: "lobby" });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      expect(await voice.speak()).toMatchObject({ admitted: true, inTarget: false });
+      voice.unavailable.clear();
+      vi.advanceTimersByTime(10_000);
+      expect(await voice.speak()).toMatchObject({ inTarget: true, groupChannel: "lobby" });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(sendMessageDiscord).not.toHaveBeenCalled();
   });
 
