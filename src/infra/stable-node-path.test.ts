@@ -3,7 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
-import { resolveLaunchableNodePath, resolveStableNodePath } from "./stable-node-path.js";
+import {
+  resolveFnmShellNodePath,
+  resolveLaunchableNodePath,
+  resolveStableNodePath,
+} from "./stable-node-path.js";
 
 describe("resolveStableNodePath", () => {
   it("returns non-cellar paths unchanged", async () => {
@@ -42,6 +46,37 @@ describe("resolveStableNodePath", () => {
       await expect(resolveStableNodePath(versionedNode)).resolves.toBe(versionedNode);
       await fs.rm(binNode);
       await expect(resolveStableNodePath(defaultNode)).resolves.toBe(defaultNode);
+    });
+  });
+});
+
+describe("resolveFnmShellNodePath", () => {
+  it("resolves shell-scoped runtime links to the persistent installation path", async () => {
+    await withTestDir({ prefix: "openclaw-stable-node-" }, async (prefix) => {
+      const installation = path.join(prefix, "fnm", "node-versions", "v26.13.1", "installation");
+      const shellScoped = path.join(prefix, "fnm_multishells", "38344_1795483895345");
+      const shellNode = path.join(shellScoped, "node.exe");
+      const installedNode = path.join(installation, "node.exe");
+
+      await fs.mkdir(installation, { recursive: true });
+      await fs.writeFile(installedNode, "", "utf8");
+      await fs.mkdir(path.dirname(shellScoped), { recursive: true });
+      await fs.symlink(
+        installation,
+        shellScoped,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+
+      const current = path.join(prefix, "current");
+      await fs.symlink(installation, current, process.platform === "win32" ? "junction" : "dir");
+      const alias = path.join(current, "node.exe");
+
+      await expect(resolveFnmShellNodePath(shellNode)).resolves.toBe(
+        await fs.realpath(installedNode),
+      );
+      await expect(resolveFnmShellNodePath(alias)).resolves.toBe(alias);
+      await expect(resolveStableNodePath(shellNode)).resolves.toBe(shellNode);
+      expect(resolveLaunchableNodePath(shellNode)).toBe(shellNode);
     });
   });
 });

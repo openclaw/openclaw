@@ -4,7 +4,7 @@ import { restoreAndResetMocks } from "../test-utils/mock-cleanup.js";
 vi.mock("../../runtime-process-scripts.generated.mjs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime-process-scripts.generated.mjs")>()),
   createRuntimeProcessScriptFile: () => ({
-    url: new URL("file:///qa/daemon-runtime-probe.mjs"),
+    url: new URL("./daemon-runtime-probe.mjs", import.meta.url),
     dispose() {},
   }),
 }));
@@ -27,6 +27,7 @@ import {
   resolveBunRuntimeInfo,
   resolvePreferredBunPath,
   resolvePreferredNodePath,
+  resolveRecordedDaemonRuntime,
   resolveSystemNodeInfo,
 } from "./runtime-paths.js";
 
@@ -146,6 +147,42 @@ describe("resolvePreferredNodePath", () => {
   const fnmNode = "/Users/test/.fnm/node-versions/v24.22.1/installation/bin/node";
   const linuxSystemNode = "/usr/bin/node";
   const nvmNode = "/home/test/.nvm/versions/node/v24.22.1/bin/node";
+
+  it.each([
+    ["/run/user/1000/fnm_multishells/4242_1764918000000/bin/node", fnmNode],
+    ["D:\\fnm_multishells\\4242_1764918000000_234\\node.exe", "D:\\fnm\\installation\\node.exe"],
+  ])("records the fnm target probed before a version switch at %s", async (shell, installed) => {
+    const targets = { [shell]: installed };
+    mockNodeRealpath(targets);
+    const probe = vi.spyOn(processExec, "runExec").mockImplementation(async () => {
+      targets[shell] = "/another/bin/node";
+      return nodeRuntime("24.22.1");
+    });
+
+    await expect(resolveRecordedDaemonRuntime(shell, {})).resolves.toMatchObject({
+      runtime: "node",
+      status: "supported",
+      path: installed,
+    });
+    targets[shell] = installed;
+    await expect(preferredNode({ execPath: shell, preferCurrentExecPath: true })).resolves.toBe(
+      installed,
+    );
+    expect(probe.mock.calls.map(([file]) => file)).toEqual([installed, installed]);
+  });
+
+  it("keeps a missing fnm path available for service replacement without probing it", async () => {
+    const shell = "/run/user/1000/fnm_multishells/4242_1764918000000/bin/node";
+    fsMocks.realpath.mockRejectedValueOnce(new Error("missing link"));
+    const probe = vi.spyOn(processExec, "runExec");
+
+    await expect(resolveRecordedDaemonRuntime(shell, {})).resolves.toMatchObject({
+      runtime: "node",
+      status: "probe-failed",
+      path: shell,
+    });
+    expect(probe).not.toHaveBeenCalled();
+  });
 
   it("reports an exec failure instead of advising a Node upgrade during install", async () => {
     mockNodePathPresent(linuxSystemNode);

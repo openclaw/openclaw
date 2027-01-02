@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveGatewayProgramArguments } from "../../daemon/program-args.js";
 import { buildServiceEnvironment } from "../../daemon/service-env.js";
 import type {
   GatewayService,
@@ -15,7 +16,11 @@ import {
   buildSystemdUnitPropertyOutput,
   mockSystemAccountHome,
 } from "../../daemon/service.test-helpers.js";
-import { buildSystemdUnit, parseSystemdExecStart } from "../../daemon/systemd-unit.js";
+import {
+  buildSystemdUnit,
+  parseSystemdExecStart,
+  parseSystemdInlineEnvironment,
+} from "../../daemon/systemd-unit.js";
 import { systemdManagerVersionProbe } from "../../daemon/systemd-user-bus.test-support.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { readConfigMachineState } from "../../state/config-machine-state.js";
@@ -352,15 +357,28 @@ describe("runDaemonInstall integration", () => {
     expect(await savedPort()).toBeUndefined();
   });
 
-  it("repairs a non-executable Node in the Linux service definition", async () => {
-    const { execPath: testNodeExecPath } = stubNodeRuntime();
+  async function createSystemdLauncher(node: string) {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const entry = path.join(tempHome, "dist", "index.js");
     await fs.mkdir(path.dirname(entry), { recursive: true });
     await fs.writeFile(entry, "");
-    const oldNode = path.join(accountHome, ".hermes-non-executable", "node", "bin", "node");
-    await fs.mkdir(path.dirname(oldNode), { recursive: true });
-    await fs.writeFile(oldNode, "not executable\n", { mode: 0o600 });
+    process.argv = [process.execPath, entry];
+    const { programArguments } = await resolveGatewayProgramArguments({
+      runtime: "node",
+      runtimePath: node,
+      port: 18789,
+      cliEntrypoint: entry,
+    });
+    expect(programArguments).toContain(entry);
+    const command: GatewayServiceCommandConfig = installedCommand(
+      programArguments,
+      buildServiceEnvironment({ env: process.env, port: 18789, execPath: node }),
+    );
+    return { entry, command };
+  }
+
+  async function refreshSystemdNode(oldNode: string) {
+    const { entry, command } = await createSystemdLauncher(oldNode);
     const definitionPath = path.join(tempHome, "gateway.service");
     const readDefinition = async (): Promise<GatewayServiceCommandConfig> => {
       const unit = await fs.readFile(definitionPath, "utf8");
@@ -371,24 +389,18 @@ describe("runDaemonInstall integration", () => {
       return {
         programArguments: parseSystemdExecStart(execStart.slice("ExecStart=".length)),
         sourcePath: definitionPath,
+        environment: parseSystemdInlineEnvironment(unit),
       };
     };
-    await fs.writeFile(
-      definitionPath,
-      buildSystemdUnit({ programArguments: [oldNode, entry, "gateway"] }),
-    );
+    await fs.writeFile(definitionPath, buildSystemdUnit(command));
     serviceMock.isLoaded.mockResolvedValue(true);
     serviceMock.readCommand.mockImplementation(readDefinition);
     serviceMock.install.mockImplementationOnce(async (plan) => {
       if (!plan) {
         throw new Error("Missing install plan");
       }
-      await fs.writeFile(
-        definitionPath,
-        buildSystemdUnit({ programArguments: plan.programArguments }),
-      );
+      await fs.writeFile(definitionPath, buildSystemdUnit(plan));
     });
-    process.argv = [process.execPath, entry];
     await runDaemonInstall({ json: true, force: true });
     expect(serviceMock.install).toHaveBeenCalledOnce();
     const repaired = await readDefinition();
@@ -396,11 +408,68 @@ describe("runDaemonInstall integration", () => {
     if (!nodePath) {
       throw new Error("Missing repaired runtime");
     }
-    expect(await fs.realpath(nodePath)).toBe(await fs.realpath(testNodeExecPath));
     expect(repaired.programArguments).toContain(entry);
     expect(await fs.readFile(definitionPath, "utf8")).not.toContain(oldNode);
+    return nodePath;
+  }
+
+  it("repairs a non-executable Node in the Linux service definition", async () => {
+    const { execPath: testNodeExecPath } = stubNodeRuntime();
+    const oldNode = path.join(accountHome, ".hermes-non-executable", "node", "bin", "node");
+    await fs.mkdir(path.dirname(oldNode), { recursive: true });
+    await fs.writeFile(oldNode, "not executable\n", { mode: 0o600 });
+
+    const nodePath = await refreshSystemdNode(oldNode);
+
+    expect(await fs.realpath(nodePath)).toBe(await fs.realpath(testNodeExecPath));
     expect(runtimeLogs.join("\n")).toContain(`Replacing missing Gateway service Node (${oldNode})`);
   });
+
+  async function createFnmNode() {
+    const { execPath } = stubNodeRuntime();
+    const shellScoped = path.join(accountHome, "fnm_multishells", "4242_1764918000000");
+    await fs.mkdir(path.dirname(shellScoped), { recursive: true });
+    await fs.symlink(
+      path.dirname(execPath),
+      shellScoped,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    return { execPath, shellScoped, shellNode: path.join(shellScoped, path.basename(execPath)) };
+  }
+
+  it("keeps the refreshed service executable after its fnm shell link disappears", async () => {
+    const { execPath, shellScoped, shellNode } = await createFnmNode();
+    const nodePath = await refreshSystemdNode(shellNode);
+    await fs.unlink(shellScoped);
+
+    expect(nodePath).toBe(await fs.realpath(execPath));
+    await expect(fs.realpath(nodePath)).resolves.toBe(nodePath);
+    await runDaemonInstall({ json: true });
+    expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({ result: "already-installed" });
+    expect(runtimeLogs.at(-1)).not.toContain("The saved Node path is temporary");
+    expect(serviceMock.install).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "warns about a temporary Node path without rewriting the service (custom directory=%s)",
+    async (customDirectory) => {
+      const { shellNode } = await createFnmNode();
+      const { command } = await createSystemdLauncher(shellNode);
+      if (customDirectory) {
+        command.workingDirectory = tempHome;
+      }
+      serviceMock.isLoaded.mockResolvedValue(true);
+      serviceMock.readCommand.mockResolvedValue(command);
+
+      await runDaemonInstall({ json: true });
+      expectNoCalls(serviceMock.install);
+      expect(JSON.parse(runtimeLogs.at(-1)!)).toMatchObject({
+        result: "already-installed",
+        warnings: expect.arrayContaining([expect.stringMatching(/temporary.*--force/)]),
+      });
+    },
+  );
 
   it.each([
     { mode: "external supervision", reason: "managed by an external supervisor" },

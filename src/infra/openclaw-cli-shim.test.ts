@@ -39,6 +39,26 @@ function execConfig(pathPrepend?: string[]) {
   return resolveExecToolConfig({ cfg: { tools: { exec: { pathPrepend } } } });
 }
 
+it("prepares the Gateway CLI shim after the fnm shell link disappears", () =>
+  withTempDir("openclaw-agent-cli-shim-fnm-", async (root) => {
+    const windows = process.platform === "win32";
+    const shell = path.join(root, "fnm_multishells", "4242_1764918000000");
+    const command = windows ? path.join(shell, "node.exe") : path.join(shell, "bin", "node");
+    vi.spyOn(cliInvocation, "resolveCurrentOpenClawCliInvocation").mockReturnValue({
+      command,
+      args: [path.join(root, "dist", "index.js")],
+      cwd: root,
+    });
+
+    await withEnvAsync(
+      { OPENCLAW_STATE_DIR: root, OPENCLAW_PROFILE: "" },
+      prepareGatewayAgentCliShim,
+    );
+
+    const shim = path.join(root, "tmp", "agent-cli", windows ? "openclaw.cmd" : "openclaw");
+    expect(await fs.readFile(shim, "utf8")).toContain(path.relative(root, command));
+  }));
+
 describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
   it("runs the source CLI version command outside the checkout", () =>
     withTempDir("openclaw-agent-cli-version-", async (root) => {
