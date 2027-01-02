@@ -563,12 +563,21 @@ it.each([
     const queue = await saveOffline("anchor", command, "After");
     expect(queue.at(-1)).toMatchObject({ text: "After", expectedLeafEntryId: "anchor" });
     const send = vi.fn(ack("ok"));
+    const history = idleChatHistory();
+    history.sessionInfo.sessionId = "original";
+    history.sessionInfo.activeLeafEntryId = "anchor";
     const host = makeAnchoredHost({
+      "chat.history": history,
       "chat.send": send,
       "sessions.reset": { ok: true, key: "agent:main", entry: { sessionId: "original" } },
     });
     host.confirmConversationReset = async () => confirmed;
-    await subscribeAndResumeIdle(host);
+    host.hello = {
+      ...host.hello!,
+      features: { ...host.hello!.features, capabilities: ["chat.send.requireIdle"] },
+    };
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await resumeStoredChatOutboxes(host);
     await waitForFast(() => expect(host.chatQueue).toEqual([]));
     const sent = requireRecord(send.mock.lastCall?.[0], "message behind the command");
     expect(sent.message).toBe("After");
