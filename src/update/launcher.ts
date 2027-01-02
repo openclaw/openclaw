@@ -101,6 +101,7 @@ function rollback(trial, reason) {
       if (attempt) reason += " (PID " + attempt.pid + ", " + attempt.elapsedMs + " ms, " + attempt.exit + ")";
       if (attempt && n === trial.attempts) stderrTail = attempt.stderrTail.toString("utf8");
     }
+    if (reason.includes("spawn failed: ")) reason += "; the launcher's Node.js is missing or cannot start: restore a supported Node.js installation, then restart the Gateway";
     trial.outcome = { status: "rolled-back", reason, stderrTail, at: Date.now() };
     if (manifest === null) {
       trial.restoring = [];
@@ -296,19 +297,21 @@ if (!gatewayRun || !selectedRoot) {
       }
       if (child?.connected) child.send({ type: "openclaw.trial", trial: current }, () => {});
     });
-    child.on("error", (error) => console.error("openclaw: Gateway child failed: " + error.message));
-    child.once("exit", (code, signal) => {
+    let settled = false;
+    const settle = (code, signal, spawnError) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(killTimer); killTimer = undefined;
       clearTimeout(budgetTimer);
       child = undefined;
       childExitedAt = performance.now();
       if (attempt) {
         attempt.elapsedMs = Math.round(childExitedAt - attempt.started);
-        attempt.exit = signal ? "signal " + signal : code === null ? "exit unknown" : "exit " + code;
+        attempt.exit = spawnError ? "spawn failed: " + spawnError : signal ? "signal " + signal : code === null ? "exit unknown" : "exit " + code;
         failedAttempts.set(attemptKey(trial, trial.attempts), attempt);
         if (failedAttempts.size > 2) failedAttempts.delete(failedAttempts.keys().next().value);
       }
-      const exitCode = code ?? (signal ? 1 : 0);
+      const exitCode = code ?? (signal || spawnError ? 1 : 0);
       if (stopping) {
         if (signal && process.platform !== "win32") {
           process.off(signal, shutdown);
@@ -326,7 +329,9 @@ if (!gatewayRun || !selectedRoot) {
         delay = [1000, 2000, 5000, 10000, 30000][Math.min(crashRestarts++, 4)];
       }
       restartTimer = setTimeout(() => { start().catch(fatal); }, delay);
-    });
+    };
+    child.once("error", (error) => { console.error("openclaw: Gateway child failed: " + error.message); settle(null, null, error.code ?? error.message); });
+    child.once("exit", (code, signal) => settle(code, signal));
     if (trial?.phase === "trial") {
       budgetTimer = setTimeout(expireBudget, Math.max(0, deadline - Date.now()));
     }

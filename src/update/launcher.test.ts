@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
@@ -596,6 +596,62 @@ describe("resident update launcher", () => {
       await fs.rm(removed);
       run.child.stdin.write("restart\n");
       await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps retrying when the Gateway cannot spawn because its Node.js was removed",
+    async () => {
+      const { state, launcher } = await fixture(
+        "",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(removed);
+      run.child.stdin.write("restart\n");
+      await vi.waitFor(() => expect(run.stderr()).toContain("Gateway child failed"), {
+        timeout: 10_000,
+      });
+      await fs.copyFile(process.execPath, removed);
+      await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rolls back a trial whose new build cannot spawn because its Node.js was removed",
+    async () => {
+      const { state, prefix, launcher } = await fixture(
+        "console.log('NEW');",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(removed);
+      await pending(prefix);
+      run.child.stdin.write("restart\n");
+      await vi.waitFor(
+        async () => {
+          const trial = await readTrial(prefix);
+          expect(trial).toMatchObject({
+            phase: "rolled-back",
+            outcome: {
+              reason: expect.stringMatching(
+                /new build failed to start; attempt 1,.*spawn failed.*attempt 2,.*spawn failed.*restore a supported Node\.js installation/,
+              ),
+            },
+          });
+        },
+        { timeout: 10_000 },
+      );
     },
   );
 
