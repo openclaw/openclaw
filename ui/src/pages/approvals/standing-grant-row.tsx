@@ -24,12 +24,20 @@ export function GrantRow(props: {
   onRevoke: () => void;
 }) {
   const revokeLabel = () => t(props.revoking ? "standingGrants.revoking" : "standingGrants.revoke");
+  const target = () => {
+    const { command, cwd } = props.grant;
+    if (cwd === null) {
+      return command;
+    }
+    const directory = JSON.stringify(cwd).replaceAll(" ", "\\u0020");
+    return `${command} — ${t("execApproval.labels.directory")}: ${directory}`;
+  };
   return (
     <li class="standing-grants__row">
       <span class="standing-grants__automation">
         {props.grant.cronJobName ?? props.grant.cronJobId}
       </span>
-      <code class="mono standing-grants__command">{props.grant.command}</code>
+      <code class="mono standing-grants__command">{target()}</code>
       <span class="standing-grants__meta">
         <span>
           {t("standingGrants.columns.uses")} {props.grant.useCount}
@@ -40,7 +48,7 @@ export function GrantRow(props: {
       (props.grant.expiresAtMs === null || props.grant.expiresAtMs > Date.now()) ? (
         <button
           class="btn btn--sm standing-grants__revoke"
-          aria-label={`${revokeLabel()}: ${props.grant.cronJobName ?? props.grant.cronJobId} — ${props.grant.command}`}
+          aria-label={`${revokeLabel()}: ${props.grant.cronJobName ?? props.grant.cronJobId} — ${target()}`}
           data-alternate-label={t(
             props.revoking ? "standingGrants.revoke" : "standingGrants.revoking",
           )}

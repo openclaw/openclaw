@@ -86,7 +86,8 @@ function createPage({
   let source = initial;
   const context = { basePath: "", gateway: source.gateway } as unknown as ApplicationContext;
   const provider = createSolidApplicationContextProvider(context);
-  const { container: page } = mountSolid(() => <ApprovalsPage />, { wrapper: provider.wrapper });
+  const view = mountSolid(() => <ApprovalsPage />, { wrapper: provider.wrapper });
+  const page = view.container;
   const updateGateway = (next: Partial<ApplicationGatewaySnapshot>) => {
     source.publish({ ...source.gateway.snapshot, ...next });
     flush();
@@ -98,6 +99,7 @@ function createPage({
   flush();
   return {
     page,
+    view,
     query,
     text,
     button: (selector = `${grantsTable} button`) => page.querySelector<HTMLButtonElement>(selector),
@@ -228,6 +230,35 @@ it("loads and revokes standing grants while approval history is unavailable", as
   await p.waitText(grantsTable, "Revoked");
   expect(p.request).toHaveBeenCalledWith("exec.approval.grants.revoke", { grantId: "grant-1" });
   expect(p.button()).toBeNull();
+});
+
+it("identifies the exact directory before revoking a standing grant", async () => {
+  const grant = standingGrant("Daily report");
+  const p = createPage({
+    grants: () => ({
+      grants: [
+        { ...grant, grantId: "symbol", cwd: "/reports␠" },
+        { ...grant, grantId: "space", cwd: "/reports " },
+        { ...grant, grantId: "plain", cwd: "/reports" },
+        { ...grant, grantId: "literal", cwd: "/reports\\u0020" },
+      ],
+    }),
+    revoke: () => Promise.resolve({ outcome: "revoked" }),
+  });
+  await p.waitText(grantsTable, "Daily report");
+  const action = (directory: string) =>
+    p.view.getByRole("button", {
+      name: `Revoke: Daily report — id -un — Directory: "${directory}"`,
+    });
+  for (const directory of ["/reports", "/reports␠", "/reports\\u0020", "/reports\\\\u0020"]) {
+    expect(action(directory).closest("li")?.textContent).toContain(`Directory: "${directory}"`);
+  }
+  action("/reports\\u0020").click();
+  await p.waitText(grantsTable, "Revoked");
+  expect(
+    p.request.mock.calls.filter(([method]) => method === "exec.approval.grants.revoke"),
+  ).toEqual([["exec.approval.grants.revoke", { grantId: "space" }]]);
+  expect(action("/reports").hasAttribute("disabled")).toBe(false);
 });
 
 it("keeps revocations and retry feedback independent for different grants", async () => {
