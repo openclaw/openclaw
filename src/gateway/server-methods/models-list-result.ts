@@ -1,4 +1,3 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
@@ -101,25 +100,13 @@ type StatedRuntimeModelChoice = ModelChoice & {
 type PreparedModelsListResult = {
   read: () => ModelsListResult;
   isCurrent: () => boolean;
-  replaced?: boolean;
 };
-
-async function yieldToPendingRequests() {
-  await nextTurn();
-  await nextTurn();
-}
 
 export async function buildModelsListResult(
   params: BuildModelsListResultParams,
 ): Promise<ModelsListResult> {
   const prepared = await prepareModelsListResult(params);
-  if (params.yieldBetweenSteps && prepared.isCurrent()) {
-    await yieldToPendingRequests();
-    prepared.replaced = !prepared.isCurrent();
-  }
-  if (prepared.replaced) {
-    return buildModelsListResult({ ...params, yieldBetweenSteps: false });
-  }
+  await params.yieldToPendingRequests?.();
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(
       "Model catalog changed while preparing this result. Retry the request.",
@@ -131,7 +118,6 @@ export async function buildModelsListResult(
 
 export async function prepareModelsListResult({
   preparationAuthority,
-  yieldBetweenSteps,
   ...params
 }: BuildModelsListResultParams): Promise<PreparedModelsListResult> {
   const { source } = params;
@@ -169,6 +155,7 @@ export async function prepareModelsListResult({
       refreshFullCatalog: params.waitForCatalogRefresh ? "wait" : true,
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
+    await params.yieldToPendingRequests?.();
     await withCurrentReadAuthority(authority, () => {});
   }
   const ownerSnapshot =
@@ -317,14 +304,7 @@ export async function prepareModelsListResult({
         },
       );
     }
-    const stops = yieldBetweenSteps && isCurrent();
-    if (stops) {
-      await yieldToPendingRequests();
-    }
     await withCurrentReadAuthority(authority, () => {});
-    if (stops && !isCurrent()) {
-      return { read: () => ({ models: [] }), isCurrent: () => false, replaced: true };
-    }
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;
     const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
     const catalog = allRows.filter((entry) => entry.inference?.chat !== false);

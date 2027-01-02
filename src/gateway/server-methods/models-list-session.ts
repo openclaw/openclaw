@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { ModelsListResult } from "../../../packages/gateway-protocol/src/schema/model-catalog.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
@@ -14,6 +15,12 @@ import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { buildModelsListResult } from "./models-list-result.js";
 import { recordingDecision } from "./recording-decision.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+
+async function yieldToPendingRequests() {
+  await nextTurn();
+  await nextTurn();
+  await nextTurn();
+}
 
 export async function prepareSessionModelsList({
   context,
@@ -42,7 +49,7 @@ export async function prepareSessionModelsList({
       source: { kind: "gateway", context },
       ...request,
       publicationScope,
-      yieldBetweenSteps: params.refresh === true,
+      ...(params.refresh === true ? { yieldToPendingRequests } : {}),
     }));
   const discovered =
     audioInput === "legacy" &&

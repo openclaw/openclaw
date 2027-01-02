@@ -1,7 +1,6 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { CLAUDE_FABLE_5_THINKING_PROFILE } from "@openclaw/llm-core/model-contracts/anthropic";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
@@ -9,7 +8,6 @@ import {
 } from "../../agents/auth-profiles.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { configForProviders } from "../../agents/model-auth.fixtures.test-support.js";
-import * as catalogDecisions from "../../agents/model-catalog-decisions.js";
 import * as visibilityPolicy from "../../agents/model-visibility-policy.js";
 import type { PreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { materializePreparedModelCatalog } from "../../agents/prepared-model-runtime.full-catalog.js";
@@ -631,65 +629,60 @@ describe("models.list", () => {
     );
   });
 
-  it("answers pending requests between list steps only for an explicit refresh", async () => {
-    const order: string[] = [];
-    const reach = (step: string) => {
-      order.push(step);
-      setImmediate(() => setImmediate(() => order.push("request")));
-    };
-    const { prepareModelCatalogDecisions } = catalogDecisions;
-    const catalog = vi.spyOn(catalogDecisions, "prepareModelCatalogDecisions");
-    onTestFinished(() => void vi.restoreAllMocks());
-    catalog.mockImplementation(async (...args) => {
-      const decisions = await prepareModelCatalogDecisions(...args);
-      reach("catalog");
-      return decisions;
-    });
+  it("answers requests that arrive during an explicit refresh before its reply", async () => {
     const { createModelVisibilityPolicy } = visibilityPolicy;
-    const policy = vi.spyOn(visibilityPolicy, "createModelVisibilityPolicy");
-    policy.mockImplementation((params) => {
-      reach("policy");
-      return createModelVisibilityPolicy(params);
-    });
     const list = async (refresh: boolean) => {
-      await listModels({
-        view: "configured",
-        refresh,
-        loadGatewayModelCatalog: catalogLoader([EXPECTED_DEMO_IDENTITY]),
+      const order: string[] = [];
+      const reach = (step: string) => {
+        order.push(step);
+        setImmediate(() => setImmediate(() => setImmediate(() => order.push("request"))));
+      };
+      using policy = vi.spyOn(visibilityPolicy, "createModelVisibilityPolicy");
+      policy.mockImplementation((params) => {
+        reach("policy");
+        return createModelVisibilityPolicy(params);
       });
-      const seen = [...order, "reply"];
-      await nextTurn();
-      await nextTurn();
-      order.length = 0;
-      return seen;
+      const loadGatewayModelCatalog = async () => {
+        reach("catalog");
+        return [EXPECTED_DEMO_IDENTITY];
+      };
+      const { request, respond } = requestModelsList({ refresh, loadGatewayModelCatalog });
+      respond.mockImplementation((ok: boolean) => order.push(ok ? "reply" : "error"));
+      await request;
+      return order;
     };
     await list(false);
     expect(await list(false)).toEqual(["catalog", "policy", "reply"]);
     expect(await list(true)).toEqual(["catalog", "request", "policy", "request", "reply"]);
   });
 
-  it("refreshes again when the catalog is replaced between list steps", async () => {
+  it.each([
+    { stop: "first", reply: [true, { models: [{ id: "new" }] }, undefined] },
+    { stop: "second", reply: [false, undefined, { code: "UNAVAILABLE", retryable: true }] },
+  ])("discovers once when the catalog is replaced at the $stop stop", async ({ stop, reply }) => {
     let config: OpenClawConfig = {};
+    const replaceAt = (reached: string) =>
+      setImmediate(() => (config = reached === stop ? {} : config));
+    const { createModelVisibilityPolicy } = visibilityPolicy;
     using policy = vi.spyOn(visibilityPolicy, "createModelVisibilityPolicy");
-    const loadGatewayModelCatalog = catalogLoader([{ ...EXPECTED_DEMO_IDENTITY, id: "new" }]);
-    loadGatewayModelCatalog.mockImplementationOnce(async () => {
-      setImmediate(() => {
-        config = {};
-      });
-      return [{ ...EXPECTED_DEMO_IDENTITY, id: "old" }];
+    policy.mockImplementation((params) => {
+      replaceAt("second");
+      return createModelVisibilityPolicy(params);
     });
+    const discover = vi.fn(() => replaceAt("first"));
     const respond = await listModels({
       view: "all",
       refresh: true,
       getRuntimeConfig: () => config,
-      loadGatewayModelCatalog,
+      loadGatewayModelCatalog: async (params) => {
+        if (params?.readOnly === false) {
+          discover();
+        }
+        return [{ ...EXPECTED_DEMO_IDENTITY, id: params?.readOnly ? "new" : "old" }];
+      },
     });
-    expect(respond.mock.calls[0]?.[1]).toMatchObject({ models: [{ id: "new" }] });
-    expect(loadGatewayModelCatalog).toHaveBeenCalledTimes(2);
-    expect(loadGatewayModelCatalog).toHaveBeenLastCalledWith(
-      expect.objectContaining({ refreshFullCatalog: true }),
-    );
-    expect(policy).toHaveBeenCalledOnce();
+    expect(respond.mock.calls[0]).toMatchObject(reply);
+    expect(discover).toHaveBeenCalledOnce();
   });
 
   it("does not advertise a subscription route after deferred auth observes logout", async () => {
