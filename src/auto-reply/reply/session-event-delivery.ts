@@ -194,9 +194,12 @@ export function createSessionEventReplyDelivery(params: {
         return undefined;
       }
       const callbackOwned =
-        kind === "final" &&
+        kind !== "tool" &&
         !metadata?.precedingInputAnswer &&
         ownsSteeredReplyRoute(operation, route);
+      if (kind === "block" && callbackOwned) {
+        return { visibleReplySent: false };
+      }
       if (kind === "final" && params.shouldSuppressFinal(payload) && !callbackOwned) {
         return undefined;
       }

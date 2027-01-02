@@ -16,18 +16,26 @@ async function createA2aGateway(
   tools: NonNullable<OpenClawConfig["tools"]>,
   messages?: OpenClawConfig["messages"],
   signal?: AbortSignal,
+  streamingPeer = false,
 ) {
+  const modelConfig = createOpenAiResponsesModelConfig({
+    baseUrl: baseUrl.replace(/\/v1$/, ""),
+    providerId: "a2a-proof",
+    modelId: "a2a-proof",
+    reasoning: false,
+    toolProfile: tools.profile ?? "minimal",
+  });
   const gateway = await createOpenClawTestInstance({
     name: "a2a-correlated-replies",
     signal,
     config: {
-      ...createOpenAiResponsesModelConfig({
-        baseUrl: baseUrl.replace(/\/v1$/, ""),
-        providerId: "a2a-proof",
-        modelId: "a2a-proof",
-        reasoning: false,
-        toolProfile: tools.profile ?? "minimal",
-      }),
+      ...modelConfig,
+      agents: streamingPeer
+        ? {
+            ...modelConfig.agents,
+            defaults: { ...modelConfig.agents?.defaults, blockStreamingDefault: "on" },
+          }
+        : modelConfig.agents,
       plugins: { allow: ["a2a", "openai"], slots: { memory: "none" } },
       tools,
       messages,
@@ -37,7 +45,10 @@ async function createA2aGateway(
           replyTimeoutMs: 5000,
           rateLimitPerMinute: 0,
           peers: {
-            hermes: { token: "a2a-hermes-test-token" },
+            hermes: {
+              token: "a2a-hermes-test-token",
+              ...(streamingPeer ? { url: `${baseUrl}/peer` } : {}),
+            },
             crew: { token: "a2a-crew-test-token" },
           },
         },
@@ -361,7 +372,13 @@ test(
   },
 );
 
-test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] as const)(
+test.for([
+  "a2a",
+  "command-exit",
+  "command-exit-overlap",
+  "command-exit-yield",
+  "command-exit-stream",
+] as const)(
   "A2A settles messages steered into A2A and command-exit turns (%s)",
   { timeout: 120_000 },
   async (mode, { signal, onTestFinished }) => {
@@ -376,6 +393,15 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
     const foregroundStarted = createDeferred();
     const yieldRequested = createDeferred();
     const steeringAccepted = createDeferred();
+    let outboundReplies = 0;
+    const answer =
+      mode === "command-exit-stream"
+        ? Array.from(
+            { length: 18 },
+            (_, index) =>
+              `A2A_JOIN_ANSWER: Part ${index + 1} confirms that the background command finished and its result is available to the requesting agent.`,
+          ).join("\n\n")
+        : "A2A_JOIN_ANSWER";
     let activeKey = "";
     const events: Array<{ event: string; payload?: unknown }> = [];
     let sequence = 0;
@@ -384,6 +410,20 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
       `node -e "fetch('${baseUrl}/${gate}').then(r => r.text()).then(console.log)"`;
     const provider = createTrackedProvider(
       async (raw, response, request) => {
+        if (request.url === "/v1/peer") {
+          const body = JSON.parse(raw) as { id: string; method: string };
+          expect(body.method).toBe("SendMessage");
+          outboundReplies++;
+          response.setHeader("content-type", "application/json");
+          response.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { task: { id: `peer-receipt-${outboundReplies}` } },
+            }),
+          );
+          return;
+        }
         if (request.url === "/v1/second-background") {
           await nextBackgroundRelease.promise;
           response.end("A2A_SECOND_BACKGROUND_DONE");
@@ -451,7 +491,7 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
           expect(input.includes("A2A_SECOND_BACKGROUND_DONE")).toBe(true);
           expect(input.includes("A2A_JOIN_REQUEST")).toBe(true);
           resumedAgain.resolve();
-          reply("A2A_JOIN_ANSWER");
+          reply(answer);
         } else if (phase === "wake") {
           expect(input.includes("A2A_BACKGROUND_DONE")).toBe(true);
           phase = "answer";
@@ -477,7 +517,7 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
                 replyOnExit: true,
               });
             } else {
-              reply("A2A_JOIN_ANSWER");
+              reply(answer);
             }
           }
         }
@@ -508,6 +548,7 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
       },
       undefined,
       signal,
+      mode === "command-exit-stream",
     );
     cleanupGateway = () => gateway.cleanup();
     await gateway.startGateway();
@@ -556,7 +597,7 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
       ).task;
     const completed = {
       status: { state: "TASK_STATE_COMPLETED" },
-      artifacts: [{ parts: [{ text: "A2A_JOIN_ANSWER" }] }],
+      artifacts: [{ parts: [{ text: answer }] }],
     };
     const failed = { status: { state: "TASK_STATE_FAILED" }, artifacts: [] };
     const first = await send("A2A_INITIAL_REQUEST");
@@ -641,6 +682,9 @@ test.for(["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] a
           Object.assign({ id: task.id }, mode === "command-exit-yield" ? failed : completed),
         ),
       );
+    if (mode === "command-exit-stream") {
+      expect(outboundReplies).toBe(0);
+    }
     if (mode !== "command-exit-yield") {
       expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
     }

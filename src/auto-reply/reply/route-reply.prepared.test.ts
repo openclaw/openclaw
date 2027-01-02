@@ -12,6 +12,7 @@ import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
+import { shouldRetryReplyDispatch } from "./reply-dispatch-outcome.js";
 import { captureReplyDispatchDeliveryOutcome, createReplyDispatcher } from "./reply-dispatcher.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import { installRouteReplyFixture } from "./route-reply.fixture.test-support.js";
@@ -254,6 +255,12 @@ describe("prepared reply routing", () => {
           return result;
         },
       });
+      const block = { text: "joined block" };
+      const blockOutcome = captureReplyDispatchDeliveryOutcome(block);
+      dispatcher.sendBlockReply(
+        setReplyPayloadMetadata({ text: "earlier block" }, { precedingInputAnswer: true }),
+      );
+      dispatcher.sendBlockReply(block);
       const answer = { text: "joined answer" };
       const outcome = captureReplyDispatchDeliveryOutcome(answer);
       dispatcher.sendFinalReply(
@@ -265,9 +272,11 @@ describe("prepared reply routing", () => {
       try {
         await withinTest(buffered.promise, signal);
         await dispatcher.waitForDelivery?.();
+        expect(shouldRetryReplyDispatch(await withinTest(blockOutcome.promise, signal))).toBe(true);
+        expect(blockOutcome.hasPendingDelivery()).toBe(false);
         operation.complete();
         await withinTest(writeStarted.promise, signal);
-        expect(visible).toEqual([{ text: "earlier answer" }]);
+        expect(visible).toEqual([{ text: "earlier block" }, { text: "earlier answer" }]);
         expect(taskWrites).toEqual([]);
         expect(outcome.getDeliveredPayload()).toBeUndefined();
         writeGate.resolve();
