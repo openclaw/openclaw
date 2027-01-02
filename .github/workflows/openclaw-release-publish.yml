@@ -1161,25 +1161,37 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Setup supported Node runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
       - name: Record absence of ClawHub dispatch in Docker-only recovery
         env:
           TARGET_SHA: ${{ needs.resolve_release_target.outputs.sha }}
         run: |
-          mkdir -p "$RUNNER_TEMP/openclaw-release-children"
-          python3 - <<'PYTHON'
-          import json, os
-          from pathlib import Path
-          env = os.environ
-          record = {
-              "schemaVersion": 1, "repository": env["GITHUB_REPOSITORY"],
-              "parentRunId": env["GITHUB_RUN_ID"], "parentRunAttempt": env["GITHUB_RUN_ATTEMPT"],
-              "parentWorkflow": ".github/workflows/openclaw-release-publish.yml",
-              "toolingRef": env["GITHUB_REF_NAME"], "toolingFullRef": env["GITHUB_REF"],
-              "toolingSha": env["GITHUB_WORKFLOW_SHA"], "candidateSha": env["TARGET_SHA"],
-              "normalClawHubRunId": None, "normalClawHubRunAttempt": None,
+          node --input-type=module <<'NODE'
+          import { mkdirSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          // Preserve empty inputs. JSON.stringify would silently drop a missing identity.
+          function required(name) {
+            const value = process.env[name];
+            if (value === undefined) throw new Error(`Missing environment variable: ${name}`);
+            return value;
           }
-          (Path(env["RUNNER_TEMP"]) / "openclaw-release-children" / "dispatch.json").write_text(json.dumps(record) + "\n")
-          PYTHON
+          const record = {
+            schemaVersion: 1, repository: required('GITHUB_REPOSITORY'),
+            parentRunId: required('GITHUB_RUN_ID'), parentRunAttempt: required('GITHUB_RUN_ATTEMPT'),
+            parentWorkflow: '.github/workflows/openclaw-release-publish.yml',
+            toolingRef: required('GITHUB_REF_NAME'), toolingFullRef: required('GITHUB_REF'),
+            toolingSha: required('GITHUB_WORKFLOW_SHA'), candidateSha: required('TARGET_SHA'),
+            normalClawHubRunId: null, normalClawHubRunAttempt: null,
+          };
+          const dir = join(required('RUNNER_TEMP'), 'openclaw-release-children');
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, 'dispatch.json'), JSON.stringify(record) + '\n');
+          NODE
       - name: Upload exact release child dispatch record
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

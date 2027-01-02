@@ -31,6 +31,12 @@ import { waitForClawHubPublicVersion } from "../../scripts/lib/clawhub-publicati
 import { createReleaseEvidenceClient } from "../../scripts/release-ci-summary.mjs";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
+import {
+  readWorkflow,
+  requiredWorkflowStep,
+  runWorkflowShellScript,
+  type WorkflowStep,
+} from "./ci-workflow.test-support.js";
 
 function requestUrl(input: Parameters<typeof fetch>[0]) {
   return typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -72,7 +78,10 @@ function replaceJsonArtifact(
   fileName: string,
   value: unknown,
 ) {
-  const archive = zip(fileName, Buffer.from(JSON.stringify(value)));
+  const archive = zip(
+    fileName,
+    Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value)),
+  );
   f.archives.set(artifact.id, archive);
   Object.assign(artifact, { size_in_bytes: archive.length, digest: `sha256:${digest(archive)}` });
 }
@@ -1930,7 +1939,6 @@ describe("ClawHub detached postpublish verification", () => {
     { label: "protected-tag publication", noChild: false },
     { label: "main publication", noChild: false, parentOnMain: true },
     { label: "no normal ClawHub child", noChild: true },
-    { label: "Docker-only recovery", noChild: true, jobName: "record_docker_only_scope" },
   ])(
     "reuses the retained dispatch producer after a terminal retry: $label",
     async ({ noChild, ...options }) => {
@@ -1949,6 +1957,61 @@ describe("ClawHub detached postpublish verification", () => {
       if (noChild) {
         expect(result).toMatchObject({ outcome: "no-normal-clawhub-publication" });
       }
+    },
+  );
+
+  it.each([true, false])(
+    "verifies the Docker-only receipt after a parent retry (main: %s)",
+    async (parentOnMain) => {
+      const f = retryFixture({ parentOnMain, jobName: "record_docker_only_scope" });
+      const steps: WorkflowStep[] =
+        readWorkflow(parentWorkflow).jobs.record_docker_only_scope.steps;
+      const step = requiredWorkflowStep(
+        steps,
+        "Record absence of ClawHub dispatch in Docker-only recovery",
+      );
+      expect(steps[steps.indexOf(step) - 1]).toStrictEqual({
+        name: "Setup supported Node runtime",
+        uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+        with: { "node-version": "${{ env.NODE_VERSION }}", "package-manager-cache": false },
+      });
+      const env = {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        RUNNER_TEMP: f.directory,
+        GITHUB_REPOSITORY: f.dispatch.repository,
+        GITHUB_RUN_ID: f.dispatch.parentRunId,
+        GITHUB_RUN_ATTEMPT: f.dispatch.parentRunAttempt,
+        GITHUB_REF_NAME: f.dispatch.toolingRef,
+        GITHUB_REF: f.dispatch.toolingFullRef,
+        GITHUB_WORKFLOW_SHA: f.dispatch.toolingSha,
+        TARGET_SHA: f.dispatch.candidateSha,
+      };
+      const receiptDir = join(f.directory, "openclaw-release-children");
+      const receiptPath = join(receiptDir, "dispatch.json");
+      mkdirSync(receiptDir);
+      writeFileSync(receiptPath, "previous receipt\n");
+      const missing = runWorkflowShellScript(step.run!, { env: { ...env, TARGET_SHA: undefined } });
+      expect(missing.status).not.toBe(0);
+      expect(readFileSync(receiptPath, "utf8")).toBe("previous receipt\n");
+      const written = runWorkflowShellScript(step.run!, { env });
+      expect(written.status, written.stderr).toBe(0);
+      const receipt = readFileSync(receiptPath);
+      expect(receipt.at(-1)).toBe(10);
+      expect(JSON.parse(receipt.toString("utf8"))).toStrictEqual({
+        ...f.dispatch,
+        normalClawHubRunId: null,
+        normalClawHubRunAttempt: null,
+      });
+      replaceJsonArtifact(f, f.dispatchArtifact, "dispatch.json", receipt);
+      expect(await verifyClawHubPostpublish(f.options)).toMatchObject({
+        complete: true,
+        outcome: "no-normal-clawhub-publication",
+        parentRunAttempt: 2,
+        dispatchRunAttempt: 1,
+        packages: [],
+      });
+      expect(f.registryReads).toEqual([]);
     },
   );
 
