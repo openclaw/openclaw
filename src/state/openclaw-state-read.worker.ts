@@ -1,6 +1,6 @@
 import { serialize } from "node:v8";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import type { WorkerTaskHandler } from "@openclaw/worker-runtime/worker";
+import type { WorkerTaskChannel, WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
 import {
   getDatabaseEngineSelection,
@@ -9,7 +9,9 @@ import {
 import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-errors.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
+import type { OutboundRetryRead } from "../infra/outbound/delivery-queue-storage.kernel.js";
 import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
+import { currentHostedWorkerEndpoint } from "../infra/shared-worker-host-endpoint.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   currentSqliteOperationTiming,
@@ -52,14 +54,63 @@ const packagedReader = typeof WORKER_DEPLOY_BUILD === "boolean" && !WORKER_DEPLO
 
 const log = createSubsystemLogger("sqlite/transaction");
 
-const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
-  message,
-  channel,
-  control,
+type ScopedRetryRead = OutboundRetryRead & {
+  databasePath: string;
+  expectedIdentity?: string;
+  stateDir?: string;
+  supervisorMode?: string;
+  endpoint: ReturnType<typeof currentHostedWorkerEndpoint>;
+  expiresAt: number;
+};
+
+// A missed or collected hint only costs a decode. Do not retain a request or arm an idle timer.
+let lastRetryRead: WeakRef<ScopedRetryRead> | undefined;
+
+function takeRetryRead(input: OpenClawStateReadRequest): ScopedRetryRead | undefined {
+  const last = lastRetryRead;
+  lastRetryRead = undefined;
+  if (
+    input.command.type !== "deliveryQueue.outbound" ||
+    input.command.mode !== "unfinished" ||
+    input.location !== input.databasePath ||
+    input.snapshotRoot
+  ) {
+    return undefined;
+  }
+  const endpoint = currentHostedWorkerEndpoint();
+  const { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_SUPERVISOR_MODE: supervisorMode } =
+    input.context.environment;
+  if (input.command.id === undefined) {
+    const next: ScopedRetryRead = {
+      databasePath: input.databasePath,
+      expectedIdentity: input.expectedIdentity,
+      stateDir,
+      supervisorMode,
+      endpoint,
+      expiresAt: 0,
+    };
+    lastRetryRead = new WeakRef(next);
+    return next;
+  }
+  const previous = last?.deref();
+  return previous?.single &&
+    previous.expiresAt > performance.now() &&
+    previous.endpoint === endpoint &&
+    previous.databasePath === input.databasePath &&
+    previous.expectedIdentity === input.expectedIdentity &&
+    previous.stateDir === stateDir &&
+    previous.supervisorMode === supervisorMode
+    ? previous
+    : undefined;
+}
+
+async function read(
+  input: OpenClawStateReadRequest,
+  channel: WorkerTaskChannel | undefined,
+  control: WorkerTaskControl,
+  retryRead?: OutboundRetryRead,
   snapshotChecked = false,
 ): Promise<OpenClawStateReadReply> {
-  // SAFETY: Only the typed state-read pool sends requests on this private worker port.
-  const input = message as OpenClawStateReadRequest;
   const postgres: PostgresOperationTrace | undefined = input.postgresTrace
     ? { trace: input.postgresTrace, batch: { statements: [], dropped: 0 } }
     : undefined;
@@ -135,7 +186,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "subagents.sessionList";
     const prepared = dedicatedRead ? undefined : stateReadRegistry.prepare(input.command.type);
     if (prepared) {
-      return prepared.then(() => read(input, channel, control, snapshotInspected));
+      return prepared.then(() => read(input, channel, control, retryRead, snapshotInspected));
     }
     const handlers =
       dedicatedRead || stateReadRegistry.has(input.command)
@@ -150,7 +201,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const preparedRead =
       statusRead?.readUpdateRunStatusSnapshot ??
       (handlers
-        ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead)
+        ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead, retryRead)
         : undefined);
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
@@ -459,12 +510,13 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       ...(nativeCleanupFailure ? { nativeCleanupFailure } : {}),
     });
   }
-};
+}
 
 export const startHostedWorker = serveOwnedWorkerTasks(
   async (message, channel, control) => {
     // SAFETY: The typed state-read pool owns this private task input.
     const input = message as OpenClawStateReadRequest;
+    const retryRead = takeRetryRead(input);
     const selection = input.context.databaseEngineSelection ?? getDatabaseEngineSelection();
     await using bridge =
       selection?.postgres &&
@@ -474,12 +526,26 @@ export const startHostedWorker = serveOwnedWorkerTasks(
             await import("../infra/database-engine/bridge-prestart.js")
           ).prepareAdmittedPostgresBridge(input.databasePath, selection, { reuse: true })
         : undefined;
-    const run = () => read(message, channel, control);
-    return await (bridge ? bridge.run(run) : run());
+    const run = () => read(input, channel, control, retryRead);
+    const reply = await (bridge ? bridge.run(run) : run());
+    if (retryRead && lastRetryRead?.deref() === retryRead) {
+      if (reply.ok && !reply.nativeCleanupFailure && retryRead.single) {
+        retryRead.expiresAt = performance.now() + 1_000;
+      } else {
+        lastRetryRead = undefined;
+      }
+    }
+    return reply;
   },
   {
-    closeResource: closeRetainedOpenClawStateReadConnections,
-    releaseRetainedResources: closeIdleOpenClawStateReadConnections,
+    closeResource: (key) => {
+      lastRetryRead = undefined;
+      closeRetainedOpenClawStateReadConnections(key);
+    },
+    releaseRetainedResources: () => {
+      lastRetryRead = undefined;
+      closeIdleOpenClawStateReadConnections();
+    },
     transferList: (reply) =>
       reply.ok && reply.type === "localWorkspace.manifest" ? [reply.snapshot.buffer] : [],
   },

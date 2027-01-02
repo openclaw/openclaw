@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { constants } from "node:sqlite";
 import { Worker } from "node:worker_threads";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   buildAcpDatabaseSessionKey,
@@ -155,6 +155,127 @@ function acpFixture() {
     });
   return { ...state, peer, key, command, insert, [Symbol.dispose]: () => peer.close() };
 }
+
+function outboundRetryFixture() {
+  const state = fixture();
+  const peer = sqlite.openNodeSqliteDatabase(state.pathname);
+  peer.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "delivery_queue_entries"));
+  const raw = JSON.stringify({
+    id: "retry",
+    retryCount: 4,
+    enqueuedAt: 1,
+    lastError: "original",
+    cronRunReceipt: { jobId: "saved", receiptId: "receipt", storeKey: "store", startedAtMs: 1 },
+  });
+  peer
+    .prepare(`INSERT INTO delivery_queue_entries
+    (queue_name, id, status, retry_count, entry_json, enqueued_at, updated_at)
+    VALUES ('outbound-prepared-v1', 'retry', 'pending', 4, ?, 1, 1)`)
+    .run(raw);
+  const list = { type: "deliveryQueue.outbound", mode: "unfinished" } as const;
+  const point = { ...list, id: "retry" };
+  return {
+    ...state,
+    raw,
+    peer,
+    list,
+    point,
+    [Symbol.dispose]: () => peer.close(),
+  };
+}
+
+it("decodes a single outbound retry once across its list and first point read", async () => {
+  using state = outboundRetryFixture();
+  const { workerRead, raw, list, point } = state;
+  using parse = vi.spyOn(JSON, "parse");
+  const count = () => parse.mock.calls.filter(([text]) => text === raw).length;
+  const listed = structuredClone(await workerRead(list));
+  assert(listed.ok && listed.type === list.type);
+  const receipt = listed.entries[0]?.entry.cronRunReceipt;
+  assert(receipt);
+  receipt.jobId = "changed-by-selector";
+  const expected = {
+    ok: true,
+    entries: [{ entry: { id: point.id, cronRunReceipt: { jobId: "saved" } } }],
+  };
+  expect(await workerRead(point)).toMatchObject(expected);
+  expect(count()).toBe(1);
+  expect(await workerRead(point)).toMatchObject(expected);
+  expect(count()).toBe(2);
+});
+
+it("rereads outbound retry custody after changes, unrelated reads and scope changes", async () => {
+  using state = outboundRetryFixture();
+  const { pathname, root, workerRead, raw, peer, list, point } = state;
+  using parse = vi.spyOn(JSON, "parse");
+  const expectFresh = async (
+    interrupt?: () => Promise<unknown> | void,
+    read = () => workerRead(point),
+  ) => {
+    expect(await workerRead(list)).toMatchObject({
+      ok: true,
+      entries: [{ entry: { id: point.id } }],
+    });
+    await interrupt?.();
+    parse.mockClear();
+    expect(await read()).toMatchObject({ ok: true, entries: [{ entry: { id: point.id } }] });
+    expect(parse.mock.calls.filter(([text]) => text === raw)).toHaveLength(1);
+  };
+  await expectFresh(() => workerRead({ type: "admit" }));
+  await expectFresh(() => worker.releaseRetainedResources());
+  {
+    const start = performance.now();
+    using clock = vi.spyOn(performance, "now").mockReturnValue(start);
+    await expectFresh(() => {
+      clock.mockReturnValue(start + 5_000);
+    });
+  }
+  await expectFresh(undefined, () =>
+    worker.read({
+      context: { environment: { OPENCLAW_STATE_DIR: path.join(root, "other") } },
+      databasePath: pathname,
+      location: pathname,
+      checkFreshAdmission: false,
+      command: point,
+    }),
+  );
+  await expectFresh(undefined, () => workerRead({ ...point, mode: "pending" }));
+  const updateError = peer.prepare("UPDATE delivery_queue_entries SET last_error = ?");
+  await expectFresh(() => {
+    updateError.run("column");
+  });
+  expect(await workerRead(list)).toMatchObject({
+    ok: true,
+    entries: [{ entry: { lastError: "column" } }],
+  });
+  updateError.run(null);
+  expect(await workerRead(point)).toMatchObject({
+    ok: true,
+    entries: [{ entry: { lastError: "original" } }],
+  });
+  await workerRead(list);
+  peer.prepare("UPDATE delivery_queue_entries SET entry_json = ?").run('{"lastError":"replaced"}');
+  expect(await workerRead(point)).toMatchObject({
+    ok: true,
+    entries: [{ entry: { lastError: "replaced" } }],
+  });
+  await workerRead(list);
+  peer
+    .prepare(`INSERT INTO delivery_queue_entries
+    (queue_name, id, status, retry_count, entry_json, enqueued_at, updated_at)
+    VALUES ('outbound-session-generation-v1', 'retry', 'pending', 4, ?, 1, 1)`)
+    .run('{"sessionGeneration":{"agentId":"main","sessionKey":"session"}}');
+  expect(await workerRead(point)).toMatchObject({
+    ok: false,
+    message: "Ambiguous outbound delivery custody: retry",
+  });
+  peer.exec(
+    "DELETE FROM delivery_queue_entries WHERE queue_name = 'outbound-session-generation-v1'",
+  );
+  await workerRead(list);
+  peer.exec("DELETE FROM delivery_queue_entries");
+  expect(await workerRead(point)).toMatchObject({ ok: true, entries: [] });
+});
 
 it("refreshes committed ACP changes without changing rows after unrelated writes", async () => {
   using state = acpFixture();
