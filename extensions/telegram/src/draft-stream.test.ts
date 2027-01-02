@@ -1206,4 +1206,33 @@ describe("Telegram preview send authority", () => {
     await stopping.catch(() => undefined);
     expect(api.editMessageText).toHaveBeenCalledOnce();
   });
+
+  it("reuses locked first preview page during streaming and refreshes on link ref definitions and stop", async () => {
+    const api = createMockDraftApi();
+    let nextId = 100;
+    api.sendMessage.mockImplementation(async () => ({ message_id: nextId++ }));
+    const stream = createDraftStream(api, {
+      maxChars: 120,
+      throttleMs: 250,
+      renderText: (text) => ({ text, markdownSource: { text } }),
+    });
+    const p1 =
+      "Intro with [guide] reference and enough prose to fill the first preview page cleanly.";
+    const p2 = "Second paragraph overflows page one completely with additional detail here.";
+    const p3 = "Third paragraph keeps growing after page one is already full.";
+    await updateAndFlush(stream, `${p1}\n\n${p2}\n\n${p3}`);
+    const editsBeforeTail = api.editMessageText.mock.calls.length;
+    await updateAndFlush(stream, `${p1}\n\n${p2}\n\n${p3}\n\nFourth paragraph appended.`);
+    expect(api.editMessageText.mock.calls.length).toBe(editsBeforeTail);
+    await updateAndFlush(
+      stream,
+      `${p1}\n\n${p2}\n\n${p3}\n\nFourth paragraph appended.\n\n[guide]: https://example.com`,
+    );
+    expect(api.editMessageText.mock.calls.length).toBeGreaterThan(editsBeforeTail);
+    expect(String(api.editMessageText.mock.calls.at(-1)?.[2])).toContain(
+      '<a href="https://example.com">guide</a>',
+    );
+    await stream.stop();
+    expect(api.sendMessage.mock.calls.length).toBeGreaterThan(1);
+  });
 });

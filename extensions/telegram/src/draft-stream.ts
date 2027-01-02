@@ -65,6 +65,70 @@ type SingleUseReplyTargetState =
   | { kind: "pending" }
   | { kind: "retained"; messageId: number };
 
+type LockedFirstPreviewPage = {
+  prefix: string;
+  firstPage: TelegramTextDeliveryPage;
+  tableMode: NonNullable<TelegramDraftPreview["markdownSource"]>["tableMode"];
+  textMode: "markdown" | "plain";
+  allowBlankLineTail: boolean;
+};
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
+const LIST_OR_INDENTED_LINE_RE = /^(?: {4}|\t| {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]| {0,3}>)/;
+
+function findSafeMarkdownLockBoundary(text: string): {
+  boundary: number;
+  allowBlankLineTail: boolean;
+} | null {
+  let openFence: { char: string; len: number; lineEnd: number } | undefined;
+  let lastSafeBlankBoundary = -1;
+  let lastNonBlankLine = "";
+  let cursor = 0;
+
+  while (cursor < text.length) {
+    const newline = text.indexOf("\n", cursor);
+    const lineEnd = newline === -1 ? text.length : newline + 1;
+    const line = text.slice(cursor, newline === -1 ? text.length : newline).replace(/\r$/, "");
+
+    if (openFence) {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1]!.charAt(0) === openFence.char &&
+        closeMatch[1]!.length >= openFence.len
+      ) {
+        openFence = undefined;
+        lastNonBlankLine = line;
+      }
+    } else if (/^[ \t]*$/.test(line)) {
+      if (lastNonBlankLine && !LIST_OR_INDENTED_LINE_RE.test(lastNonBlankLine)) {
+        lastSafeBlankBoundary = lineEnd;
+      }
+    } else {
+      const openMatch = FENCE_OPEN_RE.exec(line);
+      if (openMatch && (openMatch[1]!.charAt(0) !== "`" || !(openMatch[2] ?? "").includes("`"))) {
+        openFence = { char: openMatch[1]!.charAt(0), len: openMatch[1]!.length, lineEnd };
+      } else {
+        lastNonBlankLine = line;
+      }
+    }
+
+    cursor = lineEnd;
+  }
+
+  if (openFence) {
+    const lastNewline = text.lastIndexOf("\n");
+    if (lastNewline + 1 > openFence.lineEnd) {
+      return { boundary: lastNewline + 1, allowBlankLineTail: true };
+    }
+    return null;
+  }
+  if (lastSafeBlankBoundary > 0) {
+    return { boundary: lastSafeBlankBoundary, allowBlankLineTail: true };
+  }
+  return null;
+}
+
 export function createTelegramDraftStream(params: {
   api: Bot["api"];
   chatId: Parameters<Bot["api"]["sendMessage"]>[0];
@@ -154,6 +218,7 @@ export function createTelegramDraftStream(params: {
   let pendingPlatformSendAuthorization: (() => void) | undefined;
   let requestedUpdates = 0;
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
+  let lockedFirstPreviewPage: LockedFirstPreviewPage | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
   let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let previewTarget = {};
@@ -485,22 +550,44 @@ export function createTelegramDraftStream(params: {
       lastRequestedPreview?.text === trimmed
         ? lastRequestedPreview
         : (params.renderText?.(trimmed) ?? { text: trimmed });
-    const pages =
-      streamState.final && finalPagePlan
+    const planText = fullPreview.markdownSource?.text ?? fullPreview.text;
+    const planTableMode = fullPreview.markdownSource?.tableMode;
+    const planTextMode =
+      richMessages || fullPreview.markdownSource
+        ? undefined
+        : fullPreview.parseMode === "HTML"
+          ? ("html" as const)
+          : ("plain" as const);
+    const canReuseLockedPreview =
+      !streamState.final &&
+      !richMessages &&
+      !fullPreview.richMessage &&
+      typeof streamMessageId === "number" &&
+      lockedFirstPreviewPage !== undefined &&
+      lockedFirstPreviewPage.textMode === (planTextMode === "plain" ? "plain" : "markdown") &&
+      lockedFirstPreviewPage.tableMode === planTableMode &&
+      planText.startsWith(lockedFirstPreviewPage.prefix) &&
+      (lockedFirstPreviewPage.textMode === "plain" ||
+        (!planText.slice(lockedFirstPreviewPage.prefix.length).includes("]:") &&
+          (lockedFirstPreviewPage.allowBlankLineTail ||
+            !/\n[ \t]*\r?\n/.test(planText.slice(lockedFirstPreviewPage.prefix.length)))));
+    if (streamState.final) {
+      lockedFirstPreviewPage = undefined;
+    }
+    const planPages = (textToPlan: string) =>
+      planTelegramTextDeliveryPages({
+        text: textToPlan,
+        maxChars,
+        richMessages,
+        richMessage: fullPreview.richMessage,
+        tableMode: planTableMode,
+        ...(planTextMode ? { textMode: planTextMode } : {}),
+      });
+    const pages = canReuseLockedPreview
+      ? [lockedFirstPreviewPage!.firstPage]
+      : streamState.final && finalPagePlan
         ? finalPagePlan.pages
-        : planTelegramTextDeliveryPages({
-            text: fullPreview.markdownSource?.text ?? fullPreview.text,
-            maxChars,
-            richMessages,
-            richMessage: fullPreview.richMessage,
-            tableMode: fullPreview.markdownSource?.tableMode,
-            ...(richMessages || fullPreview.markdownSource
-              ? {}
-              : {
-                  textMode:
-                    fullPreview.parseMode === "HTML" ? ("html" as const) : ("plain" as const),
-                }),
-          });
+        : planPages(planText);
     const firstPage = pages[0];
     if (!firstPage) {
       return false;
@@ -513,7 +600,46 @@ export function createTelegramDraftStream(params: {
         return true;
       }
       if (sent) {
-        lastDeliveredText = pages.length === 1 ? trimmed : firstPage.plainText.trimEnd();
+        const hasMultiplePages = canReuseLockedPreview || pages.length > 1;
+        lastDeliveredText = hasMultiplePages ? firstPage.plainText.trimEnd() : trimmed;
+        if (
+          !canReuseLockedPreview &&
+          !richMessages &&
+          !fullPreview.richMessage &&
+          typeof streamMessageId === "number" &&
+          pages.length > 1 &&
+          pages[1]!.plainText.trim().length > 0 &&
+          planTextMode !== "html"
+        ) {
+          if (planTextMode === "plain") {
+            lockedFirstPreviewPage = {
+              prefix: planText,
+              firstPage,
+              tableMode: planTableMode,
+              textMode: "plain",
+              allowBlankLineTail: true,
+            };
+          } else {
+            const candidate = findSafeMarkdownLockBoundary(planText);
+            if (candidate) {
+              const prefix = planText.slice(0, candidate.boundary);
+              const prefixPages = planPages(prefix);
+              if (
+                prefixPages.length > 1 &&
+                prefixPages[1]!.plainText.trim().length > 0 &&
+                prefixPages[0]!.sourceText === firstPage.sourceText
+              ) {
+                lockedFirstPreviewPage = {
+                  prefix,
+                  firstPage,
+                  tableMode: planTableMode,
+                  textMode: "markdown",
+                  allowBlankLineTail: candidate.allowBlankLineTail,
+                };
+              }
+            }
+          }
+        }
       }
       return sent;
     }
@@ -661,6 +787,7 @@ export function createTelegramDraftStream(params: {
     streamProviderMessage = undefined;
     streamVisibleSinceMs = undefined;
     lastSentPreviewKey = "";
+    lockedFirstPreviewPage = undefined;
     if (!continueFinalPagination) {
       previewTarget = {};
       endPreviewWork();
