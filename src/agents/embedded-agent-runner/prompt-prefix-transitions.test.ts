@@ -1,3 +1,4 @@
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
@@ -6,14 +7,30 @@ import {
   snapshotProviderPrefix,
 } from "../../../scripts/e2e/lib/anthropic-cache/prefix-stability.mts";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
+import { createTestAdmittedRunContext } from "../admitted-run-context.test-support.js";
+import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { createApplyPatchTool } from "../apply-patch.js";
-import { convertToLlm } from "../sessions/messages.js";
+import { prepareModelProfilePrompt } from "../model-profile-prompt.js";
+import { prepareOpenClawModelProfiles } from "../model-profile.js";
+import {
+  createAssistant,
+  createAssistantResultStream,
+  createTestSession,
+  registerAgentSessionLoopTestLifecycle,
+} from "../sessions/agent-session-loop-correctness.test-support.js";
+import { AuthStorage } from "../sessions/auth-storage.js";
+import { ModelRegistry } from "../sessions/model-registry.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { createEditTool } from "../sessions/tools/edit.js";
 import { createWriteTool } from "../sessions/tools/write.js";
-import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
-import { normalizeMessagesForLlmBoundary } from "./run/attempt-llm-boundary.js";
+import { installAttemptPermissionPrompt } from "./run/attempt-permission-prompt.js";
+import {
+  prepareEmbeddedAttemptSessionBoundary,
+  prepareEmbeddedAttemptSessionManager,
+} from "./run/attempt-session-prepare.js";
+import { resolveAttemptTranscriptPolicy } from "./run/attempt-transcript-policy.js";
+import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import {
   buildSystemPromptRouteKey,
   clearEmbeddedSessionPromptStates,
@@ -21,13 +38,95 @@ import {
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
   retainEmbeddedSessionPromptState,
+  type SystemPromptSeriesStatus,
 } from "./session-prompt-state.js";
+import { resolveEmbeddedAgentStream } from "./stream-resolution.js";
 
 const parent = "agent:main:prefix";
 const child = "agent:main:subagent:prefix";
 const initialModel = "gpt-5.4";
+const alias = "review-route";
+const resolveProfile = prepareOpenClawModelProfiles(
+  {
+    schemaVersion: 2,
+    profiles: [
+      {
+        apiVersion: "agentprofiles.io/v2",
+        kind: "AgentProfile",
+        metadata: { namespace: "fixture", name: "review" },
+        spec: {
+          common: {
+            behavior: {
+              chat: { prompt: { instructions: { text: "## Review\nCheck the diff." } } },
+            },
+          },
+        },
+      },
+    ],
+    bindings: [],
+  },
+  { fallbackProfileId: "fixture/review" },
+);
 
+registerAgentSessionLoopTestLifecycle();
 afterEach(() => clearEmbeddedSessionPromptStates([parent, child]));
+
+async function prepareTurn(
+  manager: SessionManager,
+  model: EmbeddedRunAttemptParams["model"],
+  sessionId: string,
+  modelId: string,
+  prompt: string,
+  thinkLevel: EmbeddedRunAttemptParams["thinkLevel"],
+) {
+  const workspaceDir = "/workspace";
+  const sessionTarget = {
+    agentId: "main",
+    sessionId,
+    sessionKey: sessionId,
+    storePath: "",
+  };
+  const runId = `prefix-turn-${manager.getBranch().length}`;
+  const authStorage = AuthStorage.inMemory();
+  const attempt: EmbeddedRunAttemptParams = {
+    admittedRunContext: createTestAdmittedRunContext(runId),
+    runId,
+    sessionId,
+    sessionKey: sessionTarget.sessionKey,
+    sessionFile: "",
+    sessionTarget,
+    sessionManager: manager,
+    workspaceDir,
+    prompt,
+    thinkLevel,
+    timeoutMs: 60_000,
+    model,
+    modelId,
+    provider: model.provider,
+    authStorage,
+    authProfileStore: { version: 1, profiles: {} },
+    modelRegistry: ModelRegistry.inMemory(authStorage),
+  };
+  const prepared = await prepareEmbeddedAttemptSessionManager({
+    attempt,
+    transcriptPolicy: resolveAttemptTranscriptPolicy({
+      provider: model.provider,
+      modelId,
+      runtimePlanModelContext: { workspaceDir, modelApi: model.api, model },
+    }),
+    agentDir: workspaceDir,
+    effectiveCwd: workspaceDir,
+    effectiveWorkspace: workspaceDir,
+    sessionAgentId: sessionTarget.agentId,
+    sessionTarget,
+    runAbortSignal: new AbortController().signal,
+    assertCurrent: () => {},
+    onSessionManagerCreated: () => {},
+    resolveActiveContextEnginePluginId: () => undefined,
+    withOwnedTranscriptWrite: async (operation) => await operation(),
+  });
+  return { ...prepared, attempt };
+}
 
 function conversation(sessionId = parent) {
   const manager = SessionManager.inMemory();
@@ -39,6 +138,7 @@ function conversation(sessionId = parent) {
       editDescription?: string;
       editor?: "apply_patch" | "edit_write";
       instructions?: string;
+      review?: boolean;
     } = {},
   ) {
     const {
@@ -46,22 +146,46 @@ function conversation(sessionId = parent) {
       wire = selected,
       editor = "apply_patch",
       instructions = "Answer concisely.",
+      review = false,
     } = options;
     const model = makeProviderModelFixture<"openai-responses">({
       provider: "openai",
       api: "openai-responses",
       baseUrl: "https://api.openai.com/v1",
       id: wire,
+      promptCacheKeyScope: "session",
       reasoning: true,
     });
+    const { provider, api, baseUrl } = model;
+    const thinkingLevel = review ? "high" : "low";
+    const { sessionManager, attempt, userMessageBoundary } = await prepareTurn(
+      manager,
+      model,
+      sessionId,
+      selected,
+      text,
+      thinkingLevel,
+    );
+    const guidance =
+      review &&
+      prepareModelProfilePrompt(
+        resolveProfile({
+          providerId: provider,
+          canonicalModelId: selected,
+          wireModelId: model.id,
+          runtime: "embedded",
+          task: "chat",
+        }).resolved,
+      ).contribution?.stablePrefix;
+    const systemPrompt = guidance ? `${instructions}\n\n${guidance}` : instructions;
     using lease = retainEmbeddedSessionPromptState(sessionId);
     const scope = {
       state: lease.state,
       entries: manager.getBranch(),
       routeKey: buildSystemPromptRouteKey({
-        provider: model.provider,
-        api: model.api,
-        baseUrl: model.baseUrl,
+        provider,
+        api,
+        baseUrl,
         model: selected,
         wireModel: wire,
       }),
@@ -78,55 +202,119 @@ function conversation(sessionId = parent) {
               createWriteTool(process.cwd()),
             ],
     });
-    const prompt = prepareSessionSystemPrompt({
-      ...scope,
-      systemPrompt: instructions,
-    });
-    expect(prompt.update).toBeUndefined();
-    const entry = await manager.appendMessageAsync({
-      role: "user",
-      content: text,
-      timestamp: 1000,
-    });
-    const messages = normalizeMessagesForLlmBoundary(manager.buildSessionContext().messages, {
-      includeTimestamp: false,
-    });
-    const request = buildOpenAIResponsesParams(
+    const { session } = await createTestSession({
+      sessionManager,
       model,
-      { systemPrompt: prompt.systemPrompt, tools, messages: convertToLlm(messages) },
-      { sessionId, cacheRetention: "short" },
-    );
-    const prefix = snapshotProviderPrefix("openai-responses", request);
-    const user = prefix.history.at(-1);
-    expect(user).toContain('"role":"user"');
-    expect(user).toContain(text);
-    prompt.commit();
+      systemPrompt,
+      thinkingLevel,
+      customTools: toToolDefinitions(tools),
+    });
+    const setActiveSessionSystemPrompt = (prompt: string) => {
+      session.setBaseSystemPrompt(prompt);
+      return prompt;
+    };
+    await prepareEmbeddedAttemptSessionBoundary({
+      ...userMessageBoundary,
+      activeSession: session,
+      attempt,
+      sessionManager,
+      isRawModelRun: false,
+      setActiveSessionSystemPrompt,
+    });
+    let status: SystemPromptSeriesStatus | undefined;
+    installAttemptPermissionPrompt({
+      activeSession: session,
+      attempt,
+      runAbortSignal: new AbortController().signal,
+      setActiveSessionSystemPrompt,
+      prepareSystemPromptUpdate: (fresh) => {
+        const prompt = prepareSessionSystemPrompt({ ...scope, systemPrompt: fresh });
+        status = prompt.seriesStatus;
+        return prompt;
+      },
+    });
+    const requests: ReturnType<typeof buildOpenAIResponsesParams>[] = [];
+    session.agent.streamFn = resolveEmbeddedAgentStream({
+      sessionId,
+      model,
+      promptCacheKey: attempt.promptCacheKey,
+      llmRuntime: defaultLlmRuntime,
+      currentStreamFn: session.agent.streamFn,
+      providerStreamFn: (activeModel, context, options) => {
+        const effort = options?.reasoning;
+        if (effort !== "low" && effort !== "high") {
+          throw new Error(`Unexpected reasoning: ${effort}`);
+        }
+        requests.push(
+          buildOpenAIResponsesParams(activeModel, context, {
+            ...options,
+            cacheRetention: "short",
+            reasoningEffort: effort,
+          }),
+        );
+        return createAssistantResultStream(createAssistant(activeModel, "Done."));
+      },
+    }).streamFn;
+    await session.prompt(text);
     await persistSessionSystemPrompt(lease.state, (type, data) =>
       manager.appendCustomEntryAsync(type, data),
     );
-    await manager.appendMessageAsync(
-      makeAgentAssistantMessage({
-        model: wire,
-        content: [{ type: "text", text: "Done." }],
-        timestamp: 1001,
-      }),
-    );
+    expect(requests).toHaveLength(1);
+    const request = expectDefined(requests[0], "Responses request");
+    expect(request.model).toBe(wire);
+    expect(request.prompt_cache_key).toMatch(/^openclaw-[0-9a-f]{32}$/);
+    const userEntry = manager
+      .getBranch()
+      .findLast((entry) => entry.type === "message" && entry.message.role === "user");
     return {
-      prefix,
-      status: prompt.seriesStatus,
-      entry: expectDefined(entry, "user entry"),
+      entry: expectDefined(userEntry, "user entry").id,
+      status,
+      key: request.prompt_cache_key,
+      effort: request.reasoning?.effort,
+      prefix: snapshotProviderPrefix("openai-responses", request),
     };
   }
-  return { turn, manager };
+  return { manager, turn };
 }
 
+it("changes the outgoing key once when a fixed alias retargets", async () => {
+  const { turn } = conversation();
+  const first = await turn("Start", { selected: alias, wire: "gpt-5.4" });
+  const switched = await turn("Switch", { selected: alias, wire: "gpt-5.5" });
+  expect(switched.key).not.toBe(first.key);
+  const warm = await turn("Plan", { selected: alias, wire: "gpt-5.5" });
+  expect(warm.key).toBe(switched.key);
+  assertStableProviderPrefix(switched.prefix, warm.prefix, { label: "retargeted alias" });
+});
+
+it("admits a profile update and its withdrawal after the corresponding user input", async () => {
+  const { turn } = conversation();
+  const model = { selected: "gpt-5.5" };
+  const warm = await turn("Plan", model);
+  const review = await turn("Inspect the changes", { ...model, review: true });
+  expect([warm.effort, review.effort]).toEqual(["low", "high"]);
+  assertStableProviderPrefix(warm.prefix, review.prefix, { label: "override" });
+  expect(review.prefix.history.at(-2)).toContain('"role":"user"');
+  expect(review.prefix.history.at(-2)).toContain("Inspect the changes");
+  expect(review.prefix.history.at(-1)).toContain('"role":"developer"');
+  expect(review.prefix.history.at(-1)).toContain("Check the diff.");
+  const cleared = await turn("Finish", model);
+  assertStableProviderPrefix(review.prefix, cleared.prefix, { label: "withdrawal" });
+  expect(cleared.prefix.history.at(-2)).toContain('"role":"user"');
+  expect(cleared.prefix.history.at(-2)).toContain("Finish");
+  expect(cleared.prefix.history.at(-1)).toContain('"role":"developer"');
+  expect(cleared.prefix.history.at(-1)).toContain("## Review\\n(removed)");
+  const next = await turn("Continue", model);
+  assertStableProviderPrefix(cleared.prefix, next.prefix, { label: "after withdrawal" });
+  expect(next.prefix.history).toHaveLength(cleared.prefix.history.length + 2);
+});
 describe("Responses prompt prefix across embedded turns", () => {
   it("reuses every previously sent byte as the transcript grows", async () => {
     const { turn } = conversation();
     let previous = await turn("Review café 🦊");
     expect(previous.prefix.system).toContain("Answer concisely.");
     expect(previous.prefix.tools).toContain("apply_patch");
-    expect(previous.prefix.cacheKey).toContain(parent);
+    expect(previous.prefix.history.at(-1)).toContain("Review café 🦊");
     for (const text of ["Explain", "Summarize"]) {
       const next = await turn(text);
       expect(next.status).toBe("pinned");
@@ -189,20 +377,23 @@ describe("Responses prompt prefix across embedded turns", () => {
     assertStableProviderPrefix(compacted.prefix, warm.prefix, { label: "post-compaction" });
   });
 
-  it("isolates child history and recovery without evicting the parent prefix", async () => {
+  it("starts a separate session-scoped child prefix without evicting the parent", async () => {
     const main = conversation();
     const worker = conversation(child);
     const first = await main.turn("Parent task");
     const task = await worker.turn("Child task", { instructions: "Work independently." });
     expect(task.status).toBe("restarted:new");
     expect(task.prefix.system).toContain("Work independently.");
-    expect(task.prefix.cacheKey).toContain(child);
+    expect(task.key).not.toBe(first.key);
     expect(task.prefix.history.join("")).not.toContain("Parent task");
-    const entry = { sessionId: "active", updatedAt: 1000, lastActivityAt: 1000 };
-    expect(isPromptCacheRecoveryCandidate(parent, entry, 900)).toBe(true);
-    expect(isPromptCacheRecoveryCandidate(child, entry, 900)).toBe(false);
     const resumed = await main.turn("Continue");
     assertStableProviderPrefix(first.prefix, resumed.prefix, { label: "parent resumed" });
     expect(resumed.prefix.history.join("")).not.toContain("Child task");
   });
+});
+
+it("excludes a recently active child from recovery while keeping its parent eligible", () => {
+  const entry = { sessionId: "active", updatedAt: 1000, lastActivityAt: 1000 };
+  expect(isPromptCacheRecoveryCandidate(parent, entry, 900)).toBe(true);
+  expect(isPromptCacheRecoveryCandidate(child, entry, 900)).toBe(false);
 });
