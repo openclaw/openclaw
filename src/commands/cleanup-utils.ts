@@ -33,6 +33,7 @@ import {
 } from "../infra/gateway-lock.js";
 import { GIT_RELEASE_LAUNCHER, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
+import { JsonFileReadError } from "../infra/json-files.js";
 import { readPackageName } from "../infra/package-json.js";
 import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
 import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
@@ -752,8 +753,8 @@ async function resolveStateCleanupWorkspaces(
   stateDir: string,
   cleanup: StateCleanupPaths,
   opts?: StateRemovalOptions,
-  assertCurrent?: () => void,
 ) {
+  let selectRelease: (() => Promise<void>) | undefined;
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const configuredTargets = new Set(opts?.preservePaths?.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
@@ -824,7 +825,7 @@ async function resolveStateCleanupWorkspaces(
       paths.add(installation);
     }
     if (process.platform === "linux") {
-      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+      const { isManagedReleaseLauncher, TRIAL_BUDGET_MS } = await import("../update/launcher.js");
       const { readTrial, resolvePrefix, switchLink } = await import("../update/store.js");
       const prefix = resolvePrefix(env);
       const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
@@ -832,15 +833,24 @@ async function resolveStateCleanupWorkspaces(
         const slot = servingGitReleaseSlot(prefix);
         paths.add(launcher);
         paths.add(slot);
-        const trial = await readTrial(prefix);
-        if (trial?.v === 2 && trial.phase === "restoring") {
+        const trial = await readTrial(prefix).catch((error: unknown) => {
+          if (error instanceof JsonFileReadError && error.reason === "parse") {
+            return null;
+          }
+          throw error;
+        });
+        if (
+          trial?.v === 2 &&
+          (trial.phase === "restoring" ||
+            (trial.phase === "trial" &&
+              (trial.attempts >= 2 || Date.now() - trial.createdAt >= TRIAL_BUDGET_MS)))
+        ) {
           const selected = await fs.realpath(slot);
           paths.add(selected);
           const previous = await fs.realpath(path.resolve(prefix, trial.previous));
           paths.add(previous);
-          if (assertCurrent && selected !== previous) {
-            assertCurrent();
-            await switchLink(previous, prefix);
+          if (selected !== previous) {
+            selectRelease = () => switchLink(previous, prefix);
           }
         }
       }
@@ -917,6 +927,7 @@ async function resolveStateCleanupWorkspaces(
       .filter(([, stateDirOnly]) => !stateDirOnly || hasLegacyStateDirectory)
       .map(([workspacePath, stateDirOnly]) => ({ path: workspacePath, stateDirOnly })),
     configuredTargets,
+    selectRelease,
     subtrees: [...new Set(subtrees)],
     requiresConfigForRetry,
     entries: [
@@ -1132,9 +1143,7 @@ export async function removeStateAndLinkedPaths(
       prepareOpenClawStateDatabaseRemoval(databasePath, lock.assertCurrent),
     );
     removalAdmission = admission;
-    const workspaces = await resolveStateCleanupWorkspaces(stateDir, cleanup, opts, () =>
-      admission.assertCurrent(),
-    );
+    const workspaces = await resolveStateCleanupWorkspaces(stateDir, cleanup, opts);
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),
     );
@@ -1200,6 +1209,7 @@ export async function removeStateAndLinkedPaths(
     await assertSelectedCleanupEntriesCurrent(selected);
     await assertWorkspaceDependencies(workspaces, removals, selected);
     admission.assertCurrent();
+    await workspaces.selectRelease?.();
     const stateRemoval = await removePathPreserving(
       stateDir,
       [...preservePaths, ...lockPaths],

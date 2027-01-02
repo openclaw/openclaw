@@ -787,6 +787,7 @@ it.runIf(process.platform === "linux").for([
   ["full uninstall", true, true],
   ["state-only uninstall", false, true],
   ["state-only uninstall", false, false],
+  ["malformed receipt", true, true],
 ] as const)(
   "retains the selected release without a terminal shim during %s (managed: %s, slot: %s)",
   async ([scope, managed, validSlot]) => {
@@ -809,6 +810,14 @@ it.runIf(process.platform === "linux").for([
     }
     const contents = await fs.readFile(launcher);
     const other = await state.writeText("remove-state", "remove");
+    if (scope === "malformed receipt") {
+      const receipt = path.join(prefix, "releases", ".trial");
+      await fs.mkdir(receipt);
+      await expect(runCleanup(true, quietRuntime())).rejects.toThrow();
+      expect(await fs.readFile(other, "utf8")).toBe("remove");
+      await fs.rmdir(receipt);
+      await fs.writeFile(receipt, "{");
+    }
     await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
     if (managed && scope !== "full uninstall") {
@@ -818,14 +827,14 @@ it.runIf(process.platform === "linux").for([
     } else {
       await expect(fs.lstat(prefix)).rejects.toMatchObject({ code: "ENOENT" });
     }
-    for (const file of [state.configPath, other]) {
+    for (const file of [state.configPath, other, path.join(prefix, "releases", ".trial")]) {
       await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
     }
   },
 );
 
-it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
-  "reaches the retained Gateway after state cleanup removes %s recovery data",
+it.runIf(process.platform === "linux").for(["expired", "attempts", "restoring"] as const)(
+  "reaches the previous Gateway after state cleanup removes %s recovery data",
   async (phase) => {
     const state = await createOpenClawTestState({
       layout: "home",
@@ -847,9 +856,7 @@ it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
       await state.writeText("git-install/" + release + "/package.json", '{"name":"openclaw"}');
       await state.writeText(
         "git-install/" + release + "/dist/index.js",
-        phase === "restoring" && release === target
-          ? 'throw new Error("failed candidate");'
-          : entry,
+        release === target ? 'throw new Error("failed candidate");' : entry,
       );
     }
     await fs.symlink(target, path.join(prefix, "openclaw"));
@@ -866,7 +873,8 @@ it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
     const trial = {
       ...pending,
       phase: "trial" as const,
-      createdAt: Date.now() - TRIAL_BUDGET_MS - 1,
+      attempts: phase === "attempts" ? 2 : 0,
+      createdAt: phase === "expired" ? Date.now() - TRIAL_BUDGET_MS - 1 : Date.now(),
     };
     await writeTrial(trial, prefix);
     const restore = await beginStateUpgradeRestore(state.env, trial);
@@ -894,6 +902,18 @@ it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
         },
         prefix,
       );
+    }
+
+    if (phase === "restoring") {
+      const receipt = path.join(prefix, "releases", ".trial");
+      const before = await fs.readFile(receipt, "utf8");
+      const runtime = quietRuntime();
+      await withEnvAsync({ OPENCLAW_OAUTH_DIR: state.home }, async () => {
+        await expect(runCleanup(true, runtime)).rejects.toThrow();
+      });
+      expect(vi.mocked(runtime.error).mock.calls.flat().join("\n")).toContain("unsafe");
+      expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(target);
+      expect(await fs.readFile(receipt, "utf8")).toBe(before);
     }
 
     await uninstallCommand(quietRuntime(), {
