@@ -619,6 +619,15 @@ export async function isCapacityExempt(github, context, target) {
 
 class CapacityHeadChanged extends Error {}
 
+function capacityActivityAt(snapshot, openingAt) {
+  const rewrite = openingRewrite(snapshot, openingAt);
+  return humanActivityAt(
+    rewrite
+      ? { ...snapshot, timeline: snapshot.timeline.filter((entry) => entry !== rewrite) }
+      : snapshot,
+  );
+}
+
 async function applyContributorCapacity(github, checksGithub, context, core) {
   const candidate = context.payload.pull_request;
   if (await isCapacityExempt(github, context, candidate)) {
@@ -667,6 +676,7 @@ async function applyContributorCapacity(github, checksGithub, context, core) {
   if (result.status === "restrict") {
     const opening = result.episode;
     context.capacityOpeningAt = result.openingAt;
+    context.capacityActivity ??= capacityActivityAt(result.candidate, result.openingAt);
     await applyResponseRule(
       github,
       context,
@@ -909,21 +919,11 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
     snapshot.historyProtection ||
     snapshot.unstable ||
     securityProtection(snapshot.comments, snapshot.pr);
-  if (protection(before)) {
+  const capacityActivityChanged = (snapshot) =>
+    beforeClose &&
+    context.capacityActivity !== capacityActivityAt(snapshot, context.capacityOpeningAt);
+  if (protection(before) || capacityActivityChanged(before)) {
     return;
-  }
-  if (beforeClose) {
-    const rewrite =
-      context.capacityActivity !== undefined && openingRewrite(before, context.capacityOpeningAt);
-    const activity = humanActivityAt(
-      rewrite
-        ? { ...before, timeline: before.timeline.filter((entry) => entry !== rewrite) }
-        : before,
-    );
-    context.capacityActivity ??= activity;
-    if (context.capacityActivity !== activity) {
-      return;
-    }
   }
   const body = responseClosureBody(before, rule);
   const existing = before.comments.findLast((comment) =>
@@ -946,6 +946,9 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
   const key = beforeClose ? capacityKey : admissionKey;
   if (beforeClose && before.pr.head?.sha !== final.pr.head?.sha) {
     throw new CapacityHeadChanged("Capacity head changed after notice");
+  }
+  if (capacityActivityChanged(final)) {
+    return;
   }
   if (
     protection(final) ||

@@ -787,6 +787,10 @@ describe("protected contributor capacity", () => {
     "during inventory",
     "after notice",
     "rebase",
+    "rebase before notice",
+    "rebase with comment before notice",
+    "rebase before notice with comment on retry",
+    "maintainer force-push before notice",
     "rebase after notice",
     "maintainer force-push after notice",
     "rebase with comment",
@@ -796,6 +800,15 @@ describe("protected contributor capacity", () => {
     it(`checks the same opening on the current commit after a push ${phase}`, async () => {
       const h = harness(21);
       const row = h.rows.get(21);
+      const comment = () => {
+        row.comments.push({
+          id: 801,
+          user: author,
+          body: "Checking this",
+          created_at: now,
+          updated_at: now,
+        });
+      };
       const push = () => {
         if (phase.startsWith("rebase") || phase.includes("force-push")) {
           row.timeline.push({
@@ -812,6 +825,11 @@ describe("protected contributor capacity", () => {
         row.pr.head.sha = "c".repeat(40);
         row.pr.updated_at = now;
         row.timeline.push({ event: "committed", sha: row.pr.head.sha });
+        if (phase.endsWith("on retry")) {
+          h.onComment = comment;
+        } else if (phase.includes("with comment")) {
+          comment();
+        }
       };
       if (
         phase === "before start" ||
@@ -820,19 +838,20 @@ describe("protected contributor capacity", () => {
         phase.startsWith("old")
       ) {
         push();
+      } else if (phase.includes("before notice")) {
+        const issues = h.github.rest.issues;
+        const list = issues.listComments;
+        let reads = 0;
+        issues.listComments = (params) => {
+          if (params.issue_number === 21 && ++reads === 2) {
+            push();
+          }
+          return list(params);
+        };
       } else if (phase.endsWith("after notice") || phase === "rebase with comment") {
         h.onComment = () => {
           h.onComment = null;
           push();
-          if (phase === "rebase with comment") {
-            row.comments.push({
-              id: 801,
-              user: author,
-              body: "Checking this",
-              created_at: now,
-              updated_at: now,
-            });
-          }
         };
       } else {
         const timeline = h.github.rest.issues.listEventsForTimeline;
@@ -843,10 +862,16 @@ describe("protected contributor capacity", () => {
         };
       }
       await h.run();
-      if (phase.includes("force-push") || phase === "rebase with comment") {
+      if (phase.endsWith("on retry")) {
+        assert.equal(h.writes.filter((write) => write.kind === "comment").length, 1);
+      }
+      if (phase.includes("force-push") || phase.includes("with comment")) {
         assert.deepEqual(h.closed(), []);
       } else {
         assert.deepEqual(h.closed(), [21]);
+        if (phase === "rebase before notice") {
+          assert.equal(row.comments.length, 1);
+        }
         assert.ok(row.comments.at(-1).body.includes("head=" + row.pr.head.sha));
       }
     });
