@@ -85,6 +85,7 @@ internal fun SettingsDetailScreen(
     SettingsRoute.CronJobs -> CronJobsSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Usage -> UsageSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Skills -> SkillsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = if (onOpenSidebar == null) ClawTopBarNavigation.Back else ClawTopBarNavigation.Menu, onNavigate = onOpenSidebar ?: onBack, onOpenRoute = onOpenRoute)
+    SettingsRoute.Plugins -> PluginsSettingsScreen(viewModel = viewModel, onBack = onBack, navigation = if (onOpenSidebar == null) ClawTopBarNavigation.Back else ClawTopBarNavigation.Menu, onNavigate = onOpenSidebar ?: onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.SystemAgent -> SystemAgentSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenGateway = { onOpenRoute(SettingsRoute.Gateway) }, onOpenGatewayAccess = { onOpenRoute(SettingsRoute.GatewayAccess) }, onOpenDashboard = { onOpenTab(Tab.Dashboard) })
     SettingsRoute.NodesDevices -> NodesDevicesSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Channels -> ChannelsSettingsScreen(viewModel = viewModel, onBack = onBack)

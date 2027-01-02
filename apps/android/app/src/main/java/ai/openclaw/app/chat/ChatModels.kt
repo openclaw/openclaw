@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.asJsonStringOrNull
+import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.gateway.SessionObserverDigest
 import ai.openclaw.app.gateway.isInboundMediaSource
 import kotlinx.serialization.Serializable
@@ -213,6 +214,34 @@ data class ChatMessageContent(
   val toolActivity: ChatToolActivity? = null,
   /** True when the Gateway recorded that this audio attachment was transcribed for the turn. */
   val transcribed: Boolean = false,
+  val pluginRecommendation: ChatPluginRecommendation? = null,
+  val pluginInstall: ChatPluginInstallReceipt? = null,
+)
+
+/**
+ * A plugin the Gateway attached to an assistant reply. It only names a catalog listing: whether it is
+ * installed or can be installed is always read again from the Gateway.
+ */
+@Serializable
+data class ChatPluginRecommendation(
+  val id: String,
+  val name: String,
+  val official: Boolean = false,
+  val pluginId: String? = null,
+)
+
+@Serializable
+data class ChatPluginInstallReceipt(
+  val pluginId: String,
+  val name: String,
+  val installed: Boolean,
+  val error: String? = null,
+)
+
+@Serializable
+data class ChatPluginResult(
+  val pluginId: String,
+  val summary: String,
 )
 
 /** Managed images load by artifact ID; sent uploads load by their canonical inbound reference. */
@@ -239,6 +268,9 @@ data class ChatToolActivity(
   val reviews: List<ChatCommandReview> = emptyList(),
   /** Confirmed by the Gateway when this call saved an automation. */
   val createdAutomationId: String? = null,
+  val pluginResult: ChatPluginResult? = null,
+  val askedQuestions: List<Question> = emptyList(),
+  val questionOutcome: ChatQuestionOutcome? = null,
 )
 
 @Serializable
@@ -683,6 +715,7 @@ data class ChatHistoryPosition(
   val source: String,
   val rawSeq: Long,
   val activity: ChatHistoryActivityPosition? = null,
+  val inherited: Boolean = false,
 )
 
 /**

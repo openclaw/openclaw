@@ -599,7 +599,7 @@ it
 
 it
   .skipIf(process.platform === "win32" || process.getuid?.() === 0)
-  .each(["folder", "file"] as const)(
+  .each(["folder", "file", "parent"] as const)(
   "keeps indexed notes of an unreadable %s while indexing its readable siblings",
   async (kind) => {
     const shared = path.join(fixture.paths.workspace, "shared");
@@ -609,31 +609,34 @@ it
     const cfg = fixture.createConfig({
       multimodal: stableMultimodal,
       vectorEnabled: false,
-      extraPaths: [shared],
+      extraPaths: [kind === "parent" ? locked : shared],
     });
     await publishIndex(cfg);
-    const unreadable = kind === "folder" ? locked : path.join(locked, "entry.md");
-    const relative = kind === "folder" ? "shared/locked" : "shared/locked/entry.md";
+    const unreadable =
+      kind === "parent" ? shared : kind === "folder" ? locked : path.join(locked, "entry.md");
+    const relative = kind === "file" ? "shared/locked/entry.md" : "shared/locked";
+    const sourceKind = kind === "file" ? "file" : "folder";
+    const readable = kind === "parent" ? "memory/new.md" : "shared/entry.md";
     await fs.chmod(unreadable, 0o000);
     try {
-      await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+      await fs.writeFile(path.join(fixture.paths.workspace, readable), "Alpha readable note.");
       const manager = await fixture.getFreshManager(cfg, "cli");
       try {
         await manager.sync({ reason: "cli" });
         expect(
           (await searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" })).warning,
-        ).toContain(`memory ${kind} "${relative}" (EACCES) cannot be read`);
+        ).toContain(`memory ${sourceKind} "${relative}" (EACCES) cannot be read`);
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",
-          "shared/entry.md",
+          readable,
           "shared/locked/entry.md",
         ]);
         await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(
-          `memory ${kind} "${relative}" cannot be read (EACCES) and has indexed notes${kind === "folder" ? " such as shared/locked/entry.md" : ""}`,
+          `memory ${sourceKind} "${relative}" cannot be read (EACCES) and has indexed notes${sourceKind === "folder" ? " such as shared/locked/entry.md" : ""}`,
         );
         expect((await manager.search("alpha")).map((result) => result.path).toSorted()).toEqual([
           "memory/2026-01-12.md",
-          "shared/entry.md",
+          readable,
           "shared/locked/entry.md",
         ]);
       } finally {

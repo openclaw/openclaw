@@ -747,11 +747,17 @@ async function preparePreExistingFailure(
       ciRunAttempt: primary?.run.run_attempt ?? evidence.runAttempt,
       main: qualifiedMain,
       statusId: combined[0].statusId,
+      requiredStatuses: checks.flatMap((check) =>
+        check.requiredStatus ? [check.requiredStatus] : [],
+      ),
     });
     requireEvidence(
       checks.every(
         (check) =>
           check.bucket === "pass" ||
+          securityReview.requiredStatuses?.some((status) =>
+            isDeepStrictEqual(status, check.requiredStatus),
+          ) ||
           (!primary &&
             (check === current[0] ||
               (check === combined[0] && check.statusId === securityReview.combinedStatusId))),

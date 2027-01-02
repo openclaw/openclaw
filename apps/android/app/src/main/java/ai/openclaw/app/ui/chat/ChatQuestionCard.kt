@@ -1,53 +1,69 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.desktopHandoffQuestion
 import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawOutlinedField
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
+import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.BorderStroke
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.commonmark.node.Paragraph
@@ -69,6 +85,27 @@ private fun questionMessageText(message: String): AnnotatedString =
     if (length == 0) append(message)
   }
 
+/** One pending question opens by itself. With several, the person chooses which one to answer. */
+internal class OpenQuestion(
+  private val pendingIds: List<String>,
+  private val openId: String?,
+  private val setOpenId: (String?) -> Unit,
+) {
+  fun isCollapsed(prompt: ChatQuestionPrompt): Boolean = pendingIds.size > 1 && prompt.record.id in pendingIds && prompt.record.id != openId
+
+  fun expand(prompt: ChatQuestionPrompt) = setOpenId(prompt.record.id)
+
+  fun collapse(): (() -> Unit)? = if (pendingIds.size > 1) ({ setOpenId(null) }) else null
+}
+
+@Composable
+internal fun rememberOpenQuestion(prompts: List<ChatQuestionPrompt>): OpenQuestion {
+  val pendingIds = prompts.filter { it.status() in setOf(ChatQuestionStatus.Pending, ChatQuestionStatus.Submitting) }.map { it.record.id }
+  var openId by rememberSaveable { mutableStateOf<String?>(null) }
+  LaunchedEffect(pendingIds) { pendingIds.singleOrNull()?.let { openId = it } }
+  return OpenQuestion(pendingIds, openId) { openId = it }
+}
+
 @Composable
 internal fun ChatQuestionCard(
   prompt: ChatQuestionPrompt,
@@ -77,74 +114,106 @@ internal fun ChatQuestionCard(
   onSkip: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
   onOpenDesktop: ((ChatQuestionPrompt) -> Unit)? = null,
+  openQuestion: OpenQuestion? = null,
   enabled: Boolean = true,
   scrollBody: Boolean = false,
 ) {
-  val draft = prompt.draft
   var nowMs by remember(prompt.record.id) { mutableLongStateOf(System.currentTimeMillis()) }
   val status = prompt.status(nowMs)
-  val pending = enabled && status == ChatQuestionStatus.Pending
   if (status != ChatQuestionStatus.Pending && status != ChatQuestionStatus.Submitting) {
     ChatQuestionSummary(prompt = prompt, status = status, modifier = modifier)
     return
   }
-  LaunchedEffect(prompt.record.id, prompt.record.expiresAtMs, status) {
-    while (status == ChatQuestionStatus.Pending || status == ChatQuestionStatus.Submitting) {
-      delay(1000)
-      nowMs = System.currentTimeMillis()
-    }
+  LaunchedEffect(prompt.record.id, prompt.record.expiresAtMs) {
+    delay((prompt.record.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0))
+    nowMs = System.currentTimeMillis()
+  }
+  if (openQuestion?.isCollapsed(prompt) == true) {
+    val title =
+      prompt.record.questions
+        .first()
+        .question
+    val answerLabel = nativeString("Answer: \$title", title)
+    ClawRow(
+      title = title,
+      modifier = modifier.semantics(mergeDescendants = true) { contentDescription = answerLabel },
+      detail = nativeString("Pending"),
+      icon = questionIcon(R.drawable.ic_symbol_help_outline),
+      trailing = { QuestionIcon(R.drawable.ic_symbol_edit, Modifier.size(19.dp)) },
+      onClick = { openQuestion.expand(prompt) },
+    )
+    return
   }
 
+  val pending = enabled && status == ChatQuestionStatus.Pending
+  val answers = prompt.draft.answers(prompt.record.questions)
+  var attempts by remember(prompt.record.id) { mutableIntStateOf(0) }
+  val missing = if (attempts > 0 && answers == null) prompt.record.questions.firstOrNull { prompt.draft.answers(listOf(it)) == null } else null
   Surface(
     modifier = modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(ClawTheme.radii.sheet),
-    color = ClawTheme.colors.surfaceRaised,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
+    shape = RoundedCornerShape(20.dp),
+    color = ClawTheme.colors.surface,
+    contentColor = ClawTheme.colors.text,
   ) {
-    Column(
-      modifier = Modifier.padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    Column(modifier = Modifier.padding(16.dp)) {
       Column(
         // A bounded desktop card reserves its existing actions before measuring the
         // scrollable question, so long instructions cannot push Submit below the IME.
         modifier = if (scrollBody) Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()) else Modifier,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
       ) {
-        prompt.record.message?.let { message ->
-          Text(text = remember(message) { questionMessageText(message) }, style = ClawTheme.type.body, color = ClawTheme.colors.text)
+        prompt.record.message?.takeIf { message -> prompt.record.questions.none { it.question == message } }?.let { message ->
+          Text(text = remember(message) { questionMessageText(message) }, style = ClawTheme.type.body)
         }
         if (onOpenDesktop != null && prompt.desktopHandoffQuestion() != null) {
-          TextButton(onClick = { onOpenDesktop(prompt) }, enabled = pending) {
-            Text(nativeString("Open desktop"))
-          }
+          ClawTextButton(nativeString("Open desktop"), onClick = { onOpenDesktop(prompt) }, enabled = pending)
         }
         prompt.record.questions.forEach { question ->
-          SecretStoreConsent(
-            prompt = prompt,
-            question = question,
-            enabled = pending,
-            onDraftChanged = { update -> onDraftChanged(prompt, update) },
-          )
+          SecretStoreConsent(prompt = prompt, question = question, enabled = pending, onDraftChanged = { update -> onDraftChanged(prompt, update) })
           QuestionSection(
             question = question,
-            showQuestionText = question.question != prompt.record.message,
-            draft = draft,
+            draft = prompt.draft,
             enabled = pending,
+            missingAttempt = attempts.takeIf { question == missing },
             onDraftChanged = { update -> onDraftChanged(prompt, update) },
           )
         }
       }
-      QuestionFooter(
-        prompt = prompt,
-        status = status,
-        nowMs = nowMs,
-        enabled = enabled,
-        onSubmit = onSubmit,
-        onSkip = onSkip,
-      )
+      prompt.errorText?.let { QuestionAlert(it) }
+      Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        openQuestion?.collapse()?.let { ClawPlainIconButton(questionIcon(R.drawable.ic_symbol_expand_less), nativeString("Collapse question"), it) }
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+          ClawTextButton(nativeString("Skip"), onClick = { onSkip(prompt) }, enabled = pending)
+          ClawPrimaryButton(
+            text = if (status == ChatQuestionStatus.Submitting && !prompt.skipping) nativeString("Submitting…") else nativeString("Submit"),
+            onClick = { if (answers == null) attempts++ else onSubmit(prompt, answers) },
+            enabled = pending,
+          )
+        }
+      }
     }
   }
+}
+
+@Composable
+private fun questionIcon(
+  @DrawableRes id: Int,
+): ImageVector = ImageVector.vectorResource(id)
+
+@Composable
+private fun QuestionIcon(
+  @DrawableRes id: Int,
+  modifier: Modifier = Modifier,
+) = Icon(questionIcon(id), contentDescription = null, modifier = modifier, tint = ClawTheme.colors.textMuted)
+
+@Composable
+private fun QuestionTitle(text: String) {
+  Text(text, Modifier.semantics { heading() }, style = ClawTheme.type.section, color = ClawTheme.colors.text)
+}
+
+@Composable
+private fun QuestionAlert(text: String) {
+  Text(text, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal), color = ClawTheme.colors.danger)
 }
 
 @Composable
@@ -164,11 +233,8 @@ private fun SecretStoreConsent(
     Text(
       text = nativeString("Stores \$name as \$kind", store.name, if (store.kind == "secret") nativeString("Protected secret") else nativeString("Agent-readable environment")),
       style = ClawTheme.type.body,
-      color = ClawTheme.colors.text,
     )
-    store.reason?.takeIf { it.isNotEmpty() }?.let {
-      Text(text = it, style = ClawTheme.type.body, color = ClawTheme.colors.text)
-    }
+    store.reason?.takeIf { it.isNotEmpty() }?.let { Text(text = it, style = ClawTheme.type.body, color = ClawTheme.colors.text) }
     question.secretStoreExisting?.let { existing ->
       val updated = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(existing.updatedAtMs))
       Text(
@@ -182,16 +248,13 @@ private fun SecretStoreConsent(
       }
     }
     if (store.kind == "secret") {
-      OutlinedTextField(
+      ClawOutlinedField(
+        label = nativeString("Allowed HTTPS hosts"),
         value = prompt.draft.secretStoreAllowedHostsText ?: store.allowedHosts.orEmpty().joinToString(", "),
         onValueChange = { value -> onDraftChanged { it.copy(secretStoreAllowedHostsText = value) } },
-        modifier = Modifier.fillMaxWidth(),
         enabled = enabled,
-        label = { Text(nativeString("Allowed HTTPS hosts"), style = ClawTheme.type.body.copy(fontSize = LocalTextStyle.current.fontSize)) },
-        placeholder = { Text(nativeString("api.example.com, uploads.example.com"), style = ClawTheme.type.body) },
-        textStyle = ClawTheme.type.body,
+        placeholder = nativeString("api.example.com, uploads.example.com"),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        maxLines = 4,
       )
       Text(
         text = nativeString("Exact hostnames only, separated by commas or spaces. Leave empty for config SecretRefs without proxy use."),
@@ -202,37 +265,18 @@ private fun SecretStoreConsent(
   }
 }
 
+/** The read-only record a question leaves in its turn. */
 @Composable
 private fun ChatQuestionSummary(
   prompt: ChatQuestionPrompt,
   status: ChatQuestionStatus,
   modifier: Modifier = Modifier,
 ) {
-  Surface(
-    modifier = modifier.fillMaxWidth(),
-    shape = RoundedCornerShape(ClawTheme.radii.row),
-    color = ClawTheme.colors.surfaceRaised,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-  ) {
-    Column(
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      prompt.record.questions.forEach { question ->
-        Column {
-          Text(
-            text = question.header + ':',
-            style = ClawTheme.type.caption,
-            color = ClawTheme.colors.text,
-            fontWeight = FontWeight.SemiBold,
-          )
-          Text(
-            text = terminalQuestionAnswer(prompt, question, status),
-            style = ClawTheme.type.caption,
-            color = ClawTheme.colors.textMuted,
-          )
-        }
-      }
+  Column(modifier = modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Text(questionStatusLabel(status), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal), color = ClawTheme.colors.textMuted)
+    prompt.record.questions.forEach { question ->
+      QuestionTitle(question.question)
+      submittedAnswer(prompt, question, status)?.let { Text(it, style = ClawTheme.type.body, color = ClawTheme.colors.text) }
     }
   }
 }
@@ -240,130 +284,119 @@ private fun ChatQuestionSummary(
 @Composable
 private fun QuestionSection(
   question: Question,
-  showQuestionText: Boolean,
   draft: ChatQuestionDraft,
   enabled: Boolean,
+  missingAttempt: Int?,
   onDraftChanged: ((ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
 ) {
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text(
-      text = question.header.uppercase(),
-      style = ClawTheme.type.caption,
-      color = ClawTheme.colors.text,
-      fontWeight = FontWeight.SemiBold,
-    )
-    if (showQuestionText) {
-      Text(text = question.question, style = ClawTheme.type.body, color = ClawTheme.colors.text)
-    }
+  val secret = question.isSecret == true
+  val freeText = question.options.isEmpty()
+  val other = freeText || draft.usesOther(question)
+  val focus = remember { FocusRequester() }
+  var choseOther by remember { mutableStateOf(false) }
+  LaunchedEffect(missingAttempt, choseOther) {
+    if (other && (missingAttempt != null || choseOther)) focus.requestFocus()
+  }
+  Column {
+    QuestionTitle(question.question)
     question.options.forEach { option ->
-      val selected = (option.value ?: option.label) in draft.selectedOptions[question.questionId].orEmpty()
-      Surface(
-        onClick = { onDraftChanged { it.toggle(question, option.value ?: option.label) } },
-        modifier =
-          Modifier.semantics {
-            if (question.multiSelect == true) {
-              role = Role.Checkbox
-              toggleableState = if (selected) ToggleableState.On else ToggleableState.Off
-            } else {
-              role = Role.RadioButton
-              this.selected = selected
-            }
-          },
+      val value = option.value ?: option.label
+      QuestionChoice(
+        label = option.label,
+        detail = option.description?.takeIf { it.isNotBlank() },
+        multiple = question.multiSelect == true,
+        selected = value in draft.selectedOptions[question.questionId].orEmpty(),
         enabled = enabled,
-        shape = RoundedCornerShape(ClawTheme.radii.row),
-        color = if (selected) ClawTheme.colors.surfacePressed else ClawTheme.colors.surface,
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.Top,
-        ) {
-          if (question.multiSelect == true) {
-            Checkbox(checked = selected, onCheckedChange = null, enabled = enabled)
-          } else {
-            RadioButton(selected = selected, onClick = null, enabled = enabled)
-          }
-          Spacer(Modifier.width(6.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Text(text = option.label, style = ClawTheme.type.body, color = ClawTheme.colors.text)
-            option.description?.takeIf { it.isNotBlank() }?.let { description ->
-              Text(text = description, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-            }
-          }
-        }
+        choseOther = false
+        onDraftChanged { it.toggle(question, value) }
       }
     }
-    if (question.options.isEmpty() || question.isOther == true) {
-      val secret = question.isSecret == true
-      OutlinedTextField(
+    if (!freeText && question.isOther == true) {
+      QuestionChoice(nativeString("Something else"), detail = null, multiple = question.multiSelect == true, selected = other, enabled = enabled) {
+        choseOther = true
+        onDraftChanged { it.toggleOther(question) }
+      }
+    }
+    if (other) {
+      ClawOutlinedField(
+        label = if (secret) nativeString("Secret value") else nativeString("Your answer"),
         value = draft.otherText[question.questionId].orEmpty(),
         onValueChange = { value -> onDraftChanged { it.setOther(question, value) } },
-        modifier = Modifier.fillMaxWidth(),
         enabled = enabled,
-        label = { Text(if (secret) nativeString("Secret value") else nativeString("Other answer")) },
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        modifier = Modifier.padding(vertical = 8.dp).focusRequester(focus),
+        secret = secret,
         keyboardOptions =
           if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        minLines = 1,
-        maxLines = if (secret) 1 else 4,
       )
     }
+    if (missingAttempt != null) QuestionAlert(nativeString("Enter an answer or choose an option."))
   }
 }
 
 @Composable
-private fun QuestionFooter(
-  prompt: ChatQuestionPrompt,
-  status: ChatQuestionStatus,
-  nowMs: Long,
+private fun QuestionChoice(
+  label: String,
+  detail: String?,
+  multiple: Boolean,
+  selected: Boolean,
   enabled: Boolean,
-  onSubmit: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
-  onSkip: (ChatQuestionPrompt) -> Unit,
+  onClick: () -> Unit,
 ) {
-  val answers = prompt.draft.answers(prompt.record.questions)
-  Row(verticalAlignment = Alignment.CenterVertically) {
-    Text(
-      text = questionCountdown(prompt.record.expiresAtMs, nowMs),
-      style = ClawTheme.type.caption,
-      color = ClawTheme.colors.textMuted,
-    )
-    Spacer(Modifier.weight(1f))
-    TextButton(
-      onClick = { onSkip(prompt) },
-      enabled = enabled && status == ChatQuestionStatus.Pending,
-    ) {
-      Text(nativeString("Skip"))
+  val behavior =
+    if (multiple) {
+      Modifier.toggleable(value = selected, enabled = enabled, role = Role.Checkbox) { onClick() }
+    } else {
+      Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
     }
-    ClawPrimaryButton(
-      text =
-        if (status == ChatQuestionStatus.Submitting && !prompt.skipping) {
-          nativeString("Submitting…")
-        } else {
-          nativeString("Submit")
-        },
-      onClick = { answers?.let { onSubmit(prompt, it) } },
-      enabled = enabled && answers != null && status == ChatQuestionStatus.Pending,
-    )
-  }
-  prompt.errorText?.let { error ->
-    Text(text = error, style = ClawTheme.type.caption, color = ClawTheme.colors.danger)
+  val icon =
+    when {
+      multiple && selected -> R.drawable.ic_symbol_check_box
+      multiple -> R.drawable.ic_symbol_check_box_outline_blank
+      selected -> R.drawable.ic_symbol_radio_button_checked
+      else -> R.drawable.ic_symbol_radio_button_unchecked
+    }
+  Row(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(ClawTheme.radii.card))
+        .then(behavior)
+        .heightIn(min = ClawTheme.spacing.row)
+        .padding(horizontal = 8.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { QuestionIcon(icon, Modifier.size(ClawTheme.spacing.rowIcon)) }
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+      Text(label, style = ClawTheme.type.body)
+      detail?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
+    }
   }
 }
 
-internal fun terminalQuestionAnswer(
+private fun questionStatusLabel(status: ChatQuestionStatus): String =
+  when (status) {
+    ChatQuestionStatus.Cancelled -> nativeString("Skipped")
+    ChatQuestionStatus.Expired -> nativeString("Question expired")
+    ChatQuestionStatus.Unavailable -> nativeString("Unavailable")
+    ChatQuestionStatus.AnsweredElsewhere -> nativeString("Answered elsewhere")
+    else -> nativeString("Answered")
+  }
+
+/** Secret answers are never echoed. */
+internal fun submittedAnswer(
   prompt: ChatQuestionPrompt,
   question: Question,
   status: ChatQuestionStatus,
-): String {
-  if (status == ChatQuestionStatus.Cancelled) return nativeString("Skipped")
-  if (status == ChatQuestionStatus.Expired) return nativeString("Expired")
-  if (status == ChatQuestionStatus.Unavailable) return nativeString("Unavailable")
-  // Secret terminal summaries never echo submitted answer text.
-  if (question.isSecret != true) {
-    prompt.record.answers?.answers?.get(question.questionId)?.takeIf { it.isNotEmpty() }?.let {
-      return it.joinToString(", ") { value -> question.options.firstOrNull { option -> (option.value ?: option.label) == value }?.label ?: value }
-    }
-  }
-  return if (status == ChatQuestionStatus.AnsweredElsewhere) nativeString("Answered elsewhere") else nativeString("Answered")
+): String? {
+  if (question.isSecret == true || status !in setOf(ChatQuestionStatus.Answered, ChatQuestionStatus.AnsweredElsewhere)) return null
+  val values =
+    prompt.record.answers
+      ?.answers
+      ?.get(question.questionId)
+      ?.takeIf { it.isNotEmpty() } ?: return null
+  return values.joinToString(", ") { value -> question.options.firstOrNull { (it.value ?: it.label) == value }?.label ?: value }
 }
 
 internal fun questionCountdown(

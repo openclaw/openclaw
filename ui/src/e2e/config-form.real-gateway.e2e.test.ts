@@ -396,4 +396,89 @@ suite.define(() => {
       }
     });
   });
+
+  it.each([
+    { lost: "request", label: "Debug", level: "debug" },
+    { lost: "answer", label: "Warn", level: "warn" },
+  ])("saves a setting once when the connection drops with the $lost", async ({ lost, ...to }) => {
+    const owner = instance;
+    if (!owner) {
+      throw new Error("Config Gateway fixture was not started");
+    }
+    const handoff = await owner.cli(["dashboard", "--json"]);
+    const browserUrl = String(record(JSON.parse(handoff.stdout)).browserUrl);
+    const url = new URL("settings/advanced?section=logging", browserUrl);
+    url.hash = new URL(browserUrl).hash;
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const saves: unknown[] = [];
+      let connections = 0;
+      let connectionsAtDrop: number | undefined;
+      await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
+        connections++;
+        const server = socket.connectToServer();
+        const frames = new ControlUiWebSocketFrames();
+        let saveId: unknown;
+        const drop = async () => {
+          connectionsAtDrop = connections;
+          const loss = { code: 3999, reason: "fixture link loss" };
+          await server.close(loss);
+          await socket.close(loss);
+        };
+        socket.onMessage((message) => {
+          frames.sent(message);
+          const frame = record(JSON.parse(message.toString()));
+          if (frame.type === "req" && frame.method === "config.set") {
+            saves.push(record(frame.params).baseHash);
+            if (connectionsAtDrop === undefined) {
+              saveId = frame.id;
+              if (lost === "request") {
+                void drop();
+                return;
+              }
+            }
+          }
+          server.send(message);
+        });
+        server.onMessage((message) => {
+          const observed = frames.received(message);
+          if (saveId !== undefined && observed?.responseId === saveId) {
+            if (connectionsAtDrop === undefined) {
+              void drop();
+            }
+            return;
+          }
+          socket.send(message);
+        });
+      });
+      expect((await page.goto(url.href))?.status()).toBe(200);
+      await waitForControlUiGatewayReady(page);
+      const level = page.getByRole("combobox", { name: "Log level", exact: true });
+      await level.selectOption({ label: to.label });
+      await expect.poll(() => connectionsAtDrop, { timeout: 30_000 }).toBeDefined();
+      await expect.poll(() => connections, { timeout: 60_000 }).toBeGreaterThan(connectionsAtDrop!);
+      await waitForControlUiGatewayReady(page);
+      try {
+        await expect
+          .poll(
+            () =>
+              evaluateControlUiContext(page, (app) => ({
+                dirty: app.runtimeConfig.state.configFormDirty,
+                error: app.runtimeConfig.state.lastError,
+              })),
+            { timeout: 20_000 },
+          )
+          .toEqual({ dirty: false, error: null });
+      } finally {
+        await page.screenshot({
+          path: path.join(suite.artifactDir, `setting-${lost}.png`),
+          animations: "disabled",
+        });
+      }
+      const stored = await owner.cli(["config", "get", "logging.level", "--json"]);
+      expect(JSON.parse(stored.stdout)).toBe(to.level);
+      expect(await level.locator("option:checked").textContent()).toBe(to.label);
+      expect(saves).toHaveLength(lost === "request" ? 2 : 1);
+      expect(new Set(saves).size).toBe(1);
+    });
+  });
 });
