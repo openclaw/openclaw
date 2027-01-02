@@ -185,7 +185,7 @@ it.each(
     const qualified = Promise.withResolvers<void>();
     using admission = vi
       .spyOn(runtimeAdmission, "admitSandboxSkillRuntime")
-      .mockImplementation(async ({ backend }) => {
+      .mockImplementation(async ({ backend, requiredRuntime }) => {
         if (!backend) {
           return { kind: "pending", reason: "Reporter needs the engine." };
         }
@@ -194,6 +194,9 @@ it.each(
           await qualified.promise;
         }
         const selected = seeding ? "node" : family;
+        if (requiredRuntime && requiredRuntime.family !== selected) {
+          return { kind: "pending", reason: "The original Node executable is gone." };
+        }
         return {
           kind: "installed",
           family: selected,
@@ -248,7 +251,7 @@ it.each(
         includeCodeModeSkills: true,
         resolveSkillEnvironment: false,
       });
-      expect(embedded.installedSkills.map((skill) => skill.name)).toEqual(
+      expect(embedded.installedSkills.map((entry) => entry.name)).toEqual(
         retained ? ["report"] : [],
       );
       expect(embedded.skillsPrompt).toContain("report");
@@ -334,11 +337,20 @@ it.each(
         content: expect.stringContaining(executable),
       });
       expect(sandbox.startingSkills).toBeUndefined();
-      expect(embedded.installedSkills.map((skill) => skill.name)).toEqual(
+      expect(embedded.installedSkills.map((entry) => entry.name)).toEqual(
         retained ? ["report"] : [],
       );
       expect(packageRoot).toHaveBeenCalled();
-      expect(admission).toHaveBeenCalledTimes(2);
+      expect(
+        admission.mock.calls.map(([{ backend, requiredRuntime }]) => [
+          backend?.id,
+          requiredRuntime?.executable,
+        ]),
+      ).toEqual([
+        [undefined, undefined],
+        ...(retained ? [[engine, "/usr/bin/node"]] : []),
+        [engine, undefined],
+      ]);
     } finally {
       qualified.resolve();
       start.resolve(startedBackend({ id: engine }));
