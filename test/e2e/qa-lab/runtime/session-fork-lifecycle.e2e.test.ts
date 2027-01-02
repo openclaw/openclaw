@@ -65,6 +65,21 @@ async function fork(gateway: QaGatewayChild, parentSessionKey: string, key: stri
   });
 }
 
+async function moveToTopLevel(gateway: QaGatewayChild, key: string) {
+  const { sessionId: expectedSessionId } = await page(gateway, key);
+  await gateway.call("sessions.patch", { key, expectedSessionId, sidebarRoot: true });
+}
+
+async function waitForArchived(gateway: QaGatewayChild, key: string, archived: boolean) {
+  await vi.waitFor(
+    async () =>
+      expect(await gateway.call("sessions.describe", { key })).toMatchObject({
+        session: { archived },
+      }),
+    { timeout: 10_000 },
+  );
+}
+
 async function turn(gateway: QaGatewayChild, sessionKey: string, message: string) {
   const sent = await sendChat(gateway, sessionKey, message);
   const result = await waitForRun(gateway, sent.runId);
@@ -294,12 +309,14 @@ it(
         expectedSessionId: original.sessionId,
         archived: true,
       });
+      await waitForArchived(gateway, nested, true);
       expect(texts(await page(gateway, side))).toEqual(extended);
       await gateway.call("sessions.patch", {
         key: parent,
         expectedSessionId: original.sessionId,
         archived: false,
       });
+      await waitForArchived(gateway, nested, false);
       expect(texts(await page(gateway, parent))).toEqual(source);
       expect(await gateway.call("sessions.compact", { key: parent, maxLines: 2 })).toMatchObject({
         compacted: true,
@@ -314,6 +331,7 @@ it(
       await fork(gateway, parent, fresh);
       expect(texts(await page(gateway, fresh))).toEqual([]);
       expect(texts(await page(gateway, side))).toEqual(extended);
+      await moveToTopLevel(gateway, nested);
       expect(
         await gateway.call("sessions.delete", {
           key: side,
@@ -608,7 +626,12 @@ it(
         for (const leaf of leaves) {
           survivors.set(leaf, [...history]);
         }
-        await Promise.all([...leaves, next].map((child) => fork(gateway, key, child)));
+        await Promise.all(
+          [...leaves, next].map(async (child) => {
+            await fork(gateway, key, child);
+            await moveToTopLevel(gateway, child);
+          }),
+        );
         key = next;
       }
       survivors.set(key, history);
@@ -675,6 +698,7 @@ it.for(["default", "v2"] as const)(
             );
             expect(checked.found).toBe(true);
           });
+          await moveToTopLevel(gateway, side);
           expect(
             await gateway.call("sessions.delete", {
               key: parent,
@@ -723,6 +747,7 @@ it(
         const child = await page(gateway, side);
         await turn(gateway, parent, "StandardParentOnly");
         await turn(gateway, side, "StandardChildOnly");
+        await moveToTopLevel(gateway, side);
         const source = await page(gateway, parent);
         expect(
           await gateway.call("sessions.delete", {

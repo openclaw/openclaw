@@ -15,6 +15,7 @@ import {
   assertSafeSessionSqliteMigrationDirectory,
   findLatestFailedSessionSqliteMigrationManifest,
   resolveSessionSqliteMigrationRunsDir,
+  sessionSqliteMigrationTargetKey,
   writeSessionSqliteMigrationManifest,
   type SessionSqliteMigrationTargetInput,
 } from "../infra/session-sqlite-migration-manifest.js";
@@ -58,6 +59,7 @@ import { restoreSessionSqliteMigrationRun } from "./doctor-session-sqlite-restor
 import {
   createDoctorSessionSqliteTargetReport,
   type DoctorSessionSqliteReport,
+  type DoctorSessionSqliteRestoreReport,
   type DoctorSessionSqliteTargetReport,
 } from "./doctor-session-sqlite-types.js";
 
@@ -147,17 +149,19 @@ export async function recoverDoctorSessionSqliteTargets(params: {
       ),
     ]);
   }
+  const byTarget = new Map<string, DoctorSessionSqliteRestoreReport>();
   const restore = await restoreSessionSqliteMigrationRun({
+    byTarget,
     env: params.env,
     manifestPath: failedRun.manifestPath,
     trustedTargets,
   });
   const targetReports: DoctorSessionSqliteTargetReport[] = [];
+  const failedKeys = new Set(failedRun.targets.map(sessionSqliteMigrationTargetKey));
   const recoveryTargets = trustedTargets.filter(
     (target) =>
-      failedRun.targets.some(
-        (failed) => failed.agentId === target.agentId && failed.storePath === target.storePath,
-      ) || params.historicalArchiveStores?.has(target.storePath),
+      failedKeys.has(sessionSqliteMigrationTargetKey(target)) ||
+      params.historicalArchiveStores?.has(target.storePath),
   );
   for (const manifestTarget of recoveryTargets) {
     try {
@@ -179,19 +183,27 @@ export async function recoverDoctorSessionSqliteTargets(params: {
       );
     }
   }
-  const reportTarget =
-    targetReports[0] ?? createSyntheticRecoverTargetReport(params.env, failedRun.manifestPath);
-  reportTarget.restore = restore;
-  for (const conflict of restore.conflicts) {
-    reportTarget.issues.push({
-      code: "restore_conflict",
-      message: `${conflict.sourcePath}: ${conflict.reason}`,
-    });
+  if (targetReports.length === 0) {
+    const synthetic = createSyntheticRecoverTargetReport(params.env, failedRun.manifestPath);
+    targetReports.push(synthetic);
+    byTarget.set(sessionSqliteMigrationTargetKey(synthetic), restore);
+  } else if (byTarget.size === 0 && failedRun.targets[0]) {
+    byTarget.set(sessionSqliteMigrationTargetKey(failedRun.targets[0]), restore);
   }
-  const report = summarizeDoctorSessionSqliteReport(
-    "recover",
-    targetReports.length > 0 ? targetReports : [reportTarget],
-  );
+  for (const target of targetReports) {
+    const result = byTarget.get(sessionSqliteMigrationTargetKey(target));
+    if (!result) {
+      continue;
+    }
+    target.restore = result;
+    for (const conflict of result.conflicts) {
+      target.issues.push({
+        code: "restore_conflict",
+        message: `${conflict.sourcePath}: ${conflict.reason}`,
+      });
+    }
+  }
+  const report = summarizeDoctorSessionSqliteReport("recover", targetReports);
   if (report.totals.issues === 0) {
     report.migrationRun = {
       manifestPath: failedRun.manifestPath,

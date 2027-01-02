@@ -241,7 +241,7 @@ export function registerModelsCli(program: Command) {
     "after",
     "\nPersonal accounts belong to your signed-in person, not an agent. New sessions use the selected default; existing sessions keep their account. Shared credentials remain under `models auth`.\n",
   );
-  accounts.action(() => accounts.help());
+  applyParentDefaultHelpAction(accounts);
 
   const run = async (
     command: Command,

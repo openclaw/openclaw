@@ -16,7 +16,15 @@ export function classifyPullRequestCandidateLabels(
 ): string[];
 export function runBarnacleAutoResponse(options: {
   github: unknown;
+  checksGithub?: unknown;
   context: unknown;
   core?: Pick<Console, "info">;
   expectedAppId: number;
+  runAttempt?: number;
 }): Promise<void>;
+
+export function isCapacityExempt(
+  github: unknown,
+  context: unknown,
+  target: unknown,
+): Promise<boolean>;

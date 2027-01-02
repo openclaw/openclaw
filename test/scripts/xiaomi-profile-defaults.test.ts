@@ -1,6 +1,7 @@
 import { applyProviderPayloadHook, buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
 import { assert, expect, it } from "vitest";
+import { configureAiTransportRuntimeHost } from "../../src/agents/ai-transport-runtime-host.js";
 import { configuredModelCatalogEntry } from "../../src/agents/model-catalog-entry.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
@@ -169,6 +170,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   expect(low).toStrictEqual({ requestedLevel: "low", level: "low", supported: true });
   expect(resolveThinkingSelection({ ...configured, level: "off" })).toStrictEqual(off);
 
+  configureAiTransportRuntimeHost();
   const wire = makeProviderModelFixture<"openai-completions">({
     provider,
     id: modelId,
@@ -181,10 +183,7 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     messages: [{ role: "user" as const, content: "hello", timestamp: 0 }],
   };
   const promptBytes = JSON.stringify([
-    {
-      role: provider === "xiaomi-token-plan" ? "developer" : "system",
-      content: wireContext.systemPrompt,
-    },
+    { role: "system", content: wireContext.systemPrompt },
     { role: "user", content: wireContext.messages[0]!.content },
   ]);
   const requests: unknown[] = [];

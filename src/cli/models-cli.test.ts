@@ -307,6 +307,37 @@ describe("models cli", () => {
   });
 
   it.each([
+    ["models", "accounts", "--json"],
+    ["models", "--json", "accounts"],
+  ])("reports a missing account subcommand as JSON for %j", async (...argv) => {
+    const help = vi.fn();
+    const program = new Command()
+      .enablePositionalOptions()
+      .exitOverride()
+      .configureOutput({ writeOut: help });
+    registerModelsCli(program);
+    const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const originalExitCode = process.exitCode;
+    try {
+      await program.parseAsync(argv, { from: "user" });
+      expect(help).not.toHaveBeenCalled();
+      expect(writeJson).toHaveBeenCalledWith(
+        {
+          ok: false,
+          error: {
+            type: "cli_error",
+            message: expect.stringContaining("models accounts --help"),
+          },
+        },
+        2,
+      );
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = originalExitCode;
+    }
+  });
+
+  it.each([
     ["use personal-account", { action: "use", authProfileId: "personal-account" }],
     ["clear-default anthropic", { action: "clear-default", provider: "anthropic" }],
   ] as const)("resolves personal-account Gateway options for %s", async (args, expected) => {

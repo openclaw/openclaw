@@ -248,8 +248,14 @@ it.each([
   { reason: "send", clientRunId: "another-run" },
   { reason: "agent.input.queued" },
   { reason: "send", reconnect: true },
-])("reads fresh history during a reply for %j", async ({ reconnect, ...notice }) => {
+  { reason: "send", placement: { state: "requested" } },
+  { reason: "send", placement: { state: "active", workspaceResultReconciling: true } },
+])("reads fresh history during a reply for %j", async ({ reconnect, placement, ...notice }) => {
   const { state, row, request } = await sendAndObserve(15);
+  state.sessionsResult = sessionsResult({
+    ...row,
+    placement: placement as GatewaySessionRow["placement"],
+  });
   if (reconnect) {
     state.connectionEpoch++;
   }

@@ -694,6 +694,35 @@ function projectBaselineReport(
   };
 }
 
+function windowSourceQuery(
+  params: { agentId: string; startMs: number },
+  countedRules: RawBuilder<unknown>,
+  internal: RawBuilder<unknown>,
+  dirtySessionIds?: readonly string[],
+): RawBuilder<WindowSourceRow> {
+  const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
+  const sessionFilter =
+    dirtySessionIds === undefined
+      ? sql``
+      : sql`w.session_id IN ${sqliteStringSet(dirtySessionIds)} AND `;
+  return /* kysely-allow-raw: single-pass range scan of session_windows joined via existing rollup_key index. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<WindowSourceRow>`
+    SELECT w.session_id, w.transcript_updated_at AS mtime_ms,
+      s.source_id, coalesce(s.scanned_at, 0) AS scanned_at,
+      CASE WHEN s.source_id IS NULL OR NOT ${countedRules} THEN 2
+        WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
+        WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
+          (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
+        ELSE 0 END AS state
+    FROM session_windows w
+    LEFT JOIN session_usage_sources s
+      ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
+      AND s.rollup_key < ${sourcePrefix} || w.session_id || ';'
+      AND +s.session_id = w.session_id
+    LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
+    WHERE ${sessionFilter}w.transcript_updated_at >= ${params.startMs}
+      AND NOT ${internal}`;
+}
+
 function tryUpdateBaselineIncrementally(
   db: EngineConnection,
   baseline: CreatorsBaseline,
@@ -827,28 +856,11 @@ function tryUpdateBaselineIncrementally(
   }
 
   const dirtyIdList = [...dirtySessionIds];
-  const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
   const usageFrom = params.includeUntimestamped ? UNTIMESTAMPED_USAGE_QUARTER : params.startMs;
 
-  const winRows = helpers.runStatement<WindowSourceRow>(
+  const winRows = helpers.runStatement(
     db,
-    /* kysely-allow-raw: targeted primary-key lookup of dirty session_windows + usage source state. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<WindowSourceRow>`
-      SELECT w.session_id, w.transcript_updated_at AS mtime_ms,
-        s.source_id, coalesce(s.scanned_at, 0) AS scanned_at,
-        CASE WHEN s.source_id IS NULL OR NOT ${helpers.countedRules} THEN 2
-          WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
-          WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
-            (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
-          ELSE 0 END AS state
-      FROM session_windows w
-      LEFT JOIN session_usage_sources s
-        ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
-        AND s.rollup_key < ${sourcePrefix} || w.session_id || ';'
-        AND +s.session_id = w.session_id
-      LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
-      WHERE w.session_id IN ${sqliteStringSet(dirtyIdList)}
-        AND w.transcript_updated_at >= ${params.startMs}
-        AND NOT ${internal}`,
+    windowSourceQuery(params, helpers.countedRules, internal, dirtyIdList),
   );
 
   const presentWindowIds = new Set<string>();
@@ -1193,7 +1205,6 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
   }
 
   const usageFrom = params.includeUntimestamped ? UNTIMESTAMPED_USAGE_QUARTER : params.startMs;
-  const sourcePrefix = `sqlite:${normalizeAgentId(params.agentId)}:`;
   const dayStarts = params.dayStarts;
   const dayStep = dayStarts.length > 1 ? dayStarts[1]! - dayStarts[0]! : 0;
   const evenDays = dayStarts.every((start, index) => start === dayStarts[0]! + index * dayStep);
@@ -1202,22 +1213,7 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
   const windowMtimes = new Map<string, number>();
   let maxWindowMtimeMs = 0;
   if (hasRows) {
-    const winQuery = /* kysely-allow-raw: single-pass range scan of session_windows joined via existing rollup_key index. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<WindowSourceRow>`
-      SELECT w.session_id, w.transcript_updated_at AS mtime_ms,
-        s.source_id, coalesce(s.scanned_at, 0) AS scanned_at,
-        CASE WHEN s.source_id IS NULL OR NOT ${helpers.countedRules} THEN 2
-          WHEN s.checkpoint_generation IS NOT rw.generation THEN 1
-          WHEN w.transcript_updated_at > coalesce(s.scanned_at, 0) AND s.applied_seq <
-            (SELECT max(e.seq) FROM transcript_events e WHERE e.session_id = w.session_id) THEN 1
-          ELSE 0 END AS state
-      FROM session_windows w
-      LEFT JOIN session_usage_sources s
-        ON s.rollup_key >= ${sourcePrefix} || w.session_id || ':'
-        AND s.rollup_key < ${sourcePrefix} || w.session_id || ';'
-        AND +s.session_id = w.session_id
-      LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
-      WHERE w.transcript_updated_at >= ${params.startMs}
-        AND NOT ${internal}`;
+    const winQuery = windowSourceQuery(params, helpers.countedRules, internal);
     for (const row of helpers.iterateStatement(db, winQuery)) {
       windowMtimes.set(row.session_id, row.mtime_ms);
       if (row.mtime_ms > maxWindowMtimeMs) {

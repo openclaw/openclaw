@@ -146,7 +146,9 @@ const mocks = await vi.hoisted(async () => {
       ): Promise<{ payloads?: Array<{ text?: string }> }> => ({ payloads: [] }),
     ),
     resolveRealtimeVoiceAgentContextInstructionsMock:
-      vi.fn<(...args: unknown[]) => Promise<string>>(),
+      vi.fn<
+        typeof import("openclaw/plugin-sdk/realtime-bootstrap-context").resolveRealtimeVoiceAgentContextInstructions
+      >(),
     resolveVoiceIngressWithParticipantsMock: vi.fn() as Mock,
     transcribeAudioFileMock: vi.fn<PluginRuntime["mediaUnderstanding"]["transcribeAudioFile"]>(),
     prepareTtsRequestMock: vi.fn(async ({ cfg, text }: { cfg: unknown; text: string }) => ({

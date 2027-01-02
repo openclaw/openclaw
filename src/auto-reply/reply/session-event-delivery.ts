@@ -125,7 +125,12 @@ export function createSessionEventReplyDelivery(params: {
     },
     async deliver(payload, kind, replyPayloadHooked = false) {
       await params.prepareCurrent();
-      if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
+      if (
+        kind === "final" &&
+        payload.text &&
+        !payload.isReasoning &&
+        (!payload.isStatusNotice || payload.isError)
+      ) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       let route: DeliveryContext | undefined;

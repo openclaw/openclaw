@@ -1,4 +1,5 @@
-import { readPersistedMediaImageLayout } from "../agents/embedded-agent-runner/run/prompt-image-metadata.js";
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readUnsentTurnRecordings } from "../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
@@ -10,6 +11,44 @@ import {
   type MediaFact,
 } from "./media-facts.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
+
+export type MediaImageLayout = {
+  slots: Array<{ kind: "inline" | "offloaded"; factIndex?: number }>;
+  suppressedFactIndexes?: number[];
+};
+
+export function readPersistedMediaImageLayout(message: object): MediaImageLayout | undefined {
+  const record = asOptionalRecord(
+    asOptionalRecord(Reflect.get(message, "__openclaw"))?.mediaImageLayout,
+  );
+  if (!record) {
+    return undefined;
+  }
+  const slots = Array.isArray(record.slots)
+    ? record.slots.flatMap((entry) => {
+        const slot = asOptionalRecord(entry);
+        if (slot?.kind !== "inline" && slot?.kind !== "offloaded") {
+          return [];
+        }
+        const kind: MediaImageLayout["slots"][number]["kind"] = slot.kind;
+        const factIndex = asSafeIntegerInRange(slot.factIndex, { min: 0 });
+        return [
+          {
+            kind,
+            ...(factIndex !== undefined ? { factIndex } : {}),
+          },
+        ];
+      })
+    : [];
+  const suppressedFactIndexes = Array.isArray(record.suppressedFactIndexes)
+    ? record.suppressedFactIndexes.filter(
+        (entry): entry is number => asSafeIntegerInRange(entry, { min: 0 }) !== undefined,
+      )
+    : [];
+  return slots.length > 0 || suppressedFactIndexes.length > 0
+    ? { slots, suppressedFactIndexes }
+    : undefined;
+}
 
 type PromptInput = {
   images?: readonly unknown[];

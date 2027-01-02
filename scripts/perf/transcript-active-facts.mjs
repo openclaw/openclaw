@@ -6,6 +6,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { resolveFixturePath } from "./fixture-path.mts";
+import { createFixtureRandomBytes } from "./fixture-random.mts";
 import {
   elapsed,
   insertHeader,
@@ -24,47 +25,8 @@ const emit = (item) => console.log(JSON.stringify(item));
 const compress = (raw) =>
   zstdCompressSync(raw, { params: { [constants.ZSTD_c_compressionLevel]: 3 } });
 
-function historicalPayloadHex() {
-  const state = new Uint32Array(624);
-  state[0] = 19650218;
-  const mix = (x, factor) => Math.imul(x ^ (x >>> 30), factor);
-  for (let i = 1; i < state.length; i++) {
-    state[i] = mix(state[i - 1], 1812433253) + i;
-  }
-  let index = 1;
-  for (let step = 0; step < 2 * state.length - 1; step++) {
-    const seeding = step < state.length;
-    state[index] =
-      (state[index] ^ mix(state[index - 1], seeding ? 1664525 : 1566083941)) +
-      (seeding ? 696 : -index);
-    if (++index === state.length) {
-      state[0] = state.at(-1);
-      index = 1;
-    }
-  }
-  state[0] = 0x80000000;
-  index = 0;
-  return (size) => {
-    const bytes = Buffer.alloc(size / 2);
-    for (let offset = 0; offset < size; offset += 4) {
-      const next = (index + 1) % state.length;
-      const bits = (state[index] & 0x80000000) | (state[next] & 0x7fffffff);
-      let word = state[(index + 397) % state.length] ^ (bits >>> 1) ^ (bits & 1 ? 0x9908b0df : 0);
-      state[index] = word;
-      index = next;
-      if (offset < bytes.length) {
-        word ^= word >>> 11;
-        word ^= (word << 7) & 0x9d2c5680;
-        word ^= (word << 15) & 0xefc60000;
-        bytes.writeUInt32LE((word ^ (word >>> 18)) >>> 0, offset);
-      }
-    }
-    return bytes.toString("hex");
-  };
-}
-
 function payloadPool(mode) {
-  const syntheticPayload = historicalPayloadHex();
+  const draw = createFixtureRandomBytes(696);
   const pool = { message: [], custom: [] };
   for (const type of ["message", "custom"]) {
     for (let percentile = 0; percentile < 100; percentile++) {
@@ -77,7 +39,10 @@ function payloadPool(mode) {
       } else {
         navigation.message = { role: "assistant" };
       }
-      const raw = JSON.stringify({ ...navigation, syntheticPayload: syntheticPayload(bytes) });
+      const raw = JSON.stringify({
+        ...navigation,
+        syntheticPayload: draw(bytes).toString("hex", 0, bytes / 2),
+      });
       const envelope = JSON.stringify({
         version: 1,
         report: { kind: "canonical" },

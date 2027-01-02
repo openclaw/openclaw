@@ -1,10 +1,11 @@
 import { createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
-import { startTelegramServer, startWhatsAppServer } from "@openclaw/crabline";
+import { startMatrixServer, startTelegramServer, startWhatsAppServer } from "@openclaw/crabline";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWhatsAppQaAuthState } from "../extensions/whatsapp/api.js";
 import { writeRestartToolCalls } from "./gateway-restart.test-support.js";
@@ -321,7 +322,253 @@ async function startTelegramChannel() {
   };
 }
 
+const TALK_ROOM = "abcd1234";
+
+async function startNextcloudTalkChannel() {
+  const posts: string[] = [];
+  const server = createServer((request, response) => {
+    void readBody(request).then((raw) => {
+      const isRoomLookup = request.url?.includes("/room/");
+      if (!isRoomLookup && request.url?.endsWith("/message")) {
+        posts.push(raw);
+      }
+      const data = isRoomLookup
+        ? { type: 2, token: TALK_ROOM }
+        : { id: 100 + posts.length, timestamp: 1_700_000_000 };
+      response
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ ocs: { meta: { status: "ok" }, data } }));
+    });
+  });
+  const baseUrl = await listenLoopback(server);
+  cleanups.push(() => closeHttpServer(server));
+  return {
+    ready: undefined,
+    recordsReplies: true,
+    id: "nextcloud-talk",
+    owner: "nextcloud-talk:alice",
+    env: {},
+    posts,
+    diagnostics: () => "",
+    config: (key: string, { systemPrompt }: { enabled: boolean; systemPrompt?: string }) => {
+      const other = { requireMention: false, systemPrompt: OTHER_CHAT };
+      return {
+        enabled: true,
+        defaultAccount: "home",
+        rooms: { [key]: other },
+        accounts: {
+          home: { enabled: false },
+          work: {
+            baseUrl,
+            botSecret: SECRET,
+            apiUser: "fixture",
+            apiPassword: "test-placeholder",
+            network: { dangerouslyAllowPrivateNetwork: true },
+            groupPolicy: "open",
+            rooms: { "*": other, efgh5678: other, [key]: { requireMention: false, systemPrompt } },
+          },
+        },
+      };
+    },
+    send: async (gatewayUrl: string, text: string) => {
+      const body = JSON.stringify({
+        type: "Create",
+        actor: { type: "Person", id: "alice", name: "Alice" },
+        object: { type: "Note", id: "1", name: text, content: text, mediaType: "text/plain" },
+        target: { type: "Collection", id: TALK_ROOM, name: "Operations" },
+      });
+      const random = randomUUID();
+      const result = await fetch(`${gatewayUrl.replace("ws:", "http:")}/nextcloud-talk-webhook`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-nextcloud-talk-random": random,
+          "x-nextcloud-talk-signature": createHmac("sha256", SECRET)
+            .update(random + body)
+            .digest("hex"),
+          "x-nextcloud-talk-backend": baseUrl,
+        },
+        body,
+      });
+      expect(result.status).toBe(200);
+    },
+  };
+}
+
+const IRC_CHANNEL = "#Ops";
+
+async function startIrcChannel() {
+  const posts: string[] = [];
+  const joined = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    let pending = "";
+    socket.setEncoding("utf8");
+    socket.on("error", () => socket.destroy());
+    socket.on("close", () => joined.delete(socket));
+    socket.on("data", (chunk: string) => {
+      const lines = (pending + chunk).split(/\r?\n/u);
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line.startsWith("USER ")) {
+          socket.write(":loopback 001 fixture :Welcome\r\n");
+        } else if (line.startsWith("PING ")) {
+          socket.write(`PONG ${line.slice(5)}\r\n`);
+        } else if (line.startsWith("JOIN ")) {
+          joined.add(socket);
+        } else if (line.startsWith("PRIVMSG ")) {
+          posts.push(line);
+        }
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  cleanups.push(async () => {
+    for (const socket of joined) {
+      socket.destroy();
+    }
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
+  });
+  const { port } = server.address() as net.AddressInfo;
+  return {
+    ready: undefined,
+    recordsReplies: true,
+    id: "irc",
+    owner: "irc:alice!fixture@example.com",
+    env: {},
+    posts,
+    diagnostics: () => `joined=${joined.size}`,
+    config: (key: string, { systemPrompt }: { enabled: boolean; systemPrompt?: string }) => {
+      const other = { requireMention: false, systemPrompt: OTHER_CHAT };
+      return {
+        enabled: true,
+        defaultAccount: "home",
+        groups: { [key]: other },
+        accounts: {
+          home: { enabled: false },
+          work: {
+            host: "127.0.0.1",
+            port,
+            tls: false,
+            nick: "fixture",
+            channels: [IRC_CHANNEL],
+            groupPolicy: "open",
+            groups: {
+              "*": other,
+              "#random": other,
+              [key]: { requireMention: false, systemPrompt },
+            },
+          },
+        },
+      };
+    },
+    send: async (_gatewayUrl: string, text: string) => {
+      const [socket] = joined;
+      if (!socket) {
+        throw new Error("The IRC channel has no member yet");
+      }
+      socket.write(`:alice!fixture@example.com PRIVMSG ${IRC_CHANNEL} :${text}\r\n`);
+    },
+  };
+}
+
+const MATRIX_ROOM = "!Ops:127.0.0.1";
+const MATRIX_ALIAS = "#ops:127.0.0.1";
+
+async function startMatrixChannel() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-matrix-rule-"));
+  cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+  const posts: unknown[] = [];
+  const matrix = await startMatrixServer({
+    recorderPath: path.join(root, "wire.jsonl"),
+    onEvent: (event) => {
+      const sent = event as { type?: string; path?: string };
+      if (sent.type === "api" && sent.path?.includes("/send/m.room.message/")) {
+        posts.push(sent);
+      }
+    },
+  });
+  cleanups.push(() => matrix.close());
+  const { accessToken, adminToken, baseUrl, botUserId, endpoints } = matrix.manifest;
+  let synced = false;
+  const aliases = createServer((request, response) => {
+    void (async () => {
+      const body = await readBody(request);
+      synced ||= /\/sync\?.*\bsince=/u.test(request.url ?? "");
+      if (request.url?.includes("/directory/room/")) {
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ room_id: MATRIX_ROOM, servers: ["127.0.0.1"] }));
+        return;
+      }
+      const reply = await fetch(new URL(request.url ?? "/", baseUrl), {
+        method: request.method,
+        headers: {
+          authorization: request.headers.authorization ?? "",
+          "content-type": "application/json",
+        },
+        ...(body ? { body } : {}),
+      });
+      response
+        .writeHead(reply.status, { "content-type": "application/json" })
+        .end(await reply.text());
+    })().catch(() => response.destroy());
+  });
+  const homeserver = await listenLoopback(aliases);
+  cleanups.push(() => closeHttpServer(aliases));
+  return {
+    ready: undefined,
+    recordsReplies: true,
+    id: "matrix",
+    owner: "matrix:@alice:127.0.0.1",
+    env: {},
+    posts,
+    diagnostics: () => "",
+    config: (key: string, { systemPrompt }: { enabled: boolean; systemPrompt?: string }) => {
+      const other = { requireMention: false, systemPrompt: OTHER_CHAT };
+      return {
+        enabled: true,
+        defaultAccount: "home",
+        accounts: {
+          home: { enabled: false },
+          work: {
+            homeserver,
+            accessToken,
+            userId: botUserId,
+            encryption: false,
+            network: { dangerouslyAllowPrivateNetwork: true },
+            groupPolicy: "open",
+            groups: { "*": other, [key]: { requireMention: false, systemPrompt } },
+          },
+        },
+      };
+    },
+    send: async (_gatewayUrl: string, text: string) => {
+      if (!synced) {
+        throw new Error("The Matrix account has not synced yet");
+      }
+      const response = await fetch(endpoints.adminInboundUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-crabline-admin-token": adminToken },
+        body: JSON.stringify({
+          roomId: MATRIX_ROOM,
+          senderId: "@alice:127.0.0.1",
+          threadId: "$root:127.0.0.1",
+          text,
+        }),
+      });
+      expect(response.ok, `Matrix message refused: ${response.status}`).toBe(true);
+    },
+  };
+}
+
 const D = DISCORD_LOOPBACK;
+const matrixRow = { channel: "matrix", target: MATRIX_ROOM } as const;
+const talkRow = { channel: "nextcloud-talk", target: TALK_ROOM } as const;
+const ircRow = { channel: "irc", target: IRC_CHANNEL } as const;
 const whatsappGroup = { channel: "whatsapp", target: WA_GROUP } as const;
 const whatsappDirect = { channel: "whatsapp", target: WA_USER } as const;
 const slackRow = { channel: "slack", target: CHANNEL } as const;
@@ -415,6 +662,15 @@ it.skipIf(process.platform === "win32").each([
     key: WA_USER,
     update: "removed",
   },
+  { name: "IRC channel", ...ircRow, ...kept, key: IRC_CHANNEL },
+  { name: "Nextcloud Talk room across a restart", ...talkRow, ...restarted, key: TALK_ROOM },
+  { name: "Matrix thread", ...matrixRow, ...kept, key: MATRIX_ROOM },
+  {
+    name: "Matrix thread by room alias across a restart",
+    ...matrixRow,
+    ...restarted,
+    key: MATRIX_ALIAS,
+  },
 ])(
   "sends the current instruction when a background command ends: $name",
   { timeout: 240_000 },
@@ -425,7 +681,13 @@ it.skipIf(process.platform === "win32").each([
         ? startDiscordChannel(target)
         : channel === "telegram"
           ? startTelegramChannel()
-          : startWhatsAppChannel(target));
+          : channel === "irc"
+            ? startIrcChannel()
+            : channel === "nextcloud-talk"
+              ? startNextcloudTalkChannel()
+              : channel === "matrix"
+                ? startMatrixChannel()
+                : startWhatsAppChannel(target));
     const gate = path.join("/tmp", `openclaw-channel-rule-${randomUUID()}`);
     cleanups.push(() => fs.rm(gate, { force: true }));
     const model = await startModel(

@@ -1383,6 +1383,7 @@ extension OpenClawChatViewModel {
         if !ok, wasHealthy || self.hasCurrentSessionMetadata {
             self.invalidateSessionMetadataReadiness()
         }
+        if ok { self.sendUnsentStops() }
         if ok, !wasHealthy {
             self.reloadUnsettledComposerCapabilities()
             guard self.outbox != nil else { return }

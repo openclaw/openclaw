@@ -3516,8 +3516,6 @@ final class TalkModeManager {
                 guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return false }
                 if !result.finished, let interruptedAt = result.interruptedAt {
                     self.lastInterruptedAtSeconds = interruptedAt
-                } else if !result.finished {
-                    self.logger.warning("elevenlabs playback did not finish")
                 }
                 return result.finished
             } else {
@@ -4162,7 +4160,7 @@ final class TalkModeManager {
             client.streamSynthesize(voiceId: voiceId, request: request)
         }
         let playbackFormat = prefetchedAudio?.outputFormat ?? context.outputFormat
-        return await self.playElevenLabsStream(
+        let playback = await self.playElevenLabsStream(
             rawStream,
             speechOverride: context.speechOverride,
             sampleRate: TalkTTSValidation.pcmSampleRate(from: playbackFormat))
@@ -4171,6 +4169,12 @@ final class TalkModeManager {
             mp3Request.outputFormat = mp3Format
             return client.streamSynthesize(voiceId: voiceId, request: mp3Request)
         }
+        if !playback.finished, playback.interruptedAt == nil {
+            throw NSError(domain: "TalkElevenLabsSpeech", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "ElevenLabs audio playback failed",
+            ])
+        }
+        return playback
     }
 
     /// Plays an ElevenLabs stream: metered PCM when the output format is raw

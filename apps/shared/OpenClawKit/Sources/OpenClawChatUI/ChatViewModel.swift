@@ -169,6 +169,14 @@ public final class OpenClawChatViewModel {
     var attachmentStagingCount = 0
     /// iPhone: one tile per picked item, shown until its attachment is staged or the tile is removed.
     public internal(set) var preparingAttachments: [OpenClawPreparingAttachment] = []
+    struct UnsentStop {
+        let transport: any OpenClawChatTransport
+        let sessionKey: String
+        let runID: String
+        let abortKey: String
+    }
+
+    @ObservationIgnored private(set) var unsentStops: [UnsentStop] = []
     private var abortingSessions: Set<String> = []
     private var currentAbortKey: String {
         self.composerSessionKey(for: self.sessionKey)
@@ -1087,9 +1095,31 @@ public final class OpenClawChatViewModel {
                 }
             }
             for runID in stopping {
-                try? await transport.abortRun(sessionKey: sessionKey, runId: runID)
+                await self.stop(
+                    UnsentStop(transport: transport, sessionKey: sessionKey, runID: runID, abortKey: abortKey))
             }
         }
+    }
+
+    private func stop(_ stop: UnsentStop) async {
+        do {
+            try await stop.transport.abortRun(sessionKey: stop.sessionKey, runId: stop.runID)
+        } catch let error as GatewayResponseError {
+            guard self.currentAbortKey == stop.abortKey else { return }
+            self.reportFailure(
+                String(localized: "Couldn’t stop the reply. Try again."), error, while: "stop")
+        } catch {
+            self.unsentStops.append(stop)
+        }
+    }
+
+    func sendUnsentStops() {
+        guard !self.unsentStops.isEmpty else { return }
+        let stops = self.unsentStops
+        self.unsentStops = []
+        Task { for stop in stops {
+            await self.stop(stop)
+        } }
     }
 
     @discardableResult

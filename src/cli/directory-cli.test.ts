@@ -531,7 +531,11 @@ describe("registerDirectoryCli", () => {
     expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
   });
 
-  it.each(["", "help"])("prints help for directory peers %s", async (subcommand) => {
+  it.each([
+    ["directory", "", "  self "],
+    ["directory peers", "", "  help [command]"],
+    ["directory peers", "help", "  help [command]"],
+  ])("prints help for %s %s", async (parent, subcommand, entry) => {
     const previousExitCode = process.exitCode;
     const stdout: string[] = [];
     const stderr: string[] = [];
@@ -545,18 +549,17 @@ describe("registerDirectoryCli", () => {
     registerDirectoryCli(program);
     try {
       process.exitCode = subcommand ? undefined : 1;
-      const parsed = program.parseAsync(
-        subcommand ? ["directory", "peers", subcommand] : ["directory", "peers"],
-        { from: "user" },
-      );
+      const parsed = program.parseAsync([...parent.split(" "), subcommand].filter(Boolean), {
+        from: "user",
+      });
       if (subcommand) {
         await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
       } else {
         await parsed;
         expect(process.exitCode).toBe(0);
       }
-      expect(stdout.join("")).toContain("Usage: openclaw directory peers [options] [command]");
-      expect(stdout.join("")).toContain("  help [command]");
+      expect(stdout.join("")).toContain(`Usage: openclaw ${parent} [options] [command]`);
+      expect(stdout.join("")).toContain(entry);
       expect(stderr).toEqual([]);
       expect(mocks.resolveInstallableChannelPlugin).not.toHaveBeenCalled();
     } finally {

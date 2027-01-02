@@ -14,9 +14,17 @@ import {
   trustedBarnacle,
   verifiedComment,
 } from "./barnacle-state.mjs";
+import {
+  ACTIVE_PR_LIMIT as activePrLimit,
+  admissionBody,
+  capacityKey,
+  capacityMessage,
+  currentCapacityEvent,
+  openingRewrite,
+  readContributorCapacity,
+} from "./pr-capacity.mjs";
 
 const PROOF_SUFFICIENT_LABEL = "proof: sufficient";
-const activePrLimit = 20;
 const skillCloseLabel = "r: skill";
 
 const thirdPartyExtensionMessage =
@@ -44,12 +52,6 @@ const rules = [
       "Please don't make PRs for test failures on main.\n\n" +
       "The team is aware of those and will handle them directly on the codebase, not only fixing the tests but also investigating what the root cause is. Having to sift through test-fix-PRs (including some that have been out of date for weeks...) on top of that doesn't help. There are already way too many PRs for humans to manage; please don't make the flood worse.\n\n" +
       "Thank you.",
-  },
-  {
-    label: "r: too-many-prs",
-    message:
-      `Closing this PR because the author has more than ${activePrLimit} active PRs in this repo. ` +
-      "Please reduce the active PR queue and reopen or resubmit once it is back under the limit. You can close your own PRs to get back under the limit.",
   },
   {
     label: "r: testflight",
@@ -165,7 +167,7 @@ export const managedLabelSpecs = {
   },
   "r: too-many-prs": {
     color: "D93F0B",
-    description: "Auto-close: author has more than twenty active PRs.",
+    description: "New submission exceeds verified active contributor capacity",
   },
   "r: too-many-prs-override": {
     color: "C2E0C6",
@@ -606,6 +608,104 @@ async function syncBugSubtypeLabel(github, context, issue, labelSet) {
   }
 }
 
+export async function isCapacityExempt(github, context, target) {
+  return (
+    isAutomationUser(target.user) ||
+    isAutomationPullRequest(target) ||
+    (target.labels ?? []).some((label) => (label.name ?? label) === activePrLimitOverrideLabel) ||
+    isPrivilegedActor(github, context, target.user?.login, createMaintainerChecker(github, context))
+  );
+}
+
+class CapacityHeadChanged extends Error {}
+
+function capacityActivityAt(snapshot, { openingAt, initialRewrite }) {
+  const rewrite = openingRewrite(snapshot, openingAt);
+  const timeline = snapshot.timeline.filter(
+    (entry) =>
+      entry !== rewrite &&
+      !(
+        initialRewrite &&
+        entry.event === initialRewrite.event &&
+        entry.actor?.id === initialRewrite.actor.id &&
+        entry.commit_id === initialRewrite.commit_id &&
+        entry.created_at === initialRewrite.created_at
+      ),
+  );
+  return humanActivityAt({ ...snapshot, timeline });
+}
+
+async function applyContributorCapacity(github, checksGithub, context, core) {
+  const candidate = context.payload.pull_request;
+  if (await isCapacityExempt(github, context, candidate)) {
+    return;
+  }
+  const read = () => readContributorCapacity({ github, checksGithub, context, candidate });
+  let result = await read();
+  core.info(capacityMessage(result));
+  const labels = new Set(result.candidate?.pr.labels.map((label) => label.name ?? label));
+  if (labels.has(spamLabel) || rules.some((rule) => rule.lock && labels.has(rule.label))) {
+    return;
+  }
+  if (!currentCapacityEvent(context, result)) {
+    return;
+  }
+  if (result.status === "admit") {
+    if (result.open <= activePrLimit && !labels.has(activePrLimitLabel)) {
+      return;
+    }
+    result = await read();
+    if (result.status !== "admit" || !currentCapacityEvent(context, result)) {
+      return;
+    }
+    if (result.candidate.pr.labels.some((label) => (label.name ?? label) === activePrLimitLabel)) {
+      try {
+        await github.rest.issues.removeLabel({
+          ...context.repo,
+          issue_number: candidate.number,
+          name: activePrLimitLabel,
+        });
+      } catch (error) {
+        if (error.status !== 404) {
+          throw error;
+        }
+      }
+    }
+    if (!result.recorded && !result.preserved && result.open > activePrLimit) {
+      await github.rest.issues.createComment({
+        ...context.repo,
+        issue_number: candidate.number,
+        body: admissionBody(result),
+      });
+    }
+    return;
+  }
+  if (result.status === "restrict") {
+    const opening = result.episode;
+    context.capacityBaseline ??= {
+      openingAt: result.openingAt,
+      initialRewrite: openingRewrite(result.candidate, result.openingAt),
+      activity: capacityActivityAt(result.candidate, result),
+    };
+    await applyResponseRule(
+      github,
+      context,
+      candidate.number,
+      {
+        message: `${capacityMessage(result)}\n\nThis new submission exceeds the active allowance. Capacity is checked again before closing it.`,
+      },
+      async () => {
+        const fresh = await read();
+        return (
+          fresh.status === "restrict" &&
+          fresh.episode === opening &&
+          currentCapacityEvent(context, fresh)
+        );
+      },
+    );
+  }
+}
+
 function createMaintainerChecker(github, context) {
   const maintainerCache = new Map();
   return async (login) => {
@@ -807,7 +907,7 @@ async function applyPullRequestCandidateAction({
   return true;
 }
 
-async function applyResponseRule(github, context, issueNumber, rule) {
+async function applyResponseRule(github, context, issueNumber, rule, beforeClose = null) {
   const target = {
     owner: context.repo.owner,
     repo: context.repo.repo,
@@ -817,7 +917,10 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   const live = await freshTarget(github, context, issueNumber);
   const kind = live.head ? "pull-request" : "issue";
   const observation = [github, github, io, issueNumber, kind, false];
-  const observe = () => snapshotOf(...observation);
+  const observe = async () => {
+    const first = await snapshotOf(...observation);
+    return beforeClose && first.unstable ? snapshotOf(...observation) : first;
+  };
   const before = await observe();
   const protection = (snapshot) =>
     cheapProtection(snapshot.pr) ||
@@ -826,7 +929,10 @@ async function applyResponseRule(github, context, issueNumber, rule) {
     snapshot.historyProtection ||
     snapshot.unstable ||
     securityProtection(snapshot.comments, snapshot.pr);
-  if (protection(before)) {
+  const capacityActivityChanged = (snapshot) =>
+    beforeClose &&
+    context.capacityBaseline.activity !== capacityActivityAt(snapshot, context.capacityBaseline);
+  if (protection(before) || capacityActivityChanged(before)) {
     return;
   }
   const body = responseClosureBody(before, rule);
@@ -843,12 +949,22 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   if (!verifiedComment(stored, body, context.barnacleAppId, Boolean(existing))) {
     throw new Error("Barnacle response readback mismatch; closure withheld");
   }
-  const final = await snapshotAfterComment(stored, ...observation);
+  if (beforeClose && !(await beforeClose())) {
+    return;
+  }
+  const final = beforeClose ? await observe() : await snapshotAfterComment(stored, ...observation);
+  const key = beforeClose ? capacityKey : admissionKey;
+  if (beforeClose && before.pr.head?.sha !== final.pr.head?.sha) {
+    throw new CapacityHeadChanged("Capacity head changed after notice");
+  }
+  if (capacityActivityChanged(final)) {
+    return;
+  }
   if (
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||
     !verifiedResponseReceipt(final, stored.id, body, context.barnacleAppId, Boolean(existing)) ||
-    admissionKey(before.pr) !== admissionKey(final.pr) ||
+    key(before.pr) !== key(final.pr) ||
     humanActivityAt(before) !== humanActivityAt(final)
   ) {
     throw new Error("Barnacle target changed after notice; closure withheld");
@@ -927,7 +1043,14 @@ async function removeLabels(github, context, issueNumber, labels, labelSet) {
   }
 }
 
-export async function runBarnacleAutoResponse({ github, context, core = console, expectedAppId }) {
+export async function runBarnacleAutoResponse({
+  github,
+  checksGithub = github,
+  context,
+  core = console,
+  expectedAppId,
+  runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT),
+}) {
   const target = context.payload.issue ?? context.payload.pull_request;
   if (!target) {
     return;
@@ -937,13 +1060,25 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
   }
   const io = reader(github, github, context, 4500);
   let expectedTarget;
+  let capacityPhase = Boolean(
+    runAttempt === 1 &&
+    context.payload.pull_request &&
+    !context.payload.comment &&
+    ["opened", "reopened"].includes(context.payload.action),
+  );
   const admit = async () => {
     const live = await freshTarget(github, context, target.number);
-    const reason = cheapProtection(live) || (await ownershipProtection(io, live));
+    const reason =
+      cheapProtection(live, capacityPhase ? "capacity" : "response") ||
+      (await ownershipProtection(io, live));
     if (reason) {
       throw Object.assign(new Error(reason), { code: "BARNACLE_PROTECTED" });
     }
-    if (expectedTarget && admissionKey(live) !== admissionKey(expectedTarget)) {
+    const key = capacityPhase ? capacityKey : admissionKey;
+    if (capacityPhase && expectedTarget && expectedTarget.head?.sha !== live.head?.sha) {
+      throw new CapacityHeadChanged("Capacity head changed during admission");
+    }
+    if (expectedTarget && key(live) !== key(expectedTarget)) {
       throw new Error("Barnacle target changed during response admission");
     }
     return live;
@@ -1006,9 +1141,28 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
         return { data: stored };
       };
     }
+    if (capacityPhase) {
+      const openingContext = Object.assign(Object.create(context), {
+        barnacleAppId: expectedAppId,
+      });
+      try {
+        await applyContributorCapacity(guarded, checksGithub, openingContext, core);
+        expectedTarget = await admit();
+      } catch (error) {
+        if (!(error instanceof CapacityHeadChanged)) {
+          throw error;
+        }
+        expectedTarget = undefined;
+        expectedTarget = await admit();
+        await applyContributorCapacity(guarded, checksGithub, openingContext, core);
+        expectedTarget = await admit();
+      }
+      capacityPhase = false;
+    }
+    const current = await admit();
     const payload = {
       ...context.payload,
-      [context.payload.issue ? "issue" : "pull_request"]: live,
+      [context.payload.issue ? "issue" : "pull_request"]: current,
     };
     if (
       payload.action === "labeled" &&

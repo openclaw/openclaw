@@ -67,6 +67,30 @@ it.each([false, true])(
   },
 );
 
+it("distinguishes ordinary model switches when both routes show the same name", () => {
+  const from = "openai/demo";
+  const to = "clawrouter/demo";
+  const view = mountSolid(() => (
+    <ChatNotice
+      item={{
+        kind: "notice",
+        key: "switch",
+        timestamp: 1,
+        text: "",
+        label: `Model changed from ${from} to ${to}.`,
+        modelChange: { from, to },
+      }}
+      modelCatalog={[
+        { provider: "openai", id: "demo", name: "Demo" },
+        { provider: "clawrouter", id: "demo", name: "Demo" },
+      ]}
+    />
+  ));
+  const line = view.container.querySelector("[role=separator]")!;
+  expect([...line.querySelectorAll("bdi")].map((node) => node.textContent)).toEqual([from, to]);
+  expect(line.getAttribute("aria-label")).toBe(`Model changed from ${from} to ${to}.`);
+});
+
 it.each(["demo", "openai/demo"])(
   "names the providers when a handoff routes the same model through %s",
   (id) => {
