@@ -218,9 +218,6 @@ async function prepareModelWithCredentialsCore(
       pluginOwnedAuth,
       provider: initialModel.provider,
     });
-    if (authStore) {
-      params.onAuthStore?.(authStore);
-    }
 
     const authParams = {
       provider: initialModel.provider,

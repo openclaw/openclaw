@@ -15,7 +15,6 @@ export type PrepareModelWithCredentialsParams = {
   profileId?: string;
   preferredProfile?: string;
   authStore?: AuthProfileStore;
-  onAuthStore?: (store: AuthProfileStore) => void;
   credentialScopedModelMetadata?: boolean;
   allowMissingApiKeyModes?: ReadonlyArray<ResolvedProviderAuth["mode"]>;
   allowBundledStaticCatalogFallback?: boolean;

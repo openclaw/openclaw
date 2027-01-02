@@ -39,9 +39,11 @@ export async function completeWithAuthProfileFailover(params: {
   agentDir: string;
   signal?: AbortSignal;
   assertCurrent: () => void;
+  recordHealth?: boolean;
   complete(prepared: PreparedModel): Promise<AssistantMessage>;
   warn(message: string): void;
 }): Promise<AssistantMessage> {
+  const { recordHealth = true } = params;
   const profiles = params.prepared.authProfiles;
   let current: PreparedModel = params.prepared;
   const state = { profileIndex: profiles?.profileIds.indexOf(current.auth.profileId ?? "") ?? -1 };
@@ -73,14 +75,14 @@ export async function completeWithAuthProfileFailover(params: {
       agentDir: params.agentDir,
     };
     try {
-      if (reason) {
+      if (recordHealth && reason) {
         await markAuthProfileFailure({
           ...buildAssistantFailoverSignal(result),
           ...health,
           reason,
           cfg: params.cfg,
         });
-      } else if (["stop", "length", "toolUse"].includes(result.stopReason)) {
+      } else if (recordHealth && ["stop", "length", "toolUse"].includes(result.stopReason)) {
         await markAuthProfileSuccess(health);
       }
     } catch {
