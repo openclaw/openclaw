@@ -21,9 +21,9 @@ export type PluginHookReplyDispatchEvent = {
   originatingAccountId?: string;
   originatingThreadId?: string | number;
   originatingChatType?: ChatType;
-  /** @deprecated Await shouldSendToolSummariesAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await shouldSendToolSummariesAsync. Removal is pending until published plugins have migrated. */
   shouldSendToolSummaries: boolean;
-  /** @deprecated Await shouldSendFullToolDetailsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await shouldSendFullToolDetailsAsync. Removal is pending until published plugins have migrated. */
   shouldSendFullToolDetails: boolean;
   shouldSendToolSummariesAsync?: () => Promise<boolean>;
   shouldSendFullToolDetailsAsync?: () => Promise<boolean>;

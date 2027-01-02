@@ -12,6 +12,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as writeAdmission from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { readSessionTranscriptCohort } from "./session-transcript-read-cohort.js";
 
 describe("readSessionTranscriptCohort optimistic fast path", () => {
@@ -174,6 +175,45 @@ describe("readSessionTranscriptCohort optimistic fast path", () => {
         );
         expect(result).toBe("fresh-v2");
         expect(readSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        await closeOpenClawAgentDatabaseByPathAsync(dbPath, "main");
+      }
+    }));
+
+  it("keeps a transcript read when only another session is saved", () =>
+    withOpenClawTestState({ label: "cohort-other-session" }, async (state) => {
+      const dbPath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+      const database = { agentId: "main", path: dbPath, env: process.env };
+      openOpenClawAgentDatabase(database);
+      const sessionKey = "agent:main:reading";
+      let updatedAt = 1;
+      const save = (key: string, sessionId: string) =>
+        replaceSessionEntrySync(
+          { agentId: "main", env: process.env, storePath: dbPath, sessionKey: key },
+          { sessionId, updatedAt: ++updatedAt },
+        );
+      save(sessionKey, "reading");
+      save("agent:main:other", "other");
+      const readWhileSaving = async (key: string, sessionId: string) => {
+        const read = vi.fn(async () => {
+          if (read.mock.calls.length === 1 || sessionId === "other") {
+            save(key, sessionId);
+          }
+          return read.mock.calls.length;
+        });
+        return await readSessionTranscriptCohort(
+          database,
+          { sessionId: "reading", sessionKey },
+          read,
+          (value) => value,
+          () => {},
+          undefined,
+          "history.hydration",
+        );
+      };
+      try {
+        expect(await readWhileSaving("agent:main:other", "other")).toBe(1);
+        expect(await readWhileSaving(sessionKey, "reading")).toBe(2);
       } finally {
         await closeOpenClawAgentDatabaseByPathAsync(dbPath, "main");
       }

@@ -576,13 +576,20 @@ it("syncs form enabled after header pause", async () => {
   await waitFor(() => expect(page.cron.cronEditingJob?.id).toBe("job-1"));
   expect(page.cron.cronRunsScope).toBe("job");
   expect(page.cron.cronForm.enabled).toBe(true);
+  const actions = page.querySelector(".cron-detail-actions");
   const enabledToggle = await dom.waitForElement<HTMLInputElement>(
     page,
     '[data-test-id="cron-toggle-enabled"] input.settings-toggle__input',
   );
+  enabledToggle.focus();
   enabledToggle.checked = false;
   enabledToggle.dispatchEvent(new Event("change", { bubbles: true }));
   await waitFor(() => expect(page.cron.cronForm.enabled).toBe(false));
+  expect(page.querySelector(".cron-detail-actions")).toBe(actions);
+  expect(
+    page.querySelector('[data-test-id="cron-toggle-enabled"] input.settings-toggle__input'),
+  ).toBe(enabledToggle);
+  expect(document.activeElement).toBe(enabledToggle);
   expect(request).toHaveBeenCalledWith("cron.update", {
     id: job.id,
     expectedConfigRevision: "config-revision-job-1",

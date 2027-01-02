@@ -8,14 +8,20 @@ export function normalizeQueueDebounce(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : undefined;
 }
 
+function readOwnChannelSetting<T>(
+  record: Record<string, T> | undefined,
+  key: string | undefined,
+): T | undefined {
+  return record && key && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 export function resolveQueueSettingsCore(params: ResolveQueueSettingsParams): QueueSettings {
   const channelKey = normalizeOptionalLowercaseString(params.channel);
   const queueCfg = params.cfg.messages?.queue;
-  const providerModeRaw = channelKey ? queueCfg?.byChannel?.[channelKey] : undefined;
   const resolvedMode =
     params.inlineMode ??
     normalizePersistedQueueMode(params.sessionEntry?.queueMode) ??
-    providerModeRaw ??
+    readOwnChannelSetting(queueCfg?.byChannel, channelKey) ??
     queueCfg?.mode ??
     (channelKey === "slack" && normalizeChatType(params.chatType) === "direct"
       ? "followup"
@@ -23,7 +29,7 @@ export function resolveQueueSettingsCore(params: ResolveQueueSettingsParams): Qu
   const debounceRaw =
     params.inlineOptions?.debounceMs ??
     params.sessionEntry?.queueDebounceMs ??
-    (channelKey ? queueCfg?.debounceMsByChannel?.[channelKey] : undefined) ??
+    readOwnChannelSetting(queueCfg?.debounceMsByChannel, channelKey) ??
     params.pluginDebounceMs ??
     DEFAULT_QUEUE_DEBOUNCE_MS;
   const capRaw =

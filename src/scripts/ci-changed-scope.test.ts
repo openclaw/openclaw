@@ -142,6 +142,8 @@ it.each<[string | string[], string, boolean?]>([
   ["scripts/lib/ci-test-runtime.mts", "Node UiTests"],
   ["scripts/ci-xcodebuild.mjs", "Node IosBuild"],
   ["scripts/ci-xcodebuild.mjs.bak", "Node"],
+  ["scripts/ios-access-restart-proof.mjs", "Node IosBuild", false],
+  ["scripts/ios-access-restart-proof.mjs.bak", "Node"],
   ["scripts/install.ps1", "Node Windows"],
   ["scripts/install.sh", "Node"],
   [".github/workflows/install-smoke.yml", "Node"],

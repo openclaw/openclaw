@@ -28,7 +28,3 @@ export type ProviderQuotaGroup = {
   windows: QuotaLimitSummary[];
   budgets: QuotaBudgetSummary[];
 };
-
-export type ProviderQuotaSelection =
-  | { status: "known"; group: ProviderQuotaGroup }
-  | { status: "unknown" | "unavailable"; group?: never };

@@ -14,7 +14,7 @@ vi.mock("../../../sessions/session-controller.identity.js", async (importOrigina
   ...(await importOriginal<typeof import("../../../sessions/session-controller.identity.js")>()),
   isCurrentSessionControllerOperation: () => true,
   getSessionControllerEntryForOperation: (operation: unknown) => ({
-    mailbox: { claim: { operation, sources: mailbox.sources } },
+    mailbox: { claim: { operation, inputs: [], sources: mailbox.sources } },
   }),
 }));
 
@@ -78,6 +78,18 @@ it.each([
     name: "a channel request",
     sources: [userTurn],
     notice: { channel: "telegram", to: "123", replyToId: "10", sourcePolicy },
+  },
+  {
+    name: "a direct message answered in its own channel",
+    sources: [
+      {
+        ...userTurn,
+        originatingChannel: "slack",
+        originatingTo: "user:U1",
+        originatingDeliveryTo: "channel:D1",
+      },
+    ],
+    notice: { channel: "slack", to: "channel:D1", replyToId: "10", sourcePolicy },
   },
   {
     name: "a delivering restart continuation on the requester's saved route",

@@ -761,6 +761,7 @@ private func waitForMainActorWork(
 @MainActor
 @Observable
 private final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
+    var chatChanges: [OpenClawWatchChatDeliveryContext] = []
     var currentStatus = WatchMessagingStatus(
         supported: true,
         paired: true,
@@ -1014,6 +1015,10 @@ final class WatchDeliveryFixture {
     let context: OpenClawWatchChatDeliveryContext
     let gateway = GatewayNodeSession()
     fileprivate let messaging = MockWatchMessagingService()
+    var chatChanges: [OpenClawWatchChatDeliveryContext] {
+        self.messaging.chatChanges
+    }
+
     let coordinator: WatchReplyCoordinator
 
     init(legacy: OpenClawWatchMessageLegacyImport = .init(messages: [], recentMessageIDs: [])) async throws {
@@ -1043,7 +1048,8 @@ final class WatchDeliveryFixture {
             messaging: self.messaging,
             reportStorageWarning: { message in
                 if message != nil { Issue.record("unexpected journal failure") }
-            })
+            },
+            chatChanged: { [messaging = self.messaging] in messaging.chatChanges.append($0) })
     }
 
     func command(
@@ -1791,6 +1797,26 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         appModel.openChat(sessionKey: "agent:main:pricing")
         #expect(appModel.chatSessionPreview(for: "agent:main:release-notes") == nil)
+    }
+
+    @Test @MainActor func `a message opened from search reaches its chat once and is dropped by the next chat`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
+        let appModel = NodeAppModel()
+        defer { appModel.chatPresentation.viewModel?.detachTransport() }
+        appModel.openChat(sessionKey: "agent:main:garden", messageID: "m7")
+        appModel.chatPresentation.sync(appModel: appModel)
+        let chat = try #require(appModel.chatPresentation.viewModel)
+        #expect(chat.openedMessage?.messageID == "m7")
+
+        chat.openedMessage = nil
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(chat.openedMessage == nil)
+
+        appModel.openChat(sessionKey: "agent:main:garden", messageID: "m7")
+        appModel.openChat(sessionKey: "agent:main:pricing")
+        appModel.chatPresentation.sync(appModel: appModel)
+        #expect(appModel.chatPresentation.viewModel?.openedMessageID == nil)
     }
 
     @Test @MainActor func `opening nil chat session clears explicit chat focus`() {
@@ -2742,6 +2768,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             gatewayStableID: prompt.gatewayStableID)
         #expect(appModel._test_pendingExecApprovalState().resolving)
         #expect(appModel._test_pendingExecApprovalState().error == uncertainMessage)
+        #expect(appModel.pendingExecApprovalFailureText == nil)
 
         let restoredModel = makeNodeModelWithMockServices()
         configureMockApprovalRoute(restoredModel, stableID: prompt.gatewayStableID)
@@ -6439,7 +6466,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         await writeGate.resume()
         await firstWrite.value
         #expect(!appModel._test_pendingExecApprovalState().resolving)
-        #expect(appModel._test_pendingExecApprovalState().error == "simulated approval write failure")
+        #expect(appModel.pendingExecApprovalFailureText == "simulated approval write failure")
     }
 
     @Test @MainActor func `phone and watch decisions share one exact owner write lease`() async throws {
@@ -8121,7 +8148,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                         storageWarnings.append(message)
                         warningEvents.continuation.yield(message)
                     }
-                })
+                },
+                chatChanged: { _ in })
             @MainActor func stopCoordinator() async {
                 gate.release()
                 await coordinator.stopAndWait()
@@ -8563,6 +8591,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
             #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
+            #expect(fixture.chatChanges == [fixture.context])
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }
@@ -8593,7 +8622,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 messaging: fixture.messaging,
                 reportStorageWarning: { message in
                     if message != nil { Issue.record("unexpected recovery storage failure") }
-                })
+                },
+                chatChanged: { _ in })
 
             let socket = GatewayTestWebSocketTask(sendHook: { _, _, index in
                 if index > 0 { throw URLError(.unsupportedURL) }
@@ -8748,6 +8778,36 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
         #expect(retried)
         #expect(try await journal.pendingReceipts(owner: route.owner).first?.receipt == receipt)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a Watch message refreshes the Watch only while its chat is open`(isOpen: Bool) async throws {
+        let (messaging, model) = makeWatchModel()
+        let gatewayID = "watch-open-chat-\(UUID().uuidString)"
+        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            try? databases.close()
+            model.disconnectGateway()
+        }
+        let cache = databases.store(gatewayID: gatewayID)
+        try await cache.storeSessionRoutingIdentity(#require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "main")))
+        await cache.retire()
+        configureMockApprovalRoute(model, stableID: gatewayID)
+        model.gatewayDefaultAgentId = "main"
+        await model.syncWatchAppSnapshot(reason: "test")
+        let open = try #require(messaging.lastSentAppSnapshot?.chatDeliveryContext)
+        messaging.lastSentAppSnapshot = nil
+        let other = OpenClawWatchChatDeliveryContext(
+            gatewayStableID: open.gatewayStableID,
+            routeGeneration: open.routeGeneration,
+            agentId: open.agentId,
+            sessionKey: "agent:main:other",
+            deliverySessionKey: "agent:main:other",
+            sessionRoutingContract: open.sessionRoutingContract)
+        await model.syncWatchAppSnapshot(reason: "test", onlyFor: isOpen ? open : other)
+        #expect(messaging.lastSentAppSnapshot?.chatDeliveryContext == (isOpen ? open : nil))
     }
 
     @Test(arguments: [

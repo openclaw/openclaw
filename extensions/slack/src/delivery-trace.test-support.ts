@@ -129,7 +129,8 @@ export async function assertSlackSteeringTransportTrace(params: {
   const out = events.filter((event) => event.dir === "out");
   const methods = out.map((event) => event.kind);
   const starts = out.filter((event) => event.kind === "chat.startStream");
-  expect(starts).toHaveLength(params.stoppedBySlack ? 1 : 2);
+  const rotates = !params.stoppedBySlack && params.clarificationThreadTs !== undefined;
+  expect(starts).toHaveLength(rotates ? 2 : 1);
   for (const { data } of starts) {
     expect(data).toMatchObject({ payload: { thread_ts: params.inboundTs } });
   }
@@ -137,6 +138,9 @@ export async function assertSlackSteeringTransportTrace(params: {
   if (params.stoppedBySlack) {
     expect(methods).not.toContain("chat.stopStream");
     expect(collectSlackWireTexts(events).join("\n")).not.toContain("Final below");
+  } else if (!rotates) {
+    expect(methods.filter((method) => method === "chat.stopStream")).toHaveLength(1);
+    expect(collectSlackWireTexts(events).join("\n")).toContain("Final below");
   } else {
     expect(methods.indexOf("chat.stopStream")).toBeGreaterThan(methods.indexOf("chat.startStream"));
     expect(methods.indexOf("chat.stopStream")).toBeLessThan(

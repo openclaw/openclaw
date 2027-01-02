@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","Laatste toewijzing","2026-10-14T14:27:18.755Z"]
 ["workboard.detailLastSeen","Last seen {time}","Voor het laatst gezien {time}","2026-10-14T14:27:08.474Z"]
 ["workboard.detailNoSessionYet","No session yet","Nog geen sessie","2026-10-14T14:27:08.474Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Notitie niet bevestigd. Controleer Activiteit voordat je opnieuw plaatst.","2027-01-01T04:34:56.425Z"]
 ["workboard.detailNotifications","Notifications","Meldingen","2026-10-14T14:27:08.474Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} keer voorgekomen","2026-10-14T14:27:08.474Z"]
 ["workboard.detailOpenManually","Open a session manually","Handmatig een sessie openen","2026-10-14T14:27:08.474Z"]

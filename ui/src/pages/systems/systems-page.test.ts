@@ -982,6 +982,38 @@ describe("Systems workspace", () => {
     expect(replacement.controller.state.selectedId).toBe("overview");
   });
 
+  it("lists and searches devices in the Android app, opens a screen in its viewer, and closes one on native Back", async () => {
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      const { page, unmount } = await mount(harness().controller);
+      const back = () =>
+        window.dispatchEvent(new Event("openclaw:native-file-back", { cancelable: true }));
+      await waitForContent(page, ".systems-sidebar__list", "Offline laptop");
+      sidebarButton(page, "Cloud worker")!.click();
+      await waitForContent(page, "h1", "Cloud worker");
+      page.querySelector<HTMLButtonElement>(".systems-focus")!.click();
+      expect(new URL(String(open.mock.calls[0]?.[0])).pathname).toBe(
+        "/focus/desktop/source/worker-one",
+      );
+      expect(page.querySelector("openclaw-desktop-panel")).toBeNull();
+      expect(back()).toBe(false);
+      await waitForSolid(() => expect(page.querySelector('input[type="search"]')).not.toBeNull());
+      const search = page.querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = "offline";
+      search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      await waitForSolid(() => expect(page.querySelectorAll(".systems-machine")).toHaveLength(1));
+      sidebarButton(page, "Offline laptop")!.click();
+      await waitForContent(page, "h1", "Offline laptop");
+      expect(back()).toBe(false);
+      await waitForSolid(() => expect(page.querySelector('input[type="search"]')).not.toBeNull());
+      expect(back()).toBe(true);
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reloads instead of going dark when sign-in replaces the Gateway scope", async () => {
     const { controller, gateway, request } = harness();
     controller.setPresented(true);
@@ -998,5 +1030,40 @@ describe("Systems workspace", () => {
     expect(inventoryReads()).toBe(2);
     expect(controller.connected()).toBe(true);
     controller.setPresented(false);
+  });
+
+  it("reserves the fleet summary stats and chart height while inventory loads", async () => {
+    const pending = createDeferred<EnvironmentSummary[]>();
+    const { controller } = harness(() => pending.promise);
+    const data = { controller };
+    const mounted = mountSolid(() => routeView(() => data));
+    await waitForSolid(() =>
+      expect(mounted.container.querySelector(".systems-band--skeleton")).not.toBeNull(),
+    );
+    expect(
+      mounted.container.querySelectorAll(".systems-band--skeleton .systems-band__stats dd"),
+    ).toHaveLength(5);
+    expect(
+      mounted.container.querySelector<HTMLElement>(".systems-band--skeleton .systems-chart")?.style
+        .height,
+    ).toBe("56px");
+    pending.resolve([host]);
+    await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
+    mounted.unmount();
+
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    try {
+      const androidPending = createDeferred<EnvironmentSummary[]>();
+      const androidData = { controller: harness(() => androidPending.promise).controller };
+      const androidMounted = mountSolid(() => routeView(() => androidData));
+      await waitForSolid(() =>
+        expect(androidMounted.container.querySelector(".systems-band.skeleton")).not.toBeNull(),
+      );
+      expect(androidMounted.container.querySelector(".systems-band--skeleton")).toBeNull();
+      androidPending.resolve([host]);
+      androidMounted.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
