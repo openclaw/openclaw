@@ -1,25 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSessionActivityNoteState } from "../agents/session-activity-notes.js";
-import type { SessionObserverState } from "./session-observer-model.js";
 import { createSessionObserverDigestPersister } from "./session-observer-persistence.js";
-
-function state(): SessionObserverState {
-  return {
-    ...createSessionActivityNoteState(),
-    sessionKey: "agent:main:session-1",
-    runId: "run-1",
-    agentId: "main",
-    startedAt: 0,
-    lastActivityAt: 0,
-    lastRunAt: 0,
-    revision: 0,
-    digestCount: 0,
-    consecutiveFailures: 0,
-    lastDigestNoteSequence: 0,
-    inFlight: false,
-    finalPending: false,
-  };
-}
+import { createObserverState } from "./session-observer-state.test-support.js";
 
 const digest = {
   sessionKey: "agent:main:session-1",
@@ -43,7 +24,7 @@ describe("session observer digest persistence", () => {
       onMissingEntry: vi.fn(),
       onError: vi.fn(),
     });
-    const session = state();
+    const session = createObserverState();
 
     await persist(session, digest, false, "preamble");
     now = 1_000;
