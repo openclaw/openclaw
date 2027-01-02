@@ -282,6 +282,35 @@ it("distinguishes a YAML-fed selector with independent inputs from a fixture-onl
   expect(check(1)).toContain("fallback-model-profile.test.ts: 1 > 0");
 });
 
+it("distinguishes clamping from copying even when the only input is authored", async () => {
+  const { resolveThinkingSelectionForModel } = await import("../../src/auto-reply/thinking.js");
+  const { parse } = await import("yaml");
+  const profile = "extensions/qwen/model-profiles/qwen-3-8-flash.yml";
+  const yaml = fs.readFileSync(profile, "utf8");
+  const level = parse(yaml).spec.common.behavior.chat.defaults.reasoning.level;
+  expect(level).toBe("xhigh");
+  expect(resolveThinkingSelectionForModel({ level })).toMatchObject({
+    level: "high",
+    supported: false,
+  });
+  const { write, check, git } = repo();
+  const modulePath = "src/auto-reply/thinking.ts";
+  write(modulePath, fs.readFileSync(modulePath, "utf8"));
+  const file = "test/scripts/clamp-model-profile.test.ts";
+  const fixture = `import { resolveThinkingSelectionForModel as apply } from '../../src/auto-reply/thinking.js';
+    it('observes the policy', () => {
+      const level = parseYaml(readFileSync('${profile}')).spec.common.behavior.chat.defaults.reasoning.level;
+      const result = apply({level});`;
+  write(file, `${fixture} expect(result).toMatchObject({level:'high', supported:false}); });`);
+  check(0);
+  write(file, `${fixture} expect(result.level).toBe('high'); });`);
+  check(0);
+  git("add", ".");
+  write(modulePath, "export const resolveThinkingSelectionForModel = options => ({ ...options });");
+  check(0, "--staged");
+  expect(check(1)).toContain("clamp-model-profile.test.ts: 1 > 0");
+});
+
 it("distinguishes composed selector inputs from copies of authored fields", () => {
   const { write, check } = repo();
   const file = "test/scripts/composed-model-profile.test.ts";

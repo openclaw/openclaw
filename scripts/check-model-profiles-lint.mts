@@ -85,7 +85,82 @@ function isLiteralData(node: Node): boolean {
   }
 }
 
-function mirrorTests(file: string, source: string) {
+function copyExports(source: string) {
+  const copies = new Set<string>();
+  const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
+  function inspect(name: string, fn: Node) {
+    if (
+      fn.type !== "FunctionDeclaration" &&
+      fn.type !== "ArrowFunctionExpression" &&
+      fn.type !== "FunctionExpression"
+    ) {
+      return;
+    }
+    const params = new Set(
+      fn.params.flatMap((param) => (param.type === "Identifier" ? [param.name] : [])),
+    );
+    function copied(value: Node): boolean {
+      switch (value.type) {
+        case "Identifier":
+          return params.has(value.name);
+        case "MemberExpression":
+        case "OptionalMemberExpression":
+          return copied(value.object);
+        case "TSAsExpression":
+        case "TSSatisfiesExpression":
+          return copied(value.expression);
+        case "SpreadElement":
+          return copied(value.argument);
+        case "ObjectExpression":
+          return (
+            value.properties.length > 0 &&
+            value.properties.every((p) => copied(p.type === "ObjectProperty" ? p.value : p))
+          );
+        case "ArrayExpression":
+          return value.elements.length > 0 && value.elements.every((item) => item && copied(item));
+        case "CallExpression":
+          return (
+            value.callee.type === "Identifier" &&
+            value.callee.name === "structuredClone" &&
+            Boolean(value.arguments[0] && copied(value.arguments[0]))
+          );
+        default:
+          return false;
+      }
+    }
+    const body = fn.body;
+    const result =
+      body.type !== "BlockStatement"
+        ? body
+        : body.body.length === 1 && body.body[0]?.type === "ReturnStatement"
+          ? body.body[0].argument
+          : undefined;
+    if (result && copied(result)) {
+      copies.add(name);
+    }
+  }
+  for (const statement of ast.program.body) {
+    if (statement.type === "ExportDefaultDeclaration") {
+      inspect("default", statement.declaration);
+    } else if (statement.type === "ExportNamedDeclaration") {
+      const declaration = statement.declaration;
+      if (declaration?.type === "FunctionDeclaration" && declaration.id) {
+        inspect(declaration.id.name, declaration);
+      } else if (declaration?.type === "VariableDeclaration") {
+        for (const item of declaration.declarations) {
+          if (item.id.type === "Identifier" && item.init) {
+            inspect(item.id.name, item.init);
+          }
+        }
+      }
+    }
+  }
+  return copies;
+}
+
+type ReadCopies = (file: string, specifier: string) => Set<string> | undefined;
+
+function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
   if (
     !/model-profile|agentprofile|modelProfile|\.ya?ml|["'`]openclaw:[\w.-]+["'`]/iu.test(
       file + source,
@@ -379,6 +454,21 @@ function mirrorTests(file: string, source: string) {
           found =
             part.arguments.length === 0 ||
             part.arguments.some((arg) => !isProfileCopy(arg, scope, assertion));
+          if (!found) {
+            const copies = readCopies(file, imported.node.source.value);
+            if (copies) {
+              const key = binding?.isImportSpecifier() ? binding.node.imported : undefined;
+              const member = accessOf(callee, scope).member;
+              const name = key
+                ? key.type === "Identifier"
+                  ? key.name
+                  : key.value
+                : member
+                  ? String(JSON.parse(member)[0])
+                  : "default";
+              found = !copies.has(name);
+            }
+          }
         } else if (
           mode === "result" &&
           receiver.type === "Identifier" &&
@@ -649,7 +739,7 @@ function selfCommitReferences(citations: unknown): number {
   return count;
 }
 
-function collect(sources: Map<string, string>) {
+function collect(sources: Map<string, string>, readCopies: ReadCopies) {
   const profiles = new Map<string, Profile>();
   const registry = new Map<string, Profile>();
   for (const [file, source] of sources) {
@@ -677,7 +767,7 @@ function collect(sources: Map<string, string>) {
       }
     };
     if (file.endsWith(".test.ts")) {
-      add("no-tautological-profile-mirror-test", mirrorTests(file, source));
+      add("no-tautological-profile-mirror-test", mirrorTests(file, source, readCopies));
       continue;
     }
     const blobs = source.match(blob)?.length ?? 0;
@@ -738,8 +828,60 @@ function readCounts(root: string, staged: boolean, ref?: string) {
     .filter((file) =>
       /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.(?:generated|test)\.ts$/u.test(file),
     );
+  const modules = new Map<string, Set<string> | undefined>();
+  const readCopies: ReadCopies = (file, specifier) => {
+    if (!/^\.{1,2}\//u.test(specifier)) {
+      return undefined;
+    }
+    const target = path.posix.join(path.posix.dirname(file), specifier);
+    if (target.startsWith("../") || target.includes("\0")) {
+      return undefined;
+    }
+    if (!modules.has(target)) {
+      const candidates = [
+        target.replace(/\.([cm]?)js$/u, ".$1ts"),
+        target,
+        `${target}.ts`,
+        `${target}/index.ts`,
+      ];
+      const listing = execFileSync(
+        "git",
+        [
+          "--literal-pathspecs",
+          ...(ref
+            ? ["ls-tree", "--name-only", "-z", ref]
+            : [
+                "ls-files",
+                "-t",
+                "-z",
+                "--cached",
+                ...(staged ? [] : ["--others", "--exclude-standard"]),
+              ]),
+          "--",
+          ...candidates,
+        ],
+        { cwd: root, encoding: "utf8" },
+      ).split("\0");
+      const entries = new Set(listing.map((entry) => (ref ? entry : entry.slice(2))));
+      const resolved = candidates.find((candidate) => entries.has(candidate));
+      let source: string | undefined;
+      if (resolved && /\.[cm]?[jt]s$/u.test(resolved)) {
+        const absolute = path.join(root, resolved);
+        if (ref || staged || (listing.includes(`S ${resolved}`) && !fs.existsSync(absolute))) {
+          source = loadRatchetSources(root, [resolved], ref).get(resolved);
+        } else if (fs.lstatSync(absolute, { throwIfNoEntry: false })?.isFile()) {
+          source = fs.readFileSync(absolute, "utf8");
+        }
+      }
+      modules.set(target, source ? copyExports(source) : undefined);
+    }
+    return modules.get(target);
+  };
   if (staged || ref) {
-    return { counts: collect(loadRatchetSources(root, files, ref)), indexedBaseline: true };
+    return {
+      counts: collect(loadRatchetSources(root, files, ref), readCopies),
+      indexedBaseline: true,
+    };
   }
   const sources = new Map<string, string>();
   const omitted: string[] = [];
@@ -752,7 +894,7 @@ function readCounts(root: string, staged: boolean, ref?: string) {
     }
   }
   return {
-    counts: collect(new Map([...sources, ...loadRatchetSources(root, omitted)])),
+    counts: collect(new Map([...sources, ...loadRatchetSources(root, omitted)]), readCopies),
     indexedBaseline: sparse.has(baselinePath) && !fs.existsSync(path.join(root, baselinePath)),
   };
 }
