@@ -262,7 +262,7 @@ function MobileRoot(
                 </span>
               ) : undefined,
               metadata: progress()?.counts
-                ? `${progress()?.currentPosition} / ${progress()?.counts?.total}`
+                ? `${progress()?.counts?.completed} / ${progress()?.counts?.total}`
                 : undefined,
             }
           : undefined

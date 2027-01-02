@@ -609,7 +609,7 @@ function ComposerCard(props: CardProps) {
             class="session-progress-card__summary-count session-progress-card__summary-count--collapsed"
             data-outcome={view().terminalOutcome ? view().effectiveSessionStatus : undefined}
           >
-            {view().outcomeLabel ?? `${view().currentPosition}/${view().counts?.total}`}
+            {view().outcomeLabel ?? `${view().counts?.completed}/${view().counts?.total}`}
           </span>
         </Show>
         <span class="session-progress-card__summary-expanded">

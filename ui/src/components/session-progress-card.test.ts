@@ -526,8 +526,8 @@ describe("renderSessionProgressCard", () => {
   });
 
   it.each([
-    ["running", "2/3"],
-    ["done", "2/3"],
+    ["running", "1/3"],
+    ["done", "1/3"],
     ["failed", "Failed"],
     ["timeout", "Failed"],
     ["killed", "Stopped"],
@@ -552,6 +552,20 @@ describe("renderSessionProgressCard", () => {
         ).toBe(expected);
       }
     }
+  });
+
+  it.each([0, 1, 3])("counts %i finished steps in the collapsed composer summary", (finished) => {
+    const steps = progressCard.steps?.map(({ step }, index) => ({
+      step,
+      status: index < finished ? ("completed" as const) : ("pending" as const),
+    }));
+    const container = mountCard({
+      card: { ...progressCard, steps },
+      collapseComposerByDefault: true,
+    });
+    expect(query(container, ".session-progress-card__summary-count--collapsed")?.textContent).toBe(
+      `${finished}/3`,
+    );
   });
 
   it("uses a terminal circle-x instead of pausing after the run stops", () => {
