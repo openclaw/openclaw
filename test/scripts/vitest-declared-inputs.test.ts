@@ -41,6 +41,14 @@ it.each([
   ...singleOwnerCases.map(([owner, input]) => ({ owners: [owner], input })),
   {
     owners: [
+      "test/scripts/check-workflows.test.ts",
+      "test/scripts/ci-security-fast-workflow.test.ts",
+      "test/scripts/ci-workflow-guards.test.ts",
+    ],
+    input: ".pre-commit-config.yaml",
+  },
+  {
+    owners: [
       "test/scripts/checkout-diff-index-measure.test.ts",
       "test/scripts/transcript-facts-fixture.test.ts",
     ],
