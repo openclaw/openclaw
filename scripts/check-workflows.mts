@@ -841,7 +841,8 @@ function runPrek(
     });
     if (result.error || result.status !== 0) {
       throw new WorkflowFailure({
-        status: result.status ?? 1,
+        // A closed stdin can leave a clean child exit alongside a failed file-list write.
+        status: result.status || 1,
         message:
           result.status === 1 && !result.error
             ? null

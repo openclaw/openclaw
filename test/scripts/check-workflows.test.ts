@@ -1113,6 +1113,7 @@ describe("check-workflows", () => {
         ? 'if [ "$1 $4" = "run ' + other + '" ]; then exit 0; fi'
         : 'if [ "$1" = list ] && [ -z "$SKIP" ]; then echo "[{}]"; exit 0; fi',
       'test "$1 $2 $4" = "run --config ' + tool + '" && test "$SKIP" = "' + skip + '" || exit 8',
+      ...(runner === "prek" ? ["/bin/cat > files"] : []),
       "echo run >> count",
       '/bin/cp "$3" selected',
       "exit " + status,
@@ -2564,6 +2565,7 @@ describe("check-workflows", () => {
           'if [ "$1" = --version ]; then echo version >> calls; echo "prek 0.6.2"; exit 0; fi',
           'test "$1 $2" = "run --config" && test -f "$3" && test "$4" = actionlint || exit 91',
           'case "$PREK_HOME" in "$TMPDIR"/*|"$PRIVATE_HOME") ;; *) exit 92;; esac',
+          "/bin/cat > selected",
           "echo scan >> calls",
           'if [ "$PHASE" = stock-prek-no-store ]; then exit 7; fi',
           "exit 0",
@@ -2653,6 +2655,7 @@ describe("check-workflows", () => {
         "  esac",
         "fi",
         'test "$1 $2 $3 $4" = "--offline dlx @j178/prek@0.6.2 run" || exit 15',
+        "/bin/cat > selected",
         "echo scan >> calls",
         "exit 13",
       ]);
@@ -2742,6 +2745,9 @@ describe("check-workflows", () => {
     }
     expect(result.status, result.stderr).toBe(status);
     expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);
+    if (calls.includes("scan")) {
+      expect(readFileSync(path.join(temp, "selected"), "utf8")).toBe(".github/workflows/a.yaml\0");
+    }
     if (phase === "stock-build-error") {
       expect(result.stderr).toContain("Could not build zizmor 1.31.1 (101)");
     } else if (phase === "stock-broken-launcher") {
@@ -2786,6 +2792,7 @@ describe("check-workflows", () => {
         runner === "prek"
           ? 'test -d "$PREK_HOME" || exit 11'
           : 'test -d "$PRE_COMMIT_HOME" || exit 11',
+        ...(runner === "prek" ? ["/bin/cat > files"] : []),
         'echo "$3" >> calls',
         "exit " + status,
       ]);
@@ -2800,6 +2807,44 @@ describe("check-workflows", () => {
       expect(calls[0]).toMatch(/^.+\/openclaw-prek-/u);
       expect(readdirSync(stage)).toEqual([]);
       expect(existsSync(path.join(temp, "post"))).toBe(status === 0);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "fails when prek closes its input before receiving the workflow list despite exiting zero",
+    () => {
+      const { temp } = workflowFixture();
+      writeCommand(temp, "node", ["echo unexpected > post"]);
+      writeCommand(temp, "prek", [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'test "$1" = run || exit 9',
+      ]);
+      const inject = path.join(temp, "pipe.mjs");
+      writeFileSync(
+        inject,
+        `
+        import child from "node:child_process";
+        import { syncBuiltinESMExports } from "node:module";
+        const spawn = child.spawnSync;
+        child.spawnSync = (file, args, options) => {
+          const result = spawn(file, args, options);
+          if (args.includes("--files0-from") && result.status === 0) {
+            result.error = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+          }
+          return result;
+        };
+        syncBuiltinESMExports();
+      `,
+      );
+      const result = spawnSync(testNodeExecPath, ["--import", inject, scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp, SKIP: "zizmor" },
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain("write EPIPE");
+      expect(result.stderr.trimEnd()).toMatch(/\[check-workflows\] FAILED \(exit 1\)$/u);
+      expect(existsSync(path.join(temp, "post"))).toBe(false);
     },
   );
 
