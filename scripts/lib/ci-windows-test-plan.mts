@@ -97,6 +97,7 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "src/plugin-sdk/fs-safe-compat.test.ts": 6.1,
   "src/plugin-sdk/node-host.test.ts": 2,
   "src/plugin-sdk/windows-spawn.test.ts": 1.8,
+  "src/process/decoded-output.windows.test.ts": 1,
   "src/process/exec.windows.integration.test.ts": 155.8,
   "src/process/exec.windows.test.ts": 2.6,
   "src/process/owned-stdio.real.test.ts": 2.4,

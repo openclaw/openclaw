@@ -95,6 +95,16 @@ export const databaseEngineAdapters: {
         }
       },
       migrate: (store, from, db) => {
+        const withdrawal = store.schema.postgresWithdrawal;
+        if (withdrawal && from === withdrawal.version) {
+          db.exec(withdrawal.sql);
+          db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+            store.schema.version,
+            store.schema.id,
+          );
+          verifyAndRecordPostgresSchema(db, store.namespace!, store.schema);
+          return;
+        }
         if (from > store.schema.version) {
           throw new Error(
             `PostgreSQL ${store.schema.id} schema ${from} is newer than this build (expected ${store.schema.version}); use a compatible binary, or reverse-port with a compatible binary before downgrading.`,

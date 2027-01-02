@@ -199,6 +199,7 @@ describe("configuration approval evidence", () => {
     });
     expect(configSet("secrets.providers.local", { source: "exec", ...service })).toEqual({
       unavailable: true,
+      retry: "provider",
     });
   });
 
@@ -1392,8 +1393,16 @@ describe("configuration approval evidence", () => {
     { source: "exec" as const, provider: "vault", id: "123:synthetic-credential" },
     { source: "file" as const, provider: "mounted", id: "/synthetic/credential" },
   ])("requires privileged inspection of $source identity", (ref) => {
-    expect(configSet("models.providers.openai.apiKey", ref)).toEqual({ unavailable: true });
-    expect(configSet("models.providers.openai", { apiKey: ref })).toEqual({ unavailable: true });
+    const expected = { unavailable: true, retry: "provider" };
+    expect(configSet("models.providers.openai.apiKey", ref)).toEqual(expected);
+    expect(configSet("models.providers.openai", { apiKey: ref })).toEqual(expected);
+    expect(
+      describeSystemAgentConfigApproval({
+        kind: "config-set-ref",
+        path: "models.providers.openai.headers",
+        ...ref,
+      }),
+    ).toEqual({ unavailable: true });
     const invalid = { description: 'set config messages.responsePrefix to "<redacted>"' };
     expect(configSet("messages.responsePrefix", ref)).toEqual(invalid);
     expect(isSystemAgentSensitiveConfigValueImpl("messages.responsePrefix", ref)).toBe(true);
@@ -1410,7 +1419,7 @@ describe("configuration approval evidence", () => {
         path: "models.providers.openai.apiKey",
         ...ref,
       }),
-    ).toEqual({ unavailable: true });
+    ).toEqual(expected);
   });
 
   it("describes new store entries without inventing their final identity", () => {

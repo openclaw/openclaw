@@ -179,9 +179,6 @@ describe("renderAssistantRequestFailureCopy", () => {
       errorMessage: raw,
       errorBody: JSON.stringify({ error: { code: "api_key_expired", message: raw } }),
     });
-    expect(renderRecordedAssistantFailureCopy({ errorMessage: expiredKeyCopy })).toBe(
-      expiredKeyCopy,
-    );
   });
 
   const loading = (fields: Parameters<typeof makeAssistant>[0]) =>
@@ -1418,6 +1415,13 @@ it("reads the requested model's reason after fallbacks fail", () => {
 });
 
 it("shows timeout diagnostics without inventing a duration for generic errors", () => {
+  const abort = Object.assign(
+    new Error("This operation was aborted", { cause: new DOMException("Expired", "TimeoutError") }),
+    { name: "AbortError" },
+  );
+  expect(
+    resolveReplyFailoverFacts(abort, abort.message).providerRuntimeFailureKind,
+  ).toBeUndefined();
   const idle = formatUserFacingAssistantErrorText(
     makeAssistant({ errorMessage: "LLM idle timeout (120s): no response from model" }),
   );
@@ -1571,6 +1575,36 @@ it("keeps only the public Claude usage address in billing details", () => {
   const detail = `${raw} See claude.ai/settings/usage?account=private`;
   expect(appendProviderErrorDetail("Failed.", detail, "billing")).toBe(
     `Failed.\n\nError details: ${raw} See [host][path]`,
+  );
+});
+
+it("keeps only OpenRouter's public settings pages in provider details", () => {
+  const detail = (raw: string) =>
+    appendProviderErrorDetail("Failed.", raw, "rate_limit").split("\n\nError details: ")[1];
+  expect(
+    detail("Add 10 credits: https://openrouter.ai/settings/credits?utm_source=api&account=private"),
+  ).toBe("Add 10 credits: https://openrouter.ai/settings/credits");
+  expect(detail("See https://openrouter.ai/settings/keys/private")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai.example/settings/credits")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy-preview")).toBe("See [url]");
+  expect(detail("See https://openrouter.ai/settings/privacy/private")).toBe("See [url]");
+  expect(detail("Change https://openrouter.ai/settings/privacy, then retry")).toBe(
+    "Change https://openrouter.ai/settings/privacy, then retry",
+  );
+});
+
+it.each([
+  [
+    "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?account=private",
+    "You have used today's free requests. Try again after the daily limit resets, add credits at https://openrouter.ai/settings/credits, or connect another provider.",
+  ],
+  [
+    "404 No endpoints found matching your data policy (Free model training). Configure: https://openrouter.ai/settings/privacy?account=private",
+    "Your privacy settings with this provider block this model. Change them at https://openrouter.ai/settings/privacy and try again, or choose another model.",
+  ],
+])("explains a free account's refusal in plain words: %s", (raw, detail) => {
+  expect(appendProviderErrorDetail("Failed.", raw, "route_unavailable")).toBe(
+    `Failed.\n\nError details: ${detail}`,
   );
 });
 

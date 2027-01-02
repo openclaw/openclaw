@@ -7,6 +7,7 @@ export function formatWorktreeGcResult(
   const outcome = "state" in result && result.state !== "completed" ? result.state : result.outcome;
   const limits =
     result.limitsSatisfied === null ? "unknown" : result.limitsSatisfied ? "satisfied" : "exceeded";
+  const interrupted = target === "health" && retainedCreationFailures.get(result);
   const sample =
     target === "health" && result.issues.find((issue) => retainedCreationIssues.has(issue));
   const issues = sample
@@ -46,6 +47,7 @@ export function formatWorktreeGcResult(
       ...Object.entries(result.failuresByStage ?? {}).map(
         ([stage, count]) => `${stage} (${count} failed)`,
       ),
+      interrupted && `interrupted creations awaiting manual recovery: ${interrupted}`,
       `protected ${result.protectedCount}`,
       ...Object.entries(result.protectionReasons).map(([reason, count]) => `${reason}: ${count}`),
       result.idleSkips &&
@@ -64,7 +66,8 @@ export function formatWorktreeGcResult(
 
 export const retainedCreationIssues = new WeakSet<ManagedWorktreeGcResult["issues"][number]>();
 
-// The Gateway monitors the original result. Keep this uncapped count off the wire.
+// The Gateway monitors the original result. Keep these uncapped counts off the wire.
+export const retainedCreationFailures = new WeakMap<ManagedWorktreeGcResult, number>();
 export const gitMaintenanceDeferrals = new WeakMap<ManagedWorktreeGcResult, number>();
 
 const STALL_PASSES = 2;

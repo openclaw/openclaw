@@ -324,7 +324,7 @@ export async function speak(
 
     const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
     const callConfig = resolveVoiceCallEffectiveConfig(ctx.config, numberRouteKey).config;
-    await provider.playTts({
+    const playback = await provider.playTts({
       callId,
       providerCallId: call.providerCallId ?? providerCallId,
       text,
@@ -334,7 +334,21 @@ export async function speak(
       ...(options?.turnToken ? { turnToken: options.turnToken } : {}),
     });
 
-    if (!(await updateCall(ctx, call, (next) => addTranscriptEntry(next, "bot", text)))) {
+    const interrupted = playback && playback.interrupted;
+    if (interrupted && options?.isCurrent) {
+      return { success: false, error: "Speech playback interrupted" };
+    }
+    if (
+      !(await updateCall(ctx, call, (next) => {
+        if (interrupted) {
+          if (next.state === "speaking") {
+            transitionState(next, "listening");
+          }
+        } else {
+          addTranscriptEntry(next, "bot", text);
+        }
+      }))
+    ) {
       return { success: false, error: "Call has ended" };
     }
 

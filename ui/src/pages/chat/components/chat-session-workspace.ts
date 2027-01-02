@@ -12,7 +12,10 @@ import { pathDisplayName } from "../../../lib/path-display.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { showToast } from "../../../lib/toast.ts";
-import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
+import {
+  isManagedOutgoingMediaSource,
+  resolveManagedOutgoingMediaSessionKey,
+} from "./chat-message-attachment-availability.ts";
 import type { WorkspaceFileSearchTarget } from "./chat-message-media-actions.ts";
 import { resolveSessionWorkspaceDiff } from "./chat-session-workspace-diff.ts";
 import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
@@ -59,26 +62,30 @@ export function refreshSessionWorkspace(state: SessionWorkspaceHost, refreshFile
   sessionWorkspaceForHost(state).publish();
 }
 
-export async function readWorkspaceContent<T>(
+async function readWorkspaceModule<Module, T>(
+  state: SessionWorkspaceHost,
+  workspace: SessionWorkspaceState,
+  load: () => Promise<Module>,
+  read: (runtime: Module) => Promise<T>,
+): Promise<T | null> {
+  const client = state.client;
+  const runtime = await retryControlUiImport(load);
+  return state.connected && state.client === client && isCurrentSessionWorkspace(state, workspace)
+    ? read(runtime)
+    : null;
+}
+
+export function readWorkspaceContent<T>(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
   read: (runtime: typeof import("./chat-session-workspace-content.runtime.ts")) => Promise<T>,
-): Promise<T | null> {
-  const client = state.client;
-  const {
-    checkFileLinkAvailability,
-    downloadSessionFile,
-    loadSessionWorkspaceArtifactContent,
-    loadSessionWorkspaceFileContent,
-  } = await retryControlUiImport(() => import("./chat-session-workspace-content.runtime.ts"));
-  return state.connected && state.client === client && isCurrentSessionWorkspace(state, workspace)
-    ? read({
-        checkFileLinkAvailability,
-        downloadSessionFile,
-        loadSessionWorkspaceArtifactContent,
-        loadSessionWorkspaceFileContent,
-      })
-    : null;
+) {
+  return readWorkspaceModule(
+    state,
+    workspace,
+    () => import("./chat-session-workspace-content.runtime.ts"),
+    read,
+  );
 }
 
 function openFile(
@@ -207,8 +214,11 @@ function checkSessionWorkspaceFileLinks(
   scope: string,
 ) {
   const workspace = getSessionWorkspace(state);
-  readWorkspaceContent(state, workspace, (runtime) =>
-    runtime.checkFileLinkAvailability(state, workspace, links, scope),
+  readWorkspaceModule(
+    state,
+    workspace,
+    () => import("./chat-file-link-availability.ts"),
+    ({ checkFileLinkAvailability }) => checkFileLinkAvailability(state, workspace, links, scope),
   ).catch(() => {});
 }
 
@@ -221,6 +231,7 @@ function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: 
     return true;
   }
   const pathname = new URL(href, window.location.origin).pathname;
+  const sourceSessionKey = resolveManagedOutgoingMediaSessionKey(href);
   const workspace = getSessionWorkspace(state);
   const client = state.client;
   void openWorkspaceItem(
@@ -245,8 +256,8 @@ function openSessionWorkspaceManagedArtifact(state: SessionWorkspaceHost, href: 
             const managed = parseManagedOutgoingArtifactId(item.id);
             return (
               managed &&
-              buildOutgoingVariantUrl(workspace.sessionKey, managed.attachmentId, "full") ===
-                pathname
+              sourceSessionKey &&
+              buildOutgoingVariantUrl(sourceSessionKey, managed.attachmentId, "full") === pathname
             );
           })
         : undefined;
@@ -312,6 +323,9 @@ export function prepareSessionWorkspace(
   const client = state.client;
   const publish = () => sessionWorkspaceForHost(state).publish();
   const searchFiles = (search: string) => {
+    if (search !== workspace.browserSearch) {
+      workspace.pendingReveal = undefined;
+    }
     if (mobile && search !== workspace.browserSearch) {
       mobile.scrollTop = 0;
       if (!workspace.browserPath && search.trim()) {
@@ -341,7 +355,7 @@ export function prepareSessionWorkspace(
       : undefined,
     directories: workspace.directories,
     sessionFilesDisplay: state.settings?.sessionFilesDisplay ?? SESSION_FILES_DISPLAY_DEFAULTS,
-    readResult: workspace.readResult,
+    readResult: workspace.list && workspace.pendingReveal ? undefined : workspace.readResult,
     list: workspace.list?.sessionKey === state.sessionKey ? workspace.list : null,
     loading: workspace.loading,
     error: workspace.error ?? workspace.artifacts?.error ?? null,

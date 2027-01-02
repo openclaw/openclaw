@@ -75,13 +75,15 @@ openclaw setup --baseline
 Full workspace layout + backup guide: [Agent workspace](/concepts/agent-workspace)
 Memory workflow: [Memory](/concepts/memory)
 
-Optional: choose a different workspace with `agents.defaults.workspace` (supports `~`).
+Optional: choose a different workspace with `agents.entries.main.workspace` (supports `~`). If your agent's ID isn't `main`, use its ID instead. Copy any files you want to keep to the new folder first; the [FAQ](/help/faq/where-things-live-on-disk) has the full steps.
 
 ```json5
 {
   agents: {
-    defaults: {
-      workspace: "~/.openclaw/workspace",
+    entries: {
+      main: {
+        workspace: "~/my-workspace",
+      },
     },
   },
 }
@@ -211,7 +213,7 @@ Which local files the agent can send:
 - With `tools.fs.workspaceOnly: true`: files in the workspace, the OpenClaw temp directory, the media cache, and the session's own sandbox.
 - With `tools.fs.workspaceOnly: false`: also host files the agent can already read.
 - Local paths can be absolute, workspace-relative, or home-relative with `~/`.
-- Host files must be images, audio, video, PDF, Office documents (including `.xlsm`), archives (gzip, ZIP, tar, 7z), or text documents (Markdown, TXT, JSON, YAML).
+- Host files must be images, audio, video, PDF, Office documents (including `.xlsm`), archives (gzip, ZIP, tar, 7z), or text documents (Markdown, TXT, JSON, YAML, diffs and patches).
 
 <Warning>
 OpenClaw does not scan attachments for secrets or unsafe macros. If the agent can read `secret.txt` or `config.json`, it can send that file. Keep sensitive files where the agent cannot read them, or set `tools.fs.workspaceOnly: true`.

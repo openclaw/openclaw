@@ -69,4 +69,5 @@ export type McpToolCatalogDiagnostic = {
   launchSummary: string;
   message: string;
   promptMessage?: string;
+  launchHint?: string;
 };

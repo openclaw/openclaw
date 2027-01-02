@@ -1,14 +1,14 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import {
-  sessionCreatorProfileId,
-  sessionIsolationProfileId,
-} from "../../config/sessions/session-entry-provenance.js";
+import { requesterCreatorProfileId } from "../../agents/requester-origin.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { readPersonalScopes } from "../../cron/personal-management.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import {
@@ -50,6 +50,7 @@ import { readGatewayRequestAdmission } from "../operator-admission.js";
 import {
   assertHumanCronJobAccess,
   assertHumanCronExecutionAccess,
+  isAnotherPersonsCronJob,
   matchesSharedCronOwner,
   type HumanCronAccess,
 } from "./cron-human-owner.js";
@@ -142,7 +143,7 @@ export function resolveCronMutationCommitGuard(
     allowCurrentJob?: boolean;
     allowPersonalEdit?: boolean;
     allowPersonalRun?: boolean;
-    agentCreatedOnly?: boolean;
+    agentCreatedOnly?: { profileId: string | undefined };
     acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
@@ -179,6 +180,22 @@ export function resolveCronMutationCommitGuard(
         throw new TypeError("Automation no longer exists.");
       }
       assertHumanCronJobAccess(jobScope.human, job, jobScope.acceptingOwner);
+      if (jobScope.agentCreatedOnly) {
+        const scope = jobScope.callerScope;
+        const creator = job.createdActor?.delegatedBy;
+        if (
+          !scope ||
+          creator?.type !== "human" ||
+          creator.id !== jobScope.agentCreatedOnly.profileId ||
+          creator.id !== job.ownerProfileId ||
+          job.pluginCommand ||
+          !cronTrustedJobOwnedByCaller(job, scope, { requireAccount: true })
+        ) {
+          throw new TypeError(
+            "You can only remove automations you created for this person in this conversation.",
+          );
+        }
+      }
       if (options?.modelJobPolicy) {
         assertHumanCronExecutionAccess(
           jobScope.human,
@@ -218,15 +235,6 @@ export function resolveCronMutationCommitGuard(
         throw new TypeError(`unknown cron job id: ${jobScope.jobId}`);
       }
     }
-    if (
-      jobScope?.agentCreatedOnly &&
-      !cronJobCreatedByCaller(context.cron.getJob(jobScope.jobId), readCronCallerScope(client))
-    ) {
-      throw new TypeError(
-        "On this turn you can remove only automations you created in this conversation. " +
-          "Ask the owner to remove this one, here or on the Automations page.",
-      );
-    }
     if (requesterGrant) {
       if (consumedRequester) {
         consumedRequester.assertCurrent();
@@ -241,6 +249,7 @@ export type CronCallerScope = {
   kind: "agentTool";
   creatorProfileId?: string;
   personalProfileId?: string;
+  personalScopes?: readonly string[];
   personalOwner?: OpenClawIdTunnelPrincipal["authority"];
   personalRunsAllowed?: true;
   personalEditsOnly?: true;
@@ -317,11 +326,17 @@ export function readCronCallerScope(
         ...(channelRequester ? { channelRequester } : {}),
       }
     : authenticatedRequesterProvenance;
+  const creatorProfileId =
+    grantProvenance?.creatorProfileId ??
+    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
   return {
     kind: "agentTool",
     ...(grantProvenance?.personalProfileId
       ? {
           personalProfileId: grantProvenance.personalProfileId,
+          personalScopes:
+            grantProvenance.personalScopes ??
+            readPersonalScopes(grantProvenance.personalProfileId, operator),
           ...(grantProvenance.personalProfileId === GATEWAY_OWNER_PROFILE_ID &&
           operator?.canonicalIdentity?.profileId === GATEWAY_OWNER_PROFILE_ID &&
           operator.openclawIdPrincipal?.kind === "owner" &&
@@ -337,9 +352,7 @@ export function readCronCallerScope(
     client?.internal?.operatorRunAuthority?.participationCeiling
       ? { personalEditsOnly: true }
       : {}),
-    ...(grantProvenance?.creatorProfileId
-      ? { creatorProfileId: grantProvenance.creatorProfileId }
-      : {}),
+    ...(creatorProfileId ? { creatorProfileId } : {}),
     agentId: normalizeAgentId(identity.agentId),
     sessionKey: identity.sessionKey?.trim() || undefined,
     accountId: normalizeAccountId(identity.turnSourceAccountId),
@@ -464,21 +477,6 @@ export function cronTrustedJobOwnedByCaller(
   );
 }
 
-function cronJobCreatedByCaller(job?: CronStoredJob, callerScope?: CronCallerScope): boolean {
-  const actor = job?.createdActor;
-  return (
-    job !== undefined &&
-    callerScope !== undefined &&
-    // Only an agent's own cron.add stores an agent actor or a delegation.
-    (actor?.type === "agent" || actor?.delegatedBy !== undefined) &&
-    !job.pluginCommand &&
-    cronTrustedJobOwnedByCaller(job, callerScope, { requireAccount: true }) &&
-    // An offered or completed transfer hands the job to somebody else.
-    !job.pendingOwnerProfileId &&
-    job.ownerProfileId === (sessionCreatorProfileId(actor) ?? sessionIsolationProfileId(actor))
-  );
-}
-
 export function cronCallerRunsJob(
   job: CronJob,
   callerScope: Pick<CronCallerScope, "agentId" | "currentJobId"> | undefined,
@@ -577,7 +575,7 @@ export function cronJobMatchesDeclarationScope(params: {
   defaultAgentId?: string;
 }): boolean {
   if (
-    params.job.operatorSource?.source.snapshot.participationCeiling &&
+    params.job.guestLimit &&
     (!params.creatorProfileId || params.job.ownerProfileId !== params.creatorProfileId)
   ) {
     return false;
@@ -592,9 +590,12 @@ export function cronJobMatchesDeclarationScope(params: {
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );
     }
+    const editor = params.callerScope.personalProfileId ?? params.creatorProfileId;
     return (
       (Boolean(params.callerScope.manageAll) ||
         params.job.scheduledToolPolicy?.mode !== "trusted") &&
+      (!isAnotherPersonsCronJob(params.job, editor) ||
+        (Boolean(params.callerScope.manageAll) && editor === undefined)) &&
       cronJobMatchesCallerScope(params)
     );
   }

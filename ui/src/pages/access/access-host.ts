@@ -1,9 +1,13 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { openDialog } from "../../components/openclaw-id/open-dialog.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { openOwnerInboxAction } from "../../lib/openclaw-id/open-browser-approval.ts";
 import { normalizeSessionKeyForUiComparison } from "../../lib/sessions/session-key.ts";
 import { accessPageHref, type AccessParams } from "./access-location.ts";
+import { accessSearch } from "./access-params.ts";
 
 type SessionRow = {
   key: string;
@@ -21,6 +25,7 @@ export type AccessHost = {
   readonly signal: AbortSignal;
   redact: (text: string) => string;
   pageHref: (params?: AccessParams) => string;
+  navigate: (params: AccessParams, options?: { replace?: boolean }) => void;
   readonly connection: {
     readonly connected: boolean;
     readonly canAdmin: boolean;
@@ -31,6 +36,8 @@ export type AccessHost = {
   bindRequest: () => AccessRequest;
   subscribe: (listener: () => void) => () => void;
   onEvent: (event: string, listener: (payload: unknown) => void) => () => void;
+  reviewDevice: (operationId?: string) => Promise<void>;
+  resetAccess: () => void;
   sessions: {
     readonly rows: readonly SessionRow[];
     normalizeKey: (sessionKey: string) => string;
@@ -71,7 +78,15 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
   return {
     signal,
     redact: redactToolDetail,
-    pageHref: (params) => accessPageHref(context.basePath, params),
+    pageHref: (params = {}) => accessPageHref(context.basePath) + accessSearch(params),
+    navigate: (params, options) => {
+      const target = { search: accessSearch(params) };
+      if (options?.replace) {
+        context.replace("access", target);
+      } else {
+        context.navigate("access", target);
+      }
+    },
     get connection() {
       const snapshot = gateway.snapshot;
       return {
@@ -110,6 +125,32 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
           listener(frame.payload);
         }
       }),
+    reviewDevice: async (operationId) => {
+      const revision = gateway.connectionRevision;
+      await openOwnerInboxAction(
+        context,
+        {
+          kind: "openClawIdBrowserApproval",
+          enrollment: true,
+          operationId,
+          remote: false,
+          label: "",
+        },
+        () => !signal.aborted && revision === gateway.connectionRevision,
+      );
+    },
+    resetAccess: () => {
+      const client = gateway.snapshot.client;
+      const revision = gateway.connectionRevision;
+      openDialog(async () => {
+        const { showResetDialog } = await retryControlUiImport(
+          () => import("../../components/openclaw-id/reset-dialog.tsx"),
+        );
+        if (client && !signal.aborted && revision === gateway.connectionRevision) {
+          await showResetDialog({ client, gateway, revision });
+        }
+      });
+    },
     sessions: {
       get rows() {
         return context.sessions.state.result?.sessions ?? [];

@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as runContext from "../../agents/admitted-run-context.js";
-import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
+import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.js";
 import * as cliGrants from "../../agents/cli-runner/mcp-grant-context.js";
 import { createCompletionHandoff } from "../../agents/command/attempt-execution.announce.test-support.js";
 import * as cronAuthority from "../../agents/cron-creator-authority-context.js";
@@ -184,7 +184,18 @@ export function createCronFixture(
   listConfiguredChannels: () => Promise<string[]> = async () => [],
   config: OpenClawConfig = cfg,
   deps: Partial<
-    Pick<CronServiceDeps, "runIsolatedAgentJob" | "enqueueSessionEvent" | "sendCronFailureAlert">
+    Pick<
+      CronServiceDeps,
+      | "cronConfig"
+      | "nowMs"
+      | "evaluateCronTrigger"
+      | "runIsolatedAgentJob"
+      | "runSessionEvent"
+      | "enqueueSessionEvent"
+      | "resolveOriginDeliveryContext"
+      | "sendCronFailureAlert"
+      | "onEvent"
+    >
   > = {},
 ) {
   const storePath = path.join(stateDir, "cron", "jobs.json");
@@ -350,21 +361,26 @@ export async function createCreatorTransportTools(params: {
   );
   const creatorTools: cronTools.CronCreatorToolAllowlistEntry[] = [];
   const creatorCapture: cronTools.CronToolsAllowCaptureRef = {};
-  const provider = "openai";
-  const model = "gpt-5.4";
-  const target = { targetSessionKey: SESSION, targetSessionId: SESSION_ID, provider, model };
-  const sourceSessionKey = params.child;
-  const handoff = sourceSessionKey
-    ? createCompletionHandoff({ ...target, sourceSessionKey, sourceSessionId: "child" })
-    : undefined;
   const tools = await gatewayCaller.withGatewayToolCallerIdentity(callerIdentity, () =>
-    createOpenClawCodingTools({
+    createOpenClawCodingToolsInternalAsync({
       config,
       agentId,
       ...toolContext,
+      pluginExecutionAuthority: runContext.readAdmittedRunOperatorAuthority(admitted),
       trigger: params.trigger,
       inputProvenance: params.inputProvenance,
-      ...(handoff && { ...handoff, modelProvider: provider, modelId: model }),
+      ...(params.child && {
+        modelProvider: "openai",
+        modelId: "gpt-5.4",
+        ...createCompletionHandoff({
+          targetSessionKey: SESSION,
+          targetSessionId: SESSION_ID,
+          sourceSessionKey: params.child,
+          sourceSessionId: "child",
+          provider: "openai",
+          model: "gpt-5.4",
+        }),
+      }),
       sessionPermissionPolicy: params.sessionPermissionPolicy,
       sandbox: params.sandbox,
       cronCreatorToolAllowlistRef: creatorTools,

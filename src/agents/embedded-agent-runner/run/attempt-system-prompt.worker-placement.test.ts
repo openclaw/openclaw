@@ -1,8 +1,10 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prepare.js";
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
@@ -12,7 +14,9 @@ const { createFixture } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
 );
 
-async function preparePrompt(workerPlacement: boolean) {
+const parentKey = "agent:main:worker-placement";
+
+async function preparePrompt(workerPlacement?: boolean) {
   const config = { agents: { defaults: { experimental: { localModelLean: false } } } };
   const fixture = createFixture({ pendingImageCount: 0 });
   const runtime = createAgentHarnessToolSurfaceRuntimeCore({
@@ -30,13 +34,16 @@ async function preparePrompt(workerPlacement: boolean) {
     admission.close();
     runtime.cleanup();
   });
-  const sourceTools = [createStubTool("sessions_spawn")];
+  const sourceTools = [
+    createSessionsSpawnTool({ agentSessionKey: parentKey, config, workerPlacement }),
+    createStubTool("sessions_create"),
+  ];
   const attempt = {
     ...fixture.input.attempt,
     admittedRunContext: await admission.admit("embedded"),
     config,
     prompt: "Start a child session.",
-    sessionKey: "agent:main:worker-placement",
+    sessionKey: parentKey,
     promptMode: "full",
     workspaceDir: "/workspace",
     model: makeProviderModelFixture({
@@ -59,7 +66,7 @@ async function preparePrompt(workerPlacement: boolean) {
         prepared: true,
       }),
     }),
-    remoteWorkspace: workerPlacement,
+    remoteWorkspace: true,
     workerPlacement,
     capabilityToolNames: new Set(sourceTools.map((tool) => tool.name)),
     effectiveTools: runtime.compactTools(sourceTools).tools,
@@ -73,8 +80,24 @@ async function preparePrompt(workerPlacement: boolean) {
   return prepared.systemPromptText;
 }
 
-it("keeps the sessions_spawn delegation trigger for local and worker placements", async () => {
-  for (const prompt of [await preparePrompt(false), await preparePrompt(true)]) {
-    expect(prompt).toContain("`sessions_spawn`");
-  }
+it("uses the inherited spawn contract only for the placed parent", async () => {
+  const render = (parentSessionKey: string) =>
+    withPluginRuntimeGatewayRequestScope(
+      {
+        isWebchatConnect: () => false,
+        inheritedChildPlacement: { parentSessionKey, place: vi.fn() },
+      },
+      () => preparePrompt(),
+    );
+  const placed = await render(parentKey);
+  expect(placed).toContain("visible `sessions_spawn` children");
+  expect(placed).not.toContain("Sidebar if allowed:");
+  expect(placed).not.toContain("hidden `sessions_spawn` children");
+  expect(await render("agent:main:other")).toContain(
+    "Sidebar if allowed: `sessions_spawn` visible, no group.",
+  );
+});
+
+it("keeps the explicit worker spawn contract outside a placed turn", async () => {
+  expect(await preparePrompt(true)).toContain("visible `sessions_spawn` children");
 });

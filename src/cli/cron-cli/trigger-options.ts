@@ -1,8 +1,10 @@
 import { realpath } from "node:fs/promises";
+import { addAbortSignal } from "node:stream";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { CRON_JOB_SCRATCH_MAX_BYTES } from "../../cron/scratch-contract.js";
 import { isErrno } from "../../infra/errno.js";
 import { FsSafeError, readRegularFile } from "../../infra/fs-safe.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { CronCliError } from "./cron-cli-error.js";
 
 const MAX_CRON_TRIGGER_SCRIPT_BYTES = 65_536;
@@ -24,7 +26,12 @@ async function readCronInput(
   const onOverflow = () => new CronCliError(`${label} exceeds ${maxBytes} bytes`);
   try {
     if (source === "-") {
-      return await readByteStreamWithLimit(stdin ?? process.stdin, { maxBytes, onOverflow });
+      const signal = getAsyncWorkSignal();
+      signal?.throwIfAborted();
+      const input = stdin ?? (signal ? addAbortSignal(signal, process.stdin) : process.stdin);
+      const bytes = await readByteStreamWithLimit(input, { maxBytes, onOverflow });
+      signal?.throwIfAborted();
+      return bytes;
     }
     const { buffer } = await readRegularFile({ filePath: await realpath(source), maxBytes });
     return buffer;

@@ -32,11 +32,10 @@ export function resolveTurnToolSurface(params: {
   ownerOnlyDenied: ReadonlySet<string>;
   ownerToolCurrentAssertion?: (toolName: string) => (() => void) | undefined;
   hostSystemTurn?: boolean;
-  /** The agent's own background command or subagent reported back. */
   completionTurn?: boolean;
 }) {
   const scopedActions = [
-    ...(params.hostSystemTurn || params.completionTurn ? CRON_SCOPED_READ_ACTIONS : []),
+    ...(params.hostSystemTurn ? CRON_SCOPED_READ_ACTIONS : []),
     ...(params.completionTurn ? ["remove"] : []),
   ];
   const turnAuthorizedNames = new Set(
@@ -102,7 +101,7 @@ export function resolveTurnToolSurface(params: {
           : missingClientCaps?.length
             ? formatClientCapabilityRefusal(tool.name, missingClientCaps)
             : scopedAccess
-              ? `On this system-started turn, ${tool.name} runs only these actions: ${scopedActions.join(", ")}. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
+              ? `On this system-started turn, ${tool.name} runs only the ${scopedActions.join(", ")} actions. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
               : `${operatorRefusalText("owner-only", `run ${tool.name}`)} ${
                   tool.requiredClientCaps?.length
                     ? `The Gateway owner can request it again from the open Control UI with ${tool.requiredClientCaps.join(", ")}.`

@@ -1,6 +1,7 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { AsyncResource } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -150,5 +151,131 @@ it(
         await state.cleanup();
       }
     }
+  },
+);
+
+const PARTIAL = "Example Noodles ordered the most and it is still";
+const cases = ["followup", "collect"].flatMap((queueMode) =>
+  [false, true].map((incognito) => ({ queueMode, incognito })),
+);
+
+it(
+  "keeps the text of a stopped reply once when its message waited in the queue",
+  { timeout: 120_000 },
+  async () => {
+    await using cleanup = new AsyncDisposableStack();
+    const state = await createProductState("chat-stop-queued");
+    cleanup.defer(() => state.cleanup());
+    const queued = createDeferred();
+    const errors: unknown[] = [];
+    const provider = productProvider(errors, async (body, response) => {
+      if (!body.includes("Which customer ordered most?")) {
+        await queued.promise;
+        writeOpenAiResponsesText(response, {
+          text: "Hello.",
+          messageId: "first-message",
+          responseId: "first-response",
+        });
+        return;
+      }
+      const item = { type: "message", id: "partial", role: "assistant", content: [] };
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      for (const event of [
+        { type: "response.output_item.added", output_index: 0, item },
+        {
+          type: "response.output_text.delta",
+          item_id: item.id,
+          output_index: 0,
+          content_index: 0,
+          delta: PARTIAL,
+        },
+      ]) {
+        response.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+    });
+    cleanup.defer(() => closeProvider(provider));
+    const model = productModelConfig(
+      state.workspaceDir,
+      buildMockOpenAiResponsesProvider(await listenProvider(provider), "stop-queued"),
+    );
+    const streamed = new Set<string>();
+    const { client, server } = await startGatewayWithClient({
+      cfg: {
+        agents: {
+          defaults: {
+            ...model.defaults,
+            maxConcurrent: cases.length,
+            utilityModel: "",
+            sandbox: { mode: "off" },
+          },
+        },
+        models: model.models,
+        plugins: { enabled: false, slots: { memory: "none" } },
+        tools: { profile: "minimal" },
+        gateway: { auth: { mode: "token", token: "synthetic-stop-queued" } },
+      },
+      configPath: state.configPath,
+      token: "synthetic-stop-queued",
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+      onEvent({ event, payload }) {
+        const { sessionKey } = (payload ?? {}) as { sessionKey?: string };
+        if (event === "chat" && sessionKey && JSON.stringify(payload).includes(PARTIAL)) {
+          streamed.add(sessionKey);
+        }
+      },
+    });
+    cleanup.defer(() => server.close({ reason: "stop queued proof complete" }));
+    cleanup.defer(() => disconnectGatewayClient(client));
+    await server.startupSettled;
+
+    const chats = await Promise.all(
+      cases.map(async ({ queueMode, incognito }) => {
+        const { key } = await client.request<{ key: string }>("sessions.create", {
+          agentId: "main",
+          ...(incognito ? { incognito } : {}),
+        });
+        await client.request("sessions.messages.subscribe", { key });
+        const send = (message: string, mode?: string) =>
+          client.request("chat.send", {
+            sessionKey: key,
+            message,
+            idempotencyKey: randomUUID(),
+            ...(mode ? { queueMode: mode } : {}),
+          });
+        await send("Say hello.");
+        await send("Which customer ordered most?", queueMode);
+        if (queueMode === "collect") {
+          await send("Reply in one sentence.", queueMode);
+        }
+        return key;
+      }),
+    );
+    queued.resolve();
+    await expect.poll(() => streamed.size, { timeout: 40_000 }).toBe(cases.length);
+
+    const replies = async (sessionKey: string) => {
+      const { messages } = await client.request<{ messages: Record<string, unknown>[] }>(
+        "chat.history",
+        { sessionKey },
+      );
+      return messages
+        .filter(({ role }) => role === "assistant")
+        .map(({ content, openclawAbort }) => ({
+          partial: JSON.stringify(content).includes(PARTIAL),
+          interrupted: Boolean(openclawAbort),
+        }));
+    };
+    await Promise.all(
+      chats.map(async (sessionKey) => {
+        await client.request("chat.abort", { sessionKey });
+        await expect
+          .poll(() => replies(sessionKey), { timeout: 10_000 })
+          .toEqual([
+            { partial: false, interrupted: false },
+            { partial: true, interrupted: true },
+          ]);
+      }),
+    );
+    expect(errors).toEqual([]);
   },
 );

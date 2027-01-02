@@ -224,7 +224,9 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
   </Accordion>
 
   <Accordion title="DM topic auto-naming">
-    In private chats with topics enabled, OpenClaw names a topic from its first message. `channels.telegram.autoTopicLabel` is on by default. Group forum topics are not renamed.
+    In private chats with topics enabled, OpenClaw names an unnamed or automatically suggested topic from your first task. It skips commands like `/model` and asks the label model to defer greeting-only messages. The title appears in Telegram and the Control UI. `channels.telegram.autoTopicLabel` is on by default.
+
+    After `/reset`, an unnamed topic or a Telegram suggestion can still get a title from the next task. Reset does not replace an established title, even one OpenClaw generated. Telegram may not report a manual rename, so OpenClaw cannot safely infer the current title from its cache. To change an established title, rename it in Telegram or use `topic-edit`. OpenClaw does not automatically rename group forum topics.
 
     - `false` disables automatic naming.
     - `{ prompt: "..." }` sets a custom prompt.
@@ -311,6 +313,11 @@ openclaw message send --channel telegram --target -1001234567890:topic:42 --mess
 </AccordionGroup>
 
 ### Bot-created forum topics
+
+Use `continueSession: true` on `topic-create` only when the owner explicitly
+requests sharing the current session's full context. Both surfaces stay attached
+until `/session unbind`; ordinary creation stays separate. If attachment fails
+after creation, reuse the returned topic instead of repeating `topic-create`.
 
 `requireMentionInBotThreads` applies only in forum topics the receiving bot created. `false` lets unmentioned messages start turns there; `true` requires a mention, even for replies to the bot. Without it, the ordinary mention rules apply. Set it on a group, a topic, or under `channels.telegram.accounts.<accountId>.groups`; a topic setting wins.
 

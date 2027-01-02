@@ -76,7 +76,7 @@ export async function buildHermesPlan(ctx: MigrationProviderContext): Promise<Mi
   }
   if (!hasHermesSource(source)) {
     throw new Error(
-      `Hermes state was not found at ${source.root}. Pass --from <path> if it lives elsewhere.`,
+      `Hermes state was not found at ${source.root}. If it lives elsewhere, pass its path with --from (openclaw migrate) or --import-source (openclaw onboard).`,
     );
   }
   const targets = resolvePlannedMigrationTargets(ctx);

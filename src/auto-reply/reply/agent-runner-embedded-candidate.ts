@@ -8,6 +8,7 @@ import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveCronSavedSubscription } from "../../cron/inference-binding.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
@@ -117,6 +118,7 @@ export async function runEmbeddedFallbackCandidate(
     runId: params.runId,
     sessionKey: turn.sessionKey,
     onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
+    suppressErrorNotice: turn.followupRun.run.internalEventExecution?.suppressErrorNotice,
     getLifecycleGeneration: params.getLifecycleGeneration,
     resolveTerminationFields: (error) =>
       resolveReplyOperationTerminationFields(error, params.runAbortSignal, turn.replyOperation),
@@ -134,11 +136,21 @@ export async function runEmbeddedFallbackCandidate(
       let toolResultChain: Promise<void> = Promise.resolve();
       const embeddedRunParams: SourceReplyRunParams = {
         ...runBaseParams,
-        beforeRecoveryCompaction: async (recovery) => {
-          if (turn.recoveryMemoryFlushAttempted) {
-            return "skipped: already attempted this turn";
+        savedSubscription: resolveCronSavedSubscription(
+          params.candidateRun.scheduledAutomation?.job,
+          params.provider,
+          params,
+        ),
+        beforeRecoveryCompaction: async ({
+          preflightAdmission,
+          onlyAccount,
+          servedSpeed,
+          reuseChatPrompt,
+          ...recovery
+        }) => {
+          if (turn.recoveryMemoryFlushFailed) {
+            return "skipped: already failed this turn";
           }
-          turn.recoveryMemoryFlushAttempted = true;
           const entry =
             turn.sessionKey && turn.storePath
               ? await readSessionEntryInWorker({
@@ -149,6 +161,7 @@ export async function runEmbeddedFallbackCandidate(
           if (entry?.sessionId !== recovery.sessionId) {
             return "skipped: source session changed";
           }
+          turn.recoveryMemoryFlushFailed = true;
           const flushed = await runMemoryFlushIfNeeded({
             cfg: params.runtimeConfig,
             followupRun: {
@@ -157,6 +170,10 @@ export async function runEmbeddedFallbackCandidate(
               run: { ...candidateRun, ...recovery },
             },
             recoveryContextTokenBudget: recovery.contextTokenBudget,
+            preflightAdmission,
+            onlyAccount,
+            servedSpeed,
+            reuseChatPrompt,
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
             sessionEntry: entry,
@@ -169,6 +186,7 @@ export async function runEmbeddedFallbackCandidate(
             attemptSignal: recovery.signal,
             opts: { runId: params.runId },
           });
+          turn.recoveryMemoryFlushFailed = ["failed", "exhausted"].includes(flushed.outcome);
           return flushed.outcome;
         },
         lifecycleGeneration: params.getLifecycleGeneration(),
@@ -183,6 +201,7 @@ export async function runEmbeddedFallbackCandidate(
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
         requestedThinkLevel: params.plan.requestedThinkLevel,
+        thinkingTurnExplicit: params.plan.thinkingTurnExplicit,
         ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,

@@ -227,6 +227,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ConversationLabel?: string;
   GroupSubject?: string;
   GroupChannel?: string;
+  GroupPolicyChannel?: string;
   GroupSpace?: string;
   MemberRoleIds?: string[];
   GroupMembers?: string;
@@ -290,6 +291,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   GatewayClientScopes?: string[];
   TurnGrant?: TurnGrant;
   GatewayClientCaps?: string[];
+  ReplayedUserInput?: boolean;
   GatewayUiCommandTarget?: GatewayUiCommandTarget;
   GatewayRunToolBindings?: Readonly<Record<string, unknown>>;
   ApprovalReviewerDeviceId?: string;
@@ -321,6 +323,7 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
 
 export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
   TypedInChatWindow?: true;
+  MayJoinPeerRun?: true;
 };
 
 export type FinalizedRuntimeMsgContext = Omit<
@@ -386,7 +389,7 @@ export function applyTemplate(str: string | undefined, ctx: TemplateContext) {
     if (key === "ConversationAvatar") {
       return "";
     }
-    const value = ctx[key as keyof TemplateContext];
+    const value = Object.hasOwn(ctx, key) ? ctx[key as keyof TemplateContext] : undefined;
     return formatTemplateValue(value);
   });
 }

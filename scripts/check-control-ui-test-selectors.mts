@@ -19,6 +19,9 @@ const DATA_SELECTOR = /\[(data-[a-z0-9-]*[a-z0-9])(?![\w-])/gu;
 const ABSENCE_MATCHER =
   /(?<!\.not)\.(?:toBeNull\(\)|toHaveCount\(0\)|toHaveLength\(0\)|toBeUndefined\(\))|\.count\(\)\)\.toBe\(0\)|\.not\.toBeInTheDocument\(\)/u;
 const TEMPLATE_CLASS = /([a-z][a-z0-9-]*__[a-z0-9-]*)\$\{[^}]*\}([a-z0-9-]*)/gu;
+const TEMPLATE_LINE = /[a-z]__[a-z0-9-]*\$\{/u;
+const NAME = /[\w-]+/gu;
+const DATASET_NAME = /(?<![\w-])dataset\.[\w-]+/gu;
 const GUIDANCE =
   "An absence assertion on a selector the product never renders passes without testing anything. Delete it, or assert the element that replaced it.";
 
@@ -101,23 +104,22 @@ export function createProductionIndex(root: string, selectors: Iterable<string>)
     }
   }
   const rendered = new Set<string>();
-  if (names.size > 0) {
-    const files = lines(gitGrep(root, ["-l", "-F", ...[...names].flatMap((name) => ["-e", name])]));
-    const sources = files.map((file) => fs.readFileSync(path.join(root, file), "utf8"));
-    for (const name of names) {
-      const exact = new RegExp(`(?<![\\w-])${escapeRegExp(name)}(?![\\w-])`, "u");
-      if (sources.some((source) => source.includes(name) && exact.test(source))) {
+  const source = gitGrep(root, ["-h", "-I", "-F", "-e", "__", "-e", "data-", "-e", "dataset."]);
+  for (const pattern of [NAME, DATASET_NAME]) {
+    for (const [name] of source.matchAll(pattern)) {
+      if (names.has(name)) {
         rendered.add(name);
       }
     }
   }
-  const templates = lines(gitGrep(root, ["-h", "-E", "-e", "[a-z]__[a-z0-9-]*[$][{]"])).flatMap(
-    (line) =>
+  const templates = lines(source)
+    .filter((line) => TEMPLATE_LINE.test(line))
+    .flatMap((line) =>
       [...line.matchAll(TEMPLATE_CLASS)].map(
         ([, prefix = "", suffix = ""]) =>
           new RegExp(`^${escapeRegExp(prefix)}[a-z0-9-]+${escapeRegExp(suffix)}$`, "u"),
       ),
-  );
+    );
   return (selector: string) =>
     rendered.has(selector) ||
     (selector.startsWith("data-") && rendered.has(`dataset.${camelCase(selector.slice(5))}`)) ||

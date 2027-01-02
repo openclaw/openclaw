@@ -358,7 +358,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         assertCurrent();
       }
       const idempotencyKey =
-        request.idempotencyKey ?? `session-dispatch:${request.sessionId}:${placement.generation}`;
+        request.idempotencyKey ??
+        `session-dispatch:${request.sessionId}:${placement.createdAtMs}:${placement.generation}`;
       const expectedEnvironmentId =
         prepared?.environment.environmentId ??
         deriveEnvironmentIntent(idempotencyKey).environmentId;

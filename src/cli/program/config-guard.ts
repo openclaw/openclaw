@@ -13,6 +13,7 @@ import {
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
 import { resolveConfigPath, resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { withoutFileLogging } from "../../logging/state.js";
 import {
   adoptProcessPluginCache,
@@ -24,6 +25,7 @@ import {
   isExistingOpenClawStateSchema,
 } from "../../state/openclaw-state-db-schema-policy.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 
 const ALLOWED_INVALID_COMMANDS = new Set(["audit", "doctor", "logs", "health", "help", "status"]);
 const ALLOWED_INVALID_GATEWAY_SUBCOMMANDS = new Set([
@@ -261,16 +263,18 @@ export async function ensureConfigReady(params: {
     { renderConfigValidationIssueLines },
     { colorize, isRich, theme },
     { shortenHomePath },
-    { formatCliCommand },
     { isPluginPackagingRuntimeOutputInvalidConfigSnapshot },
     { findJsonRootSuffix },
-    { formatConfigSourceRepairHint, formatPluginPackagingRuntimeOutputRecoveryHint },
+    {
+      formatConfigRecoveryCommand,
+      formatConfigSourceRepairHint,
+      formatPluginPackagingRuntimeOutputRecoveryHint,
+    },
   ] = await Promise.all([
     import("../../config/issue-format.js"),
     import("../../config/issue-location.js"),
     import("../../../packages/terminal-core/src/theme.js"),
     import("../../utils.js"),
-    import("../command-format.js"),
     import("../../config/recovery-policy.js"),
     import("../../config/io.recovery.js"),
     import("../config-recovery-hints.js"),
@@ -336,11 +340,13 @@ export async function ensureConfigReady(params: {
         ? (await import("../../config/config-write-guard.js")).createConfigMutationError({
             configPath: snapshot.path,
           }).message
-        : (manualRepairHint ?? commandText(formatCliCommand("openclaw doctor --fix")));
+        : (manualRepairHint ?? commandText(formatConfigRecoveryCommand("openclaw doctor --fix")));
     report(`${muted("Fix:")} ${fixHint}`);
   }
   if (!isReadOnlyConfig) {
-    report(`${muted("Inspect:")} ${commandText(formatCliCommand("openclaw config validate"))}`);
+    report(
+      `${muted("Inspect:")} ${commandText(formatConfigRecoveryCommand("openclaw config validate"))}`,
+    );
   }
   if (
     mustBlockInvalid &&
@@ -388,11 +394,13 @@ export async function ensureConfigReady(params: {
     if (recovery) {
       return;
     }
-    params.runtime.exit(isGatewayStartup ? 78 : 1);
-    return;
   }
   if (mustBlockInvalid) {
-    params.runtime.exit(isGatewayStartup && !readFailure ? 78 : 1);
+    const exitCode = isGatewayStartup && !readFailure ? 78 : 1;
+    if (exitCode === 78 && prepareGatewayState && !isGatewayServiceEnv(process.env)) {
+      reportLauncherUsageError(exitCode);
+    }
+    params.runtime.exit(exitCode);
   }
 }
 

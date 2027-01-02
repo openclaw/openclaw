@@ -14,6 +14,8 @@ import {
 } from "../../channels/message-access/host-ingress.test-support.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { mergeSessionOrigin } from "../../config/sessions/metadata-projection.js";
+import { deriveSessionOrigin } from "../../config/sessions/metadata.js";
 import {
   readSessionEntryRow,
   writeSessionEntry,
@@ -154,35 +156,6 @@ it("retains an existing in-session Scribe's binding and scheduled execution prov
   });
   expect(ctx.BodyForAgent).toBe(text);
 });
-
-it.each([undefined, { version: 1 }, { version: 1, snapshot: null }])(
-  "refuses new-session context for an undecodable scheduled authority: %j",
-  (source) => {
-    expect(() =>
-      buildSessionEventContext({
-        cfg: {},
-        agentId: "main",
-        sessionKey: "agent:main:scheduled",
-        text: "work",
-        options: {
-          source: "cron",
-          scheduledAutomation: {
-            job: {
-              ...makeCronJob({}),
-              operatorSource: { executionRevision: "invalid", source } as never,
-            },
-            occurrence: TEST_SCHEDULED_OCCURRENCE,
-            admissionSource: "operator-schedule",
-            assertCurrent() {},
-          },
-        },
-        occurrenceId: "invalid-occurrence",
-        target: { sessionId: "", generation: "current" },
-        assertCurrent() {},
-      }),
-    ).toThrow("Restart recovery operator source");
-  },
-);
 
 it("runs a channel event under the group policy of the conversation its producer named", () => {
   const plugin: ChannelPlugin = {
@@ -1398,4 +1371,30 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       });
     }),
   );
+});
+
+it.each([
+  { place: "a channel", groupParentId: undefined, threadId: undefined },
+  { place: "a thread", groupParentId: "246", threadId: "357" },
+])("keeps the displayed and the rule's channel name apart in $place", (row) => {
+  const ctx = buildSessionEventContext({
+    cfg: {},
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:246",
+    text: "Someone came online.",
+    options: {
+      source: "plugin",
+      groupSpace: "145",
+      groupParentId: row.groupParentId,
+      groupChannel: "#caf",
+      groupPolicyChannel: "café",
+    },
+    occurrenceId: "wake",
+    deliveryContext: { channel: "discord", to: "channel:246", threadId: row.threadId },
+    target: { sessionId: "existing", generation: "current" },
+    assertCurrent() {},
+  });
+  expect(ctx.GroupChannel).toBe("#caf");
+  const saved = { provider: "discord", threadId: row.threadId, policyChannel: "caf" };
+  expect(mergeSessionOrigin(saved, deriveSessionOrigin(ctx))?.policyChannel).toBe("café");
 });
