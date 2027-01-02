@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import type { Expression, Selectable } from "kysely";
+import type { Expression, ExpressionBuilder, Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import {
@@ -99,6 +99,29 @@ function replacedLoginInvocation(binding: string) {
   }
   const { loginOperation: _, ...invocation } = saved;
   return { ...invocation, command: trimShellBoundaryWhitespace(saved.command) };
+}
+
+function grantDefinition(
+  revision: string,
+  saved: ReturnType<typeof readJobWithSavedLogin>,
+  generation: number,
+) {
+  const revisions = saved ? [revision, hashCronJobConfig(saved)] : [revision];
+  return (eb: ExpressionBuilder<StandingGrantDatabase, typeof STANDING_GRANT_TABLE>) =>
+    eb.and([
+      eb("job_config_revision", "in", revisions),
+      eb.exists(
+        eb
+          .selectFrom(STANDING_GRANT_GENERATION_TABLE)
+          .select("grant_id")
+          .whereRef(
+            "operator_approval_standing_grant_generations.grant_id",
+            "=",
+            "operator_approval_standing_grants.grant_id",
+          )
+          .where("job_definition_generation", "=", generation),
+      ),
+    ]);
 }
 
 export function mintCronStandingGrantLocked(
@@ -221,24 +244,7 @@ export function mintCronStandingGrantLocked(
         .where("cron_job_id", "=", params.cronJobId)
         .where("operation_binding", "in", bindings)
         .where("revoked_at_ms", "is", null)
-        .where(
-          "job_config_revision",
-          "in",
-          saved ? [params.jobConfigRevision, hashCronJobConfig(saved)] : [params.jobConfigRevision],
-        )
-        .where((eb) =>
-          eb.exists(
-            eb
-              .selectFrom(STANDING_GRANT_GENERATION_TABLE)
-              .select("grant_id")
-              .whereRef(
-                "operator_approval_standing_grant_generations.grant_id",
-                "=",
-                "operator_approval_standing_grants.grant_id",
-              )
-              .where("job_definition_generation", "=", jobDefinitionGeneration),
-          ),
-        )
+        .where(grantDefinition(params.jobConfigRevision, saved, jobDefinitionGeneration))
         .returningAll(),
     );
     operatorStandingGrantPublication.stagePostimages(database.db, retired.rows);
@@ -302,48 +308,19 @@ export function lookupCronStandingGrantInDatabase(
       .selectFrom(STANDING_GRANT_TABLE)
       .where("agent_id", "=", params.agentId)
       .where("cron_job_id", "=", params.cronJobId);
-    const findGrant = (binding: string) =>
-      executeSqliteQueryTakeFirstSync(
-        db,
-        jobGrants
-          .selectAll()
-          .where("operation_binding", "=", binding)
-          .orderBy("created_at_ms", "desc")
-          .orderBy("grant_id", "desc")
-          .limit(1),
-      );
-    let grant = findGrant(params.operationBinding);
     const legacy = params.legacyLoginBindings;
-    if (!grant && legacy) {
-      for (const binding of legacy) {
-        grant = findGrant(binding);
-        if (grant) {
-          break;
-        }
-      }
-      if (grant) {
-        const bindings = executeSqliteQuerySync(db, jobGrants.select("operation_binding")).rows;
-        for (const row of bindings) {
-          const replaced = replacedLoginInvocation(row.operation_binding);
-          if (replaced && legacy.includes(stableStringify(replaced))) {
-            return { outcome: "no-grant" };
-          }
-        }
-      }
-    }
-    if (
-      !grant ||
-      (params.expectedGrant &&
-        (grant.grant_id !== params.expectedGrant.grantId ||
-          grant.minted_by_approval_id !== params.expectedGrant.mintedByApprovalId))
-    ) {
+    const bindings = [params.operationBinding, ...(legacy ?? [])];
+    const matching = jobGrants.where("operation_binding", "in", bindings);
+    const latest = executeSqliteQueryTakeFirstSync(
+      db,
+      matching
+        .select("revoked_at_ms")
+        .orderBy("created_at_ms", "desc")
+        .orderBy("grant_id", "desc")
+        .limit(1),
+    );
+    if (!latest) {
       return { outcome: "no-grant" };
-    }
-    if (grant.revoked_at_ms !== null) {
-      return { outcome: "revoked" };
-    }
-    if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
-      return { outcome: "expired" };
     }
     const jobRows = executeSqliteQuerySync(
       db,
@@ -359,38 +336,57 @@ export function lookupCronStandingGrantInDatabase(
     }
     const jobRow = jobRows[0]!;
     const saved = readJobWithSavedLogin(jobRow);
+    const jobGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
     if (
       job.openClawIdSuspension ||
       resolveCronJobConfigRevision(job) !== params.jobConfigRevision ||
-      (grant.job_config_revision !== params.jobConfigRevision &&
-        (!saved || grant.job_config_revision !== hashCronJobConfig(saved)))
+      jobRow.grant_definition_revision !==
+        resolveCronJobGrantDefinitionRevision(job, saved && jobRow.job_json) ||
+      jobRow.grant_definition_updated_at !== jobRow.updated_at ||
+      jobGeneration === null ||
+      !tableExists(db, STANDING_GRANT_GENERATION_TABLE)
     ) {
       return { outcome: "job-revision-changed" };
+    }
+    const definition = grantDefinition(params.jobConfigRevision, saved, jobGeneration);
+    const candidates = executeSqliteQuerySync(
+      db,
+      matching
+        .where(definition)
+        .selectAll()
+        .orderBy("created_at_ms", "desc")
+        .orderBy("grant_id", "desc"),
+    ).rows;
+    const grant = bindings
+      .map((binding) => candidates.find((row) => row.operation_binding === binding))
+      .find((row) => row !== undefined);
+    if (!grant) {
+      return { outcome: latest.revoked_at_ms !== null ? "revoked" : "job-revision-changed" };
+    }
+    if (legacy && grant.operation_binding !== params.operationBinding) {
+      const reviewed = executeSqliteQuerySync(
+        db,
+        jobGrants.where(definition).select("operation_binding"),
+      ).rows;
+      for (const row of reviewed) {
+        const replaced = replacedLoginInvocation(row.operation_binding);
+        if (replaced && legacy.includes(stableStringify(replaced))) {
+          return { outcome: "no-grant" };
+        }
+      }
     }
     if (
-      jobRow.grant_definition_revision !==
-      resolveCronJobGrantDefinitionRevision(job, saved && jobRow.job_json)
+      params.expectedGrant &&
+      (grant.grant_id !== params.expectedGrant.grantId ||
+        grant.minted_by_approval_id !== params.expectedGrant.mintedByApprovalId)
     ) {
-      return { outcome: "job-revision-changed" };
+      return { outcome: "no-grant" };
     }
-    if (jobRow.grant_definition_updated_at !== jobRow.updated_at) {
-      return { outcome: "job-revision-changed" };
+    if (grant.revoked_at_ms !== null) {
+      return { outcome: "revoked" };
     }
-    const grantGenerationRow = tableExists(db, STANDING_GRANT_GENERATION_TABLE)
-      ? executeSqliteQueryTakeFirstSync(
-          db,
-          stateDb
-            .selectFrom(STANDING_GRANT_GENERATION_TABLE)
-            .select("job_definition_generation")
-            .where("grant_id", "=", grant.grant_id),
-        )
-      : undefined;
-    const grantGeneration = decodeDefinitionGeneration(
-      grantGenerationRow?.job_definition_generation,
-    );
-    const jobGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
-    if (grantGeneration === null || jobGeneration === null || grantGeneration !== jobGeneration) {
-      return { outcome: "job-revision-changed" };
+    if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
+      return { outcome: "expired" };
     }
     const { handle } = params;
     const facts = readCronRunReceiptCurrentFactsInDatabase(db, {

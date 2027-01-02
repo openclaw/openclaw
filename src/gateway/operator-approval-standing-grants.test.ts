@@ -673,6 +673,40 @@ describe("cron standing grant consumption", () => {
     });
   });
 
+  it("uses the fresh login approval after a schedule changes and returns to its original revision", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const revision = seedCronJob(databaseOptions);
+    const job = { databaseOptions, jobConfigRevision: revision };
+    const request = { command: "bash -lc ./report.sh", cwd: "/work", env: undefined };
+    const legacy = buildCronExecOperationBinding(request);
+    const reviewed = (loginOperation: string) =>
+      buildCronExecOperationBinding({ ...request, loginOperation });
+    const exact = reviewed("a".repeat(64));
+    await mintGrant({ ...job, operationBinding: exact });
+    seedCronJob(databaseOptions, cronJob({ schedule: { kind: "every", everyMs: 60_000 } }));
+    expect(seedCronJob(databaseOptions)).toBe(revision);
+    const use = (operationBinding: string) =>
+      consumeInWorker(databaseOptions, {
+        ...grantInput({ databaseOptions, revision, operationBinding }),
+        legacyLoginBindings: [legacy],
+        recordUse: true,
+      });
+    expect((await use(exact)).outcome).toBe("job-revision-changed");
+    await mintGrant({ ...job, operationBinding: legacy, approvalId: "fresh" });
+    await closeOpenClawStateDatabaseAsync();
+    expect(await use(exact)).toMatchObject({
+      outcome: "consumed",
+      grant: { mintedByApprovalId: "fresh", useCount: 1 },
+    });
+    expect(await use(reviewed("b".repeat(64)))).toMatchObject({
+      outcome: "consumed",
+      grant: { mintedByApprovalId: "fresh", useCount: 2 },
+    });
+    expect(
+      readGrantRows(databaseOptions)?.find((row) => row.operation_binding === exact)?.use_count,
+    ).toBe(0);
+  });
+
   it("never reuses the old login after a stronger grant expires or its script changes", async () => {
     const databaseOptions = createDatabaseOptions();
     const revision = seedCronJob(databaseOptions);
