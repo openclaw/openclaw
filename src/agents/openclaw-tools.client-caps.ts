@@ -27,10 +27,7 @@ export function resolveSessionToolListingClientCaps(params: {
           store: params.preparedSessionCapabilityStore,
         })
     : undefined;
-  const listed = entry?.clientCapabilities;
-  return listed && params.clientCaps?.includes("inline-widgets")
-    ? [...new Set([...listed, "inline-widgets"])]
-    : (listed ?? (params.clientCaps?.length ? params.clientCaps : undefined));
+  return entry?.clientCapabilities ?? (params.clientCaps?.length ? params.clientCaps : undefined);
 }
 
 export async function prepareSessionToolListingClientCaps(
