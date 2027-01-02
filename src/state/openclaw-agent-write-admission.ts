@@ -483,7 +483,8 @@ async function runAgentDatabasePathWriteAdmission<T>(
   readWriter?: PostgresWriterSelection | "history" | "stop",
   resolveChatKeys?: () => Promise<readonly string[]>,
 ): Promise<T> {
-  let queueKeys = keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
+  let queueKeys: readonly string[] | undefined =
+    keys ?? (concurrentBoardReads ? ["transcript"] : undefined);
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
   const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
   let retained =
@@ -537,12 +538,12 @@ async function runAgentDatabasePathWriteAdmission<T>(
               await checkLookup();
               const resolved = await resolveChatKeys();
               await checkLookup();
-              const resolvedKeys = admissionKeys({ chatKeys: resolved });
-              queueKeys =
-                queueKeys && resolvedKeys ? [...queueKeys, ...resolvedKeys] : resolvedKeys;
-              observeBlockingWriter(storePath, observed, queueKeys);
-              return resolvedKeys;
+              return admissionKeys({ chatKeys: resolved });
             }),
+          onKeysResolved(resolved) {
+            queueKeys = resolved;
+            observeBlockingWriter(storePath, observed, queueKeys);
+          },
           reentrant: reentrant && !currentHolder(storePath, keys)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;

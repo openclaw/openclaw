@@ -672,7 +672,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     ]);
   });
   it.each(["original", "resolved"])("reports a blocker on the %s chat key", async (key) => {
-    const [alias, target] = pair();
+    const alias = chat({ fresh: true });
+    const target = chat({ fresh: true });
     const direct = admission.runOpenClawAgentWriteAdmission;
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -680,7 +681,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       ...dbFor(session),
       admissionScope: { chatKeys: [session.scope.sessionKey] },
     });
-    const resolving = { ...scoped(alias), resolveChatKeys: async () => [target.scope.sessionKey] };
+    const resolving = {
+      ...scoped(alias),
+      resolveChatKeys: async () => [target.scope.sessionKey, target.scope.sessionKey],
+    };
     const original = key === "original";
     const held = track(
       direct(original ? resolving : scoped(target), () => {
@@ -691,6 +695,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const timing = {};
     try {
       await entered.promise;
+      if (original) {
+        const holder = state.queues.get(alias.scope.storePath)?.holders?.[0];
+        expect(holder?.keys).toHaveLength(2);
+      }
       const next = track(direct(original ? scoped(alias) : resolving, checkCurrent, false, timing));
       const blockedKey = (original ? alias : target).scope.sessionKey;
       await poll(() =>
