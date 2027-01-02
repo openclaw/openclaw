@@ -556,6 +556,36 @@ describe("config write recovery", () => {
     expect(submissions[1]!.baseHash).toBe("after");
     expect(config).toEqual({ other: 1, ...stored, ...newer });
   });
+  it("keeps someone else's setting when a newer edit empties the group they share", async () => {
+    let config: Record<string, unknown> = {};
+    let hash = "before";
+    let sends = 0;
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
+      }
+      if (method === "config.set") {
+        sends += 1;
+        return answer.promise;
+      }
+      return {};
+    });
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.patchForm(["logging", "level"], "error");
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    runtimeConfig.removeFormValue(["logging", "level"]);
+    config = { logging: { level: "error", consoleLevel: "warn" } };
+    hash = "foreign";
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configAutoSaveStatus).toBe("conflict");
+    await expect(runtimeConfig.save()).resolves.toBe(false);
+    expect(sends).toBe(1);
+  });
   it("keeps a newer edit in conflict when someone else changed the same setting", async () => {
     let config: Record<string, unknown> = { level: "info", consoleLevel: "error" };
     let hash = "before";
