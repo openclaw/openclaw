@@ -42,6 +42,9 @@ class MobileUiHandlerTest {
               scrollable = false,
               enabled = true,
               focused = false,
+              checked = true,
+              stateDescription = "PIN entered",
+              visible = true,
               actions = listOf("activate"),
             ),
           ),
@@ -55,6 +58,11 @@ class MobileUiHandlerTest {
     assertEquals(listOf("1", "2", "30", "40"), (node["bounds"] as JsonArray).map { it.jsonPrimitive.content })
     assertEquals("true", ((node["flags"] as JsonObject)["clickable"])?.jsonPrimitive?.content)
     assertEquals("activate", (node["actions"] as JsonArray).single().jsonPrimitive.content)
+    assertEquals(
+      setOf("clickable", "editable", "scrollable", "enabled", "focused"),
+      (node["flags"] as JsonObject).keys,
+    )
+    assertNull(node["stateDescription"])
   }
 
   @Test
