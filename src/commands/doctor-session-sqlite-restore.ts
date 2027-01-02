@@ -87,13 +87,7 @@ async function restoreManifestContexts(
         });
       }
       if (byTarget) {
-        const key = sessionSqliteMigrationTargetKey(target);
-        const previous = byTarget.get(key);
-        if (previous) {
-          appendRestoreResults(previous, targetReport);
-        } else {
-          byTarget.set(key, targetReport);
-        }
+        byTarget.set(sessionSqliteMigrationTargetKey(target), targetReport);
         appendRestoreResults(manifestRestoreReport, targetReport);
       }
     }

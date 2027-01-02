@@ -157,11 +157,11 @@ export async function recoverDoctorSessionSqliteTargets(params: {
     trustedTargets,
   });
   const targetReports: DoctorSessionSqliteTargetReport[] = [];
+  const failedKeys = new Set(failedRun.targets.map(sessionSqliteMigrationTargetKey));
   const recoveryTargets = trustedTargets.filter(
     (target) =>
-      failedRun.targets.some(
-        (failed) => failed.agentId === target.agentId && failed.storePath === target.storePath,
-      ) || params.historicalArchiveStores?.has(target.storePath),
+      failedKeys.has(sessionSqliteMigrationTargetKey(target)) ||
+      params.historicalArchiveStores?.has(target.storePath),
   );
   for (const manifestTarget of recoveryTargets) {
     try {

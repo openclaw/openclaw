@@ -11,6 +11,8 @@ import {
   createSessionSqliteMigrationFailureIssue,
   writeSessionSqliteMigrationFailureReports,
 } from "./doctor-session-sqlite-failure.js";
+import { recoverDoctorSessionSqliteTargets } from "./doctor-session-sqlite-recover-report.js";
+import { createDoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 import {
   jsonl,
   writeJson,
@@ -55,9 +57,10 @@ function failureManifest(
 }
 
 describe("runDoctorSessionSqlite", () => {
-  it.each([false, true])(
-    "attributes restore conflicts to the failed store (shared run: %s)",
-    async (shared) => {
+  it.each(["historical", "shared", "equivalent path"])(
+    "attributes restore conflicts to the failed store (%s)",
+    async (scenario) => {
+      const shared = scenario !== "historical";
       const store = createLegacyStore();
       const options = {
         cfg: { agents: { ownership: "explicit" as const, entries: { main: {}, other: {} } } },
@@ -85,7 +88,17 @@ describe("runDoctorSessionSqlite", () => {
       writeJson(manifestPath, manifest);
       writePrivateFile(transcript, jsonl(header));
 
-      const report = await runDoctorSessionSqlite({ ...options, mode: "recover", allAgents: true });
+      const report =
+        scenario === "equivalent path"
+          ? await recoverDoctorSessionSqliteTargets({
+              env: store.env,
+              targets: [
+                { agentId: "main", storePath: store.storePath },
+                { agentId: "other", storePath: `${dir}${path.sep}.${path.sep}sessions.json` },
+              ],
+              validateTarget: async (target) => createDoctorSessionSqliteTargetReport(target),
+            })
+          : await runDoctorSessionSqlite({ ...options, mode: "recover", allAgents: true });
       const [main, other] = report.targets;
       expect(main?.agentId).toBe("main");
       expect(main?.restore?.conflicts).toEqual(shared ? [] : undefined);
