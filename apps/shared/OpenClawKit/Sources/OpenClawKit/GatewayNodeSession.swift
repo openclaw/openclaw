@@ -107,6 +107,7 @@ public actor GatewayNodeSession {
     private var attachmentLimits: GatewayAttachmentLimits?
     private var mainSessionKey: String?
     private var controlUiBasePath: String?
+    private var controlUiLinkURL: URL?
     private var computerInvokeReceipts: [ComputerInvokeReceiptKey: ComputerInvokeReceipt] = [:]
     private var computerInvokeReceiptOrder: [ComputerInvokeReceiptKey] = []
     #if DEBUG
@@ -656,6 +657,11 @@ public actor GatewayNodeSession {
         self.currentRouteValue(self.controlUiBasePath, ifCurrentRoute: route)
     }
 
+    /// The Control UI address to put in links people share.
+    public func currentControlUiLinkURL(ifCurrentRoute route: GatewayNodeSessionRoute) -> URL? {
+        self.currentRouteValue(self.controlUiLinkURL, ifCurrentRoute: route)
+    }
+
     private func currentRouteValue<T>(
         _ value: T?,
         ifCurrentRoute route: GatewayNodeSessionRoute) -> T?
@@ -863,6 +869,7 @@ extension GatewayNodeSession {
         self.attachmentLimits = snapshot.advertisedAttachmentLimits()
         self.mainSessionKey = snapshot.snapshot.sessiondefaults?["mainSessionKey"]?.stringValue?.trimmedNonEmpty
         self.controlUiBasePath = snapshot.controluibasepath?.trimmedNonEmpty
+        self.controlUiLinkURL = (snapshot.controluiclawurl ?? snapshot.controluiurl).flatMap(URL.init(string:))
     }
 
     private func handlePush(
@@ -905,6 +912,7 @@ extension GatewayNodeSession {
         self.attachmentLimits = nil
         self.mainSessionKey = nil
         self.controlUiBasePath = nil
+        self.controlUiLinkURL = nil
     }
 
     private func handleChannelDisconnected(

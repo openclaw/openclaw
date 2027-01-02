@@ -147,11 +147,18 @@ it.each(["openclaw-control-ui", "openclaw-macos"] as const)(
     const client = humanClient();
     client.connect.client.id = id;
     client.pairedClientId = id;
-    const params = requestParams({ __controlUiReconnectResume: true });
+    const params = requestParams({
+      __controlUiReconnectResume: true,
+      __controlUiRecordingRunId: "turn",
+    });
     const result = await normalizeChatSendRequest({ params, client });
-    expect(result).toMatchObject({ ok: true, value: { reconnectResumeRequested: true } });
+    expect(result).toMatchObject({
+      ok: true,
+      value: { reconnectResumeRequested: true, recordingRunId: "turn" },
+    });
     if (result.ok) {
       expect(result.value.p).not.toHaveProperty("__controlUiReconnectResume");
+      expect(result.value.p).not.toHaveProperty("__controlUiRecordingRunId");
     }
     expect(params).toHaveProperty("__controlUiReconnectResume", true);
   },

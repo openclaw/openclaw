@@ -207,7 +207,6 @@ function createAutoThreadParams(client: Client) {
     } as unknown as DiscordChannelConfigResolved,
     threadChannel: null,
     baseText: "hello",
-    combinedBody: "hello",
     cfg: EMPTY_DISCORD_TEST_CONFIG,
   };
 }
@@ -239,7 +238,7 @@ it("maybeCreateDiscordAutoThread: reuses existing threads and handles creation f
     } as unknown as Client;
 
     const result = await maybeCreateDiscordAutoThread(createAutoThreadParams(client));
-    expect(result, testCase.name).toBe(testCase.expected);
+    expect(result?.id, testCase.name).toBe(testCase.expected);
   }
 });
 

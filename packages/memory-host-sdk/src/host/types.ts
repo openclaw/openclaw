@@ -419,7 +419,7 @@ export function resolveMemorySearchStaleness(
       ? {
           stale: true,
           warning: "Memory index has pending updates. Results use the last published index.",
-          action: `Retry after background indexing, or run: ${formatMemoryIndexRebuildGuidance(status, agentId)}`,
+          action: "Retry the search after background indexing completes.",
         }
       : null;
   }

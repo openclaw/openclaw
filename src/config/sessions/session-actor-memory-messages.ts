@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { assertMemoryRecordingLeaf } from "./recording-leaf.js";
 import type {
   TranscriptMessageAppendOptions,
   TranscriptMessageAppendResult,
@@ -223,6 +224,9 @@ export function createSessionActorMemoryMessages(
       throw new SessionPendingInputCustodyError(
         "Pending input custody ended before transcript promotion",
       );
+    }
+    if (!usesCustody && input.recordingLeaf !== undefined) {
+      assertMemoryRecordingLeaf(state.events, input.recordingLeaf);
     }
     const acceptedForContext =
       acceptedMessage && withPendingInputContextExclusion(acceptedMessage, input.message);

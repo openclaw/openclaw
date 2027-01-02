@@ -60,6 +60,7 @@ import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
+import { recordingRunAtClick } from "./chat-recording-run.ts";
 import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
@@ -256,14 +257,27 @@ async function submitChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
-  const submittedLeaf = host.chatDisplayedLeafEntryId;
+  const click = opts.recordingSend;
+  if (
+    click &&
+    (click.sessionKey !== submittedSessionKey || click.sessionId !== submittedSessionId)
+  ) {
+    return false;
+  }
+  const submittedLeaf = click ? click.leaf : host.chatDisplayedLeafEntryId;
+  const recordingRunId =
+    host.connected && recordingTarget(attachmentsToSend)
+      ? click
+        ? click.activeRunId
+        : recordingRunAtClick(host)
+      : null;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId =
     recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
-  let expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+  let expectedLeafEntryId = click ? click.leaf : resolveDisplayedLeafEntryId(host);
   const submittedStoredScope = resolveStoredUiConversationIdentity(host, submittedSessionKey);
   const submitGuardOptions = {
     attachments: fromComposer ? attachmentsToSend : [],
@@ -741,7 +755,9 @@ async function submitChat(
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return false;
       }
-      expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+      if (!click) {
+        expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+      }
     }
     if (host.sessionKey !== submittedSessionKey) {
       return false;
@@ -765,7 +781,11 @@ async function submitChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
-    const applyRunPolicy = hasDirectSessionRun(host) || isChatBusy(host) || awaitingInitialHistory;
+    const applyRunPolicy =
+      Boolean(click?.activeRunId) ||
+      hasDirectSessionRun(host) ||
+      isChatBusy(host) ||
+      awaitingInitialHistory;
     const refreshTarget =
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
@@ -1011,6 +1031,9 @@ async function submitChat(
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
             userInitiated: true,
+            ...(bindRecording && recordingRunId && followUpMode !== "interrupt"
+              ? { recordingRunId }
+              : {}),
             refreshTarget,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),

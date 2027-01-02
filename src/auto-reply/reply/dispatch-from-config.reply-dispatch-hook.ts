@@ -1,6 +1,8 @@
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
+import type { PluginHookReplyDispatchResult } from "../../plugins/hook-types.js";
 import { bindReplyDispatchChatOperatorAuthority } from "./acp-same-chat-authority.js";
 import { prepareAcpSubagentResult } from "./acp-subagent-result.js";
+import { acpMediaTitleSources } from "./dispatch-acp-media-title.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
   admittedSessionSettingsRestrictRuntime,
@@ -32,12 +34,17 @@ export function runReplyDispatchHook(
   }
   const run = () =>
     state.runWithDispatchLifecycleAdmission(async () => {
+      const signal = options.isTailDispatch
+        ? state.getDispatchAbortSignal()
+        : state.getPreDispatchAbortSignal();
       return await runWithDispatchAbortSignal(
-        options.isTailDispatch ? state.getDispatchAbortSignal() : state.getPreDispatchAbortSignal(),
+        signal,
         async () => {
           const shouldSendFullToolDetails = await state.shouldEmitFullVerboseProgressAsync();
           state.assertProgressCurrent();
           const result = isResult ? await prepareAcpSubagentResult(state) : undefined;
+          const publish = params.replyOptions?.onMediaTitleSource;
+          let sources: WeakMap<PluginHookReplyDispatchResult, string> | undefined;
           const handled = await hookRunner.runReplyDispatch(
             createReplyDispatchEvent({
               ctx: state.ctx,
@@ -93,9 +100,21 @@ export function runReplyDispatchHook(
               state.ctx,
               params.replyOptions?.operatorAuthority,
             ),
-            (invoke) => runWithReplyNativeSubagents(state, invoke),
+            (invoke) => {
+              if (!publish) {
+                return runWithReplyNativeSubagents(state, invoke);
+              }
+              sources = new WeakMap();
+              return acpMediaTitleSources.run(sources, () =>
+                runWithReplyNativeSubagents(state, invoke),
+              );
+            },
           );
           await result?.settle();
+          const source = handled?.handled && sources?.get(handled);
+          if (source && !signal?.aborted && !params.replyOptions?.abortSignal?.aborted) {
+            publish?.(source);
+          }
           return handled;
         },
         state.trackDispatchLifecycleWork,

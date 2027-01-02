@@ -10,6 +10,7 @@ import type {
   SessionTranscriptTurnLifecyclePatch,
 } from "../config/sessions/session-transcript-turn-lifecycle.types.js";
 import type {
+  RecordingLeaf,
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/transcript-entry-anchor.js";
@@ -46,7 +47,7 @@ type UserTurnBeforeMessageWrite = (params: {
 export type UserTurnTranscriptTarget = {
   sessionId: string;
   expectedSessionId?: string;
-  recordingLeaf?: string | null;
+  recordingLeaf?: RecordingLeaf;
   initialSessionEntry?: SessionEntry;
   sessionKey: string;
   sessionEntry: SessionEntry | undefined;
