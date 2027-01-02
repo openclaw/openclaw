@@ -1,9 +1,9 @@
-import { InteractionResponseType } from "discord-api-types/v10";
+import { ChannelType, InteractionResponseType } from "discord-api-types/v10";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as loggingCore from "openclaw/plugin-sdk/logging-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BaseComponentInteraction } from "../internal/discord.js";
 import { createInteraction } from "../internal/interactions.js";
 import {
@@ -13,6 +13,7 @@ import {
 } from "../internal/test-builders.test-support.js";
 import type { AgentComponentContext } from "../monitor/agent-components.types.js";
 import { createDiscordSendResult } from "../send.receipt.js";
+import { createDiscordLoopbackRest } from "../send.test-harness.js";
 import { buildDiscordPresentationComponents } from "../shared-interactive.js";
 import { createDiscordActivityButton } from "./interaction.js";
 import { setDiscordActivitiesRuntime } from "./runtime.js";
@@ -203,13 +204,17 @@ describe("Discord Activity presenter", () => {
   const latestWidget = () => store.latestPostedWidgetForChannel("default", "987654321");
   const present = (route = context, title = "Status") =>
     presenter.present({ context: route, document, title, name: "status" });
+  const sendWidget = async (...args: Parameters<typeof sendRuntime.send>) => {
+    await args[2].prepareActivity?.();
+    return delivery;
+  };
   beforeEach(() => {
     vi.stubEnv("DISCORD_CLIENT_SECRET", "");
     ({
       runtime: { store },
       presenter,
     } = createRegisteredActivityFixture());
-    sendRuntime.send.mockReset().mockResolvedValue(delivery);
+    sendRuntime.send.mockReset().mockImplementation(sendWidget);
   });
 
   it.each([
@@ -241,11 +246,41 @@ describe("Discord Activity presenter", () => {
     });
   });
 
+  it.each([
+    [200, { type: ChannelType.PublicThread }, /public threads.*regular text channel/],
+    [503, { message: "Service unavailable" }, /verify the channel type.*regular text channel/],
+    [200, {}, /verify the channel type.*regular text channel/],
+  ] as const)(
+    "does not create or post a widget when channel lookup returns %i %j",
+    async (status, channel, error) => {
+      const { sendDiscordComponentMessage } =
+        await vi.importActual<typeof import("../send.components.js")>("../send.components.js");
+      const { rest, requests, close } = await createDiscordLoopbackRest({
+        status: ({ method }) => (method === "GET" ? status : 200),
+        respond: ({ method }) =>
+          method === "GET"
+            ? channel
+            : { id: delivery.messageId, channel_id: context.nativeChannelId },
+      });
+      onTestFinished(close);
+      sendRuntime.send.mockImplementationOnce((to, spec, opts) =>
+        sendDiscordComponentMessage(to, spec, { ...opts, rest }),
+      );
+      const createWidget = vi.spyOn(store, "createWidget");
+      await expect(present()).rejects.toThrow(error);
+      expect(requests.map(({ method }) => method)).toEqual(["GET"]);
+      expect(createWidget).not.toHaveBeenCalled();
+    },
+  );
+
   it("rolls back only the undelivered widget when component delivery fails", async () => {
     const existingId = await store.createWidget(storedWidget);
     await store.markWidgetDelivered(existingId, "1000000000000000000");
     const failure = new Error("send failed");
-    sendRuntime.send.mockRejectedValueOnce(failure);
+    sendRuntime.send.mockImplementationOnce(async (...args) => {
+      await sendWidget(...args);
+      throw failure;
+    });
     await expect(present()).rejects.toBe(failure);
     await expect(latestWidget()).resolves.toMatchObject({
       id: existingId,
@@ -255,6 +290,7 @@ describe("Discord Activity presenter", () => {
 
   it("keeps a delivered widget when later component bookkeeping fails", async () => {
     sendRuntime.send.mockImplementationOnce(async (...args) => {
+      await sendWidget(...args);
       await args[2].onDeliveryResult?.(delivery);
       throw new Error("component registry failed");
     });

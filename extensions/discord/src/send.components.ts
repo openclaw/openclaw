@@ -76,6 +76,7 @@ type DiscordComponentSendOpts = Omit<
 > & {
   sessionKey?: string;
   agentId?: string;
+  prepareActivity?: () => Promise<DiscordComponentMessageSpec>;
 };
 
 export function registerBuiltDiscordComponentMessage(params: {
@@ -97,7 +98,8 @@ export async function sendDiscordComponentMessage(
   opts: DiscordComponentSendOpts,
 ): Promise<DiscordSendResult> {
   return await withDiscordRequestAuthority(opts.assertPlatformSendAuthorized, async () => {
-    const classicMessage = opts.mediaUrl ? resolveClassicDiscordMessage(spec) : undefined;
+    const classicMessage =
+      opts.mediaUrl && !opts.prepareActivity ? resolveClassicDiscordMessage(spec) : undefined;
     if (classicMessage) {
       return await sendMessageDiscord(to, classicMessage.text, {
         ...opts,
@@ -135,17 +137,28 @@ async function writeDiscordComponentMessage(
     { defaultKind: "channel" },
   );
   const { channelId } = await resolveChannelId(rest, recipient, request);
+  let componentSpec = spec;
   if (creating) {
     const channel = await resolveDiscordChannel(rest, channelId);
     if (channel && DISCORD_FORUM_LIKE_TYPES.has(channel.type)) {
       throw new Error("Discord components are not supported in forum-style channels");
+    }
+    if (opts.prepareActivity) {
+      if (typeof channel?.type !== "number") {
+        throw new Error("Discord can't verify the channel type. Retry in a regular text channel.");
+      }
+      if (channel.type === ChannelType.PublicThread) {
+        throw new Error(
+          "Discord can't launch Activities in public threads. Ask for the widget in a regular text channel.",
+        );
+      }
+      componentSpec = { ...spec, ...(await opts.prepareActivity()) };
     }
   }
   const messageReference = opts.reply
     ? { message_id: opts.reply.messageId, fail_if_not_exists: false }
     : undefined;
 
-  let componentSpec = spec;
   let resolvedFileName: string | undefined;
   let files: MessagePayloadFile[] | undefined;
   let attachmentNames: string[] | undefined;
