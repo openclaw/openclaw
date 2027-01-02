@@ -1,5 +1,5 @@
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveGatewayPort } from "../config/config.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -399,13 +399,27 @@ export async function maybeRepairGatewayDaemon(params: {
       await noteGatewayRuntime(serviceRuntime, process.env);
       return;
     }
-    note("Gateway service not installed.", "Gateway");
     if (process.platform === "linux") {
       const systemGatewayServices = await findSystemGatewayServices();
       if (systemGatewayServices.length > 0) {
         note(renderBlockingSystemGatewayServices(systemGatewayServices), "Gateway");
         return;
       }
+    }
+    const disabled =
+      process.platform === "linux" &&
+      serviceState.installed &&
+      serviceRuntime?.status === "stopped";
+    if (disabled) {
+      const state = "Gateway service is installed but disabled.";
+      note(
+        serviceRepairDeferred || conflict
+          ? state
+          : `${state} Run ${formatRecoveryCommand("openclaw gateway start")} to start it now.`,
+        "Gateway",
+      );
+    } else {
+      note("Gateway service not installed.", "Gateway");
     }
     if (serviceRepairDeferred) {
       note(formatServiceRepairDeferredNote(), "Gateway");
@@ -414,17 +428,21 @@ export async function maybeRepairGatewayDaemon(params: {
     const install = await confirmDoctorServiceRepair(
       params.prompter,
       {
-        message: "Install gateway service now?",
-        initialValue: true,
+        message: disabled
+          ? "Reinstall and enable gateway service now?"
+          : "Install gateway service now?",
+        initialValue: !disabled,
         requiresInteractiveConfirmation: true,
       },
       serviceRepairPolicy,
     );
     if (!install) {
-      note(
-        `Run ${formatCliCommand("openclaw gateway install")} when you want to install the gateway service.`,
-        "Gateway",
-      );
+      if (!disabled) {
+        note(
+          `Run ${formatCliCommand("openclaw gateway install")} when you want to install the gateway service.`,
+          "Gateway",
+        );
+      }
       return;
     }
     const selection = await resolveGatewaySetupRuntime({

@@ -644,6 +644,63 @@ describe("maybeRepairGatewayDaemon", () => {
 
   registerRunningBunFallbackTest({ runDoctor, service });
 
+  function mockDisabledSystemdUnit() {
+    service.isLoaded.mockResolvedValue(false);
+    service.readRuntime.mockResolvedValue({ status: "stopped" });
+    service.readCommand.mockResolvedValue({
+      programArguments: ["/usr/bin/node", "/opt/openclaw/dist/index.js", "gateway"],
+    });
+  }
+
+  it("preserves an explicit default profile when suggesting a disabled systemd unit start", async () => {
+    mockDisabledSystemdUnit();
+
+    await withEnvAsync({ OPENCLAW_PROFILE: "default" }, runNonInteractiveRepair);
+
+    expectNote(
+      "Gateway service is installed but disabled. Run openclaw --profile default gateway start to start it now.",
+    );
+    expect(note).not.toHaveBeenCalledWith("Gateway service not installed.", "Gateway");
+    expect(service.install).not.toHaveBeenCalled();
+    expect(service.restart).not.toHaveBeenCalled();
+  });
+
+  it("reports the occupied port without suggesting a disabled systemd unit start", async () => {
+    mockDisabledSystemdUnit();
+    inspectPortUsage.mockResolvedValueOnce(
+      portUsage({ status: "busy", listeners: [{ pid: 1234, command: "other-process" }] }),
+    );
+
+    await runNonInteractiveRepair();
+
+    expectNote("Port 18789 is already in use.", "Gateway port");
+    expectNote("Gateway service is installed but disabled.");
+    expect(note).not.toHaveBeenCalledWith(expect.stringContaining("gateway start"), "Gateway");
+  });
+
+  it("defaults to keeping a disabled systemd unit disabled", async () => {
+    mockDisabledSystemdUnit();
+    const prompter = createPrompter(() => false);
+
+    await runDoctor({ prompter });
+
+    expect(prompter.confirmRuntimeRepair).toHaveBeenCalledWith({
+      message: "Reinstall and enable gateway service now?",
+      initialValue: false,
+      requiresInteractiveConfirmation: true,
+    });
+    expect(service.install).not.toHaveBeenCalled();
+  });
+
+  it("reports the disabled unit without start advice when service repair is deferred", async () => {
+    mockDisabledSystemdUnit();
+
+    await withEnvAsync({ OPENCLAW_SERVICE_REPAIR_POLICY: "external" }, runAutoRepair);
+
+    expectNote("Gateway service is installed but disabled.");
+    expectNote(formatServiceRepairDeferredNote("external"));
+  });
+
   it("skips gateway install during non-interactive doctor repairs", async () => {
     service.isLoaded.mockResolvedValue(false);
 
@@ -725,6 +782,7 @@ describe("maybeRepairGatewayDaemon", () => {
     await runAutoRepair();
 
     expect(findSystemGatewayServices).toHaveBeenCalledTimes(1);
+    expect(note).not.toHaveBeenCalledWith("Gateway service not installed.", "Gateway");
     expect(service.install).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();
     expectNote(
