@@ -121,8 +121,10 @@ describe("doctor state integrity", () => {
     expect(text).toContain(`Doctor is using ${stateDir}`);
     expect(text).toContain(`${file} sets OPENCLAW_STATE_DIR to ${other}`);
     expect(text).toContain("Both folders contain OpenClaw data.");
-    expect(text).toContain("same profile");
-    expect(text).toContain("Check OPENCLAW_CONFIG_PATH separately");
+    expect(text).toContain("OPENCLAW_PROFILE to this profile");
+    expect(text).toContain(
+      "If OPENCLAW_CONFIG_PATH is set there, point it to that folder's openclaw.json",
+    );
     expect(text).not.toContain("unrelated-marker");
     expect(fs.readFileSync(file, "utf8")).toBe(contents);
     expect(fs.readdirSync(other)).toEqual(["openclaw.json"]);
