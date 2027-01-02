@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { MessageChannel, Worker } from "node:worker_threads";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { distribution, installBaselineHook } from "./worker-module-graphs-worker.mjs";
 
 const { values } = parseArgs({
@@ -423,7 +424,15 @@ for (const [name, relative] of Object.entries(entries)) {
                     asynchronous: false,
                   }
                 : name === "discovery"
-                  ? { kind: "scan", path: process.env.PATH, requests }
+                  ? {
+                      kind: "scan",
+                      nativeMode: getFsSafeNativeConfig().mode,
+                      path: process.env.PATH,
+                      released: new Int32Array(
+                        new SharedArrayBuffer(requests.length * Int32Array.BYTES_PER_ELEMENT),
+                      ),
+                      requests,
+                    }
                   : {
                       kind: "exec",
                       source:

@@ -786,6 +786,16 @@ it("keeps the resource revision when an equivalent registration follows a watche
   expect(getSkillsResourceVersion(workspace)).toBe(revision);
 });
 
+function syncSandbox(target: string) {
+  return syncWorkspaceSkills({
+    sourceWorkspaceDir: workspace,
+    targetWorkspaceDir: target,
+    config: { plugins: { enabled: false } },
+    bundledSkillsDir: path.join(workspace, ".bundled"),
+    managedSkillsDir: path.join(workspace, ".managed"),
+  });
+}
+
 it("recopies sandbox skill files after a safety pass only when their bytes changed", async () => {
   const target = temporary.make("skills-sandbox-");
   const skill = path.join(workspace, "skills", "guide");
@@ -793,26 +803,47 @@ it("recopies sandbox skill files after a safety pass only when their bytes chang
   await write("Guide");
   await fs.writeFile(path.join(skill, "helper.txt"), "before");
   vi.spyOn(directoryWatch, "watchDirectory").mockReturnValue({ close() {}, on() {} });
-  const sync = () =>
-    syncWorkspaceSkills({
-      sourceWorkspaceDir: workspace,
-      targetWorkspaceDir: target,
-      config: { plugins: { enabled: false } },
-      bundledSkillsDir: path.join(workspace, ".bundled"),
-      managedSkillsDir: path.join(workspace, ".managed"),
-    });
-  await sync();
+  await syncSandbox(target);
   const marker = path.join(synced, "marker.txt");
   await fs.writeFile(marker, "kept");
 
   await completePassiveScan();
-  await sync();
+  await syncSandbox(target);
   expect(await fs.readFile(marker, "utf8")).toBe("kept");
 
   await fs.writeFile(path.join(skill, "helper.txt"), "after!");
   await completePassiveScan();
-  await sync();
+  await syncSandbox(target);
   expect(await fs.readFile(path.join(synced, "helper.txt"), "utf8")).toBe("after!");
+});
+
+it("reconciles an over-budget skill even when a safety scan sees identical metadata", async () => {
+  const target = temporary.make("skills-sandbox-");
+  const skill = path.join(workspace, "skills", "guide");
+  const synced = path.join(target, "skills", "guide");
+  await write("Guide");
+  const offset = 8 * 1024 * 1024;
+  await using helper = await fs.open(path.join(skill, "helper.txt"), "w");
+  await helper.write("before", offset);
+  await helper.utimes(1, 1);
+  vi.setSystemTime((await helper.stat()).ctimeMs + 3000);
+  vi.spyOn(directoryWatch, "watchDirectory").mockReturnValue({ close() {}, on() {} });
+  expect(await descriptions()).toEqual(["Guide"]);
+  await syncSandbox(target);
+  const revision = getSkillsResourceVersion(workspace);
+  await completePassiveScan();
+  expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(revision);
+  const refreshed = getSkillsResourceVersion(workspace);
+  await descriptions({ ...request(), executionWorkspaceDir: temporary.make("empty-execution-") });
+  expect(getSkillsResourceVersion(workspace)).toBeGreaterThan(refreshed);
+
+  await helper.write("after!", offset);
+  await helper.utimes(1, 1);
+  await completePassiveScan();
+  await syncSandbox(target);
+  await using copy = await fs.open(path.join(synced, "helper.txt"));
+  const { buffer } = await copy.read({ position: offset, length: 6 });
+  expect(buffer.subarray(0, 6).toString()).toBe("after!");
 });
 
 it("invalidates an evicted workspace before accepting its next snapshot", async () => {
