@@ -297,20 +297,21 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   "new-session": ["plus", "newSession.title"],
 };
 
-export function isSettingsNavigationRoute(routeId: NavigationRouteId, tab?: PluginTab): boolean {
-  return routeId === "plugin"
-    ? tab?.placement === "settings"
-    : SETTINGS_NAVIGATION_ROUTES.has(routeId);
+export function isSettingsNavigationRoute(routeId: NavigationRouteId): boolean {
+  return SETTINGS_NAVIGATION_ROUTES.has(routeId);
 }
 
 export function isSettingsTakeover(
   routeId: RouteId | undefined,
   tabs?: readonly PluginTab[],
   location?: { pathname: string; search: string },
-  basePath?: string,
+  basePath = "",
 ): boolean {
-  const tab = routeId === "plugin" ? pluginTabForLocation(tabs, location, basePath) : undefined;
-  return routeId !== undefined && isSettingsNavigationRoute(routeId, tab);
+  return (
+    (routeId !== undefined && isSettingsNavigationRoute(routeId)) ||
+    (routeId === "plugin" &&
+      pluginTabForLocation(tabs, location, basePath)?.placement === "settings")
+  );
 }
 
 export function navigationIconForRoute(routeId: NavigationRouteId): IconName {

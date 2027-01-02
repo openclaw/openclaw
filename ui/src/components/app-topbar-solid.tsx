@@ -84,28 +84,38 @@ defineSolidBridge<Props>(
             <Show
               when={!props.floating}
               fallback={
-                props.navigationLocked ? (
-                  <span class="topbar-connection-brand">
-                    <GatewayWordmarkText
-                      class="topbar-connection-brand__light"
-                      fill="#20242A"
-                      label={t("connection.workspace.header")}
-                    />
-                    <GatewayWordmarkText
-                      class="topbar-connection-brand__dark"
-                      fill="#F6F7F9"
-                      label={t("connection.workspace.header")}
-                    />
-                  </span>
-                ) : (
-                  <Show when={props.pageTitle} keyed>
-                    {(title) => (
-                      <span class="topbar-page-title" data-page-actions={props.pageActionsLabel}>
-                        {title}
-                      </span>
-                    )}
+                <>
+                  <Show
+                    when={props.navigationLocked}
+                    fallback={
+                      <Show when={props.pageTitle} keyed>
+                        {(title) => (
+                          <span class="topbar-page-title">
+                            {title}
+                            <Show when={props.pageActionsLabel}>
+                              <small class="muted text-ellipsis" aria-hidden="true">
+                                {props.pageActionsLabel}
+                              </small>
+                            </Show>
+                          </span>
+                        )}
+                      </Show>
+                    }
+                  >
+                    <span class="topbar-connection-brand">
+                      <GatewayWordmarkText
+                        class="topbar-connection-brand__light"
+                        fill="#20242A"
+                        label={t("connection.workspace.header")}
+                      />
+                      <GatewayWordmarkText
+                        class="topbar-connection-brand__dark"
+                        fill="#F6F7F9"
+                        label={t("connection.workspace.header")}
+                      />
+                    </span>
                   </Show>
-                )
+                </>
               }
             >
               <Show when={props.gatewayStatus?.kind && props.gatewayStatus.kind !== "connected"}>

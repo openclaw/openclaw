@@ -291,13 +291,12 @@ export class ShellOwner
         ) {
           cancelDraftFocus();
         }
-        const previous = this.routeState;
-        if (!equalShellRouteState(previous, next)) {
+        if (!equalShellRouteState(this.routeState, next)) {
           if (
             next.routeId === "new-session" &&
             !next.routeFailed &&
-            next.routeId !== previous.routeId &&
-            previous.committedRouteId &&
+            next.routeId !== this.routeState.routeId &&
+            this.routeState.committedRouteId &&
             !this.navDrawerOpen &&
             activeElement(this.element) !== document.body
           ) {
@@ -312,12 +311,10 @@ export class ShellOwner
             };
           }
           this.shellNavigation.updateRouteState(next);
-          return;
-        }
-        if (previous.sessionUrlPending !== next.sessionUrlPending) {
+        } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
           this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
-        } else if (previous.pendingSettingsRouteId !== next.pendingSettingsRouteId) {
+        } else if (this.routeState.pendingSettingsRouteId !== next.pendingSettingsRouteId) {
           this.routeState = next;
         }
       };

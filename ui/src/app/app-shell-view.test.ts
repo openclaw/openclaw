@@ -89,12 +89,14 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
       expect(readiness.hook.snapshot()).toMatchObject({ booted: true, routeReady: false });
     });
     expect(sidebar.isConnected).toBe(false);
+    expect(query(".shell-nav > .status-sidebar")).not.toBeNull();
     resolve();
     await vi.dynamicImportSettled();
     await customElements.whenDefined("openclaw-app-sidebar");
     await waitForSolid(() => {
       expect(customElements.get("openclaw-app-sidebar")).toBeDefined();
       expect(query("openclaw-app-sidebar")).toBe(sidebar);
+      expect(query(".shell-nav > .status-sidebar")).toBeNull();
       expect(readiness.hook.snapshot()).toMatchObject({ routeReady: true });
     });
   } finally {
@@ -481,11 +483,11 @@ it("follows the latest Settings choice while the displayed page stays loaded", a
   await runtime.router.navigate("agents", runtime.context);
   const models = holdPage(runtime, "model-providers");
   const about = holdPage(runtime, "about");
-  const title = () => query(".topbar-page-title")?.textContent;
+  const title = () => query(".topbar-page-title")?.firstChild?.textContent;
   await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Agents"]));
   const slot = query(".topnav-shell__page-actions")!;
   const actions = () => slot.getAttribute("aria-label");
-  const visibleOwner = () => query(".topbar-page-title")?.getAttribute("data-page-actions");
+  const visibleOwner = () => query(".topbar-page-title small")?.textContent ?? null;
   expect(title()).toBe("Agents");
   expect(visibleOwner()).toBeNull();
   expect(actions()).toBeNull();
@@ -542,7 +544,7 @@ it.each([true, false])(
     const logs = holdPage(runtime, "logs");
     const navigation = runtime.router.navigate("logs", runtime.context);
     await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Logs"]));
-    const title = () => query(".topbar-page-title")?.textContent;
+    const title = () => query(".topbar-page-title")?.firstChild?.textContent;
     expect(title()).toBe(phone ? "Loading Logs…" : undefined);
     if (phone) {
       expect(query(".topnav-shell__page-actions")?.getAttribute("aria-label")).toBe(
@@ -824,7 +826,7 @@ it("keeps connection retry in the minimal footer when the Settings renderer is u
   flush();
 
   expect(query(".shell--settings")).not.toBeNull();
-  const footer = query(".shell-nav > .sidebar .sidebar-shell__footer");
+  const footer = query(".settings-sidebar > .settings-sidebar__footer");
   expect(footer?.textContent).toContain("Disconnected");
   const retry = view.getByRole("button", { name: "Disconnected — Retry now" });
   expect(footer?.contains(retry)).toBe(true);

@@ -1,4 +1,5 @@
 import {
+  bindExactSessionEntryCheck,
   bindPublishedSessionSourceAdmission,
   releaseSessionSourceAuthorities,
   type PreparedSessionSourceAuthority,
@@ -132,7 +133,10 @@ export async function prepareSessionSharingSource(
 export function withPreparedSessionSharingSource(params: {
   targets: AuthorizedSessionMutationTarget[];
   sourceConfig: OpenClawConfig;
-  request: Pick<SessionMutationAuthorizationParams, "method" | "preparedTargets"> & {
+  request: Pick<
+    SessionMutationAuthorizationParams,
+    "method" | "preparedTargets" | "assertPrincipalTargetCurrent"
+  > & {
     context: Pick<SessionMutationAuthorizationParams["context"], "getRuntimeConfig">;
   };
   talk: ReturnType<typeof resolveTalkSessionTargetInput>;
@@ -284,6 +288,20 @@ export function withPreparedSessionSharingSource(params: {
       throw error;
     }
   };
+  const single = params.targets.length === 1 ? params.targets[0]?.resolved : undefined;
+  if (
+    single &&
+    !params.talk &&
+    !params.request.assertPrincipalTargetCurrent &&
+    !boundSources.size &&
+    (params.request.method === "sessions.goal.update" ||
+      params.request.method === "sessions.goal.clear")
+  ) {
+    bindExactSessionEntryCheck(assertCurrent, {
+      path: single.readSource?.path ?? single.storePath,
+      sessionKey: single.storeKey,
+    });
+  }
   return Object.assign(assertCurrent, {
     prepareSessionSource: prepare,
     ...(boundSources.size ? { prepareSessionSourceScope: prepare } : {}),

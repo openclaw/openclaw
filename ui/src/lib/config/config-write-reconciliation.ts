@@ -7,12 +7,13 @@ import {
   adoptConfigWriteAck,
   applyConfigSnapshot,
   comparableSnapshotRaw,
+  configFormForSubmit,
   rebaseConfigDraft,
   resetConfigPendingChanges,
   resetStaleAutoSaveStatus,
   serializeFormForSubmit,
 } from "./config-draft-model.ts";
-import { configIncludesDraftEdits } from "./config-draft-replay.ts";
+import { configContentConflicts, configIncludesDraftEdits } from "./config-draft-replay.ts";
 import {
   teardownFlushConfigDraft,
   type ConfigSubmission,
@@ -31,6 +32,7 @@ registerSettingsSidebarEnglish();
 type ConfigWriteReceipt = ConfigSubmission & {
   client: GatewayBrowserClient;
   gatewayUrl: string;
+  recoveryScope: string;
 };
 
 export type ConfigWriteFlight = {
@@ -115,6 +117,7 @@ export function createConfigWriteReconciliation({
     }
     const config = resolveEditableSnapshotConfig(snapshot);
     const revision = snapshot.configRevisionHash ?? snapshot.hash;
+    const currentForm = submitted ? configFormForSubmit(state) : null;
     const snapshotRaw =
       submitted?.form && submitted.raw === state.configRawOriginal
         ? comparableSnapshotRaw(snapshot)
@@ -130,7 +133,10 @@ export function createConfigWriteReconciliation({
           canSave() &&
           snapshot.valid !== false &&
           snapshot.hash !== state.configDraftBaseHash &&
-          serializeFormForSubmit(state) === submitted.raw &&
+          (serializeFormForSubmit(state) === submitted.raw ||
+            (submitted.form &&
+              currentForm &&
+              !configContentConflicts(submitted.form, currentForm, config, "form"))) &&
           configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))
     ) {
       const ack = { config, hash: snapshot.hash };
@@ -180,7 +186,8 @@ export function createConfigWriteReconciliation({
         if (!client) {
           return;
         }
-        const receipt = { ...submission, client, gatewayUrl: client.gatewayUrl };
+        const { gatewayUrl, recoveryScope } = client;
+        const receipt = { ...submission, client, gatewayUrl, recoveryScope };
         if (!submission.ack && !submission.rejected) {
           flight.snapshotAtDispatch = state.configSnapshot;
         }
@@ -288,7 +295,10 @@ export function createConfigWriteReconciliation({
             unchanged &&
             interrupted?.operation === "save" &&
             interrupted.form &&
-            interrupted.client === state.client &&
+            (interrupted.client === state.client ||
+              (matchesGateway(interrupted, state.client) &&
+                interrupted.recoveryScope &&
+                interrupted.recoveryScope === state.client?.recoveryScope)) &&
             state.configFormDirty &&
             state.configFormMode === "form" &&
             state.configSnapshot?.hash === state.configDraftBaseHash

@@ -20,16 +20,18 @@ import {
   retryStaleChunkReloadWhenReachable,
 } from "../../app/stale-chunk-reload.ts";
 import { LinkedText } from "../../components/config-error.tsx";
+import { tabbableElements } from "../../components/focus-navigation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
-import { IconButton } from "../../components/solid/icon-button.tsx";
+import { IconButton, iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
-import "../../components/modal-dialog.tsx";
 import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
+import "../../components/modal-dialog.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
+import { ModelDialog } from "./model-dialog.tsx";
 import type { ModelSetupWizardState } from "./state.ts";
 import { WIZARD_COPY } from "./wizard-copy.ts";
 
@@ -59,6 +61,7 @@ export type WizardViewProps = {
   onAnswer: (value: unknown, includeValue?: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
+  onBack?: () => void;
   /** Without `onRetry`, the page no longer knows which sign-in failed, so none is offered again. */
   recovery?: { readonly onRetry?: () => void; onOpenSettings: () => void };
 };
@@ -71,8 +74,8 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
     setFocusRevision((revision) => revision + 1);
   };
   const initialFocus = () =>
-    [...focusTargets]
-      .filter((element) => element.isConnected && element.autofocus)
+    [...tabbableElements([...focusTargets].filter((element) => element.isConnected))]
+      .filter((element) => element.autofocus)
       .toSorted((left, right) =>
         left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
       )[0] ?? null;
@@ -134,13 +137,33 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
     const retries = action === "retry" || action === "restart" || action === "fix-paste";
     return retries && !props.recovery.onRetry ? undefined : action;
   };
+  const canRecover = () => {
+    const action = recovery();
+    return (
+      action === "retry" ||
+      action === "restart" ||
+      action === "fix-paste" ||
+      action === "open-settings"
+    );
+  };
   return (
     <Show when={displayPhase() !== "idle"}>
-      <openclaw-modal-dialog
-        prop:initialFocus={initialFocus}
-        ref={(element) => props.onDialogRef?.(element)}
+      <ModelDialog
+        initialFocus={initialFocus}
+        dismissLabel={errorState() && !canRecover() ? t("common.close") : undefined}
+        onDismissRef={autofocusRef}
+        onDialogRef={(element) => props.onDialogRef?.(element)}
         label={t(copy().dialog)}
-        onModal-cancel={() => (canCancel() ? props.onCancel() : props.onClose())}
+        onCancel={() => (canCancel() ? props.onCancel() : props.onClose())}
+        onEscape={errorState() ? props.onClose : undefined}
+        onBack={props.onBack}
+        closeLabel={
+          signInStep()
+            ? t("modelSetup.wizard.cancelSignIn")
+            : canCancel() && !stepOffersCancel()
+              ? t("common.cancel")
+              : undefined
+        }
       >
         <div
           class={[
@@ -156,7 +179,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
             <Show when={signInStep()}>
               <button
                 type="button"
-                class="model-setup-wizard__close"
+                class={[iconButtonClass({ size: 28 }), "oc-dialog__close"]}
                 aria-label={t("modelSetup.wizard.cancelSignIn")}
                 title={t("modelSetup.wizard.cancelSignIn")}
                 onClick={() => props.onCancel()}
@@ -391,16 +414,15 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 </Match>
               </Switch>
             </div>
-            <Show
-              when={
-                recovery() === "retry" ||
-                recovery() === "restart" ||
-                recovery() === "fix-paste" ||
-                recovery() === "open-settings"
-              }
-            >
+            <Show when={canRecover()}>
               <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
-                <button type="button" class="btn" onClick={() => props.onClose()}>
+                <button
+                  ref={autofocusRef}
+                  autofocus
+                  type="button"
+                  class="btn"
+                  onClick={() => props.onClose()}
+                >
                   {t("common.close")}
                 </button>
                 <button
@@ -456,7 +478,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
             </Show>
           </Show>
         </div>
-      </openclaw-modal-dialog>
+      </ModelDialog>
     </Show>
   );
 }

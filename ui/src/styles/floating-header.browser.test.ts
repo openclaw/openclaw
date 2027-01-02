@@ -42,10 +42,25 @@ it("releases floating header space and the page title together when the viewport
       expect(geometry()).toEqual({ padding: "64px", scrollPadding: "64px", title: "inset(50%)" });
       expect(barTitle.checkVisibility()).toBe(true);
     }
+    frame.width = "400";
+    frame.height = "860";
+    Object.assign(topbar, { pageTitle: "Loading Models…", pageActionsLabel: "Agents actions" });
+    await shell.querySelector<SolidBridgeElement<object>>("openclaw-app-topbar")!.updateComplete;
+    const loadingTitle = topbar.querySelector<HTMLElement>(".topbar-page-title")!;
+    const owner = loadingTitle.querySelector("small")!;
+    const slot = topbar.querySelector(".topnav-shell__page-actions")!;
+    expect(owner.checkVisibility()).toBe(false);
+    slot.append(doc.createElement("button"));
+    expect(owner.checkVisibility()).toBe(true);
+    expect(owner.textContent).toBe("Agents actions");
+    expect(owner.getAttribute("aria-hidden")).toBe("true");
+    expect(slot.getAttribute("aria-label")).toBe("Agents actions");
+    expect(loadingTitle.textContent).toBe("Loading Models…Agents actions");
+    expect(getComputedStyle(owner).display).toBe("block");
     frame.width = "1440";
     frame.height = "900";
     const beforeNavigationUpdate = geometry();
-    expect(barTitle.checkVisibility()).toBe(false);
+    expect(loadingTitle.checkVisibility()).toBe(false);
     expect(title.getBoundingClientRect().height).toBeGreaterThan(1);
     shell.classList.remove("shell--mobile-nav", "shell--floating-header");
     expect(beforeNavigationUpdate).toEqual(geometry());

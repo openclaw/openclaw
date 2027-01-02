@@ -7,10 +7,12 @@ import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodesDevicesSummary
 import ai.openclaw.app.GatewayPendingDeviceSummary
+import ai.openclaw.app.applicationNightModeFor
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gatewayConnectionDisplay
 import ai.openclaw.app.normalizeOperatorScopes
 import ai.openclaw.app.ui.design.ClawStatus
+import android.app.UiModeManager
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalTime
 import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
@@ -53,6 +56,41 @@ class ShellScreenLogicTest {
     assertTrue(AppearanceThemeMode.System.isDark(systemDark = true))
     assertTrue(AppearanceThemeMode.Dark.isDark(systemDark = false))
     assertFalse(AppearanceThemeMode.Light.isDark(systemDark = true))
+  }
+
+  @Test
+  fun applicationNightModeMapsEachAppearanceThemeMode() {
+    assertEquals(UiModeManager.MODE_NIGHT_AUTO, applicationNightModeFor(AppearanceThemeMode.System))
+    assertEquals(UiModeManager.MODE_NIGHT_YES, applicationNightModeFor(AppearanceThemeMode.Dark))
+    assertEquals(UiModeManager.MODE_NIGHT_NO, applicationNightModeFor(AppearanceThemeMode.Light))
+  }
+
+  @Test
+  fun deviceSystemDarkUsesDeviceNightModeWhenAppOverridesThemeMode() {
+    assertTrue(deviceSystemDark(AppearanceThemeMode.System, appConfigDark = true, deviceNightMode = UiModeManager.MODE_NIGHT_NO))
+    assertFalse(deviceSystemDark(AppearanceThemeMode.Dark, appConfigDark = true, deviceNightMode = UiModeManager.MODE_NIGHT_NO))
+    assertTrue(deviceSystemDark(AppearanceThemeMode.Light, appConfigDark = false, deviceNightMode = UiModeManager.MODE_NIGHT_YES))
+    assertTrue(
+      deviceSystemDark(
+        AppearanceThemeMode.Light,
+        appConfigDark = false,
+        deviceNightMode = UiModeManager.MODE_NIGHT_CUSTOM,
+        customNightStart = LocalTime.of(22, 0),
+        customNightEnd = LocalTime.of(7, 0),
+        now = LocalTime.of(23, 30),
+      ),
+    )
+    assertFalse(
+      deviceSystemDark(
+        AppearanceThemeMode.Dark,
+        appConfigDark = true,
+        deviceNightMode = UiModeManager.MODE_NIGHT_CUSTOM,
+        customNightStart = LocalTime.of(22, 0),
+        customNightEnd = LocalTime.of(7, 0),
+        now = LocalTime.of(12, 0),
+      ),
+    )
+    assertTrue(deviceSystemDark(AppearanceThemeMode.Dark, appConfigDark = true, deviceNightMode = UiModeManager.MODE_NIGHT_AUTO))
   }
 
   @Test

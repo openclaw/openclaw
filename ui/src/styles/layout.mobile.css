@@ -361,24 +361,20 @@
       font-size: clamp(15px, 4.6vw, 16px);
       text-overflow: ellipsis;
       white-space: nowrap;
+
+      &:has(small) {
+        font-size: 13px;
+        text-align: center;
+      }
+
+      & small {
+        display: block;
+        font: 500 12px/16px var(--font-body);
+      }
     }
 
-    & .topbar-page-title[data-page-actions] {
-      font-size: 13px;
-      text-align: center;
-    }
-
-    & .topnav-shell:has(.topnav-shell__page-actions:not(:empty)) {
-      --page-actions-display: block;
-    }
-
-    & .topbar-page-title[data-page-actions]::after {
-      content: attr(data-page-actions);
-      display: var(--page-actions-display, none);
-      overflow: hidden;
-      color: var(--muted);
-      font: 500 12px / 16px var(--font-body);
-      text-overflow: ellipsis;
+    & .topnav-shell:has(.topnav-shell__page-actions:empty) .topbar-page-title small {
+      display: none;
     }
 
     & .mobile-header__notices {

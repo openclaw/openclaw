@@ -452,7 +452,6 @@ describe("resolveRequesterToolPolicies", () => {
     { chat: "the group", key: parentRoom, saved: "work", named: "other", denied: true },
     { chat: "the group", key: parentRoom, saved: "other", named: "work", denied: false },
     { chat: "the group", key: parentRoom, saved: undefined, named: "work", denied: true },
-    { chat: "the group", key: parentRoom, saved: undefined, denied: false },
   ])(
     "uses the account saved on the group for web chat in $chat (saved=$saved, named=$named)",
     async ({ key, saved, named, denied }) => {
@@ -488,7 +487,15 @@ describe("resolveRequesterToolPolicies", () => {
     },
   );
 
-  it.each([
+  it.each<{
+    saved?: string;
+    named?: string;
+    standard?: string;
+    assigned?: string[];
+    byPlugin?: boolean;
+    limits: string;
+    denied: boolean;
+  }>([
     { saved: "gone", limits: "default", denied: true },
     { saved: "off", limits: "default", denied: true },
     { saved: "off", limits: "off", denied: false },
@@ -497,15 +504,49 @@ describe("resolveRequesterToolPolicies", () => {
     { saved: "gone", named: "work", limits: "default", denied: true },
     { saved: "work", limits: "default", denied: false },
     { saved: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", limits: "default", denied: false },
+    { saved: undefined, standard: "work", limits: "work", denied: true },
+    { saved: "gone", standard: "work", byPlugin: true, limits: "off", denied: true },
+    { saved: undefined, standard: "gone", limits: "default", denied: true },
+    { saved: "off", standard: "off", limits: "default", denied: true },
+    { saved: "off", standard: "off", limits: "off", denied: false },
+    { saved: "default", standard: "work", limits: "default", denied: true },
+    { saved: "default", standard: "work", limits: "work", denied: false },
+    { saved: "gone", assigned: ["gone"], limits: "default", denied: true },
+    { saved: "gone", assigned: ["gone"], standard: "work", limits: "work", denied: true },
+    { saved: "gone", assigned: ["gone"], standard: "work", limits: "default", denied: false },
+    { saved: "gone", assigned: ["gone", "work"], limits: "work", denied: true },
+    { saved: "gone", assigned: ["gone", "off", "work"], limits: "default", denied: false },
+    { saved: "gone", assigned: ["env", "work"], limits: "default", denied: true },
+    { saved: "gone", assigned: ["env", "work"], limits: "work", denied: false },
+    { saved: "work", assigned: ["default", "work"], limits: "work", denied: true },
+    { saved: "work", assigned: ["default", "work"], limits: "default", denied: false },
+    { saved: "env", assigned: ["env"], limits: "default", denied: false },
   ])(
-    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, limits=$limits)",
+    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, assigned=$assigned, default=$standard, limits=$limits)",
     async (row) => {
+      const assignedIds = (cfg: OpenClawConfig) =>
+        (cfg.bindings ?? []).flatMap(({ match }) => match.accountId ?? []);
       const plugin = createChannelTestPluginBase({
         id: "telegram",
-        config: { listAccountIds: () => ["default", "work", "off"] },
+        config: {
+          listAccountIds: (cfg) => ["default", "work", "off", "env", ...assignedIds(cfg)],
+          defaultAccountId: (cfg) => assignedIds(cfg)[0] ?? row.standard ?? "default",
+        },
       });
+      const groupRules: ChannelPlugin["groups"] = {
+        resolveToolPolicy: ({ accountId }) =>
+          accountId === "work" ? { deny: ["web_search"] } : undefined,
+      };
       setActivePluginRegistry(
-        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+        createTestRegistry([
+          {
+            pluginId: "telegram",
+            source: "test",
+            plugin: row.byPlugin ? { ...plugin, groups: groupRules } : plugin,
+          },
+        ]),
       );
       onTestFinished(resetPluginRuntimeStateForTest);
       await writeSession(parentRoom, {
@@ -529,6 +570,10 @@ describe("resolveRequesterToolPolicies", () => {
               },
             },
           },
+          bindings: row.assigned?.map((accountId) => ({
+            agentId: "main",
+            match: { channel: "telegram", accountId },
+          })),
         }),
         sessionKey: parentRoom,
         requesterOrigin: {
@@ -547,6 +592,7 @@ describe("resolveRequesterToolPolicies", () => {
     provider: string;
     groups: ChannelPlugin["groups"];
     room: string;
+    thread?: string;
     space: string;
     channels: OpenClawConfig["channels"];
     denied: boolean;
@@ -556,20 +602,26 @@ describe("resolveRequesterToolPolicies", () => {
     setActivePluginRegistry(createTestRegistry([{ pluginId: provider, source: "test", plugin }]));
     onTestFinished(resetPluginRuntimeStateForTest);
     const target = `channel:${room.split(":").slice(4).join(":")}`;
-    await writeSession(room, {
+    const sessionKey = params.thread ? `${room}:thread:${params.thread}` : room;
+    await writeSession(sessionKey, {
       space: params.space,
       delivery: {
         kind: "external",
         route: { channel: provider, target: { to: target } },
         context: { channel: provider, to: target },
-        origin: { provider, chatType: "channel", accountId: "default" },
+        origin: {
+          provider,
+          chatType: "channel",
+          accountId: "default",
+          threadId: params.thread,
+        },
       },
     });
     const policies = await resolvePolicy({
       config: config({ channels: params.channels }),
-      sessionKey: room,
+      sessionKey,
       requesterOrigin: {
-        sessionKey: room,
+        sessionKey,
         messageProvider: "webchat",
         chatType: "direct",
         senderId: "bob",
@@ -770,24 +822,30 @@ describe("resolveRequesterToolPolicies", () => {
   it.each([
     { team: noSearch, channel: search, denied: false },
     { team: noSearch, channel: undefined, denied: true },
-  ])("applies a team's rules to web chat in Teams (denied: $denied)", async (row) => {
-    const channel = "19:channel@thread.tacv2";
-    const groups = msteamsPlugin.groups;
-    await expectRoomRule({
-      provider: "msteams",
-      groups,
-      room: `agent:main:msteams:channel:${channel}`,
-      space: "team-1",
-      channels: {
-        msteams: {
-          teams: {
-            "team-1": { ...row.team, channels: row.channel ? { [channel]: row.channel } : {} },
+    { thread: "1700000000000", team: noSearch, channel: search, denied: false },
+    { thread: "1700000000000", team: noSearch, channel: undefined, denied: true },
+  ])(
+    "applies a team's rules to web chat in Teams (thread: $thread, denied: $denied)",
+    async (row) => {
+      const channel = "19:channel@thread.tacv2";
+      const groups = msteamsPlugin.groups;
+      await expectRoomRule({
+        provider: "msteams",
+        groups,
+        room: `agent:main:msteams:channel:${channel}`,
+        thread: row.thread,
+        space: "team-1",
+        channels: {
+          msteams: {
+            teams: {
+              "team-1": { ...row.team, channels: row.channel ? { [channel]: row.channel } : {} },
+            },
           },
         },
-      },
-      denied: row.denied,
-    });
-  });
+        denied: row.denied,
+      });
+    },
+  );
 
   it.each([
     { everywhere: noSearch, channel: search, denied: false },

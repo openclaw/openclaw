@@ -845,15 +845,34 @@ function* requiredMergeChecksSteps(repo, head, policy, { includeCheckIdentity = 
             }
           : { state };
       });
-    const matches = [
-      ...boundChecks,
-      ...(app !== null && boundChecks.length === 0 ? [{ state: "EXPECTED" }] : []),
+    const matches = [...boundChecks];
+    if (app !== null && boundChecks.length === 0) {
+      const status = matchingStatuses[0];
+      const missing = { state: "EXPECTED" };
+      if (
+        includeCheckIdentity &&
+        status?.state === "success" &&
+        nonemptyString(status.node_id) &&
+        !checks.some((check) => check.name.toLowerCase() === context.toLowerCase()) &&
+        statuses.filter((entry) => entry.context.toLowerCase() === context.toLowerCase()).length ===
+          1
+      ) {
+        missing.requiredStatus = {
+          context,
+          appId: app,
+          statusId: status.id,
+          nodeId: status.node_id,
+        };
+      }
+      matches.push(missing);
+    }
+    matches.push(
       ...matchingStatuses.map((status) =>
         includeCheckIdentity
           ? { state: status.state.toUpperCase(), statusId: status.id }
           : { state: status.state.toUpperCase() },
       ),
-    ];
+    );
     for (const match of matches.length > 0 ? matches : [{ state: "EXPECTED" }]) {
       rows.push({ name: context, bucket: bucket(match.state), ...match });
     }

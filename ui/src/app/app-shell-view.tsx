@@ -8,7 +8,7 @@ import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-s
 import { Icon } from "../components/solid/icon.tsx";
 import { InlineAlert } from "../components/solid/inline-alert.tsx";
 import { ShortcutHint } from "../components/solid/kbd.tsx";
-import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
+import { ConnectingSplash, LoadingSidebar } from "../components/solid/loading-skeleton.tsx";
 import {
   ContextNewSessionAction,
   renderNewSessionLink as NewSessionLink,
@@ -137,7 +137,7 @@ export function ApplicationShell(props: {
   );
   const sidebarAlongsidePage = createMemo(() => view().sidebarProperties.sidebarAlongsidePage);
   const navBackdropInert = createMemo(() => !view().navDrawerOpen);
-  const mobileDrawerOpen = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
+  const settingsSaveStatusInert = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
   const sessionOwner = createMemo(() => view().context.sessions);
   const sessionRows = createMemo(() =>
     projectOwner(sessionOwner(), (sessions) => sessions.state.result?.sessions),
@@ -198,7 +198,7 @@ export function ApplicationShell(props: {
   );
   function NavigationFallback() {
     return (
-      <Show when={footerStatus()}>
+      <Show when={!view().settingsTakeover && footerStatus()} fallback={<LoadingSidebar />}>
         <aside class="sidebar">
           <div class="sidebar-shell">
             <div class="sidebar-shell__content" />
@@ -414,7 +414,7 @@ export function ApplicationShell(props: {
             class={["shell-nav", { "nav-drawer": view().mobileNavLayout }]}
             onMouseDown={beginNativeWindowDragFromTopInset}
             role={view().mobileNavLayout ? "dialog" : undefined}
-            aria-modal={mobileDrawerOpen() ? "true" : undefined}
+            aria-modal={view().mobileNavLayout && view().navDrawerOpen ? "true" : undefined}
             aria-label={view().mobileNavLayout ? t("palette.categories.navigation") : undefined}
             aria-hidden={
               view().mobileNavLayout && view().navigationSurfaceHidden ? "true" : undefined
@@ -450,7 +450,7 @@ export function ApplicationShell(props: {
             <InlineAlert
               tone="info"
               class="shell-config-read-only"
-              inert={mobileDrawerOpen()}
+              inert={view().mobileNavLayout && view().navDrawerOpen}
               onDismiss={() =>
                 patchSettings({
                   gatewayUrl: view().context.gateway.connection.gatewayUrl,
@@ -497,7 +497,7 @@ export function ApplicationShell(props: {
           }}
           tabindex={-1}
           onMouseDown={beginNativeWindowDragFromTopInset}
-          inert={mobileDrawerOpen()}
+          inert={view().mobileNavLayout && view().navDrawerOpen}
         >
           <Show
             when={
@@ -547,7 +547,7 @@ export function ApplicationShell(props: {
           </ShellLayoutProvider>
         </main>
         <Show when={view().settingsTakeover}>
-          <div class="settings-save-status" inert={mobileDrawerOpen()}>
+          <div class="settings-save-status" inert={settingsSaveStatusInert()}>
             <LazySettingsFeedback host={props.host} />
           </div>
         </Show>

@@ -46,7 +46,7 @@ export function captureChatRunRecoveryStart(params: {
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   sourcePolicy?: unknown;
-  route?: DeliveryContext;
+  route?: DeliveryContext & { replyToId?: string };
   memoryImport?: unknown;
 }) {
   const memoryImport = isMemoryScribeSelection(params.memoryImport)
@@ -69,6 +69,40 @@ export function captureChatRunRecoveryStart(params: {
         }),
       }
     : undefined;
+}
+
+export function captureOwnerRelaySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  caller: {
+    agentId: string;
+    sessionKey: string;
+    workerMessageOwner?: string;
+    runtimePolicySessionKey?: string;
+    senderPermissionMode?: QueuedOperatorRecoverySource["permissionCeiling"];
+  },
+): QueuedOperatorRecoverySource {
+  const ownerRelay = {
+    agentId: caller.agentId,
+    sessionKey: caller.sessionKey,
+    ...(caller.runtimePolicySessionKey && {
+      runtimePolicySessionKey: caller.runtimePolicySessionKey,
+    }),
+  };
+  if (
+    authority?.grant.owner &&
+    !authority.participationCeiling &&
+    authority.profileId === caller.workerMessageOwner
+  ) {
+    const source = captureOrdinaryOperatorRecoverySource(authority);
+    if (source?.kind === "gateway" || source?.kind === "local-owner") {
+      return {
+        ...source,
+        ownerRelay,
+        ...(caller.senderPermissionMode && { permissionCeiling: caller.senderPermissionMode }),
+      };
+    }
+  }
+  return { kind: "unavailable", reason: "no-source", ownerRelay };
 }
 
 /** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */

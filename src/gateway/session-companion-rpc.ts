@@ -25,6 +25,7 @@ import {
   resolveGatewayOperatorRoleActor,
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureGatewayClientRequesterOrigin } from "./server-methods/gateway-client-identity.js";
 import type { GatewayRequestHandlers } from "./server-methods/types.js";
 import { defineValidatedGatewayHandler } from "./server-methods/validation.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
@@ -361,6 +362,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           assertSourceCurrent,
           ...(assertInputCurrent ? { assertInputCurrent } : {}),
           ...(capturedOperator ? { operatorAuthority: capturedOperator.authority } : {}),
+          requesterOrigin: captureGatewayClientRequesterOrigin(client, target.sessionKey),
           readOnlyViewer,
           modelSupportsImages: (ref) =>
             resolveGatewayModelSupportsImages({
