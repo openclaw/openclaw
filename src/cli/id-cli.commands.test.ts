@@ -366,8 +366,8 @@ describe("registered id commands", () => {
           binding: {
             bindingSeq: "1",
             publishedBindingSeq: 1,
-            kSrv: preparation.k_srv,
-            kGw: preparation.k_gw,
+            kSrv: `iroh:${"a".repeat(64)}`,
+            kGw: `ed25519:${"b".repeat(64)}`,
           },
         },
       },
