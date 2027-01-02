@@ -225,6 +225,7 @@ export const disabledCompactionRuntime = {
   prepareRecoveryOwner: () => {
     throw new Error("Compaction is disabled in this recovery fixture");
   },
+  runOwnsCompactionAfterHook: async () => {},
 };
 
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
