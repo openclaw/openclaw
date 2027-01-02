@@ -12,6 +12,7 @@ import { readSessionQueuedInputPage } from "../config/sessions/session-pending-i
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import * as workAdmission from "../process/gateway-work-admission.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { ensureSessionPendingInputsSchema } from "../state/openclaw-agent-pending-inputs-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -85,7 +86,11 @@ describe("which results go on after a restart", () => {
       overrides: { pauseReason: "sessions_yield" },
       goesOn: true,
     },
-    { name: "already read", overrides: { delivery: { status: "delivered" } }, goesOn: false },
+    {
+      name: "already read and cleaned up",
+      overrides: { delivery: { status: "delivered" }, cleanupCompletedAt: 2 },
+      goesOn: false,
+    },
     { name: "for another agent's chat", overrides: { requesterAgentId: "other" }, goesOn: false },
   ] as const)("a result $name: $goesOn", ({ overrides, goesOn }) =>
     withParent({}, async () => {
@@ -110,6 +115,26 @@ describe("which results go on after a restart", () => {
       expect(resumedRuns()).toEqual(row.finishes ? ["helper"] : []);
     }),
   );
+
+  it("a result its parent had finished with is cleaned up on the next start", () =>
+    withParent({ status: "done" }, async () => {
+      storedHelper("helper", { delivery: { status: "delivered" }, cleanupCompletedAt: undefined });
+      (await afterRestart()).custody.resume();
+      expect(resumedRuns()).toEqual(["helper"]);
+    }));
+
+  it("a result stays open until the turn that goes on with it has ended", () =>
+    withParent({}, async () => {
+      storedHelper("read", { delivery: { status: "pending", readByRunId: "cut-off" } });
+      storedHelper("other");
+      const turn = createDeferredCore();
+      const { custody } = await afterRestart();
+      custody.holdReadBy("cut-off", turn.promise);
+      custody.resume();
+      expect(resumedRuns()).toEqual(["other"]);
+      turn.resolve();
+      await vi.waitFor(() => expect(resumedRuns()).toEqual(["other", "read"]));
+    }));
 
   it.each([
     { stored: "token-a", marker: undefined, startup: "token-a", goesOn: true },

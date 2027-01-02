@@ -416,9 +416,9 @@ async function gather(
       head.options = {
         ...head.options,
         media: shared.flatMap(({ media }) => media ?? []),
-        onAdopted: async () => {
+        onAdopted: async (runId) => {
           for (const options of shared) {
-            await options.onAdopted?.();
+            await options.onAdopted?.(runId);
           }
         },
         onCompleted: (result) => {

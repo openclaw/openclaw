@@ -50,6 +50,7 @@ import {
   getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "./registry/subagent-registry-memory.js";
+import { mutateSubagentRuns } from "./registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./registry/subagent-registry-publication.js";
 import {
   getLatestLiveSubagentRunByChildSessionKey,
@@ -305,9 +306,19 @@ export function wakeForSubagentResult(
           ? undefined
           : `“${subagent.label}” has finished, but I couldn't write up the result. Ask me for it and I'll tell you what it found.`;
       },
-      onAdopted: () => {
+      onAdopted: async (readByRunId) => {
         if (subagentRuns.has(subagent.runId)) {
           resultsBeingRead.add(subagent.runId);
+          await mutateSubagentRuns([subagent.runId], (rows) => {
+            const postimages = new Map(rows);
+            for (const [id, run] of rows) {
+              postimages.set(id, {
+                ...run,
+                delivery: { status: "pending", ...run.delivery, readByRunId },
+              });
+            }
+            return { value: undefined, postimages };
+          });
         }
       },
       onCompleted: (turn) => {
@@ -384,15 +395,16 @@ export async function findInterruptedResult(
     if (run.requesterAgentId !== chat.agentId) {
       continue;
     }
-    if (interruptedRunId && run.delivery?.readByRunId === interruptedRunId) {
-      latest = { run, paused: false, id: resultId(run), seq: Infinity };
-    }
+    const linked = interruptedRunId && run.delivery?.readByRunId === interruptedRunId;
     if (status === "delivered" || status === "not_required") {
+      if (linked) {
+        latest = { run, paused: false, id: resultId(run), seq: Infinity };
+      }
       continue;
     }
     const paused = isYieldedSubagentRun(run);
     const id = paused ? pauseNoticeId(run) : resultId(run);
-    if (paused && !hasRequesterTurnYielded(run)) {
+    if (paused && !linked && !hasRequesterTurnYielded(run)) {
       const last = await findTranscriptEvent(chat, { kind: "latest-user" });
       if (asOptionalRecord(asOptionalRecord(last?.event)?.message)?.idempotencyKey !== id) {
         continue;

@@ -226,6 +226,8 @@ export function enqueueSessionEventForHost(
   let operatorAuthority = capturedOperatorAuthority;
   const { signal } = input;
   const occurrenceId = input.claim.occurrenceId;
+  const storedRunId =
+    options.continuesRunId ?? (options.execResultStored ? occurrenceId : undefined);
   let acceptanceAssertion = input.acceptanceAssertion;
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
   let target = options.expectedTarget;
@@ -1023,7 +1025,7 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
-        ...(options.execResultStored ? { runId: occurrenceId } : {}),
+        ...(storedRunId ? { runId: storedRunId } : {}),
         disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority,
         admittedSessionSettings: settings,
@@ -1331,7 +1333,7 @@ export function enqueueSessionEventForHost(
               generationLease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }));
             }
             await prepareCurrent();
-            await options.onAdopted?.();
+            await options.onAdopted?.(storedRunId);
             assertCurrent();
             accept();
           },

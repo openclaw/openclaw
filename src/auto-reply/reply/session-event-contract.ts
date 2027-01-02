@@ -181,7 +181,9 @@ export type SessionEventOptions = {
   expectedTarget?: SessionEventTarget;
   createIfMissing?: true;
   assertAcceptanceCurrent?: () => void;
-  onAdopted?: () => void | Promise<void>;
+  /** The cut-off turn this one goes on with, under the same run ID. */
+  continuesRunId?: string;
+  onAdopted?: (runId?: string) => void | Promise<void>;
   onCompleted?: (result: AgentDeliveryEvidence) => void;
   occurrences?: readonly SystemEvent[];
   scheduledAutomation?: ScheduledSessionAutomation;

@@ -21,7 +21,7 @@ import type {
 export function prepareRestartCompletionCustody(
   { context, signal }: Pick<RestartResumeParams, "context" | "signal">,
   { target, entries }: Pick<PreparedRestartStore, "target" | "entries">,
-): { assertCurrent: () => void; resume: () => void } {
+) {
   const assertCurrent = () => {
     signal.throwIfAborted();
     if (isGatewayRestartDraining()) {
@@ -48,16 +48,29 @@ export function prepareRestartCompletionCustody(
       owed.push(child);
     }
   }
+  let reading: { runId?: string; turn: Promise<unknown> } | undefined;
+  const goOn = (child: SubagentRunRecord) => {
+    if (
+      !signal.aborted &&
+      !isGatewayRestartDraining() &&
+      isSameSubagentRunOwner(subagentRuns.get(child.runId), child)
+    ) {
+      resumeSubagentRun(child.runId);
+    }
+  };
   return {
     assertCurrent,
+    holdReadBy: (runId: string | undefined, turn: Promise<unknown>) => {
+      reading = { runId, turn };
+    },
     resume: () => {
       signal.throwIfAborted();
-      if (isGatewayRestartDraining()) {
-        return;
-      }
       for (const child of owed) {
-        if (isSameSubagentRunOwner(subagentRuns.get(child.runId), child)) {
-          resumeSubagentRun(child.runId);
+        const readBy = subagentRuns.get(child.runId)?.delivery?.readByRunId;
+        if (readBy && readBy === reading?.runId) {
+          void Promise.allSettled([reading.turn]).then(() => goOn(child));
+        } else {
+          goOn(child);
         }
       }
     },

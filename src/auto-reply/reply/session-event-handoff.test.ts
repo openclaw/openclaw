@@ -58,6 +58,7 @@ import * as gatewayWork from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { owe, readPendingOwed } from "../../sessions/owed.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -1279,6 +1280,7 @@ describe("session event target custody", () => {
     ["provider-review", "queued"],
     ["placement-move", "queued"],
     ["interrupt", "queued"],
+    ["watchdog", "queued"],
     ["read by the agent", "cancelled", "user-stop"],
     ["rpc", "cancelled", "user-stop"],
     ["user-stop", "cancelled", "user-stop"],
@@ -1328,7 +1330,9 @@ describe("session event target custody", () => {
             ? createAgentRunRestartAbortError()
             : state === "cancelled"
               ? createAgentRunDirectAbortError(ending)
-              : createCausedAbortError(ending),
+              : ending === "watchdog"
+                ? new SessionWatchdogError("Reply operation stalled", "no_activity", [])
+                : createCausedAbortError(ending),
         );
       }
       await lifecycle.onAbandoned?.();

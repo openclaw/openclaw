@@ -6,6 +6,7 @@ import type { DiagnosticToolAwaiting } from "./session-controller.watchdog.types
 export class SessionWatchdogError extends Error {
   override name = "AbortError";
   readonly code = "OPENCLAW_SESSION_WATCHDOG";
+  readonly abortCause = "watchdog";
   declare readonly assessment?: ReplyBackendTurnAssessment & { durationMs: number };
 
   constructor(
