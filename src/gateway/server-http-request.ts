@@ -682,6 +682,7 @@ export function createGatewayHttpRequestHandler(
           () =>
             handlePluginRequest(req, res, pluginPathContext, {
               gatewayAuthSatisfied: pluginAuthorization !== null,
+              controlUiBasePath: controlUiEnabled ? controlUiRouteBasePath : undefined,
               gatewayRequestAuth: pluginAuthorization?.requestAuth,
               gatewayRequestOperatorScopes: pluginAuthorization?.operatorScopes,
               gatewayRequestClientIp: requestClientIp,

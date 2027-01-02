@@ -120,10 +120,10 @@ function resolveRequestOrigin(request: IncomingMessage, trustedProxies?: string[
   }
 }
 
-const a2aGatewayRoutes = [
-  { path: "/.well-known/agent-card.json", match: "exact" },
-  { path: "/.well-known/agent.json", match: "exact" },
-  { path: "/a2a/v1", match: "prefix" },
+const a2aGatewayRoutePaths = [
+  "/.well-known/agent-card.json",
+  "/.well-known/agent.json",
+  "/a2a/v1",
 ] as const;
 
 const A2A_ACCOUNT_STATUS_FIELDS = ["unresolvedPeers", "unresolvedOutboundPeers"] as const;
@@ -558,12 +558,13 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             return true;
           };
 
-          for (const route of a2aGatewayRoutes) {
+          for (const routePath of a2aGatewayRoutePaths) {
             unregisterRoutes.push(
               registerPluginHttpRoute({
-                path: route.path,
+                path: routePath,
+                jsonNotFoundForDescendants: routePath === "/a2a/v1",
                 auth: "plugin",
-                match: route.match,
+                match: "exact",
                 pluginId: "a2a",
                 source: "a2a-gateway",
                 accountId: account.accountId,

@@ -246,6 +246,7 @@ type PluginHttpRouteParams = {
   handler: PluginHttpRouteRegistration["handler"];
   auth: PluginHttpRouteRegistration["auth"];
   match?: PluginHttpRouteRegistration["match"];
+  jsonNotFoundForDescendants?: boolean;
   gatewayRuntimeScopeSurface?: PluginHttpRouteRegistration["gatewayRuntimeScopeSurface"];
   replaceExisting?: boolean;
   reuseExistingSameOwner?: boolean;
@@ -317,6 +318,11 @@ export function registerPluginHttpRoute(
     return rejectRegistration(`plugin: webhook path missing${suffix}`);
   }
   const routeMatch = params.match ?? "exact";
+  if (params.jsonNotFoundForDescendants && (params.auth !== "plugin" || routeMatch !== "exact")) {
+    return rejectRegistration(
+      "JSON 404 for descendants requires an exact plugin-authenticated route",
+    );
+  }
   const candidate = {
     path: normalizedPath,
     match: routeMatch,
@@ -362,6 +368,7 @@ export function registerPluginHttpRoute(
     handler: wrapCurrentPluginInstance(params.handler),
     auth: params.auth,
     match: routeMatch,
+    ...(params.jsonNotFoundForDescendants ? { jsonNotFoundForDescendants: true } : {}),
     ...(params.gatewayRuntimeScopeSurface
       ? { gatewayRuntimeScopeSurface: params.gatewayRuntimeScopeSurface }
       : {}),

@@ -8,7 +8,10 @@ import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { saveMediaBuffer } from "../media/store.js";
+import { createPluginRuntimeMock } from "../plugin-sdk/test-helpers/plugin-runtime-mock.js";
+import { createStartAccountContext } from "../plugin-sdk/test-helpers/start-account-context.js";
 import { createPluginStateRuntimeStores } from "../plugin-state/plugin-state-store.js";
+import { registerPluginHttpRoute } from "../plugins/http-registry.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
@@ -20,7 +23,10 @@ import {
   sendRequest,
   withGatewayServer,
 } from "./server-http.test-harness.js";
-import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
+import {
+  createGatewayPluginRequestHandler,
+  shouldEnforceGatewayAuthForPluginPath,
+} from "./server/plugins-http.js";
 
 type Request = Parameters<typeof sendRequest>[1];
 type ServerOptions = Parameters<typeof withGatewayServer>[0];
@@ -393,17 +399,31 @@ it.each([false, true])(
     ),
 );
 
-it("returns A2A JSON 404 for unknown /a2a/v1 subpaths instead of the Control UI SPA", async () => {
+async function withStartedA2aGateway(params: {
+  controlUiBasePath?: string;
+  resolvedAuth?: ServerOptions["resolvedAuth"];
+  beforeStart?: (registry: ReturnType<typeof createEmptyPluginRegistry>) => () => void;
+  run: (ctx: {
+    check: Check;
+    registry: ReturnType<typeof createEmptyPluginRegistry>;
+    stopAccount: () => Promise<void>;
+  }) => Promise<void>;
+}) {
   const a2aApi = await loadBundledPluginFacade<{
-    a2aChannelPlugin: ChannelPlugin;
-    resolveA2aChannelAccount: (params: { cfg: OpenClawConfig }) => unknown;
+    a2aChannelPlugin: ChannelPlugin<{ accountId: string }>;
+    resolveA2aChannelAccount: (input: { cfg: OpenClawConfig }) => { accountId: string };
     setA2aChannelRuntime: (runtime: PluginRuntime) => void;
   }>({
     pluginId: "a2a",
     artifactBasename: "api.js",
   });
   const cfg: OpenClawConfig = {
-    gateway: { trustedProxies: [] },
+    gateway: {
+      trustedProxies: [],
+      ...(params.controlUiBasePath
+        ? { controlUi: { enabled: true, basePath: params.controlUiBasePath } }
+        : {}),
+    },
     channels: {
       a2a: {
         enabled: true,
@@ -414,51 +434,70 @@ it("returns A2A JSON 404 for unknown /a2a/v1 subpaths instead of the Control UI 
   const registry = createEmptyPluginRegistry();
   const controller = new AbortController();
   let accountLifecycle: Promise<unknown> | undefined;
-  onTestFinished(async () => {
+  let releaseBeforeStart: (() => void) | undefined;
+  const stopAccount = async () => {
     controller.abort();
     await accountLifecycle;
+    accountLifecycle = undefined;
+  };
+  onTestFinished(async () => {
+    await stopAccount();
+    releaseBeforeStart?.();
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  await withUiRoot(
-    async (check) => {
-      setActivePluginRegistry(registry);
-      const stores = createPluginStateRuntimeStores("a2a", () => {});
-      a2aApi.setA2aChannelRuntime({
-        version: "test",
-        config: { current: () => cfg, loadConfig: () => cfg },
-        state: {
-          openKeyedStore: stores.openKeyedStore,
-          openKeyedStoreV2: stores.openKeyedStoreV2,
-        },
-        channel: {},
-      } as unknown as PluginRuntime);
-      const account = a2aApi.resolveA2aChannelAccount({ cfg }) as { accountId: string };
-      let status: Record<string, unknown> = { accountId: account.accountId };
-      accountLifecycle = Promise.resolve(
-        a2aApi.a2aChannelPlugin.gateway!.startAccount!({
-          cfg,
-          accountId: account.accountId,
-          account,
-          runtime: {
-            log: () => {},
-            error: () => {},
-            exit: () => {},
-          } as unknown as Parameters<
-            NonNullable<NonNullable<ChannelPlugin["gateway"]>["startAccount"]>
-          >[0]["runtime"],
-          abortSignal: controller.signal,
-          getStatus: () => status as never,
-          setStatus: (next) => {
-            status = { ...status, ...next };
+  await withTempDir("openclaw-http-ui-", async (directory) => {
+    const root = await fs.realpath(directory);
+    await fs.writeFile(nodePath.join(root, "index.html"), "<html>spa fallback</html>\n");
+    await fs.mkdir(nodePath.join(root, "assets"));
+    await fs.writeFile(nodePath.join(root, "assets", "app.js"), "// synthetic asset\n");
+    await withUiServer(
+      async (check) => {
+        setActivePluginRegistry(registry);
+        releaseBeforeStart = params.beforeStart?.(registry);
+        const stores = createPluginStateRuntimeStores("a2a", () => {});
+        const runtime = createPluginRuntimeMock({
+          config: { current: () => cfg },
+          state: {
+            openKeyedStore: stores.openKeyedStore,
+            openKeyedStoreV2: stores.openKeyedStoreV2,
           },
-          log: createSubsystemLogger("test/a2a-routing"),
+        });
+        a2aApi.setA2aChannelRuntime(runtime);
+        const account = a2aApi.resolveA2aChannelAccount({ cfg });
+        const accountCtx = createStartAccountContext({
+          account,
+          cfg,
+          abortSignal: controller.signal,
+        });
+        accountLifecycle = Promise.resolve(
+          a2aApi.a2aChannelPlugin.gateway!.startAccount!(accountCtx),
+        );
+        await vi.waitFor(() =>
+          expect(registry.httpRoutes.some((route) => route.path === "/a2a/v1")).toBe(true),
+        );
+        await params.run({ check, registry, stopAccount });
+      },
+      {
+        controlUiRoot: { kind: "resolved", path: root },
+        controlUiBasePath: params.controlUiBasePath ?? "",
+        getRuntimeConfig: () => cfg,
+        handlePluginRequest: createGatewayPluginRequestHandler({
+          registry,
+          log: createSubsystemLogger("test/gateway-plugin-http"),
         }),
-      );
-      await vi.waitFor(() =>
-        expect(registry.httpRoutes.some((route) => route.path === "/a2a/v1")).toBe(true),
-      );
+        shouldEnforcePluginGatewayAuth: (pathContext) =>
+          shouldEnforceGatewayAuthForPluginPath(registry, pathContext),
+        isStartupPluginRuntimeReady: () => true,
+      },
+      params.resolvedAuth ?? AUTH_NONE,
+    );
+  });
+}
 
+it("returns A2A JSON 404 for unknown /a2a/v1 subpaths instead of the Control UI SPA", async () => {
+  await withStartedA2aGateway({
+    run: async ({ check, registry, stopAccount }) => {
       for (const headers of [undefined, { accept: "*/*" }] as const) {
         const missing = await check("/a2a/v1/agent-card", 404, { headers });
         expect(missing.setHeader).toHaveBeenCalledWith(
@@ -493,20 +532,67 @@ it("returns A2A JSON 404 for unknown /a2a/v1 subpaths instead of the Control UI 
         expect(page.getBody()).toContain("spa fallback");
       }
 
-      controller.abort();
-      await accountLifecycle;
-      accountLifecycle = undefined;
+      await stopAccount();
       expect(registry.httpRoutes).toEqual([]);
       await check("/.well-known/agent-card.json", 404);
+      await check("/a2a/v1/agent-card", 200);
     },
-    () => ({
-      getRuntimeConfig: () => cfg,
-      handlePluginRequest: createGatewayPluginRequestHandler({
+  });
+});
+
+it("preserves a Control UI mounted below /a2a/v1 while returning A2A JSON 404 for unclaimed subpaths", async () => {
+  await withStartedA2aGateway({
+    controlUiBasePath: "/a2a/v1/dashboard",
+    run: async ({ check }) => {
+      const redirect = await check("/a2a/v1/dashboard", 302, { headers: { accept: "*/*" } });
+      expect(redirect.setHeader).toHaveBeenCalledWith("Location", "/a2a/v1/dashboard/");
+
+      const page = await check("/a2a/v1/dashboard/", 200, { headers: { accept: "*/*" } });
+      expect(page.getBody()).toContain("spa fallback");
+
+      const asset = await check("/a2a/v1/dashboard/assets/app.js", 200);
+      expect(asset.end).toHaveBeenCalledWith(Buffer.from("// synthetic asset\n"));
+
+      const missing = await check("/a2a/v1/agent-card", 404, { headers: { accept: "*/*" } });
+      expect(JSON.parse(missing.getBody())).toEqual({ error: "Not found" });
+    },
+  });
+});
+
+it("keeps A2A startable alongside gateway-authenticated descendant plugin routes under /a2a/v1", async () => {
+  await withStartedA2aGateway({
+    resolvedAuth: AUTH_TOKEN,
+    beforeStart: (registry) =>
+      registerPluginHttpRoute({
         registry,
-        log: createSubsystemLogger("test/gateway-plugin-http"),
+        path: "/a2a/v1/reports",
+        auth: "gateway",
+        match: "prefix",
+        pluginId: "team-reports",
+        source: "team-reports-http",
+        throwOnFailure: true,
+        handler: (_req, res) => {
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.end(JSON.stringify({ ok: true, surface: "reports" }));
+          return true;
+        },
       }),
-      shouldEnforcePluginGatewayAuth: () => false,
-      isStartupPluginRuntimeReady: () => true,
-    }),
-  );
+    run: async ({ check }) => {
+      await check("/a2a/v1/reports/daily", 401);
+
+      const reports = await check("/a2a/v1/reports/daily", 200, {
+        headers: { authorization: `Bearer ${AUTH_TOKEN.token}` },
+      });
+      expect(JSON.parse(reports.getBody())).toEqual({ ok: true, surface: "reports" });
+
+      const missing = await check("/a2a/v1/agent-card", 404, { headers: { accept: "*/*" } });
+      expect(JSON.parse(missing.getBody())).toEqual({ error: "Not found" });
+
+      const card = await check("/.well-known/agent-card.json", 200);
+      expect(JSON.parse(card.getBody())).toMatchObject({
+        supportedInterfaces: [expect.objectContaining({ protocolBinding: "JSONRPC" })],
+      });
+    },
+  });
 });
