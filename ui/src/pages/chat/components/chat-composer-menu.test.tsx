@@ -1053,6 +1053,74 @@ it("does not call a saved skill off while skill status is loading or failed", as
   ).toBeNull();
 });
 
+it("shows a selected MCP server as unavailable only for the agent denied its namespace", async () => {
+  const patch = vi.fn();
+  const [blocked, setBlocked] = createSignal(true);
+  const view = mountSolid(() => (
+    <ChatComposerPlusMenu
+      menu={{
+        ...makeMenu({ open: true, view: "connectors" }),
+        capabilityMenu: makeCapabilities({
+          mcpServers: [docsServer(true)],
+          toolsEffectiveResult: {
+            ...docsTools(true),
+            policyBlockedMcpServers: blocked() ? ["docs"] : [],
+          },
+          onPatchToolOverrides: patch,
+        }),
+      }}
+    />
+  ));
+  const serverSwitch = () => view.getByRole("switch", { name: "docs", hidden: true });
+  await waitForSolid(() => expect(serverSwitch().hasAttribute("disabled")).toBe(true));
+  expect(serverSwitch().getAttribute("aria-checked")).toBe("true");
+  expect(view.getByText("docs · Not available for this agent")).not.toBeNull();
+  serverSwitch().click();
+  expect(patch).not.toHaveBeenCalled();
+
+  setBlocked(false);
+  await waitForSolid(() => expect(serverSwitch().hasAttribute("disabled")).toBe(false));
+  serverSwitch().click();
+  expect(patch).toHaveBeenCalledWith({ mcpServers: { docs: false } });
+});
+
+it("keeps MCP selection unchanged until the policy preview is ready", async () => {
+  const patch = vi.fn();
+  const [preview, setPreview] = createSignal<"loading" | "error" | "ready">("loading");
+  const view = mountSolid(() => (
+    <ChatComposerPlusMenu
+      menu={makeMenu({
+        open: true,
+        view: "connectors",
+        capabilityMenu: makeCapabilities({
+          mcpServers: [docsServer(false)],
+          toolsEffectiveResult: preview() === "ready" ? docsTools(true) : null,
+          toolsEffectiveLoading: preview() === "loading",
+          toolsEffectiveError: preview() === "error",
+          toolAccessMutationBlockedReason:
+            preview() === "error"
+              ? "Could not load tools"
+              : preview() === "loading"
+                ? "Loading"
+                : null,
+          onPatchToolOverrides: patch,
+        }),
+      })}
+    />
+  ));
+  const serverSwitch = () => view.getByRole("switch", { name: "docs", hidden: true });
+  await waitForSolid(() => expect(serverSwitch().hasAttribute("disabled")).toBe(true));
+  serverSwitch().click();
+  setPreview("error");
+  await waitForSolid(() => expect(serverSwitch().title).toBe("Could not load tools"));
+  serverSwitch().click();
+  expect(patch).not.toHaveBeenCalled();
+  setPreview("ready");
+  await waitForSolid(() => expect(serverSwitch().hasAttribute("disabled")).toBe(false));
+  serverSwitch().click();
+  expect(patch).toHaveBeenCalledWith({ mcpServers: { docs: true } });
+});
+
 async function openDocsTools(overrides: Parameters<typeof makeCapabilities>[0]) {
   const menu = makeMenu({
     open: true,

@@ -318,9 +318,13 @@ async function resolveBaseToolsEffectiveInventory(
 
 async function resolveReadOnlyToolsEffectiveInventory(
   context: TrustedToolsEffectiveContext,
-  includeMcpPluginOwnership: boolean,
+  includeMcpConfigDetails: boolean,
 ): Promise<EffectiveToolInventoryResult> {
-  const base = await resolveCachedBaseToolsEffective(context);
+  const baseInventory = await resolveCachedBaseToolsEffective(context);
+  const withMcpPolicy = ({ policyBlockedServerNames }: SessionMcpConfigSummary) =>
+    includeMcpConfigDetails && policyBlockedServerNames.length > 0
+      ? { ...baseInventory, policyBlockedMcpServers: policyBlockedServerNames }
+      : baseInventory;
   const harness = context.agentHarnessId
     ? getRegisteredAgentHarness(context.agentHarnessId)?.harness
     : undefined;
@@ -330,6 +334,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
       workspaceDir: context.workspaceDir,
       toolDenylist: context.capabilityProfile.policy.explicitToolDenylist,
     });
+    const base = withMcpPolicy(mcpConfig);
     if (mcpConfig.serverNames.length === 0) {
       return base;
     }
@@ -349,7 +354,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
           catalog,
           context,
           workspaceDir: context.workspaceDir,
-          pluginIdsByServer: includeMcpPluginOwnership ? mcpConfig.pluginIdsByServer : undefined,
+          pluginIdsByServer: includeMcpConfigDetails ? mcpConfig.pluginIdsByServer : undefined,
         });
       }
     } catch (error) {
@@ -370,6 +375,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
       ? context.capabilityProfile.policy.sessionToolDenylist
       : context.capabilityProfile.policy.explicitToolDenylist,
   });
+  const base = withMcpPolicy(mcpConfig);
   if (mcpConfig.serverNames.length === 0) {
     return base;
   }
@@ -388,7 +394,7 @@ async function resolveReadOnlyToolsEffectiveInventory(
     catalog,
     context,
     workspaceDir: runtime.workspaceDir,
-    pluginIdsByServer: includeMcpPluginOwnership ? mcpConfig.pluginIdsByServer : undefined,
+    pluginIdsByServer: includeMcpConfigDetails ? mcpConfig.pluginIdsByServer : undefined,
   });
 }
 
