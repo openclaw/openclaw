@@ -237,54 +237,75 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
             password: self.password)
     }
 
+    public enum SetupInputError: Error {
+        case invalid
+        case expired
+    }
+
     public static func fromSetupInput(_ input: String) -> GatewayConnectDeepLink? {
-        guard let trimmed = input.trimmedNonEmpty else { return nil }
-        if let link = fromSetupCode(trimmed) {
-            return link
-        }
+        try? self.parseSetupInput(input).get()
+    }
+
+    public static func parseSetupInput(_ input: String) -> Result<GatewayConnectDeepLink, SetupInputError> {
+        guard let trimmed = input.trimmedNonEmpty else { return .failure(.invalid) }
+        let result = self.parseSetupCode(trimmed)
+        if case .success = result { return result }
         if let url = URL(string: trimmed),
            let route = DeepLinkParser.parse(url),
            case let .gateway(link) = route
         {
-            return link
+            return .success(link)
         }
-        return self.fromGatewayURLString(
+        if let link = self.fromGatewayURLString(
             trimmed,
             tlsFingerprintSha256: nil,
             bootstrapToken: nil,
             token: nil,
             password: nil)
+        {
+            return .success(link)
+        }
+        return result
     }
 
     public static func fromSetupCode(_ code: String) -> GatewayConnectDeepLink? {
-        guard var trimmed = code.trimmedNonEmpty else { return nil }
+        try? self.parseSetupCode(code).get()
+    }
+
+    private static func parseSetupCode(_ code: String) -> Result<GatewayConnectDeepLink, SetupInputError> {
+        guard var trimmed = code.trimmedNonEmpty else { return .failure(.invalid) }
         if trimmed.range(
             of: self.pairingSetupURLPrefix,
             options: [.anchored, .caseInsensitive]) != nil
         {
             trimmed = String(trimmed.dropFirst(self.pairingSetupURLPrefix.count))
         }
-        if let link = decodeSetupPayload(from: Data(trimmed.utf8)) {
-            return link
+        var failure = SetupInputError.invalid
+        func decode(_ data: Data) -> GatewayConnectDeepLink? {
+            guard let payload = try? JSONDecoder().decode(SetupPayload.self, from: data) else { return nil }
+            guard isGatewaySetupExpiryValid(payload.expiresAtMs) else {
+                if self.setupLink(from: payload, expiresAtMs: nil) != nil {
+                    failure = .expired
+                }
+                return nil
+            }
+            return self.setupLink(from: payload, expiresAtMs: payload.expiresAtMs)
         }
-        if let data = decodeBase64Url(trimmed),
-           let link = decodeSetupPayload(from: data)
-        {
-            return link
+        if let link = decode(Data(trimmed.utf8)) {
+            return .success(link)
+        }
+        if let data = decodeBase64Url(trimmed), let link = decode(data) {
+            return .success(link)
         }
         for candidate in self.setupCodeCandidates(in: trimmed) where candidate != trimmed {
-            if let data = decodeBase64Url(candidate),
-               let link = decodeSetupPayload(from: data)
-            {
-                return link
+            if let data = decodeBase64Url(candidate), let link = decode(data) {
+                return .success(link)
             }
         }
-        return nil
+        return .failure(failure)
     }
 
-    private static func decodeSetupPayload(from data: Data) -> GatewayConnectDeepLink? {
-        guard let payload = try? JSONDecoder().decode(SetupPayload.self, from: data) else { return nil }
-        guard isGatewaySetupExpiryValid(payload.expiresAtMs) else { return nil }
+    private static func setupLink(from payload: SetupPayload, expiresAtMs: Int64?) -> GatewayConnectDeepLink? {
         let tlsFingerprintSha256 = normalizeGatewayTLSFingerprint(payload.tlsFingerprint)
         if payload.tlsFingerprint != nil, tlsFingerprintSha256 == nil {
             return nil
@@ -302,7 +323,7 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
             return self.fromGatewayURLString(
                 url,
                 tlsFingerprintSha256: index == 0 ? tlsFingerprintSha256 : nil,
-                expiresAtMs: payload.expiresAtMs,
+                expiresAtMs: expiresAtMs,
                 bootstrapToken: payload.bootstrapToken,
                 token: payload.token,
                 password: payload.password)
@@ -334,7 +355,7 @@ public struct GatewayConnectDeepLink: Codable, Sendable, Equatable {
             port: payload.port ?? defaultGatewayPort(tls: tls),
             tls: tls,
             tlsFingerprintSha256: tlsFingerprintSha256,
-            expiresAtMs: payload.expiresAtMs,
+            expiresAtMs: expiresAtMs,
             bootstrapToken: payload.bootstrapToken,
             token: payload.token,
             password: payload.password)
