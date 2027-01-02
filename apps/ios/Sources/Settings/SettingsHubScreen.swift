@@ -26,11 +26,10 @@ struct SettingsHubScreen: View {
         NavigationStack(path: self.$navigationPath) {
             self.root
                 .background(SidebarNavigationMarginAnchor())
+                .background(SettingsNavigationBarStyleAnchor(colorScheme: self.colorScheme))
                 .navigationDestination(for: SettingsRoute.self) { route in
                     self.destination(route)
-                        .toolbarColorScheme(self.colorScheme, for: .navigationBar)
                 }
-                .toolbarColorScheme(self.colorScheme, for: .navigationBar)
         }
         .tint(.primary)
         .onChange(of: self.navigationPath, initial: true) { _, path in
@@ -936,6 +935,38 @@ private struct SettingsAccountHeader: View {
                         .font(SettingsType.description)
                 }
             }
+        }
+    }
+}
+
+private struct SettingsNavigationBarStyleAnchor: UIViewRepresentable {
+    let colorScheme: ColorScheme
+
+    func makeUIView(context _: Context) -> AnchorView {
+        AnchorView()
+    }
+
+    func updateUIView(_ uiView: AnchorView, context _: Context) {
+        uiView.style = self.colorScheme == .dark ? .dark : .light
+    }
+
+    final class AnchorView: UIView {
+        var style: UIUserInterfaceStyle = .unspecified {
+            didSet { self.applyStyle() }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            self.applyStyle()
+        }
+
+        private func applyStyle() {
+            var responder: UIResponder? = self
+            while let current = responder, !(current is UINavigationController) {
+                responder = current.next
+            }
+            guard let navigation = responder as? UINavigationController else { return }
+            navigation.navigationBar.overrideUserInterfaceStyle = self.style
         }
     }
 }
