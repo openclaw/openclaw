@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getPluginMetadataSnapshotCache, retirePluginCache } from "../plugins/plugin-cache.js";
 import * as captureResources from "../plugins/plugin-capture-native-resource.client.js";
 import { createPluginSourceValidationError } from "../plugins/plugin-instance-error.js";
+import { SpawnBrokerError } from "../process/spawn-broker/protocol.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as agentAuthDiscovery from "./agent-auth-discovery.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
@@ -281,6 +282,43 @@ describe("Gateway catalog worker pool", () => {
     expectGeneration(await loadCompletedFullCatalog(snapshot, { refresh: true }));
     expect(observed.spawned).toHaveLength(1);
     expect(capture).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries broker listen permission refusals on demand without republishing the Gateway catalog", async () => {
+    const observed = observeWorkers();
+    const fixture = await createFleetFixture(observed.subscribe, false, {
+      agentCount: 1,
+      publication: "individual",
+    });
+    const snapshot = fixture.snapshots[0]!;
+    const { workerFailures } = getPreparedModelCatalogWorkerPoolSnapshot();
+    const warnings = workerFailureWarnings().length;
+    const refusal = new SpawnBrokerError("Spawn broker failed before readiness", {
+      cause: Object.assign(new Error("listen EPERM: operation not permitted"), {
+        code: "EPERM",
+        syscall: "listen",
+      }),
+    });
+    using capture = vi
+      .spyOn(captureResources, "createPluginCaptureOwner")
+      .mockRejectedValueOnce(refusal)
+      .mockRejectedValueOnce(refusal);
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await expect(renew(snapshot)).rejects.toBe(refusal);
+      expect(capture).toHaveBeenCalledTimes(attempt);
+      expectPool({ workers: 0, activeTasks: 0, pendingTasks: 0, workerFailures });
+      expect(workerFailureWarnings()).toHaveLength(warnings);
+      expect(snapshot.isCurrent()).toBe(true);
+      expect(observed.spawned).toHaveLength(0);
+    }
+
+    expectGeneration(await loadCompletedFullCatalog(snapshot, { refresh: true }));
+    expectPool({ workers: 1, workerFailures });
+    expect(workerFailureWarnings()).toHaveLength(warnings);
+    expect(snapshot.isCurrent()).toBe(true);
+    expect(observed.spawned).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(3);
   });
 
   it("republishes failed catalog borrowers before replacing their source worker", async () => {

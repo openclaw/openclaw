@@ -26,6 +26,7 @@ export async function mutateSessionGoalInWorker(
   agentId: string,
   execution: OpenClawAgentDatabaseExecution,
   input: SessionGoalManagementInput,
+  chatKeys: readonly string[],
   assertion: SessionSourceAssertion | undefined,
 ): Promise<SessionGoalManagementResult> {
   let source: PreparedSessionSourceAuthority;
@@ -42,6 +43,7 @@ export async function mutateSessionGoalInWorker(
     SessionGoalManagementResult
   >({
     database,
+    chatKeys,
     retainedExecution: execution,
     agentId,
     candidateKind: "session-goal-management",
@@ -74,7 +76,11 @@ export async function mutateSessionGoalInWorker(
           input: { agentId: database.agentId },
           command: {
             type: "session.goal.mutate",
-            input: { ...input, sources: source.checks.map(({ predicate }) => predicate) },
+            input: {
+              ...input,
+              sources: source.checks.map(({ predicate }) => predicate),
+              keyed: chatKeys.length > 0,
+            },
           },
         }),
       ),

@@ -38,6 +38,7 @@ export type SessionLifecyclePatchInput = {
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
   settledQueueRunIds?: readonly string[];
+  expectedStart?: { at: number | undefined };
   expectedWriter?: {
     allowUnstartedFailure?: true;
     requireYielded?: true;
@@ -399,6 +400,7 @@ export function projectSessionLifecyclePatch(
   }
   if (
     (phase !== "start" && entry.lifecycleRevision !== lifecycleRevision) ||
+    (params.expectedStart && params.expectedStart.at !== entry.startedAt) ||
     isStaleLifecycleEventForSession({
       owningSessionId,
       currentSessionId: entry.sessionId,
