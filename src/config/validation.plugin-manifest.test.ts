@@ -81,8 +81,13 @@ it.each([
       allow: ["notes"],
       entries: { notes: { enabled, config: { vault: "demo" } } },
     });
-    const warning = result.warnings.find(({ message }) => message.includes(manifestPath));
-    expect(warning?.message).toContain("notes");
+    const warnings = result.warnings.map(({ message }) => message);
+    expect(
+      warnings.some(
+        (message) => message.includes("plugin notes:") && message.includes(manifestPath),
+      ),
+      warnings.join("\n"),
+    ).toBe(true);
   },
 );
 

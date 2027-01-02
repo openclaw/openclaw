@@ -6,7 +6,7 @@ read_when:
 title: "Plugin manifest"
 ---
 
-Every native OpenClaw plugin **must** ship `openclaw.plugin.json` in the **plugin root**. OpenClaw reads it to discover the plugin and validate its configuration **without executing plugin code**. A missing or invalid manifest is a plugin error and blocks config validation.
+Every native OpenClaw plugin **must** ship `openclaw.plugin.json` in the **plugin root**. OpenClaw reads it to discover the plugin and validate its configuration **without executing plugin code**. Without a valid manifest, the plugin stays off.
 
 Compatible bundles use their own manifest files, which OpenClaw detects but does not validate against this schema. See [Plugin bundles](/plugins/bundles):
 
@@ -426,7 +426,8 @@ Suggestions work once saved to config. Allocation can still fail.
 | Unknown plugin id in `plugins.entries.<id>`, `plugins.allow`, or `plugins.deny` | Warning ("stale config entry ignored")                              |
 | Unknown plugin entry set to exactly `{ enabled: false }`                        | Kept without a warning, as an uninstall marker                      |
 | Unknown plugin id in `plugins.slots.memory`                                     | Error, except `memory-lancedb`, which warns                         |
-| Installed plugin with a missing or broken manifest or schema                    | Error, reported by Doctor                                           |
+| Missing or broken plugin manifest                                               | Warning; plugin stays off                                           |
+| Broken plugin schema                                                            | Error, reported by Doctor                                           |
 | Config for a disabled plugin                                                    | Kept, with a warning in Doctor and logs                             |
 
 Settings match manifest IDs case-insensitively. In schemas, `uri` requires an absolute URL, formats such as `email` are annotations, and custom registered formats apply only to that plugin.
