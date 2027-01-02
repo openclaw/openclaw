@@ -281,16 +281,43 @@ export function buildInboundSessionCreationStamp(
   );
 }
 
+type SidebarPlacement = { sidebarRoot?: boolean; $sidebarParentKey?: string };
+
+export function isSideChatEntry(
+  entry: SidebarPlacement & { createdSurface?: SessionRow["createdSurface"] },
+): boolean {
+  return entry.createdSurface === "side-chat" && !entry.sidebarRoot && !entry.$sidebarParentKey;
+}
+
+export function wasArchivedWithMainChat(entry: {
+  archivedAt?: number;
+  $archivedWithParentAt?: number;
+}): boolean {
+  return entry.archivedAt !== undefined && entry.$archivedWithParentAt === entry.archivedAt;
+}
+
 export function preserveCreationStamp<
-  T extends Partial<ReturnType<typeof buildSessionCreationStamp>>,
->(entry: T, authoritative: Partial<ReturnType<typeof buildSessionCreationStamp>> | undefined): T {
+  T extends Partial<ReturnType<typeof buildSessionCreationStamp>> & SidebarPlacement,
+>(
+  entry: T,
+  authoritative:
+    | (Partial<ReturnType<typeof buildSessionCreationStamp>> & SidebarPlacement)
+    | undefined,
+): T {
   return authoritative
     ? {
         ...entry,
         createdVia: authoritative.createdVia,
         createdIndependently: authoritative.createdIndependently,
         $creatorSession: authoritative.$creatorSession,
-        createdSurface: authoritative.createdSurface,
+        createdSurface:
+          authoritative.createdSurface === "side-chat" &&
+          !(
+            isSideChatEntry(authoritative) &&
+            isSideChatEntry({ ...entry, createdSurface: "side-chat" })
+          )
+            ? undefined
+            : authoritative.createdSurface,
         createdActor: authoritative.createdActor,
         createdAt: authoritative.createdAt,
         inheritedGitContributorProfileIds: authoritative.inheritedGitContributorProfileIds,

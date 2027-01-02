@@ -27,6 +27,16 @@ struct ChatSideChatTests {
         #expect(draft.first == [.newChat])
     }
 
+    @Test func `moving a side chat out names the exact session`() {
+        var chat = OpenClawChatSessionEntry(key: "agent:main:dashboard:herbs", updatedAt: 1, label: nil)
+        chat.sessionId = "herbs"
+        let request = ChatSideChat.moveToTopLevelRequest(chat)
+        #expect(request.method == "sessions.patch")
+        #expect(request.params["key"]?.value as? String == "agent:main:dashboard:herbs")
+        #expect(request.params["expectedSessionId"]?.value as? String == "herbs")
+        #expect(request.params["sidebarRoot"]?.value as? Bool == true)
+    }
+
     @Test func `creating a side chat requires write access`() {
         #expect(!ChatSideChat.canCreate(scopes: ["operator.read"]))
         #expect(ChatSideChat.canCreate(scopes: ["operator.write"]))

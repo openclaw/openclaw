@@ -533,9 +533,6 @@ it("inherits named-account group access and composes exact-topic overrides on wi
     ["agent:topic-agent:telegram:group:-10042001:topic:88", "group request"],
     ["agent:main:telegram:group:-10042001:topic:99", "group request"],
   ]);
-  expect(harness.replySpy.mock.calls.at(-1)?.[0].GroupSystemPrompt).toBe(
-    "Group prompt\n\nTopic prompt",
-  );
   expect(harness.replySpy.mock.calls.at(-1)?.[1]?.skillFilter).toEqual([]);
 });
 

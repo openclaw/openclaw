@@ -9,7 +9,10 @@ import {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
-import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
+import {
+  bindCronReportRemovalCommitGuard,
+  bindCronSelfRemovalCommitGuard,
+} from "../../cron/active-jobs.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
@@ -35,6 +38,7 @@ import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-au
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronDeliveryPreview, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
+import { readCronReport } from "../../infra/agent-run-registry.automation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -42,6 +46,7 @@ import {
   getCronManagementAuthority,
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
+import { prepareCronReportRemoval } from "../cron-owner-admission.js";
 import { AutomationEditError, CronPermissionRefusal } from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
@@ -774,7 +779,16 @@ export const cronHandlers: GatewayRequestHandlers = {
           expectedConfigRevision,
         });
         const identity = client?.internal?.agentRuntimeIdentity;
-        if (identity && callerScope?.currentJobId === jobId) {
+        const report = identity && readCronReport(identity.operationalRunInstance.runId);
+        if (report) {
+          commitGuard = await prepareCronReportRemoval(
+            job,
+            context,
+            commitGuard,
+            () => report.jobId === jobId && !report.withdrawn && !usesCurrentJobCapability,
+          );
+          bindCronReportRemovalCommitGuard(jobId, report.runId, commitGuard);
+        } else if (identity && callerScope?.currentJobId === jobId) {
           commitGuard = bindCronSelfRemovalCommitGuard(
             jobId,
             identity.operationalRunInstance,
