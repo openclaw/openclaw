@@ -1667,8 +1667,12 @@ class GatewayBootstrapAuthTest {
       )
       val endpoint = gatewayEndpoint()
       prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      prefs.gatewayRegistry.setActive(endpoint.stableId)
       prefs.saveGatewayCredentials(endpoint.stableId, bootstrapToken = "synthetic-bootstrap")
-      val selection = runtime.switchToGateway(endpoint.stableId) as GatewayTargetSelection.Selected
+      val opening = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+      runtime.setForeground(true)
+      assertTrue("Foreground entry must not replace a connection that is already opening", opening())
+      val selection = runtime.switchToGateway(endpoint.stableId, opening) as GatewayTargetSelection.Selected
       val frame = withTimeout(5_000) { connectFrame.await() }
       assertEquals("connect", frame["method"]?.jsonPrimitive?.content)
       waitForDesiredConnection(runtime, "nodeSession")
@@ -2308,6 +2312,20 @@ class GatewayBootstrapAuthTest {
       assertNull(prefs.gatewayProxyPrincipal(endpoint.stableId))
       assertEquals(listOf(endpoint.stableId), cache.clearedGatewayIds)
     }
+
+  @Test
+  fun unavailableNotificationResumesForegroundReconnectToSavedGateway() {
+    val (runtime, prefs) = createNeutralizedRuntime()
+    armSavedActiveManualGateway(prefs)
+    val target = ConversationNotificationTarget("bonjour-missing", "main", "agent:main:main", "run")
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(target.gatewayStableId, GatewayRegistryEntryKind.DISCOVERED, "Missing gateway"))
+    val opening = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+    runtime.setForeground(true)
+    assertEquals(GatewayTargetSelection.Unavailable, runBlocking { runtime.openConversationNotificationTarget(target, opening) })
+    runtime.finishGatewayConnectionOperation(opening, unlessHandedOff = true)
+    val desired = waitForDesiredConnection(runtime, "nodeSession")
+    assertEquals(gatewayEndpoint().stableId, readField<GatewayEndpoint>(desired, "endpoint").stableId)
+  }
 
   @Test
   fun switchToUndiscoveredGatewayKeepsCurrentConnectionAndActiveGateway() {
