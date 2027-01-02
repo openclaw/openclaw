@@ -307,7 +307,8 @@ describe("session input lifecycle", () => {
       expect(await parent.wait(asked.runId)).toMatchObject({ status: "ok" });
 
       expect(deliveries(parent, question).filter((count) => count > 0)).toEqual([1]);
-      expect(parent.executedRuns().filter((id) => id.startsWith("announce:"))).toHaveLength(1);
+      const personRuns = [run.runId, asked.runId];
+      expect(parent.executedRuns().filter((id) => !personRuns.includes(id))).toHaveLength(1);
       const history = await parent.history();
       expect(roleTexts(history, "user")).toEqual(["Delegate the ticket summary.", question]);
       expect(roleTexts(history, "assistant").filter(Boolean)).toEqual([
