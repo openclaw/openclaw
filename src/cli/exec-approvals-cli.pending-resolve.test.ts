@@ -625,6 +625,51 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    null,
+    undefined,
+    {},
+    { approval: null },
+    { approval: {} },
+    { approval: { status: "pending" } },
+    { approval: { status: "pending", presentation: null } },
+    { approval: { status: "pending", presentation: { kind: "exec" } } },
+  ])("rejects malformed approval.get replies %j", async (reply) => {
+    const message =
+      "Gateway approval.get reply did not include a valid approval. Try again, or contact the Gateway admin if the problem persists.";
+    callGatewayFromCli.mockResolvedValueOnce(reply);
+    await expect(runApprovalsCommand(resolveArgs("bad-get", "deny"))).rejects.toMatchObject({
+      message,
+      humanOutput: message,
+      machineOutput: message,
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    undefined,
+    {},
+    { applied: true },
+    { applied: "true", approval: terminalApprovalSnapshot({ id: "x", decision: "deny" }) },
+    { applied: true, approval: null },
+    { applied: true, approval: { id: "x" } },
+  ])("rejects malformed approval.resolve replies %j", async (reply) => {
+    const message =
+      "Gateway approval.resolve reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.";
+    callGatewayFromCli.mockImplementation(async (method: string) =>
+      method === "approval.get" ? pendingApprovalSnapshot({ id: "bad-resolve" }) : reply,
+    );
+    await expect(runApprovalsCommand(resolveArgs("bad-resolve", "deny"))).rejects.toMatchObject({
+      message,
+      humanOutput: message,
+      machineOutput: message,
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(defaultRuntime.log).not.toHaveBeenCalled();
+  });
+
   it("escapes hostile grant fields visibly in the standing-grant ledger", async () => {
     const now = Date.now();
     callGatewayFromCli.mockResolvedValueOnce({

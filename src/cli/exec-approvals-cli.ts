@@ -268,6 +268,35 @@ function isApprovalDecision(value: string): value is ApprovalDecision {
   return (APPROVAL_DECISIONS as readonly string[]).includes(value);
 }
 
+const INVALID_APPROVAL_GET_REPLY =
+  "Gateway approval.get reply did not include a valid approval. Try again, or contact the Gateway admin if the problem persists.";
+const INVALID_APPROVAL_RESOLVE_REPLY =
+  "Gateway approval.resolve reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.";
+
+function isApprovalGetReply(value: unknown): value is ApprovalGetResult {
+  if (!isRecord(value) || !isRecord(value.approval)) {
+    return false;
+  }
+  const approval = value.approval;
+  if (typeof approval.status !== "string" || !isRecord(approval.presentation)) {
+    return false;
+  }
+  if (typeof approval.presentation.kind !== "string") {
+    return false;
+  }
+  return approval.status !== "pending" || Array.isArray(approval.presentation.allowedDecisions);
+}
+
+function isApprovalResolveReply(value: unknown): value is ApprovalResolveResult {
+  return (
+    isRecord(value) &&
+    typeof value.applied === "boolean" &&
+    isRecord(value.approval) &&
+    typeof value.approval.id === "string" &&
+    typeof value.approval.status === "string"
+  );
+}
+
 function shortenPendingApprovalSummary(value: string): string {
   if (value.length <= PENDING_APPROVAL_SUMMARY_MAX_LENGTH) {
     return value;
@@ -796,12 +825,16 @@ export function registerExecApprovalsCli(program: Command) {
 
         const lookupOne = async (id: string, tolerateNotFound = false) => {
           try {
-            return (await callGatewayFromCli(
+            const reply: unknown = await callGatewayFromCli(
               "approval.get",
               opts,
               { id },
               approvalCallOptions,
-            )) as ApprovalGetResult;
+            );
+            if (!isApprovalGetReply(reply)) {
+              throwExpectedCliError(INVALID_APPROVAL_GET_REPLY);
+            }
+            return reply;
           } catch (error) {
             if (
               tolerateNotFound &&
@@ -859,7 +892,7 @@ export function registerExecApprovalsCli(program: Command) {
         if (expiresInDays !== undefined && decision !== "allow-always") {
           throw new Error("--expires-in-days only applies to allow-always.");
         }
-        const result = (await callGatewayFromCli(
+        const result: unknown = await callGatewayFromCli(
           "approval.resolve",
           opts,
           {
@@ -869,7 +902,10 @@ export function registerExecApprovalsCli(program: Command) {
             ...(expiresInDays !== undefined ? { grantExpiresInDays: expiresInDays } : {}),
           },
           approvalCallOptions,
-        )) as ApprovalResolveResult;
+        );
+        if (!isApprovalResolveReply(result)) {
+          throwExpectedCliError(INVALID_APPROVAL_RESOLVE_REPLY);
+        }
         const recordedDecision =
           "decision" in result.approval && isApprovalDecision(result.approval.decision)
             ? result.approval.decision
