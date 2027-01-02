@@ -113,6 +113,45 @@ describe("prewarmMediaUnderstandingRuntime", () => {
     expect(settled).toBe(true);
   });
 
+  it("skips building the provider registry when the import resolves after the idle budget expires", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    const buildMediaUnderstandingRegistry = vi.fn(() => new Map());
+    let resolveRegistry:
+      | ((mod: { buildMediaUnderstandingRegistry: typeof buildMediaUnderstandingRegistry }) => void)
+      | undefined;
+    const registryImport = new Promise<{
+      buildMediaUnderstandingRegistry: typeof buildMediaUnderstandingRegistry;
+    }>((resolve) => {
+      resolveRegistry = resolve;
+    });
+
+    vi.doMock(APPLY_RUNTIME_MODULE, () => new Promise<never>(() => {}));
+    vi.doMock(PROVIDER_REGISTRY_MODULE, () => registryImport);
+
+    const { prewarmMediaUnderstandingRuntime } = await import("./get-reply-run-helpers.js");
+
+    let settled = false;
+    const prewarm = prewarmMediaUnderstandingRuntime({
+      config: { timeouts: { "media-understanding.prewarm": 5_000 } },
+      isCancelled: () => false,
+    }).then(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(prewarm).resolves.toBeUndefined();
+    expect(settled).toBe(true);
+
+    resolveRegistry?.({ buildMediaUnderstandingRegistry });
+    await registryImport;
+    await Promise.resolve();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(buildMediaUnderstandingRegistry).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["shorter", 5_000],
     ["longer", 45_000],

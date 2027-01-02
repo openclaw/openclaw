@@ -17,11 +17,13 @@ import path from "node:path";
 import { json } from "node:stream/consumers";
 import { setImmediate as immediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { isRecord as isJsonRecord } from "@openclaw/normalization-core/record-coerce";
 import { startQaBusServer, createQaBusState } from "../extensions/qa-lab/bus-api.ts";
 import type { AnyAgentTool } from "../src/agents/agent-tools.types.js";
 import type { ToolHandlerContext } from "../src/agents/embedded-agent-subscribe.handlers.types.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { applyMockOpenAiModelConfig } from "./e2e/lib/fixtures/mock-openai-config.mjs";
+import { readMockUserText } from "./e2e/lib/mock-inference-facts.ts";
 import { stopChild } from "./lib/gateway-bench-child.ts";
 import { getFreePort } from "./lib/gateway-bench-probes.ts";
 import {
@@ -136,15 +138,28 @@ const toolCallSource = readFileSync(new URL(import.meta.url), "utf8");
 const toolCallContent = toolCallSource
   .repeat(Math.ceil(toolArgsChars / toolCallSource.length))
   .slice(0, toolArgsChars);
-const SYNTHETIC_VOICE_TRANSCRIPT = "Synthetic voice note transcript for benchmark turn.";
-function buildSyntheticVoiceWavBase64(): string {
+const SYNTHETIC_VOICE_TRANSCRIPT_PREFIX = "Synthetic voice note transcript for benchmark turn";
+const SYNTHETIC_VOICE_TRANSCRIPT_PATTERN = new RegExp(
+  `${SYNTHETIC_VOICE_TRANSCRIPT_PREFIX} (\\d+)\\.`,
+  "g",
+);
+const SYNTHETIC_VOICE_MARKER_PREFIX = "OPENCLAW_BENCH_TURN_";
+const SYNTHETIC_VOICE_MARKER_SUFFIX = "_END";
+function buildSyntheticVoiceWavBase64(turnIndex: number): string {
   const sampleRate = 16000;
   const numChannels = 1;
   const bitsPerSample = 16;
   const dataBytes = sampleRate * numChannels * (bitsPerSample / 8);
-  const buffer = Buffer.alloc(44 + dataBytes);
+  const marker = Buffer.from(
+    `${SYNTHETIC_VOICE_MARKER_PREFIX}${turnIndex}${SYNTHETIC_VOICE_MARKER_SUFFIX}\0`,
+    "ascii",
+  );
+  const icmtChunkSize = marker.length;
+  const icmtPad = icmtChunkSize % 2;
+  const listPayloadBytes = 4 + 4 + 4 + icmtChunkSize + icmtPad;
+  const buffer = Buffer.alloc(44 + dataBytes + 8 + listPayloadBytes);
   buffer.write("RIFF", 0, "ascii");
-  buffer.writeUInt32LE(36 + dataBytes, 4);
+  buffer.writeUInt32LE(36 + dataBytes + 8 + listPayloadBytes, 4);
   buffer.write("WAVE", 8, "ascii");
   buffer.write("fmt ", 12, "ascii");
   buffer.writeUInt32LE(16, 16);
@@ -156,9 +171,54 @@ function buildSyntheticVoiceWavBase64(): string {
   buffer.writeUInt16LE(bitsPerSample, 34);
   buffer.write("data", 36, "ascii");
   buffer.writeUInt32LE(dataBytes, 40);
+  const listOffset = 44 + dataBytes;
+  buffer.write("LIST", listOffset, "ascii");
+  buffer.writeUInt32LE(listPayloadBytes, listOffset + 4);
+  buffer.write("INFO", listOffset + 8, "ascii");
+  buffer.write("ICMT", listOffset + 12, "ascii");
+  buffer.writeUInt32LE(icmtChunkSize, listOffset + 16);
+  marker.copy(buffer, listOffset + 20);
   return buffer.toString("base64");
 }
-const voiceWavBase64 = values.voice ? buildSyntheticVoiceWavBase64() : undefined;
+function readCurrentTurnUserText(line: string): string | undefined {
+  let entry: unknown;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!isJsonRecord(entry) || typeof entry.body !== "string") {
+    return undefined;
+  }
+  if (
+    isJsonRecord(entry.inferenceFacts) &&
+    (entry.inferenceFacts.purpose === "activity-recap" ||
+      entry.inferenceFacts.purpose === "session-observer")
+  ) {
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(entry.body);
+  } catch {
+    return undefined;
+  }
+  if (!isJsonRecord(body)) {
+    return undefined;
+  }
+  const items = Array.isArray(body.input)
+    ? body.input
+    : Array.isArray(body.messages)
+      ? body.messages
+      : [];
+  for (const item of items.toReversed()) {
+    const text = readMockUserText(item);
+    if (text !== undefined) {
+      return text;
+    }
+  }
+  return undefined;
+}
 const output = mkdtempSync(path.join(tmpdir(), "sqlmeasure-channel-"));
 const fixture = values["state-dir"]
   ? path.resolve(values["state-dir"])
@@ -190,7 +250,10 @@ const evidence: {
   resources?: { before: GatewayResourceSnapshot; after: GatewayResourceSnapshot };
   voice?: {
     enabled: boolean;
-    requestsWithTranscript: number;
+    turnsWithCurrentTranscript: number;
+    missingTurnIndexes: number[];
+    ambiguousTurnIndexes: number[];
+    turnRequests: number;
     totalRequests: number;
     totalTurns: number;
   };
@@ -295,7 +358,21 @@ try {
   cfg.tools = { codeMode: false };
   if (values.voice) {
     const voiceTranscriber = path.join(output, "voice-transcribe.sh");
-    writeFileSync(voiceTranscriber, `#!/bin/sh\nprintf '%s\\n' '${SYNTHETIC_VOICE_TRANSCRIPT}'\n`);
+    writeFileSync(
+      voiceTranscriber,
+      [
+        "#!/bin/sh",
+        `marker=$(LC_ALL=C grep -ao '${SYNTHETIC_VOICE_MARKER_PREFIX}[0-9][0-9]*${SYNTHETIC_VOICE_MARKER_SUFFIX}' "$1" | head -n 1)`,
+        `turn=\${marker#${SYNTHETIC_VOICE_MARKER_PREFIX}}`,
+        `turn=\${turn%${SYNTHETIC_VOICE_MARKER_SUFFIX}}`,
+        'if [ -z "$turn" ]; then',
+        '  echo "missing benchmark turn marker in $1" >&2',
+        "  exit 1",
+        "fi",
+        `printf '%s %s.\\n' '${SYNTHETIC_VOICE_TRANSCRIPT_PREFIX}' "$turn"`,
+        "",
+      ].join("\n"),
+    );
     chmodSync(voiceTranscriber, 0o755);
     cfg.tools = {
       ...cfg.tools,
@@ -470,7 +547,7 @@ try {
         text: values.voice
           ? ""
           : `Please give a short synthetic status report for measurement turn ${i}.`,
-        ...(voiceWavBase64
+        ...(values.voice
           ? {
               attachments: [
                 {
@@ -479,7 +556,7 @@ try {
                   mimeType: "audio/wav",
                   fileName: "voice-note.wav",
                   inline: true,
-                  contentBase64: voiceWavBase64,
+                  contentBase64: buildSyntheticVoiceWavBase64(i),
                   durationMs: 1000,
                 },
               ],
@@ -576,12 +653,33 @@ try {
     const reqLines = existsSync(reqLogPath)
       ? readFileSync(reqLogPath, "utf8").split("\n").filter(Boolean)
       : [];
-    const requestsWithTranscript = reqLines.filter((line) =>
-      line.includes(SYNTHETIC_VOICE_TRANSCRIPT),
-    ).length;
+    const turnTexts = reqLines
+      .map((line) => readCurrentTurnUserText(line))
+      .filter((text): text is string => text !== undefined);
+    const missingTurnIndexes: number[] = [];
+    const ambiguousTurnIndexes: number[] = [];
+    for (let turnIndex = 0; turnIndex < evidence.turns.length; turnIndex += 1) {
+      const text = turnTexts[turnIndex] ?? "";
+      const matchedTurnLabels = Array.from(
+        text.matchAll(SYNTHETIC_VOICE_TRANSCRIPT_PATTERN),
+        (match) => match[1],
+      ).filter((label): label is string => label !== undefined);
+      const expectedLabel = String(turnIndex);
+      const isExactMatch = matchedTurnLabels.length === 1 && matchedTurnLabels[0] === expectedLabel;
+      if (matchedTurnLabels.length > 1 || (matchedTurnLabels.length === 1 && !isExactMatch)) {
+        ambiguousTurnIndexes.push(turnIndex);
+      }
+      if (!isExactMatch) {
+        missingTurnIndexes.push(turnIndex);
+      }
+    }
+    const turnsWithCurrentTranscript = evidence.turns.length - missingTurnIndexes.length;
     evidence.voice = {
       enabled: true,
-      requestsWithTranscript,
+      turnsWithCurrentTranscript,
+      missingTurnIndexes,
+      ambiguousTurnIndexes,
+      turnRequests: turnTexts.length,
       totalRequests: reqLines.length,
       totalTurns: evidence.turns.length,
     };
@@ -589,7 +687,9 @@ try {
   evidence.ok =
     evidence.turns.length === 11 &&
     evidence.shutdown[0] === 0 &&
-    (!evidence.voice || evidence.voice.requestsWithTranscript >= evidence.turns.length);
+    (!evidence.voice ||
+      (evidence.voice.turnRequests === evidence.turns.length &&
+        evidence.voice.turnsWithCurrentTranscript === evidence.turns.length));
   setPhase("done");
   console.log("COMPLETE", output, "ok=" + evidence.ok);
   if (!evidence.ok) {

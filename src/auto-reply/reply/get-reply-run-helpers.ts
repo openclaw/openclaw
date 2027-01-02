@@ -182,19 +182,23 @@ export async function prewarmMediaUnderstandingRuntime(options?: {
     MEDIA_UNDERSTANDING_PREWARM_TIMEOUT_MS,
     options?.config,
   );
+  let expired = false;
   try {
     await settlesWithin(
       Promise.allSettled([
         mediaUnderstandingApplyRuntimeLoader.load(),
         mediaUnderstandingProviderRegistryLoader.load().then((mod) => {
-          if (!isCancelled()) {
+          if (!expired && !isCancelled()) {
             mod.buildMediaUnderstandingRegistry(undefined, options?.config);
           }
         }),
       ]),
       timeoutMs,
     );
-  } catch {}
+  } catch {
+  } finally {
+    expired = true;
+  }
 }
 
 export async function prewarmReplyRunRuntimes(): Promise<void> {
