@@ -11,6 +11,7 @@ const catalog = {
       disabled: "Disabled",
     },
     filterPlaceholder: "Filter installed skills",
+    retryInventory: "Retry loading installed skills",
     clawHub: "ClawHub",
     searching: "Searching…",
     categories: "Skill categories",

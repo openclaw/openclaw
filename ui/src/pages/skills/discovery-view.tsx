@@ -206,7 +206,7 @@ function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => v
   );
 }
 
-export function SkillDiscovery(props: SkillsProps) {
+export function SkillDiscovery(props: SkillsProps & { inventoryFailed: boolean }) {
   const query = createMemo(() => props.state.clawhubSearchQuery);
   const connected = createMemo(() => props.state.connected);
   const epoch = createMemo(() => props.clawhubSearchEpoch);
@@ -379,15 +379,15 @@ export function SkillDiscovery(props: SkillsProps) {
       </CatalogDiscoverySearch>
       {props.error && (
         <InlineAlert tone="danger" role="alert">
-          {props.error}{" "}
-          {connected() && props.state.skillsError && props.state.skillsAgentId && (
+          {props.error}
+          {connected() && props.inventoryFailed && props.state.skillsAgentId && (
             <button
               type="button"
               class="btn btn--sm"
-              disabled={props.loading || props.saving || props.state.skillOperation !== null}
-              onClick={() => props.onRefresh()}
+              disabled={props.state.skillsLoading || props.state.skillOperation !== null}
+              onClick={() => props.onRetryInventory()}
             >
-              {t("common.retry")}
+              {t("skillsPage.retryInventory")}
             </button>
           )}
         </InlineAlert>

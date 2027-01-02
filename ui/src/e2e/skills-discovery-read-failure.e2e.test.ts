@@ -47,11 +47,16 @@ suite.define(() => {
       expect(
         await page.getByRole("searchbox", { name: "Search skills", exact: true }).isEnabled(),
       ).toBe(true);
-      const retry = alert.getByRole("button", { name: "Retry", exact: true });
+      const retry = alert.getByRole("button", {
+        name: "Retry loading installed skills",
+        exact: true,
+      });
       await expect.poll(() => retry.isVisible()).toBe(true);
       await gateway.deferNext("skills.status");
       await retry.click();
       await expect.poll(async () => (await gateway.getRequests("skills.status")).length).toBe(2);
+      const [first, second] = await gateway.getRequests("skills.status");
+      expect(second?.params).toEqual(first?.params);
       await gateway.resolveDeferred("skills.status", empty);
       await emptyClaim.waitFor();
       expect(await alert.count()).toBe(0);
