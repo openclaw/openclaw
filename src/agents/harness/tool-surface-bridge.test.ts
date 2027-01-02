@@ -7,6 +7,12 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as logger from "../../logger.js";
+import {
+  getGlobalHookRunner,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { buildPluginToolMetadataKey, setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import {
@@ -18,6 +24,7 @@ import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-to
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
+import { resolvePromptBuildHookResult } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
@@ -365,6 +372,57 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     );
   }
 
+  function patchRuntime(config: OpenClawConfig = {}) {
+    const modelProfile = directoryProfileFixture("apply_patch")({
+      providerId: "test",
+      canonicalModelId: "fixture",
+      runtime: "embedded",
+      task: "chat",
+    });
+    return rawRuntime({
+      config: { tools: { codeMode: false, toolSearch: false, ...config.tools } },
+      runtimePlan: { modelProfile },
+    });
+  }
+
+  it("keeps the editor allowed by an embedded prompt hook callable", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_prompt_build", handler: () => ({ toolsAllow: ["edit"] }) },
+      ]),
+    );
+    try {
+      const surface = patchRuntime().compactTools(tools(["edit", "write", "apply_patch"]));
+      const result = await resolvePromptBuildHookResult({
+        config: {},
+        prompt: "revise",
+        messages: [],
+        hookCtx: { runId: "edit-only" },
+        hookRunner: getGlobalHookRunner(),
+      });
+      expect(result.toolsAllow).toEqual(["edit"]);
+      const allowed = surface.promptToolPolicy.apply({ toolsAllow: result.toolsAllow });
+      expect(allowed.callableToolNames).toEqual(["edit"]);
+      expect(toolNames(surface.tools)).toEqual(["edit", "write", "apply_patch"]);
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
+
+  it.each([false, true])(
+    "preserves wider editing scope when fs.workspaceOnly=%s",
+    (workspaceOnly) => {
+      const runtime = patchRuntime({
+        tools: { fs: { workspaceOnly }, exec: { applyPatch: { workspaceOnly: true } } },
+      });
+      const names = ["edit", "write", "apply_patch"];
+      const surface = runtime.compactTools(tools(names));
+      expect(surface.promptToolPolicy.apply().callableToolNames).toEqual(
+        workspaceOnly ? ["apply_patch"] : names,
+      );
+    },
+  );
+
   it.each([
     { editor: undefined, expected: ["read", "edit", "write", "apply_patch"] },
     { editor: "apply_patch", expected: ["read", "apply_patch"] },
@@ -390,7 +448,8 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
         },
       });
       search.compactTools(tools(all));
-      expect(catalogNames(search)?.toSorted()).toEqual(expected.toSorted());
+      const compareNames = (left: string, right: string) => left.localeCompare(right);
+      expect(catalogNames(search)?.toSorted(compareNames)).toEqual(expected.toSorted(compareNames));
       const overridden = rawRuntime({
         runtimePlan,
         config: { tools: { ...config.tools, exec: { applyPatch: { enabled: true } } } },

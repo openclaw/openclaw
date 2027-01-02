@@ -360,7 +360,11 @@ export async function prepareGooglePromptCacheStreamFn(
         latestEntry?.status === "ready" && existingCachedContent
           ? readFutureExpireTime(latestEntry.expireTime, now)
           : null;
-      if (expiry && expiry.timestamp - now > refreshWindowMs) {
+      const profileTierChanged =
+        !configuredRetention &&
+        latestEntry?.status === "ready" &&
+        latestEntry.cacheRetention !== resolvedRetention;
+      if (expiry && !profileTierChanged && expiry.timestamp - now > refreshWindowMs) {
         return existingCachedContent;
       }
       const reusableCachedContent = expiry ? existingCachedContent : null;
@@ -431,7 +435,7 @@ export async function prepareGooglePromptCacheStreamFn(
             }) ?? 0,
         });
       }
-      return result?.cachedContent ?? reusableCachedContent;
+      return result?.cachedContent ?? (profileTierChanged ? null : reusableCachedContent);
     })();
     if (!cachedContent) {
       log.debug(
