@@ -2466,6 +2466,12 @@ describe("gateway server chat", () => {
           sessionId,
           freshStore: true,
         });
+        const transport = {
+          channel: "telegram",
+          messageId: "123",
+          conversationRef: "chat:456",
+          accountId: "work",
+        };
         await fs.writeFile(
           testSessionFilePath(sessionDir, sessionId) + ".reset.2026-02-16T22-26-34.000Z",
           [
@@ -2474,13 +2480,24 @@ describe("gateway server chat", () => {
               createTextTranscriptEvent(
                 "assistant",
                 oversized ? "x".repeat(300 * 1024) : "archive abcdefghij",
-                { id: "archive-message" },
+                { id: "archive-message", message: { __openclaw: { transport } } },
               ),
             ),
           ].join("\n"),
           "utf-8",
         );
-        if (!oversized) {
+        if (oversized) {
+          expect(await fetchHistoryMessages(ws)).toContainEqual(
+            expect.objectContaining({
+              __openclaw: expect.objectContaining({
+                id: "archive-message",
+                truncated: true,
+                reason: "oversized",
+                transport,
+              }),
+            }),
+          );
+        } else {
           expect(JSON.stringify(await fetchHistoryMessages(ws, { maxChars: 12 }))).toContain(
             "archive abcd\\n...(truncated)...",
           );

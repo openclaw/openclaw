@@ -15,6 +15,9 @@ export const MAX_TRANSCRIPT_PARSE_LINE_BYTES = 256 * 1024;
 const OVERSIZED_TRANSCRIPT_METADATA_PREFIX_CHARS = 64 * 1024;
 const OVERSIZED_TRANSCRIPT_METADATA_SUFFIX_CHARS = 64 * 1024;
 const MAX_OVERSIZED_TRANSCRIPT_RECOVERY_CANDIDATES = 32;
+const MAX_OVERSIZED_TRANSCRIPT_TRANSPORT_BYTES = 8 * 1024;
+const MAX_OVERSIZED_TRANSCRIPT_JSON_DEPTH = 128;
+const TRANSCRIPT_TRANSPORT_PATH = ["message", "__openclaw", "transport"] as const;
 
 const TRANSCRIPT_STRING_FIELD_REGEXES = {
   id: /"id"\s*:\s*"((?:\\.|[^"\\])*)"/,
@@ -239,7 +242,121 @@ function recoverOversizedMultimodalTranscriptRecord(
   }
 }
 
-export function parseTranscriptRecord(line: string): TranscriptRecord | null {
+function recoverOversizedTranscriptTransport(line: string): Record<string, unknown> | undefined {
+  const whitespace = /[\t\n\r ]*/y;
+  const stringPart = /["\\]|[^ -\uFFFF]/g;
+  const escape = /(?:["\\/bfnrt]|u[\da-fA-F]{4})/y;
+  const scalar = /(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/y;
+  let cursor = 0;
+  let transport: string | undefined;
+
+  const skipWhitespace = () => {
+    whitespace.lastIndex = cursor;
+    whitespace.test(line);
+    cursor = whitespace.lastIndex;
+  };
+
+  const skipString = () => {
+    stringPart.lastIndex = ++cursor;
+    for (let part = stringPart.exec(line); part; part = stringPart.exec(line)) {
+      cursor = stringPart.lastIndex;
+      if (part[0] === '"') {
+        return true;
+      }
+      escape.lastIndex = cursor;
+      if (part[0] !== "\\" || !escape.test(line)) {
+        return false;
+      }
+      stringPart.lastIndex = escape.lastIndex;
+    }
+    return false;
+  };
+
+  const scanValue = (depth: number, pathIndex: number): boolean => {
+    if (depth > MAX_OVERSIZED_TRANSCRIPT_JSON_DEPTH) {
+      return false;
+    }
+    skipWhitespace();
+    const start = cursor;
+    const token = line[cursor];
+    if (token === '"') {
+      return skipString();
+    }
+    if (token !== "{" && token !== "[") {
+      scalar.lastIndex = cursor;
+      if (!scalar.test(line)) {
+        return false;
+      }
+      cursor = scalar.lastIndex;
+      return true;
+    }
+    const close = token === "{" ? "}" : "]";
+    const expectedKey = pathIndex >= 0 ? TRANSCRIPT_TRANSPORT_PATH[pathIndex] : undefined;
+    cursor++;
+    skipWhitespace();
+    if (line[cursor] !== close) {
+      while (cursor < line.length) {
+        let nextPathIndex = -1;
+        if (token === "{") {
+          const keyStart = cursor;
+          if (line[cursor] !== '"' || !skipString()) {
+            return false;
+          }
+          if (
+            expectedKey &&
+            cursor - keyStart <= 2 + 6 * expectedKey.length &&
+            safeParseJson(line.slice(keyStart, cursor)) === expectedKey
+          ) {
+            transport = undefined;
+            nextPathIndex = pathIndex + 1;
+          }
+          skipWhitespace();
+          if (line[cursor++] !== ":") {
+            return false;
+          }
+        }
+        if (!scanValue(depth + 1, nextPathIndex)) {
+          return false;
+        }
+        skipWhitespace();
+        if (line[cursor] === close) {
+          break;
+        }
+        if (line[cursor++] !== ",") {
+          return false;
+        }
+        skipWhitespace();
+      }
+    }
+    if (line[cursor++] !== close) {
+      return false;
+    }
+    if (
+      token === "{" &&
+      pathIndex === TRANSCRIPT_TRANSPORT_PATH.length &&
+      cursor - start <= MAX_OVERSIZED_TRANSCRIPT_TRANSPORT_BYTES
+    ) {
+      const candidate = line.slice(start, cursor);
+      if (Buffer.byteLength(candidate, "utf8") <= MAX_OVERSIZED_TRANSCRIPT_TRANSPORT_BYTES) {
+        transport = candidate;
+      }
+    }
+    return true;
+  };
+
+  if (!scanValue(0, 0)) {
+    return undefined;
+  }
+  skipWhitespace();
+  return cursor === line.length && transport
+    ? asOptionalRecord(safeParseJson(transport))
+    : undefined;
+}
+
+export function parseTranscriptRecord(
+  line: string,
+  { recoverTransport = true }: { recoverTransport?: boolean } = {},
+): TranscriptRecord | null {
   const byteLength = Buffer.byteLength(line, "utf8");
   const oversized = byteLength > MAX_TRANSCRIPT_PARSE_LINE_BYTES;
   const recoveredRecord = oversized
@@ -277,6 +394,7 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
   const idempotencyKey =
     extractJsonStringFieldPrefix(prefix, "idempotencyKey") ??
     extractJsonStringFieldSuffix(line, "idempotencyKey");
+  const transport = recoverTransport ? recoverOversizedTranscriptTransport(line) : undefined;
   const record: Record<string, unknown> = {
     ...(type ? { type } : {}),
     ...(id ? { id } : {}),
@@ -286,7 +404,7 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
       role,
       ...(idempotencyKey ? { idempotencyKey } : {}),
       content: [{ type: "text", text: TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER }],
-      __openclaw: { truncated: true, reason: "oversized" },
+      __openclaw: { ...(transport ? { transport } : {}), truncated: true, reason: "oversized" },
     },
   };
   return {
