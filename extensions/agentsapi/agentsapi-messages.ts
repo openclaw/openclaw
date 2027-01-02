@@ -3,6 +3,7 @@ import { createAgentHarnessAssistantMessage } from "openclaw/plugin-sdk/agent-ha
 import {
   classifyAgentHarnessTerminalOutcome,
   normalizeUsage,
+  projectAgentHarnessTranscriptMessageForDisplay,
   type AgentHarnessAttemptParamsV2,
   type AgentHarnessAttemptResult,
   type NormalizedUsage,
@@ -402,6 +403,8 @@ export class AgentsApiMessageProjection {
       }
       const text = joinTextParts(state.texts);
       const commentary = item.phase === "commentary";
+      const finalAnswer =
+        item.phase !== "commentary" && !["failed", "incomplete"].includes(item.status ?? "");
       await this.saveText(
         state,
         {
@@ -409,10 +412,11 @@ export class AgentsApiMessageProjection {
             aborted: false,
             timestamp: this.nextTimestamp(),
           }),
-          ...(item.phase === "final_answer" && !["failed", "incomplete"].includes(item.status ?? "")
+          ...(finalAnswer
             ? {}
             : {
                 stopReason: "toolUse",
+                endTurn: false,
                 openclawStreamFallback: { replacementText: text, source: "segment", itemId: id },
               }),
           idempotencyKey: `${id}:${commentary ? "commentary" : "answer"}`,
@@ -609,6 +613,15 @@ export class AgentsApiMessageProjection {
     this.assertCurrent();
   }
 
+  private projectMessage(message: AssistantRow): AssistantRow {
+    return projectAgentHarnessTranscriptMessageForDisplay({
+      hidden: this.params.trigger === "memory" || this.params.privateCompletion === true,
+      privateCompletion: this.params.privateCompletion,
+      inputProvenance: this.params.inputProvenance,
+      message,
+    });
+  }
+
   private async saveText(
     state: NativeTextState,
     message: AssistantRow,
@@ -617,7 +630,7 @@ export class AgentsApiMessageProjection {
     this.assertCurrent();
     state.saved = true;
     try {
-      await this.history.append([message], { itemIds, onlyUnsaved: true });
+      await this.history.append([this.projectMessage(message)], { itemIds, onlyUnsaved: true });
     } catch (error) {
       state.saved = false;
       throw error;
@@ -630,7 +643,7 @@ export class AgentsApiMessageProjection {
     itemIds?: readonly string[],
   ): Promise<AssistantMessage> {
     this.assertCurrent();
-    const [saved] = await this.history.append([message], { itemIds });
+    const [saved] = await this.history.append([this.projectMessage(message)], { itemIds });
     this.assertCurrent();
     if (saved?.message.role !== "assistant") {
       throw new Error("Agents API reply was not saved");

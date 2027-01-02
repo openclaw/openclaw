@@ -36,6 +36,7 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
+  projectAgentHarnessTranscriptMessageForDisplay,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -659,6 +660,13 @@ export async function runAcpHarnessAttempt(params: {
     source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
       .assertLegacyCurrent,
   });
+  const projectTranscriptMessage = <T extends AgentMessage>(message: T): T =>
+    projectAgentHarnessTranscriptMessageForDisplay({
+      hidden: input.trigger === "memory" || input.privateCompletion === true,
+      privateCompletion: input.privateCompletion,
+      inputProvenance: input.inputProvenance,
+      message,
+    });
   const recorder = input.userTurnTranscriptRecorder;
   if (!recorder && !input.suppressNextUserMessagePersistence) {
     throw new Error("ACP chat requires its admitted transcript recorder");
@@ -1227,19 +1235,47 @@ export async function runAcpHarnessAttempt(params: {
     const findRequest = async (requestId?: string) => {
       const find = () => entries.findLast((entry) => isAcpRequest(entry, requestId));
       const kept = find();
-      if (kept || !partial) {
+      const hiddenCheckpoint =
+        (!kept ||
+          (requestId !== undefined && kept.type === "message" && kept.message.role === "user")) &&
+        entries
+          .slice(kept ? entries.indexOf(kept) + 1 : 0)
+          .some(
+            (entry) =>
+              entry.type === "message" &&
+              entry.message.role === "assistant" &&
+              Reflect.get(entry.message, "excludeFromContext") === true,
+          );
+      if (!hiddenCheckpoint && (kept || !partial)) {
         return kept;
       }
       try {
         // SAFETY: the host returns the stored transcript entry unchanged.
-        return (await findAcpRequest?.(requestId, signal)) as SessionEntry | undefined;
+        if (findAcpRequest) {
+          const stored = (await findAcpRequest(requestId, signal)) as SessionEntry | undefined;
+          if (
+            !hiddenCheckpoint ||
+            (stored?.type === "message" && stored.message.role === "assistant")
+          ) {
+            return stored ?? kept;
+          }
+        }
       } catch (error) {
         signal.throwIfAborted();
         log.warn(`ACP lookup failed (${toErrorObject(error, "").name}); reading full history`);
         entries = (await readHistory()).getBranch();
         partial = false;
-        return find();
       }
+      if (hiddenCheckpoint) {
+        const raw = await SessionManager.openAsync(
+          transcript,
+          input.workspaceDir,
+          undefined,
+          signal,
+        );
+        return raw.getBranch().findLast((entry) => isAcpRequest(entry, requestId)) ?? find();
+      }
+      return find();
     };
     messages = sessionContext.buildSessionContext().messages;
     assertActive();
@@ -1850,6 +1886,7 @@ export async function runAcpHarnessAttempt(params: {
         api: input.model.api,
         content: [{ type: "text" as const, text: unsaved }],
         stopReason: "toolUse" as const,
+        endTurn: false,
         timestamp: Date.now(),
         usage: makeZeroUsageSnapshot(),
         idempotencyKey: itemId,
@@ -1859,7 +1896,7 @@ export async function runAcpHarnessAttempt(params: {
           replacementText: unsaved,
         },
       };
-      await history.append([message], { itemIds: [itemId] });
+      await history.append([projectTranscriptMessage(message)], { itemIds: [itemId] });
       assertActive();
     };
     let textBeforeTool = false;
@@ -1923,7 +1960,7 @@ export async function runAcpHarnessAttempt(params: {
       requestId,
       attribution: { api: input.model.api, provider: input.provider, modelId: input.modelId },
       save: async (group) => {
-        await history.append(group);
+        await history.append(group.map(projectTranscriptMessage));
         assertActive();
       },
       openclawToolTitles,
@@ -2472,7 +2509,11 @@ export async function runAcpHarnessAttempt(params: {
       idempotencyKey: assistantItemId,
     };
     const [written] = await history.append(
-      [handoffRecord ? withContextHandoff(saved, handoffRecord) : saved],
+      [
+        projectTranscriptMessage(
+          handoffRecord ? withContextHandoff(saved, handoffRecord) : saved,
+        ),
+      ],
       { itemIds: [liveItemId()] },
     );
     if (written?.message.role !== "assistant") {

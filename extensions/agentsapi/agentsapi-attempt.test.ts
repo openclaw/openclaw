@@ -20,7 +20,11 @@ import {
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import {
+  awaitGateBeforeSettlement,
+  makeAgentAssistantMessage,
+  withinTest,
+} from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../test-support/message-fixtures.test-support.js";
 import { runAgentsApiAttempt, type AgentsApiPromptHistories } from "./agentsapi-attempt.js";
@@ -28,7 +32,10 @@ import { createAttemptParams } from "./agentsapi-attempt.test-helpers.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient, type AgentsApiItem } from "./agentsapi-client.js";
 import { AgentsApiMessageProjection } from "./agentsapi-messages.js";
-import { recordAgentsApiNativeToolTranscript } from "./agentsapi-transcript.js";
+import {
+  recordAgentsApiNativeHistory,
+  recordAgentsApiNativeToolTranscript,
+} from "./agentsapi-transcript.js";
 import { createHostedSession, createTurn } from "./agentsapi.test-support.js";
 
 const { createSession, registerRun } = vi.hoisted(() => ({
@@ -265,6 +272,464 @@ describe("Agents API completed reply settlement", () => {
     const saved = await save({ capturedOutput: "partial output" });
     expect(saved).toHaveLength(2);
     expect(await save({ enclosingStatus: "cancelled" })).toEqual(saved);
+  });
+
+  it.each([
+    [false, 0],
+    [false, 1],
+    [true, 0],
+    [true, 1],
+  ])(
+    "applies scheduled visibility to native tool rows and the reply (scheduled: %s, exit: %s)",
+    async (scheduled, exitCode) => {
+      const fixture = await createAttempt();
+      allowFollowup();
+      if (scheduled) {
+        fixture.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
+      }
+      const command: AgentsApiItem = {
+        id: "native-command",
+        type: "command_execution",
+        turn_id: completedTurn.id,
+        status: "completed",
+        command: "printf replay-proof",
+        cwd: "/workspace",
+        exit_code: exitCode,
+        output: "replay-proof",
+      };
+      createSession.mockImplementationOnce((options) =>
+        completedSession(options, completedTurn, completedItem, {
+          items: [command, completedItem],
+        }),
+      );
+      readItems.mockResolvedValue([command, completedItem]);
+      expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+      const messages = await fixture.messages();
+      const nativeRows = messages.filter(isNativeCommand);
+      expect(nativeRows).toHaveLength(2);
+      const invocation = nativeRows.find((message) => message.role === "assistant")!;
+      const toolResult = nativeRows.find((message) => message.role === "toolResult")!;
+      expect(Reflect.get(invocation, "display") === false).toBe(scheduled);
+      expect(toolResult).toMatchObject({ isError: exitCode !== 0 });
+      expect(Reflect.get(toolResult, "display") === false).toBe(scheduled && exitCode === 0);
+      const replies = messages.filter(
+        (message) =>
+          message.role === "assistant" &&
+          message.content.some((block) => block.type === "text" && block.text === answerText),
+      );
+      expect(replies.length).toBeGreaterThan(0);
+      for (const reply of replies) {
+        expect(Reflect.get(reply, "display") === false).toBe(scheduled);
+      }
+    },
+  );
+
+  it("keeps historical native tool rows visible during a scheduled run", async () => {
+    const fixture = await createAttempt();
+    fixture.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
+    const command: AgentsApiItem = {
+      id: "history-command",
+      type: "command_execution",
+      turn_id: completedTurn.id,
+      status: "completed",
+      command: "printf history-proof",
+      cwd: "/workspace",
+      exit_code: 0,
+      output: "history-proof",
+    };
+    await recordAgentsApiNativeHistory(
+      fixture.params,
+      createSessionTurnHistory(fixture.target),
+      "session-fixture",
+      [{ turn: completedTurn, items: [command] }],
+      () => {},
+    );
+    const rows = (await fixture.messages()).filter(
+      (message) =>
+        "idempotencyKey" in message && String(message.idempotencyKey).includes("history-command"),
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(Reflect.get(row, "display") === false).toBe(false);
+    }
+  });
+
+  it("keeps private Agents API commentary in context while hiding the final reply", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    const recorder = await fixture.recorder("Private request", "private-user");
+    await recorder.persistApproved();
+    fixture.params.prompt = "Private request";
+    fixture.params.userTurnTranscriptRecorder = recorder;
+    fixture.params.privateCompletion = true;
+    const turn = createTurn({ id: "turn-private-commentary" });
+    const commentary: AgentsApiItem = {
+      id: "commentary-private",
+      type: "message",
+      role: "assistant",
+      phase: "commentary",
+      status: "completed",
+      turn_id: turn.id,
+      content: [{ type: "output_text", text: "Private progress" }],
+    };
+    const finalItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-private-commentary",
+      turn_id: turn.id,
+      content: [{ type: "output_text", text: "Private answer" }],
+    };
+    fixture.params.runId = "private-commentary";
+    readTurn.mockResolvedValue(turn);
+    readItems.mockResolvedValue([commentary, finalItem]);
+    createSession.mockImplementationOnce((options) =>
+      completedSession(options, turn, finalItem, { items: [commentary, finalItem] }),
+    );
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    const history = await SessionManager.openModelContextAsync(fixture.target, {
+      cwd: fixture.params.workspaceDir,
+    });
+    const messages = history.buildSessionContext().messages;
+    const commentaryRow = messages.find(
+      (message) =>
+        message.role === "assistant" &&
+        Reflect.get(message, "idempotencyKey") ===
+          "agentsapi:session-fixture:turn-private-commentary:commentary-private:commentary",
+    );
+    expect(commentaryRow).toMatchObject({
+      display: false,
+      endTurn: false,
+      stopReason: "toolUse",
+    });
+    expect(Reflect.get(commentaryRow!, "excludeFromContext")).not.toBe(true);
+    expect(JSON.stringify(messages)).not.toContain("Private answer");
+  });
+
+  it.each([
+    ["omitted", undefined],
+    ["null", null],
+  ] as const)(
+    "excludes a phase-less private final answer when phase is %s",
+    async (_name, phase) => {
+      const fixture = await createAttempt();
+      allowFollowup();
+      const recorder = await fixture.recorder("Private phase request", "private-phase-user");
+      await recorder.persistApproved();
+      fixture.params.prompt = "Private phase request";
+      fixture.params.userTurnTranscriptRecorder = recorder;
+      fixture.params.privateCompletion = true;
+      const turn = createTurn({ id: `turn-private-phase-${phase ?? "missing"}` });
+      const finalItem: AgentsApiItem = {
+        id: `answer-private-phase-${phase ?? "missing"}`,
+        type: "message",
+        role: "assistant",
+        ...(phase === undefined ? {} : { phase }),
+        status: "completed",
+        turn_id: turn.id,
+        content: [{ type: "output_text", text: "Unseen private answer" }],
+      };
+      fixture.params.runId = `private-phase-${phase ?? "missing"}`;
+      readTurn.mockResolvedValue(turn);
+      readItems.mockResolvedValue([finalItem]);
+      createSession.mockImplementationOnce((options) =>
+        completedSession(options, turn, finalItem, { items: [finalItem] }),
+      );
+      expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+      const history = await SessionManager.openModelContextAsync(fixture.target, {
+        cwd: fixture.params.workspaceDir,
+      });
+      const messages = history.buildSessionContext().messages;
+      expect(JSON.stringify(messages)).not.toContain("Unseen private answer");
+      const raw = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+      const saved = raw
+        .getBranch()
+        .find(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message.role === "assistant" &&
+            String(Reflect.get(entry.message, "idempotencyKey") ?? "").includes(finalItem.id!),
+        );
+      expect(saved?.type).toBe("message");
+      if (saved?.type === "message") {
+        expect(Reflect.get(saved.message, "excludeFromContext")).toBe(true);
+        expect(Reflect.get(saved.message, "display")).toBe(false);
+      }
+    },
+  );
+
+  it("does not replay a private completion turn after its hidden checkpoint", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    const firstRecorder = await fixture.recorder("First request", "first-user");
+    await firstRecorder.persistApproved();
+    fixture.params.prompt = "First request";
+    fixture.params.userTurnTranscriptRecorder = firstRecorder;
+    fixture.completeNext("first", "First answer");
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+
+    const privateRecorder = await fixture.recorder("Private request", "private-user");
+    await privateRecorder.persistApproved();
+    fixture.params.prompt = "Private request";
+    fixture.params.userTurnTranscriptRecorder = privateRecorder;
+    fixture.params.privateCompletion = true;
+    const privateTurn = createTurn({ id: "turn-private" });
+    const commentary: AgentsApiItem = {
+      id: "commentary-private-replay",
+      type: "message",
+      role: "assistant",
+      phase: "commentary",
+      status: "completed",
+      turn_id: privateTurn.id,
+      content: [{ type: "output_text", text: "Private progress" }],
+    };
+    const command: AgentsApiItem = {
+      id: "command-private-replay",
+      type: "command_execution",
+      turn_id: privateTurn.id,
+      status: "completed",
+      command: "printf private-proof",
+      cwd: "/workspace",
+      exit_code: 0,
+      output: "private-proof",
+    };
+    const privateItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-private-replay",
+      turn_id: privateTurn.id,
+      content: [{ type: "output_text", text: "Private answer" }],
+    };
+    fixture.params.runId = "private-replay";
+    readTurn.mockResolvedValue(privateTurn);
+    readItems.mockResolvedValue([commentary, command, privateItem]);
+    createSession.mockImplementationOnce((options) =>
+      completedSession(options, privateTurn, privateItem, {
+        items: [commentary, command, privateItem],
+      }),
+    );
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+
+    const thirdRecorder = await fixture.recorder("Third request", "third-user");
+    await thirdRecorder.persistApproved();
+    fixture.params.prompt = "Third request";
+    fixture.params.userTurnTranscriptRecorder = thirdRecorder;
+    delete fixture.params.privateCompletion;
+    let capturedInput = "";
+    const thirdTurn = createTurn({ id: "turn-third" });
+    const thirdItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-third",
+      turn_id: thirdTurn.id,
+      content: [{ type: "output_text", text: "Third answer" }],
+    };
+    fixture.params.runId = "third";
+    readTurn.mockResolvedValue(thirdTurn);
+    readItems.mockResolvedValue([thirdItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, thirdTurn, thirdItem),
+      run: async (input: string, persistInput?: () => Promise<void>, onSubmitted?: () => void) => {
+        capturedInput = input;
+        await persistInput?.();
+        onSubmitted?.();
+        options.onSettled?.();
+        await options.onReconcile?.(thirdTurn, [thirdItem]);
+        return { turn: thirdTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    expect(capturedInput).toContain("Third request");
+    expect(capturedInput).not.toContain("OpenClaw conversation history");
+    expect(capturedInput).not.toContain("Private request");
+    expect(capturedInput).not.toContain("private-proof");
+    expect(capturedInput).not.toContain("Private answer");
+  });
+
+  it("keeps a queued restart input saved before a hidden checkpoint", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    fixture.params.privateCompletion = true;
+    const privateRecorder = await fixture.recorder("Private request", "private-user");
+    await privateRecorder.persistApproved();
+    fixture.params.prompt = "Private request";
+    fixture.params.userTurnTranscriptRecorder = privateRecorder;
+    const queuedRecorder = await fixture.recorder("Queued request", "queued-user");
+    const privateTurn = createTurn({ id: "turn-private-hidden" });
+    const privateItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-private-hidden",
+      turn_id: privateTurn.id,
+      content: [{ type: "output_text", text: "Private answer" }],
+    };
+    fixture.params.runId = "private-hidden";
+    readTurn.mockResolvedValue(privateTurn);
+    readItems.mockResolvedValue([privateItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, privateTurn, privateItem),
+      run: async () => {
+        await queuedRecorder.persistApproved();
+        options.onSettled?.();
+        await options.onReconcile?.(privateTurn, [privateItem]);
+        return { turn: privateTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    const raw = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+    expect(JSON.stringify(raw.getBranch())).toContain("Private answer");
+
+    delete fixture.params.privateCompletion;
+    const restartRecorder = await fixture.recorder("Restart continuation", "restart-user");
+    await restartRecorder.persistApproved();
+    fixture.params.prompt = "Restart continuation";
+    fixture.params.userTurnTranscriptRecorder = restartRecorder;
+    fixture.params.inputProvenance = { kind: "internal_system", sourceTool: "restart" };
+    let capturedInput = "";
+    const nextTurn = createTurn({ id: "turn-restart-after-hidden" });
+    const nextItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-restart-after-hidden",
+      turn_id: nextTurn.id,
+      content: [{ type: "output_text", text: "Restart answer" }],
+    };
+    fixture.params.runId = "restart-after-hidden";
+    readTurn.mockResolvedValue(nextTurn);
+    readItems.mockResolvedValue([nextItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, nextTurn, nextItem),
+      run: async (input: string, persistInput?: () => Promise<void>, onSubmitted?: () => void) => {
+        capturedInput = input;
+        await persistInput?.();
+        onSubmitted?.();
+        options.onSettled?.();
+        await options.onReconcile?.(nextTurn, [nextItem]);
+        return { turn: nextTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    expect(capturedInput).toContain("Queued request");
+    expect(capturedInput).toContain("Restart continuation");
+    expect(capturedInput).not.toContain("Private answer");
+  });
+
+  it("keeps a compaction summary created after the native checkpoint", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    const firstRecorder = await fixture.recorder("First request", "first-user");
+    await firstRecorder.persistApproved();
+    fixture.params.prompt = "First request";
+    fixture.params.userTurnTranscriptRecorder = firstRecorder;
+    fixture.completeNext("first", "First answer");
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+
+    const manager = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+    const kept = manager
+      .getBranch()
+      .find((entry) => entry.type === "message" && entry.message.role === "user");
+    assert(kept);
+    const otherId = await manager.appendMessageAsync({
+      role: "user",
+      content: "Other runtime work",
+      timestamp: Date.now(),
+    });
+    assert(otherId);
+    await manager.appendCompactionAsync("Summary after native checkpoint", kept.id, 100);
+
+    const nextRecorder = await fixture.recorder("Next request", "next-user");
+    await nextRecorder.persistApproved();
+    fixture.params.prompt = "Next request";
+    fixture.params.userTurnTranscriptRecorder = nextRecorder;
+    let capturedInput = "";
+    const nextTurn = createTurn({ id: "turn-after-compaction" });
+    const nextItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-after-compaction",
+      turn_id: nextTurn.id,
+      content: [{ type: "output_text", text: "Next answer" }],
+    };
+    fixture.params.runId = "after-compaction";
+    readTurn.mockResolvedValue(nextTurn);
+    readItems.mockResolvedValue([nextItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, nextTurn, nextItem),
+      run: async (input: string, persistInput?: () => Promise<void>, onSubmitted?: () => void) => {
+        capturedInput = input;
+        await persistInput?.();
+        onSubmitted?.();
+        options.onSettled?.();
+        await options.onReconcile?.(nextTurn, [nextItem]);
+        return { turn: nextTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    expect(capturedInput).toContain("Summary after native checkpoint");
+    expect(capturedInput).toContain("Other runtime work");
+    expect(capturedInput).not.toContain("First request");
+    expect(capturedInput).not.toContain("First answer");
+  });
+
+  it("keeps a background result placed after the native checkpoint", async () => {
+    const fixture = await createAttempt();
+    allowFollowup();
+    const pendingBase = makeAgentAssistantMessage({
+      provider: "openclaw",
+      model: "automation-result",
+      content: [{ type: "text", text: "Deferred background result" }],
+      timestamp: Date.now(),
+    });
+    const initialManager = await SessionManager.openAsync(
+      fixture.target,
+      fixture.params.workspaceDir,
+    );
+    const pending = {
+      ...pendingBase,
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    };
+    const pendingId = await initialManager.appendMessageAsync(pending);
+    assert(pendingId);
+
+    const firstRecorder = await fixture.recorder("First request", "first-user");
+    await firstRecorder.persistApproved();
+    fixture.params.prompt = "First request";
+    fixture.params.userTurnTranscriptRecorder = firstRecorder;
+    fixture.completeNext("first", "First answer");
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+
+    const manager = await SessionManager.openAsync(fixture.target, fixture.params.workspaceDir);
+    const afterEntryId = manager.getBranch().at(-1)?.id;
+    assert(afterEntryId);
+    await manager.appendCustomEntryAsync("openclaw.background-result-placement", {
+      afterEntryId,
+      resultEntryIds: [pendingId],
+    });
+
+    const nextRecorder = await fixture.recorder("Next request", "next-user");
+    await nextRecorder.persistApproved();
+    fixture.params.prompt = "Next request";
+    fixture.params.userTurnTranscriptRecorder = nextRecorder;
+    let capturedInput = "";
+    const nextTurn = createTurn({ id: "turn-after-placement" });
+    const nextItem: AgentsApiItem = {
+      ...completedItem,
+      id: "answer-after-placement",
+      turn_id: nextTurn.id,
+      content: [{ type: "output_text", text: "Next answer" }],
+    };
+    fixture.params.runId = "after-placement";
+    readTurn.mockResolvedValue(nextTurn);
+    readItems.mockResolvedValue([nextItem]);
+    createSession.mockImplementationOnce((options) => ({
+      ...completedSession(options, nextTurn, nextItem),
+      run: async (input: string, persistInput?: () => Promise<void>, onSubmitted?: () => void) => {
+        capturedInput = input;
+        await persistInput?.();
+        onSubmitted?.();
+        options.onSettled?.();
+        await options.onReconcile?.(nextTurn, [nextItem]);
+        return { turn: nextTurn, cancelled: false, terminatedByTool: false };
+      },
+    }));
+    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+    expect(capturedInput).toContain("Deferred background result");
+    expect(capturedInput).not.toContain("First request");
+    expect(capturedInput).not.toContain("First answer");
   });
 
   it("saves a silent command after a reconnect once the saved record confirms it", async () => {

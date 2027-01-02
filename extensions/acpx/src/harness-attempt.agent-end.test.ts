@@ -3785,6 +3785,36 @@ describe("runAcpHarnessAttempt context budget", () => {
     expect(sentTexts()[1]).toContain(prompt);
   });
 
+  it("uses the excluded private reply's stored context usage to compact before resuming", async () => {
+    const runtime = continuing(860_000);
+    const raw = {
+      type: "message",
+      id: "previous-answer",
+      message: {
+        role: "assistant",
+        idempotencyKey: "previous-user:acp:done:acp:assistant",
+        excludeFromContext: true,
+        usage: { contextUsage: { state: "available", promptTokens: 860_000 } },
+      },
+    };
+    sessionMock.openModelContext.mockResolvedValue({
+      getBranch: () => [
+        { type: "message", id: "previous-user", message: earlier },
+        { type: "message", id: raw.id, message: { role: "assistant", excludeFromContext: true } },
+      ],
+      buildSessionContext: () => ({ messages: [earlier] }),
+    });
+    const findAcpRequest = vi.fn(async () => raw);
+    const input = makeInput({ contextTokenBudget: 1_000_000, timeoutMs: 5_001 });
+    input.hostCapabilities = { ...input.hostCapabilities, findAcpRequest };
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const result = await runAttempt(input, runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(findAcpRequest).toHaveBeenCalledWith("previous-user:acp:done", expect.anything());
+    expect(sentTexts()[0]).toBe("/compact");
+    expect(sentTexts()[1]).toContain("hello");
+  });
+
   it("keeps the measured native context after a backend-error retry", async () => {
     streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
     await runAttempt(
@@ -4521,13 +4551,96 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
   }, 10_000);
 });
 
-it("shows native tool calls live and records each call and result before the reply", async () => {
+it.each([false, true])(
+  "shows native tool calls live and journals the turn (scheduled: %s)",
+  async (scheduled) => {
+    streamMock.consume.mockImplementation(
+      async (params: {
+        onPromptStarted?: () => void;
+        onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
+      }) => {
+        params.onPromptStarted?.();
+        const read = {
+          type: "tool_call" as const,
+          toolCallId: "call-1",
+          kind: "read" as const,
+          title: "File note.txt",
+          rawInput: { Path: "/w/note.txt" },
+        };
+        await params.onOutputEvent({ ...read, text: "File note.txt", status: "in_progress" });
+        await params.onOutputEvent({
+          type: "tool_call",
+          toolCallId: "call-2",
+          kind: "execute",
+          title: "sleep 60",
+          text: "sleep 60",
+          status: "in_progress",
+        });
+        await params.onOutputEvent({
+          ...read,
+          text: "File note.txt (completed)",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "1: TOOLMARK" } }],
+        });
+        await params.onOutputEvent({ type: "text_delta", stream: "output", text: "TOOLMARK" });
+        return { sawOutput: true, terminalStatus: "completed" };
+      },
+    );
+    const onAgentEvent = vi.fn();
+    const result = await runAttempt(
+      makeInput({
+        onAgentEvent,
+        ...(scheduled && {
+          inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+        }),
+      }),
+    );
+    expect(result.terminal.kind).toBe("ok");
+    expect(
+      onAgentEvent.mock.calls
+        .filter(([event]) => event.stream === "tool")
+        .map(([event]) => [event.data.phase, event.data.toolCallId, event.data.isError]),
+    ).toEqual([
+      ["start", "call-1", undefined],
+      ["start", "call-2", undefined],
+      ["result", "call-1", false],
+      ["result", "call-2", true],
+    ]);
+    const written = transcriptMock.appendStrict.mock.calls.map(([call]) => call.message);
+    expect(written).toEqual([
+      expect.objectContaining({
+        role: "assistant",
+        content: [
+          { type: "toolCall", id: "call-1", name: "read", arguments: { Path: "/w/note.txt" } },
+        ],
+      }),
+      expect.objectContaining({
+        role: "toolResult",
+        toolCallId: "call-1",
+        isError: false,
+        content: [{ type: "text", text: "1: TOOLMARK" }],
+      }),
+      expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "TOOLMARK" }] }),
+    ]);
+    for (const message of written) {
+      if (scheduled) {
+        expect(message).toMatchObject({ display: false });
+        expect(message).not.toMatchObject({ excludeFromContext: true });
+      } else {
+        expect(message).not.toMatchObject({ display: false });
+      }
+    }
+  },
+);
+
+it("hides a private ACP tool-boundary segment without excluding it from context", async () => {
   streamMock.consume.mockImplementation(
     async (params: {
       onPromptStarted?: () => void;
       onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
     }) => {
       params.onPromptStarted?.();
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "PREAMBLE" });
       const read = {
         type: "tool_call" as const,
         toolCallId: "call-1",
@@ -4537,52 +4650,31 @@ it("shows native tool calls live and records each call and result before the rep
       };
       await params.onOutputEvent({ ...read, text: "File note.txt", status: "in_progress" });
       await params.onOutputEvent({
-        type: "tool_call",
-        toolCallId: "call-2",
-        kind: "execute",
-        title: "sleep 60",
-        text: "sleep 60",
-        status: "in_progress",
-      });
-      await params.onOutputEvent({
         ...read,
         text: "File note.txt (completed)",
         status: "completed",
         content: [{ type: "content", content: { type: "text", text: "1: TOOLMARK" } }],
       });
-      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "TOOLMARK" });
+      await params.onOutputEvent({ type: "text_delta", stream: "output", text: "FINAL" });
       return { sawOutput: true, terminalStatus: "completed" };
     },
   );
-  const onAgentEvent = vi.fn();
-  const result = await runAttempt(makeInput({ onAgentEvent }));
+  const result = await runAttempt(makeInput({ privateCompletion: true }));
   expect(result.terminal.kind).toBe("ok");
-  expect(
-    onAgentEvent.mock.calls
-      .filter(([event]) => event.stream === "tool")
-      .map(([event]) => [event.data.phase, event.data.toolCallId, event.data.isError]),
-  ).toEqual([
-    ["start", "call-1", undefined],
-    ["start", "call-2", undefined],
-    ["result", "call-1", false],
-    ["result", "call-2", true],
-  ]);
   const written = transcriptMock.appendStrict.mock.calls.map(([call]) => call.message);
-  expect(written).toEqual([
-    expect.objectContaining({
-      role: "assistant",
-      content: [
-        { type: "toolCall", id: "call-1", name: "read", arguments: { Path: "/w/note.txt" } },
-      ],
-    }),
-    expect.objectContaining({
-      role: "toolResult",
-      toolCallId: "call-1",
-      isError: false,
-      content: [{ type: "text", text: "1: TOOLMARK" }],
-    }),
-    expect.objectContaining({ role: "assistant", content: [{ type: "text", text: "TOOLMARK" }] }),
-  ]);
+  const segment = written.find(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some((block) => block.type === "text" && block.text === "PREAMBLE"),
+  );
+  expect(segment).toMatchObject({ display: false, endTurn: false });
+  expect(segment).not.toMatchObject({ excludeFromContext: true });
+  const reply = written.find(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some((block) => block.type === "text" && block.text === "FINAL"),
+  );
+  expect(reply).toMatchObject({ display: false, excludeFromContext: true });
 });
 
 describe("runAcpHarnessAttempt replayed history budget", () => {

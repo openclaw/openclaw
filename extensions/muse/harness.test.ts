@@ -174,6 +174,77 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Muse native MSP harness", () => {
+  it.each([false, true])(
+    "journals native tool pairs and final text with scheduled visibility: %s",
+    async (scheduled) => {
+      const { run } = setup();
+      writes.append.mockClear();
+      const result = await run({
+        prompt: "tool",
+        ...(scheduled && {
+          inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+        }),
+      });
+      expect(terminal(result).kind).toBe("ok");
+      expect(result.assistantTexts).toEqual(["started: hello"]);
+      const entries = writes.append.mock.calls.flatMap(([rows]) => rows);
+      expect(entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            role: "assistant",
+            content: expect.arrayContaining([
+              expect.objectContaining({ type: "toolCall", id: "call-1" }),
+            ]),
+          }),
+          expect.objectContaining({ role: "toolResult", toolCallId: "call-1" }),
+          expect.objectContaining({
+            role: "assistant",
+            content: expect.arrayContaining([
+              expect.objectContaining({ type: "text", text: "started: hello" }),
+            ]),
+          }),
+        ]),
+      );
+      for (const entry of entries) {
+        if (scheduled) {
+          expect(entry).toMatchObject({ display: false });
+          expect(entry).not.toMatchObject({ excludeFromContext: true });
+        } else {
+          expect(entry).not.toMatchObject({ display: false });
+        }
+      }
+    },
+  );
+
+  it("keeps Muse commentary in context while excluding only the private final reply", async () => {
+    const { run } = setup();
+    writes.append.mockClear();
+    const result = await run({ prompt: "commentary-tool", privateCompletion: true });
+    expect(terminal(result).kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["started: hello"]);
+    const entries = writes.append.mock.calls.flatMap(([rows]) => rows);
+    const commentary = entries.find(
+      (entry) =>
+        entry.role === "assistant" &&
+        entry.content.some(
+          (block) => block.type === "text" && block.text === "Looking up the file.",
+        ),
+    );
+    expect(commentary).toMatchObject({
+      display: false,
+      stopReason: "toolUse",
+      endTurn: false,
+      openclawStreamFallback: expect.objectContaining({ source: "segment" }),
+    });
+    expect(commentary).not.toHaveProperty("excludeFromContext");
+    const finalReply = entries.find(
+      (entry) =>
+        entry.role === "assistant" &&
+        entry.content.some((block) => block.type === "text" && block.text === "started: hello"),
+    );
+    expect(finalReply).toMatchObject({ display: false, excludeFromContext: true });
+  });
+
   it.each([
     ["catalog default endpoint", { endpointOverrides: "none" }, true],
     [

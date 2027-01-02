@@ -175,8 +175,22 @@ export async function consumeTurn(
         });
       } else if (item.kind === "agentMessage") {
         await emitField(item, "text", item.text ?? "");
-        visibleText += item.text ?? "";
-        messages.push(assistantMessage(params, [{ type: "text", text: item.text ?? "" }]));
+        const text = item.text ?? "";
+        if (item.messagePhase === "commentary") {
+          messages.push(
+            Object.assign(assistantMessage(params, [{ type: "text", text }], "toolUse"), {
+              endTurn: false,
+              openclawStreamFallback: {
+                replacementText: text,
+                source: "segment",
+                itemId: item.itemId,
+              },
+            }),
+          );
+        } else {
+          visibleText += text;
+          messages.push(assistantMessage(params, [{ type: "text", text }]));
+        }
       } else if (item.kind === "reasoning") {
         if (item.summary) {
           for (const [index, value] of item.summary.entries()) {

@@ -45,7 +45,7 @@ const event = (method, params) =>
   send({ method, params: { ...active, ...params, viewCursor: String(++cursor) } });
 const sourceRange = { start: 0, end: 1 };
 function item(kind, status, extra = {}) {
-  const itemId = `${active.turnId}-${kind}`;
+  const itemId = typeof extra.itemId === "string" ? extra.itemId : `${active.turnId}-${kind}`;
   const starting = status === "inProgress";
   event(starting ? "item/started" : "item/completed", {
     item: { itemId, turnId: active.turnId, kind, revision: starting ? 1 : 2, status, ...extra },
@@ -65,6 +65,24 @@ function answer() {
   item("reasoning", "completed", { text: "", summary: ["Considering"] });
   if (active.prompt === "tool" || active.prompt === "tool-failure") {
     item("toolCall", active.prompt === "tool-failure" ? "failed" : "completed", {
+      tool: "read_file",
+      callId: "call-1",
+      args: '{"path":"a.txt"}',
+      visibleOutput: "file content",
+    });
+  }
+  if (active.prompt === "commentary-tool") {
+    const commentId = item("agentMessage", "inProgress", {
+      itemId: `${active.turnId}-commentary`,
+      text: "",
+    });
+    event("item/delta", { itemId: commentId, delta: "Looking up the file." });
+    item("agentMessage", "completed", {
+      itemId: commentId,
+      text: "Looking up the file.",
+      messagePhase: "commentary",
+    });
+    item("toolCall", "completed", {
       tool: "read_file",
       callId: "call-1",
       args: '{"path":"a.txt"}',

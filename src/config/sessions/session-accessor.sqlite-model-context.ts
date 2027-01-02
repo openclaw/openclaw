@@ -409,6 +409,25 @@ function modelContextBatchSql(
   return { omitCheckpoint, omission };
 }
 
+export type SessionTranscriptBranchNavigation = {
+  events: TranscriptEvent[];
+  version?: SessionTranscriptContextVersion;
+};
+
+export function readSessionTranscriptBranchNavigation(
+  scope: SessionTranscriptReadScope,
+): SessionTranscriptBranchNavigation {
+  const result = withTranscriptContextSnapshot(
+    scope,
+    ({ entries, version }) => ({
+      events: entries.map(({ seq: _seq, ...entry }) => entry as TranscriptEvent),
+      version,
+    }),
+    { kind: "navigation" },
+  );
+  return result.found ? result.value : { events: [] };
+}
+
 export function readSessionTranscriptModelContext(
   scope: SessionTranscriptReadScope,
   through?: TranscriptEntryAnchor,
@@ -553,11 +572,19 @@ function withTranscriptContextSnapshot<T>(
         through?: TranscriptEntryAnchor;
         limits?: SessionModelContextLimits;
       }
-    | { kind: "messages"; seed?: SessionContextSeedRequest },
+    | { kind: "messages"; seed?: SessionContextSeedRequest }
+    | { kind: "navigation" },
 ): { found: true; value: T } | { found: false } {
-  const { through, limits } = selection.kind === "messages" ? {} : selection;
+  const modelSelection =
+    selection.kind === "model" || selection.kind === "fork" ? selection : undefined;
+  const through = modelSelection?.through;
+  const limits = modelSelection?.limits;
   const seed = selection.kind === "messages" ? selection.seed : undefined;
-  const compactedReader = !isMainThread && (selection.kind !== "model" || limits !== undefined);
+  const compactedKind = selection.kind === "navigation" ? undefined : selection.kind;
+  const compactedReader =
+    compactedKind !== undefined &&
+    !isMainThread &&
+    (compactedKind !== "model" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
@@ -625,6 +652,15 @@ function withTranscriptContextSnapshot<T>(
                   .select([
                     "seq",
                     transcriptEventModelNavigationSql(database.db).as("navigation_json"),
+                    ...(selection.kind === "navigation"
+                      ? [
+                          jsonLastStringValue(
+                            database.db,
+                            transcriptEventNavigationSql(database.db),
+                            ["message", "idempotencyKey"],
+                          ).as("message_idempotency_key"),
+                        ]
+                      : []),
                     (selection.kind !== "messages"
                       ? transcriptEventModelBytesSql(database.db)
                       : sql.lit(0)
@@ -649,6 +685,17 @@ function withTranscriptContextSnapshot<T>(
               // SAFETY: SQL preserves entry discriminants; this fresh object has no other owner.
               const entry = JSON.parse(navigationJson) as ContextEntry;
               entry.seq = row.seq;
+              const messageIdempotencyKey =
+                selection.kind === "navigation" && "message_idempotency_key" in row
+                  ? row.message_idempotency_key
+                  : undefined;
+              if (
+                typeof messageIdempotencyKey === "string" &&
+                messageIdempotencyKey &&
+                entry.type === "message"
+              ) {
+                Object.assign(entry.message, { idempotencyKey: messageIdempotencyKey });
+              }
               yield {
                 entry,
                 bytes: bytes(row.model_bytes, false),
@@ -676,12 +723,13 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
+              compactedKind !== undefined &&
               compactedReader &&
-              (!fence || (selection.kind !== "messages" && !through)) &&
+              (!fence || (compactedKind !== "messages" && !through)) &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
-                      kind: selection.kind,
+                      kind: compactedKind,
                       prefixToken:
                         typeof navigationWriteRevision === "string"
                           ? navigationWriteRevision

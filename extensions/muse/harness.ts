@@ -12,6 +12,7 @@ import {
   clearActiveEmbeddedRun,
   embeddedAgentLog,
   execPolicy,
+  projectAgentHarnessTranscriptMessageForDisplay,
   resolveBootstrapContextForRun,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
@@ -482,10 +483,17 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           signal: stopped.signal,
         });
         const recordNativeGroup: Parameters<typeof consumeTurn>[2] = async (itemId, group) => {
-          const rows = group.map((message, index) => ({
-            ...message,
-            idempotencyKey: `muse:${nativeSessionId}:${itemId}:${index}`,
-          }));
+          const rows = group.map((message, index) =>
+            projectAgentHarnessTranscriptMessageForDisplay({
+              hidden: params.trigger === "memory" || params.privateCompletion === true,
+              privateCompletion: params.privateCompletion,
+              inputProvenance: params.inputProvenance,
+              message: {
+                ...message,
+                idempotencyKey: `muse:${nativeSessionId}:${itemId}:${index}`,
+              },
+            }),
+          );
           params.hostCapabilities.assertActive();
           await history.append(rows, { itemIds: [itemId] });
           finalKey =

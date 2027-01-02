@@ -134,6 +134,9 @@ it("finds an ACP request only on the current branch and refuses to guess without
     const reply = row("reply", "prompt", {
       role: "assistant",
       idempotencyKey: "prompt:acp:one:acp:assistant",
+      display: false,
+      excludeFromContext: true,
+      usage: { contextUsage: { state: "available", promptTokens: 12345 } },
     });
     const events = [
       {

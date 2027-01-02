@@ -58,7 +58,13 @@ afterEach(async () => {
 
 type Step =
   | { kind: "user"; name: string; text: string; runId: string; steerTargetRunId?: string }
-  | { kind: "assistant"; name: string; text: string; key: (request: string) => string }
+  | {
+      kind: "assistant";
+      name: string;
+      text: string;
+      key: (request: string) => string;
+      privateCompletion?: boolean;
+    }
   | { kind: "compaction"; firstKept: string };
 
 const input = (name: string, text: string, runId: string): Step => ({
@@ -106,6 +112,7 @@ function messageFor(
     stopReason: "stop",
     timestamp,
     idempotencyKey: step.key(request),
+    ...(step.privateCompletion ? { display: false, excludeFromContext: true } : {}),
   };
 }
 
@@ -266,6 +273,37 @@ async function resumeAfterInterruptedRequest(
   const text: string = streamMock.consume.mock.calls.at(-1)?.[0]?.turn?.text ?? "";
   return (marker: string) => text.split(marker).length - 1;
 }
+
+it.each([true, false])(
+  "does not replay a completed private request (host lookup: %s)",
+  async (lookup) => {
+    const count = await resumeAfterInterruptedRequest(
+      [
+        input("original", "ORIGINAL private request", "run-0"),
+        reply(
+          "partial",
+          "ALREADY-RECEIVED private tool context",
+          (request) => `${request}:acp:tool:t1:call`,
+        ),
+        {
+          kind: "assistant",
+          name: "private",
+          text: "PRIVATE hidden reply",
+          key: (request) => `${request}:acp:assistant`,
+          privateCompletion: true,
+        },
+        input("missed", "MISSED queued note", "run-1"),
+        input("current", "CURRENT question", "run-current"),
+      ],
+      undefined,
+      lookup ? { earlier: "private" } : undefined,
+    );
+    expect(count("ALREADY-RECEIVED")).toBe(0);
+    expect(count("PRIVATE hidden reply")).toBe(0);
+    expect(count("MISSED")).toBe(1);
+    expect(count("CURRENT")).toBe(1);
+  },
+);
 
 it("does not resend steers the interrupted request received", async () => {
   const count = await resumeAfterInterruptedRequest([

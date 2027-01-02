@@ -870,6 +870,87 @@ describe("memory actor history facts", () => {
       await read("maintenance", { request: { operation: "identity", eventId: "opaque" } }),
     ).toEqual({ kind: "transcript-maintenance", seq: 2 });
   });
+  it("projects active branch navigation metadata without payload bodies", async () => {
+    const privateAnswer = message(
+      "private-answer",
+      "user",
+      "assistant",
+      "PRIVATE_PAYLOAD ".repeat(2000),
+      {
+        idempotencyKey: "agentsapi:session-1:turn-1:answer",
+        stopReason: "stop",
+        excludeFromContext: true,
+      },
+    );
+    const pending = message("pending", "private-answer", "assistant", "Deferred result", {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true,
+      openclawModelPlacement: "pending",
+    });
+    const placement = {
+      type: "custom",
+      id: "placement",
+      parentId: "pending",
+      customType: "openclaw.background-result-placement",
+      data: { afterEntryId: "private-answer", resultEntryIds: ["pending"] },
+      ignoredPayload: "x".repeat(4000),
+    };
+    const compactEntry = {
+      ...compaction("placement", "pending"),
+      id: "compaction",
+      summary: "PRIVATE_SUMMARY ".repeat(2000),
+    };
+    const { read } = await fixture([
+      message("user", null, "user", "Question"),
+      privateAnswer,
+      pending,
+      placement,
+      compactEntry,
+    ]);
+    const navigation = await read("maintenance", {
+      request: { operation: "branch-navigation" },
+    });
+    expect(navigation.kind).toBe("transcript-maintenance");
+    expect(ids(navigation.events ?? [])).toEqual([
+      "user",
+      "private-answer",
+      "pending",
+      "placement",
+      "compaction",
+    ]);
+    expect(navigation.events).toContainEqual(
+      expect.objectContaining({
+        id: "private-answer",
+        type: "message",
+        message: expect.objectContaining({
+          role: "assistant",
+          idempotencyKey: "agentsapi:session-1:turn-1:answer",
+          stopReason: "stop",
+          excludeFromContext: true,
+          content: [],
+        }),
+      }),
+    );
+    expect(navigation.events).toContainEqual(
+      expect.objectContaining({
+        id: "placement",
+        data: { afterEntryId: "private-answer", resultEntryIds: ["pending"] },
+      }),
+    );
+    expect(navigation.events).toContainEqual(
+      expect.objectContaining({
+        id: "compaction",
+        summary: "",
+        firstKeptEntryId: "pending",
+        tokensBefore: 100,
+      }),
+    );
+    expect(JSON.stringify(navigation)).not.toContain("PRIVATE_PAYLOAD");
+    expect(JSON.stringify(navigation)).not.toContain("PRIVATE_SUMMARY");
+    expect(JSON.stringify(navigation)).not.toContain("Deferred result");
+  });
+
   it("checks replay authority and clears retired history on deletion", async () => {
     const { storage, acquire, read, reset } = await fixture(
       [message("user", null, "user", "Question")],

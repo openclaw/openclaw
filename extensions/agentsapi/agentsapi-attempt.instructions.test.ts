@@ -43,6 +43,7 @@ const {
   watchedSessionsContextMock: vi.fn<HarnessRuntime["prepareWatchedSessionsHarnessContext"]>(),
   openModelContextAsyncMock: vi.fn(async () => ({
     buildSessionContext: () => ({ messages: [{ role: "user", content: "Earlier request" }] }),
+    getBranch: () => [],
   })),
   resolvePromptMock: vi.fn<HarnessRuntime["resolveAgentHarnessBeforePromptBuildResult"]>(),
   fileMocks: {
@@ -87,9 +88,17 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async () => {
 vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-sessions")>()),
   SessionManager: {
-    openAsync: async () => ({ buildSessionContext: () => ({ messages: [] }) }),
+    openAsync: async () => ({
+      buildSessionContext: () => ({ messages: [] }),
+      getBranch: () => [],
+    }),
     openModelContextAsync: openModelContextAsyncMock,
   },
+}));
+
+vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>()),
+  readSessionTranscriptBranchNavigation: async () => [],
 }));
 
 vi.mock("./agentsapi-tools.js", async (importOriginal) => ({

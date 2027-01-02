@@ -87,6 +87,44 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each([false, true])(
+  "journals a native reply with scheduled visibility: %s",
+  async (scheduled) => {
+    await withPersistenceFixture("session-fixture", async (client) => {
+      vi.spyOn(AgentsApiClient.prototype, "items").mockImplementation(async (_session, turnId) => [
+        {
+          id: `reply-${turnId}`,
+          type: "message",
+          role: "assistant",
+          phase: "final_answer",
+          status: "completed",
+          turn_id: turnId,
+          content: [{ type: "output_text", text: "Scheduled fixture reply" }],
+        },
+      ]);
+      await client.run(
+        scheduled
+          ? { inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" } }
+          : {},
+      );
+      const history = await SessionManager.openAsync(
+        client.params.sessionTarget!,
+        client.params.workspaceDir,
+      );
+      const reply = history
+        .buildSessionContext()
+        .messages.findLast((message) => message.role === "assistant");
+      expect(reply).toMatchObject({ content: [{ type: "text", text: "Scheduled fixture reply" }] });
+      if (scheduled) {
+        expect(reply).toMatchObject({ display: false });
+        expect(reply).not.toMatchObject({ excludeFromContext: true });
+      } else {
+        expect(reply).not.toMatchObject({ display: false });
+      }
+    });
+  },
+);
+
 it.each([true, false])("sends only enabled forwarding surfaces: %s", async (enabled) => {
   const forwarding = enabled ? undefined : { gatewayTools: false, mcpServers: false };
   await withPersistenceFixture(

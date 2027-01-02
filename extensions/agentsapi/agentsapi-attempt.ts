@@ -21,7 +21,10 @@ import {
   type EmbeddedRunAttemptResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { createSessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  createSessionTurnHistory,
+  readSessionTranscriptBranchNavigation,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAgentsApiAttemptHooks } from "./agentsapi-attempt-hooks.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
@@ -31,7 +34,10 @@ import {
   resolveAgentsApiSessionAccessError,
 } from "./agentsapi-errors.js";
 import * as files from "./agentsapi-files.js";
-import { buildAgentsApiHistoryContext } from "./agentsapi-history.js";
+import {
+  buildAgentsApiHistoryContext,
+  findAgentsApiCompletedCheckpoint,
+} from "./agentsapi-history.js";
 import { buildAgentsApiMcpTools } from "./agentsapi-mcp.js";
 import { AgentsApiMessageProjection } from "./agentsapi-messages.js";
 import {
@@ -321,6 +327,7 @@ export async function runAgentsApiAttempt(
       params.workspaceDir,
     ]);
     let preparedHistory: AgentsApiPromptHistory["messages"] | undefined;
+    let preparedModelEntries: ReturnType<SessionManager["getBranch"]> | undefined;
     const retained = recorder && promptHistories.get(recorder);
     const retainedMessages =
       retained?.scope === historyScope && retained.nativeSessionId === remoteSessionId
@@ -348,6 +355,7 @@ export async function runAgentsApiAttempt(
         limits: resolveAgentHarnessHistoryLimits(),
       });
       assertCurrent();
+      preparedModelEntries = history.getBranch();
       return (preparedHistory = history.buildSessionContext().messages);
     };
     const promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
@@ -364,16 +372,38 @@ export async function runAgentsApiAttempt(
         assertActive: assertCurrent,
       },
     });
-    const historyContext = buildAgentsApiHistoryContext(
-      await readHistory(),
-      remoteSessionId,
+    const historyTranscript = await readHistory();
+    const historyTokens =
       params.contextWindowInfo?.tokens ??
-        params.contextTokenBudget ??
-        params.model.contextWindow ??
-        128_000,
+      params.contextTokenBudget ??
+      params.model.contextWindow ??
+      128_000;
+    let historyContext = buildAgentsApiHistoryContext(
+      historyTranscript,
+      remoteSessionId,
+      historyTokens,
       admittedMessage,
       afterRestart,
     );
+    if (historyContext && remoteSessionId) {
+      const branch = await readSessionTranscriptBranchNavigation({
+        ...target,
+        signal: controller.signal,
+      });
+      assertCurrent();
+      const checkpoint = findAgentsApiCompletedCheckpoint(branch, remoteSessionId);
+      if (checkpoint) {
+        historyContext = buildAgentsApiHistoryContext(
+          historyTranscript,
+          remoteSessionId,
+          historyTokens,
+          admittedMessage,
+          checkpoint,
+          preparedModelEntries,
+          afterRestart,
+        );
+      }
+    }
     assertCurrent();
     firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
       startedAtMs: Date.now(),

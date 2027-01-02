@@ -3,9 +3,11 @@ import {
   createAgentHarnessToolCallMessage,
   createAgentHarnessToolResultMessage,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import type {
-  AgentHarnessAttemptParamsV2,
-  AnyAgentTool,
+import {
+  projectAgentHarnessTranscriptMessageForDisplay,
+  type AgentHarnessAttemptParamsV2,
+  type AgentMessage,
+  type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
@@ -50,6 +52,18 @@ export function bindAgentsApiTranscriptAuthority(
     : assertCurrent;
 }
 
+function projectAgentsApiTranscriptMessage<T extends AgentMessage>(
+  params: AgentHarnessAttemptParamsV2,
+  message: T,
+): T {
+  return projectAgentHarnessTranscriptMessageForDisplay({
+    hidden: params.trigger === "memory" || params.privateCompletion === true,
+    privateCompletion: params.privateCompletion,
+    inputProvenance: params.inputProvenance,
+    message,
+  });
+}
+
 export async function recordAgentsApiNativeToolTranscript(
   params: AgentHarnessAttemptParamsV2,
   history: SessionTurnHistory,
@@ -62,6 +76,7 @@ export async function recordAgentsApiNativeToolTranscript(
     enclosingStatus?: string;
     capturedOutput?: string;
     captureTruncated?: boolean;
+    historical?: boolean;
   } = {},
 ): Promise<boolean> {
   assertCurrent();
@@ -84,26 +99,29 @@ export async function recordAgentsApiNativeToolTranscript(
     (item.type === "web_search_call"
       ? `Web search ${outcome.status}; native search results are unavailable.`
       : (outcome.error ?? `${tool.name} ${outcome.status}`));
-  await history.append(
-    [
-      createAgentsApiNativeToolCall(params, id, tool, nextTimestamp()),
-      {
-        ...createAgentHarnessToolResultMessage(
-          { id, name: tool.name, text, isError: outcome.isError, details },
-          nextTimestamp(),
-        ),
-        __openclaw: {
-          toolOutput: {
-            source: "execution",
-            modelInput: "unverified",
-            ...(outcome.outcomeUnknown ? { outcome: "unknown" } : {}),
-            ...(options.captureTruncated ? { captureTruncated: true } : {}),
-          },
-          ...(item.type === "web_search_call" ? { resultContentSource: "network" } : {}),
+  const messages = [
+    createAgentsApiNativeToolCall(params, id, tool, nextTimestamp()),
+    {
+      ...createAgentHarnessToolResultMessage(
+        { id, name: tool.name, text, isError: outcome.isError, details },
+        nextTimestamp(),
+      ),
+      __openclaw: {
+        toolOutput: {
+          source: "execution",
+          modelInput: "unverified",
+          ...(outcome.outcomeUnknown ? { outcome: "unknown" } : {}),
+          ...(options.captureTruncated ? { captureTruncated: true } : {}),
         },
-        idempotencyKey: `${id}:result`,
+        ...(item.type === "web_search_call" ? { resultContentSource: "network" } : {}),
       },
-    ],
+      idempotencyKey: `${id}:result`,
+    },
+  ];
+  await history.append(
+    options.historical
+      ? messages
+      : messages.map((message) => projectAgentsApiTranscriptMessage(params, message)),
     { onlyUnsaved: true },
   );
   assertCurrent();
@@ -141,9 +159,17 @@ export async function recordAgentsApiNativeToolInvocation(
     return false;
   }
   const id = `agentsapi:${sessionId}:${turnId}:${item.id}`;
-  await history.append([createAgentsApiNativeToolCall(params, id, tool, nextTimestamp())], {
-    onlyUnsaved: true,
-  });
+  await history.append(
+    [
+      projectAgentsApiTranscriptMessage(
+        params,
+        createAgentsApiNativeToolCall(params, id, tool, nextTimestamp()),
+      ),
+    ],
+    {
+      onlyUnsaved: true,
+    },
+  );
   assertCurrent();
   return true;
 }
@@ -184,7 +210,13 @@ export async function recordAgentsApiToolTranscript(
     idempotencyKey: `${identity}:result`,
   };
   assertCurrent();
-  await history.append([toolCall, toolResult], { onlyUnsaved: true });
+  await history.append(
+    [
+      projectAgentsApiTranscriptMessage(params, toolCall),
+      projectAgentsApiTranscriptMessage(params, toolResult),
+    ],
+    { onlyUnsaved: true },
+  );
   assertCurrent();
 }
 
@@ -302,7 +334,7 @@ export async function recordAgentsApiNativeHistory(
         item,
         assertCurrent,
         Date.now,
-        { enclosingStatus: turn.status },
+        { enclosingStatus: turn.status, historical: true },
       );
       assertCurrent();
     }

@@ -322,6 +322,7 @@ export function projectPostgresModelContextRowsSql(
   navigation_json: string;
   model_bytes: number;
   retained_bytes: number;
+  message_idempotency_key: string | null;
   exceptional_json: string | null;
 }> {
   const event =
@@ -361,6 +362,8 @@ export function projectPostgresModelContextRowsSql(
         ELSE (metadata ->> 'modelBytes')::double precision END AS model_bytes,
       CASE WHEN metadata IS NULL THEN octet_length((model #- '{message,providerReplay}')::text)
         ELSE (metadata ->> 'modelWithoutCheckpointBytes')::double precision END AS retained_bytes,
+      CASE WHEN metadata IS NULL THEN (event #>> '{message,idempotencyKey}')
+        ELSE (metadata #>> '{navigation,message,idempotencyKey}') END AS message_idempotency_key,
       exceptional_json
     FROM context_projected ORDER BY seq
   )`;
