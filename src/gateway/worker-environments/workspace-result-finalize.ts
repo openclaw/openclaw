@@ -61,7 +61,7 @@ import {
   WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
   type WorkerWorkspaceResultConflict,
 } from "./workspace-conflicts.js";
-import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
+import { reconcileWorkspaceWithFinalFence } from "./workspace-finalize.js";
 import type { WorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 import {
   createWorkspaceResultJournal,
@@ -288,26 +288,31 @@ export async function reconcileWorkspaceAfterTurn(params: {
         const stagedResultRef = workerWorkspaceResultRef(
           params.turnClaim.claimId + (params.beforeTurn ? WORKER_INPUT_RESULT_SUFFIX : ""),
         );
-        const reconciliation = await params.tunnel.reconcileWorkspace(
-          createWorkerWorkspaceReconcileRequest({
-            workspace: params.workspace,
-            remoteWorkspaceDir: currentPlacement.remoteWorkspaceDir,
-            baseManifestRef: currentPlacement.workspaceBaseManifestRef,
-            journal: journal.adapter,
-            stagedResult: {
-              ref: stagedResultRef,
-              record: (ref, workspaceId) =>
-                params.placements.recordStagedWorkspaceResult(
-                  params.turnClaim,
-                  ref,
-                  workspaceId,
-                  assertWorkspaceResultCurrent,
-                ),
-            },
-            assertCurrent: assertWorkspaceResultCurrent,
-          }),
-        );
-        const applied = await verifyReconciledWorkspaceFinal(reconciliation, quiescence);
+        const { applied } = await reconcileWorkspaceWithFinalFence({
+          quiescence,
+          assertCurrent: assertWorkspaceResultCurrent,
+          signal: params.beforeTurnSignal,
+          reconcile: () =>
+            params.tunnel.reconcileWorkspace(
+              createWorkerWorkspaceReconcileRequest({
+                workspace: params.workspace,
+                remoteWorkspaceDir: currentPlacement.remoteWorkspaceDir,
+                baseManifestRef: currentPlacement.workspaceBaseManifestRef,
+                journal: journal.adapter,
+                stagedResult: {
+                  ref: stagedResultRef,
+                  record: (ref, workspaceId) =>
+                    params.placements.recordStagedWorkspaceResult(
+                      params.turnClaim,
+                      ref,
+                      workspaceId,
+                      assertWorkspaceResultCurrent,
+                    ),
+                },
+                assertCurrent: assertWorkspaceResultCurrent,
+              }),
+            ),
+        });
         if (!journal.wasAccepted()) {
           throw new Error("Cloud worker workspace reconciliation was not durably accepted");
         }

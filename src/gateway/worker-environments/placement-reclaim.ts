@@ -30,7 +30,7 @@ import { abandonUnsavedDeviceResult } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 import {
-  verifyReconciledWorkspaceFinal,
+  reconcileWorkspaceWithFinalFence,
   WorkerWorkspaceFinalFenceError,
 } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
@@ -341,31 +341,32 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                   );
                   try {
                     assertCurrent();
-                    const reconciliation = await tunnel.reconcileWorkspace(
-                      createWorkerWorkspaceReconcileRequest({
-                        workspace,
-                        remoteWorkspaceDir: current.remoteWorkspaceDir,
-                        baseManifestRef: current.workspaceBaseManifestRef,
-                        journal,
-                        stagedResult: {
-                          ref: reclaimResultRef,
-                          record: (ref, workspaceId) => {
-                            assertCurrent();
-                            return placements.recordStagedWorkspaceResult(
-                              reclaimClaim,
-                              ref,
-                              workspaceId,
-                              assertCurrent,
-                            );
-                          },
-                        },
-                        assertCurrent,
-                      }),
-                    );
-                    const applied = await verifyReconciledWorkspaceFinal(
-                      reconciliation,
+                    const { reconciliation, applied } = await reconcileWorkspaceWithFinalFence({
                       quiescence,
-                    );
+                      assertCurrent,
+                      reconcile: () =>
+                        tunnel.reconcileWorkspace(
+                          createWorkerWorkspaceReconcileRequest({
+                            workspace,
+                            remoteWorkspaceDir: current.remoteWorkspaceDir,
+                            baseManifestRef: current.workspaceBaseManifestRef,
+                            journal,
+                            stagedResult: {
+                              ref: reclaimResultRef,
+                              record: (ref, workspaceId) => {
+                                assertCurrent();
+                                return placements.recordStagedWorkspaceResult(
+                                  reclaimClaim,
+                                  ref,
+                                  workspaceId,
+                                  assertCurrent,
+                                );
+                              },
+                            },
+                            assertCurrent,
+                          }),
+                        ),
+                    });
                     if (reconciliation.changed && !wasAccepted()) {
                       throw new Error("Cloud worker stop did not commit its reconciled workspace");
                     }

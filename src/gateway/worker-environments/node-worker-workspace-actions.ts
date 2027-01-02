@@ -31,6 +31,7 @@ import type {
   WorkerWorkspaceTunnelHandle,
 } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
+import { WorkerWorkspaceRemoteChangedError } from "./workspace-finalize.js";
 import { workerProjectSeedKey } from "./workspace-git-base.js";
 import type { WorkspaceHashMemo } from "./workspace-hash-memo.js";
 import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
@@ -427,7 +428,9 @@ export function createNodeWorkerWorkspaceActions(params: {
           maxHashMemoBytes: NODE_WORKSPACE_HASH_MEMO_BYTES,
         });
         if (observed !== expectedRemoteRef) {
-          throw new Error("Cloud workspace changed during final reconciliation");
+          throw new WorkerWorkspaceRemoteChangedError(
+            "Cloud workspace changed during final reconciliation",
+          );
         }
         if (
           uploaded.gitHistory &&
@@ -445,7 +448,9 @@ export function createNodeWorkerWorkspaceActions(params: {
             assertCurrent: request.assertCurrent,
           });
           if (head.code !== 0 || head.stdout.trim() !== uploaded.gitHistory.headCommit) {
-            throw new Error("Cloud workspace Git HEAD changed during final reconciliation");
+            throw new WorkerWorkspaceRemoteChangedError(
+              "Cloud workspace Git HEAD changed during final reconciliation",
+            );
           }
         }
       };

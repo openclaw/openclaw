@@ -24,6 +24,7 @@ import { placementTransition } from "./placement-suite.test-support.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import * as support from "./service.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
+import { WorkerWorkspaceRemoteChangedError } from "./workspace-finalize.js";
 import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
 import { sha256, workspaceManifest } from "./workspace-manifest-fixtures.test-support.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
@@ -139,9 +140,9 @@ describe("worker placement result recovery", () => {
     return { active, claim };
   }
 
-  it("releases a queued follow-up after an interrupted turn's applied result fails its final fence", async () => {
-    const workspacePath = path.join(root, "applied-before-final-fence");
-    const payload = path.join(root, "worker-payload");
+  async function recoverInterruptedResult(name: string, failingVerification: number) {
+    const workspacePath = path.join(root, name);
+    const payload = path.join(root, `${name}-payload`);
     await fs.mkdir(workspacePath);
     await fs.mkdir(payload);
     await gitInit(workspacePath);
@@ -162,6 +163,7 @@ describe("worker placement result recovery", () => {
     await placementStore.markWorkspaceResultPending(claim);
     await placementStore.handoffWorkspaceResultRecovery(claim);
     const tunnel = harness.tunnelHandle(active.activeOwnerEpoch);
+    let verifications = 0;
     vi.mocked(tunnel.reconcileWorkspace).mockImplementation(async ({ source, ...request }) => {
       if (source.kind !== "local") {
         throw new Error("expected a local workspace source");
@@ -170,7 +172,6 @@ describe("worker placement result recovery", () => {
         request: { ...source, localPath: source.path, ...request },
         hashMemo: new Map(),
       });
-      let verifications = 0;
       return prepare({
         stagingRoot: payload,
         current,
@@ -180,13 +181,36 @@ describe("worker placement result recovery", () => {
         manifestRef: () => currentManifestRef,
         publishAcceptedManifest: async () => {},
         verifyStable: async () => {
-          if (++verifications === 3) {
-            throw new Error("Cloud workspace changed during final reconciliation");
+          if (++verifications === failingVerification) {
+            throw new WorkerWorkspaceRemoteChangedError(
+              "Cloud workspace changed during final reconciliation",
+            );
           }
         },
       });
     });
     vi.mocked(harness.environments.startTunnel).mockResolvedValue(tunnel);
+    return { harness, active, tunnel, workspacePath };
+  }
+
+  it("recaptures a recovered result whose cloud workspace changed before local apply", async () => {
+    const { harness, active, tunnel, workspacePath } = await recoverInterruptedResult(
+      "changed-before-local-apply",
+      2,
+    );
+    await harness.service.reconcileActive(active.environmentId);
+    expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(2);
+    expect(harness.reportWorkspaceResultRecoveryFailure).not.toHaveBeenCalled();
+    await expect(readWorkspaceResult(workspacePath)).resolves.toBe("worker\n");
+    expect(await placementStore.listPendingWorkspaceResultsAsync()).toEqual([]);
+    expect(harness.placements.current()).toMatchObject({ state: "active", turnClaim: null });
+  });
+
+  it("releases a queued follow-up after an interrupted turn's applied result fails its final fence", async () => {
+    const { harness, active, tunnel, workspacePath } = await recoverInterruptedResult(
+      "applied-before-final-fence",
+      3,
+    );
     const cleanup = new AbortController();
     const followUp = placementStore.waitForTurnClaimRelease(active.sessionId, {
       signal: cleanup.signal,
@@ -194,6 +218,7 @@ describe("worker placement result recovery", () => {
     void followUp.catch(() => {});
     try {
       await harness.service.reconcileActive(active.environmentId);
+      expect(tunnel.reconcileWorkspace).toHaveBeenCalledOnce();
       expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
         expect.objectContaining({ error: "Cloud workspace changed during final reconciliation" }),
       );

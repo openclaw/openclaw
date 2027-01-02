@@ -21,6 +21,7 @@ import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import { placementClaim, placementSource } from "./placement-suite.test-support.js";
 import * as support from "./service.test-support.js";
 import type { WorkerTunnelManager } from "./tunnel.js";
+import { WorkerWorkspaceRemoteChangedError } from "./workspace-finalize.js";
 
 support.setupWorkerEnvironmentServiceSuite();
 
@@ -360,7 +361,7 @@ it.each([
   },
 );
 
-it.each(["reclaim", "move", "idle suspend"] as const)(
+it.each(["reclaim", "reclaim after cloud churn", "move", "idle suspend"] as const)(
   "SSH %s reconciles before releasing its expired lease",
   async (operation) => {
     const { stateDb: database, root } = support.testState;
@@ -390,7 +391,19 @@ it.each(["reclaim", "move", "idle suspend"] as const)(
       environmentId,
       ownerEpoch: identity.ownerEpoch,
     });
+    const reconcileOnce = workspace.reconcileWorkspace.bind(workspace);
     const reconcileWorkspace = vi.spyOn(workspace, "reconcileWorkspace");
+    const churnedFence = vi.fn(async () => {
+      throw new WorkerWorkspaceRemoteChangedError(
+        "Cloud workspace changed during final reconciliation",
+      );
+    });
+    if (operation === "reclaim after cloud churn") {
+      reconcileWorkspace.mockImplementationOnce(async (request) => ({
+        ...(await reconcileOnce(request)),
+        verifyStable: churnedFence,
+      }));
+    }
     const tunnelManager = {
       status: () => "connected" as const,
       start: vi.fn(async () => workspace),
@@ -398,7 +411,11 @@ it.each(["reclaim", "move", "idle suspend"] as const)(
       stopAll: vi.fn(async () => {}),
     } as unknown as WorkerTunnelManager;
     const destroy = vi.fn(async () => {
-      expect(reconcileWorkspace).toHaveBeenCalledOnce();
+      if (operation === "reclaim after cloud churn") {
+        expect(churnedFence).toHaveBeenCalledOnce();
+      } else {
+        expect(reconcileWorkspace).toHaveBeenCalledOnce();
+      }
     });
     const service = support.createService(support.createProvider({ destroy }), { tunnelManager });
     vi.mocked(harness.environments.get).mockImplementation(service.get);

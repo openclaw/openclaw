@@ -25,7 +25,7 @@ import {
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import { hasAppliedWorkspaceSave } from "./unsaved-device-workspace.js";
 import { boundedWorkerError } from "./worker-error.js";
-import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
+import { reconcileWorkspaceWithFinalFence } from "./workspace-finalize.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile.js";
 import {
   adoptReclaimedWorkspaceHistory,
@@ -607,35 +607,43 @@ export async function recoverPendingWorkspaceResults(
               let resumeOnFailure = true;
               try {
                 assertPreservedEnvironment();
-                const reconciliation = await tunnel.reconcileWorkspace(
-                  createWorkerWorkspaceReconcileRequest({
-                    workspace,
-                    remoteWorkspaceDir: active.remoteWorkspaceDir,
-                    baseManifestRef: active.workspaceBaseManifestRef,
-                    journal,
-                    stagedResult: {
-                      ref: canonicalStagedResultRef,
-                      record: (ref) => {
-                        recovery.assertCurrent();
-                        return placements.recordStagedWorkspaceResult(
-                          turnClaim,
-                          ref,
-                          workspace.kind === "repository"
-                            ? workspace.repository.workspaceId
-                            : undefined,
-                          recovery.assertCurrent,
-                        );
-                      },
-                    },
-                    assertCurrent: () => {
-                      recovery.assertCurrent();
-                      if (!placements.validateWorkspaceResultClaim(turnClaim)) {
-                        throw new Error("Recovered workspace result lost its placement owner");
-                      }
-                    },
-                  }),
-                );
-                const applied = await verifyReconciledWorkspaceFinal(reconciliation, quiescence);
+                const assertRecoveredResultCurrent = () => {
+                  recovery.assertCurrent();
+                  if (!placements.validateWorkspaceResultClaim(turnClaim)) {
+                    throw new Error("Recovered workspace result lost its placement owner");
+                  }
+                };
+                const { reconciliation, applied } = await reconcileWorkspaceWithFinalFence({
+                  quiescence,
+                  assertCurrent: () => {
+                    assertPreservedEnvironment();
+                    assertRecoveredResultCurrent();
+                  },
+                  reconcile: () =>
+                    tunnel.reconcileWorkspace(
+                      createWorkerWorkspaceReconcileRequest({
+                        workspace,
+                        remoteWorkspaceDir: active.remoteWorkspaceDir,
+                        baseManifestRef: active.workspaceBaseManifestRef,
+                        journal,
+                        stagedResult: {
+                          ref: canonicalStagedResultRef,
+                          record: (ref) => {
+                            recovery.assertCurrent();
+                            return placements.recordStagedWorkspaceResult(
+                              turnClaim,
+                              ref,
+                              workspace.kind === "repository"
+                                ? workspace.repository.workspaceId
+                                : undefined,
+                              recovery.assertCurrent,
+                            );
+                          },
+                        },
+                        assertCurrent: assertRecoveredResultCurrent,
+                      }),
+                    ),
+                });
                 await prepareAcceptedPublication(deps, turnClaim);
                 assertPreservedEnvironment();
                 await placements.acceptWorkspaceResult(turnClaim, recovery.assertCurrent);

@@ -8,6 +8,7 @@ import {
 } from "../../worker/node-workspace-transfer-protocol.js";
 import { workerGitInspectionArgv } from "../../worker/workspace-git-policy.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
+import { WorkerWorkspaceRemoteChangedError } from "./workspace-finalize.js";
 import {
   WorkerWorkspaceGitHistorySchema,
   type WorkerWorkspaceGitHistory,
@@ -71,7 +72,9 @@ export function createSshWorkspaceHistoryTransfer(params: {
         throw workspaceSyncError(head);
       }
       if (head.stdout.trim() !== gitHistory.headCommit) {
-        throw new Error("Cloud workspace Git HEAD changed during final reconciliation");
+        throw new WorkerWorkspaceRemoteChangedError(
+          "Cloud workspace Git HEAD changed during final reconciliation",
+        );
       }
     },
     async downloadPack(): Promise<string | undefined> {

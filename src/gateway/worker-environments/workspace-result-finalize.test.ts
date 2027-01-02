@@ -39,6 +39,7 @@ import {
   turn,
 } from "./worker-turn-launcher.test-support.js";
 import { withWorkerTurnTranscriptDatabase } from "./worker-turn-transcript-target.js";
+import { WorkerWorkspaceRemoteChangedError } from "./workspace-finalize.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
@@ -172,6 +173,47 @@ it.each(["reconcile", "cancel", "resume"] as const)(
             },
           ],
     );
+  },
+);
+
+it.each([false, true])(
+  "recaptures a cloud workspace changed before local apply (before turn: %s)",
+  async (beforeTurn) => {
+    const placement = await activePlacement();
+    const claim = await claimLocalTurn(`remote-churn-${beforeTurn}`);
+    await placements.markWorkspaceResultPending(claim);
+    const quiesce = vi.fn(async () => ({ assertActive: async () => {}, resume: async () => {} }));
+    const reconcileWorkspace = vi.fn<WorkerWorkspaceTunnelHandle["reconcileWorkspace"]>(
+      async (request) => {
+        const reconciliation = await reconcileUnchangedLocalWorkspace(request);
+        if (reconcileWorkspace.mock.calls.length > 1) {
+          return reconciliation;
+        }
+        return {
+          ...reconciliation,
+          verifyStable: async () => {
+            throw new WorkerWorkspaceRemoteChangedError(
+              "Cloud workspace changed during final reconciliation",
+            );
+          },
+        };
+      },
+    );
+    await expect(
+      reconcileWorkspaceAfterTurn({
+        placement,
+        placements,
+        workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
+        turnClaim: claim,
+        workspace: { kind: "local", path: root },
+        transcriptTarget: sessionTarget,
+        ...(beforeTurn ? { beforeTurn: true } : {}),
+        tunnel: workspaceTunnel({ quiesceWorkspace: quiesce, reconcileWorkspace }),
+      }),
+    ).resolves.toBeUndefined();
+    expect(reconcileWorkspace).toHaveBeenCalledTimes(2);
+    expect(quiesce).toHaveBeenCalledOnce();
+    expect(await placements.listPendingWorkspaceResultsAsync(SESSION_ID)).toEqual([]);
   },
 );
 
