@@ -111,7 +111,9 @@ function populateDatabase({ file, gib, cancelled }) {
     db.transaction(() => {
       for (let i = 0; i < databaseRows; i++) {
         insert.run(i, size);
-        if (Atomics.load(cancelled, 0)) throw new Error("Database load cancelled");
+        if (Atomics.load(cancelled, 0)) {
+          throw new Error("Database load cancelled");
+        }
       }
     })();
   } finally {
@@ -133,9 +135,15 @@ async function createDatabase(file, gib, signal) {
     const code = await new Promise((resolve) => {
       worker.once("exit", resolve);
     });
-    if (signal.aborted) rmSync(file, { force: true });
+    if (signal.aborted) {
+      rmSync(file, { force: true });
+    }
     signal.throwIfAborted();
-    if (failure) throw failure;
+    if (failure) {
+      throw failure instanceof Error
+        ? failure
+        : new Error("Database worker failed", { cause: failure });
+    }
     assert.equal(code, 0, "Database worker failed");
   } finally {
     signal.removeEventListener("abort", cancel);
