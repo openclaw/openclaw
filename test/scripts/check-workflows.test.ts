@@ -136,7 +136,9 @@ describe("check-workflows", () => {
     for (const name of ["two & words.yml", "ignore.txt"]) {
       writeFileSync(path.join(workflowDir, name), "");
     }
-    mkdirSync(path.join(workflowDir, "directory.yml"));
+    if (scenario.expected === "prek" || scenario.expected === "pnpm") {
+      mkdirSync(path.join(workflowDir, "directory.yml"));
+    }
     symlinkSync("a.yaml", path.join(workflowDir, "symlink.yml"));
     const pin = "v1.7.13-0.20260419144658-011a6d15e749";
     if (scenario.actionlint !== "missing") {
@@ -433,6 +435,54 @@ describe("check-workflows", () => {
           },
         ],
       });
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["installed", "go"])(
+    "rejects YAML directories before running %s actionlint",
+    (source) => {
+      const { temp, workflowDir } = workflowFixture();
+      const stage = path.join(temp, "stage");
+      mkdirSync(stage, { mode: 0o700 });
+      const invalid = path.join(workflowDir, "stale.yml");
+      mkdirSync(invalid);
+      writeCommand(temp, source === "go" ? "built" : "actionlint", [
+        'if [ "$1" = --version ]; then echo v1.7.13-0.20260419144658-011a6d15e749; exit 0; fi',
+        "echo unexpected > scanned",
+      ]);
+      if (source === "go") {
+        writeCommand(temp, "go", [
+          'if [ "$1" = version ]; then exit 0; fi',
+          '/bin/cp built "$GOBIN/actionlint"',
+        ]);
+      }
+      writeCommand(temp, "prek", ["echo unexpected > fallback", "exit 8"]);
+      writeCommand(temp, "node", ["echo post >> post"]);
+      const run = (skip = "zizmor") =>
+        spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: { HOME: temp, PATH: temp, XDG_CACHE_HOME: temp, TMPDIR: stage, SKIP: skip },
+        });
+      const rejected = () => {
+        const result = run();
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stderr).toContain(
+          "Expected a regular workflow file at .github/workflows/stale.yml",
+        );
+        expect(readdirSync(stage)).toEqual([]);
+        for (const marker of ["scanned", "fallback", "post"]) {
+          expect(existsSync(path.join(temp, marker))).toBe(false);
+        }
+      };
+      rejected();
+      rmSync(path.join(workflowDir, "a.yaml"));
+      rejected();
+      renameSync(invalid, path.join(temp, "directory"));
+      symlinkSync("../../directory", invalid);
+      rejected();
+      expect(run("actionlint,zizmor").status).toBe(0);
+      expect(existsSync(path.join(temp, "post"))).toBe(true);
     },
   );
 

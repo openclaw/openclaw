@@ -310,8 +310,9 @@ plain Cargo version and the official release build with its Git revision
 are accepted. The checker verifies the two repository pins before launching a
 scanner. With the checked-in settings, the tools receive regular `.yml` and `.yaml`
 files in `.github/workflows` in filename order. An installed or Go-built
-actionlint also checks symbolic links to regular files. The stock hooks skip
-those links.
+actionlint also follows links to regular files and rejects directories,
+broken links and other non-file inputs with a workflow suffix. The stock
+hooks skip non-regular entries.
 
 On Windows, the checker enables [long paths](https://gitforwindows.org/faq.html)
 for Git in the hook process. This lets Git check out actionlint's nested

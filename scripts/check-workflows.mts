@@ -348,7 +348,7 @@ function workflowDigest(file: string) {
 type WorkflowPlan = ReturnType<typeof workflowPlan>;
 
 async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInputs>) {
-  const { files, regular, links } = inputs;
+  const { files, regular } = inputs;
   const { tool } = plan;
   if (plan.kind === "stock" && preCommitSkips.has(tool)) {
     return;
@@ -365,7 +365,7 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
     return;
   }
   if (tool === "actionlint") {
-    if (regular.length || links.length) {
+    if (files.length) {
       runActionlint(plan, inputs);
     }
   } else if (regular.length) {
@@ -456,17 +456,16 @@ function hookExit(failure: ReturnType<typeof runChecked>) {
 
 function runActionlint(
   plan: Extract<WorkflowPlan, { kind: "stock" }>,
-  { links, regular }: ReturnType<typeof workflowInputs>,
+  { files, regular, nonFiles }: ReturnType<typeof workflowInputs>,
 ) {
   const { cache } = plan;
   const lint = (command: string, env?: NodeJS.ProcessEnv) => {
-    for (const file of links) {
+    for (const file of nonFiles) {
       if (!statSync(file).isFile()) {
         throw new Error(`Expected a regular workflow file at ${file}`);
       }
     }
-    const native = links.length ? [...regular, ...links].toSorted() : regular;
-    return runHookBatches("actionlint", command, [], [native], env);
+    return runHookBatches("actionlint", command, [], [files], env);
   };
   const direct =
     hasPinnedActionlint() === true
@@ -686,8 +685,8 @@ function workflowInputs() {
     .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const files = workflows.map((entry) => `${WORKFLOW_DIR}/${entry.name}`);
   const regular = files.filter((_, index) => workflows[index]!.isFile());
-  const links = files.filter((_, index) => workflows[index]!.isSymbolicLink());
-  return { files, regular, links };
+  const nonFiles = files.filter((_, index) => !workflows[index]!.isFile());
+  return { files, regular, nonFiles };
 }
 
 try {
