@@ -107,6 +107,10 @@
         "contentType": {
           "type": "string"
         },
+        "continueSession": {
+          "description": "For topic-create only: continue the current session in the new topic when its owner explicitly asks to move this conversation. Shares the entire existing context with future topic participants. Omit for a separate conversation or summary-only sharing.",
+          "type": "boolean"
+        },
         "delivery": {
           "description": "Delivery prefs; pin when supported.",
           "properties": {
