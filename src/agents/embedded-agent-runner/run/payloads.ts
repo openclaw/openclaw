@@ -309,7 +309,8 @@ export function buildEmbeddedRunPayloads(params: {
       replyItems.push(
         setReplyPayloadMetadata(errorPayload, {
           terminalProviderError: true,
-          ...(providerAuthored && failure?.failoverReason === "rate_limit"
+          ...(providerAuthored &&
+          (failure?.failoverReason === "rate_limit" || failureFacts?.reason === "format")
             ? { providerNoticeSentence: errorText }
             : {}),
           ...(assistantForPayload &&

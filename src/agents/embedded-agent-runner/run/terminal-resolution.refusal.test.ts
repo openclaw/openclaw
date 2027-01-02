@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
+import { resolveDeferredLifecycleTerminal } from "../../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE } from "../../../llm/types.js";
 import {
   isProviderRefusalNoticeText,
@@ -217,6 +218,38 @@ it("retains the tool-effects warning when preparing a refusal after a settled wr
     undefined,
   ]);
   expect(preparedError.text).toBe(refusalText);
+});
+
+it.each([
+  ["format", true],
+  ["model_not_found", false],
+] as const)("settles a provider's own %s sentence after a write: %s", async (reason, settled) => {
+  const attempt = createSettledProviderFailureAttempt();
+  const assistant = attempt.currentAttemptCompletedAssistant;
+  assert(assistant);
+  assistant.errorMessage = "403 Request blocked";
+  const input = makeTerminalInput({ attempt, attemptAssistant: assistant });
+  const sentence = "Start a new chat.";
+  input.prepared = await prepareAttempt({
+    attempt,
+    currentAttemptCompletedAssistant: assistant,
+    terminalState: input.terminalState,
+    runParams: input.runParams,
+    providerOwner: {
+      id: "fixture",
+      classifyFailoverReason: () => reason,
+      formatUserFacingError: () => sentence,
+    },
+  });
+  const resolved = await resolveEmbeddedRunTerminal(input);
+  expectComplete(resolved);
+  const { payloads, meta } = resolved.result;
+  const text = settled ? `${sentence} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}` : sentence;
+  expect(payloads).toMatchObject([{ isError: true, text }]);
+  expect(meta.error?.notice).toBe(settled ? text : undefined);
+  const terminal = resolveDeferredLifecycleTerminal(resolved.result, sentence, undefined);
+  expect(terminal.error).toBe(text);
+  expect(terminal.metadata.summaryAsTitle).toBe(settled || undefined);
 });
 
 it.each([false, true])(

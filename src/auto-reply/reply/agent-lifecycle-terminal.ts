@@ -157,6 +157,12 @@ export function resolveDeferredLifecycleTerminal(
       metadata: { ...metadata, errorNotice: CUT_OFF_SUMMARY_NOTICE_TEXT, summaryAsTitle: true },
     };
   }
+  if (selectedError && error?.reason === "format" && error.notice?.startsWith(selectedError)) {
+    return {
+      error: error.notice,
+      metadata: { ...metadata, errorNotice: error.notice, summaryAsTitle: true },
+    };
+  }
   return {
     error: resolveSettledProviderRefusalNotice(error?.message, selectedError) ?? selectedError,
     metadata: resolveAgentLifecycleTerminalMetadata(result.meta, terminal, metadata),

@@ -84,6 +84,45 @@ describe("OpenRouter failover classification", () => {
     }
   });
 
+  it("classifies a content filter block without treating key failures the same way", () => {
+    const blocked = "Request blocked by content filter: [BLOCKED]";
+    const copy = (errorMessage: string, providerId = "openrouter", status = 403) =>
+      provider.formatUserFacingError?.({ provider: providerId, errorMessage, status });
+    for (const errorMessage of [
+      `403 ${blocked}`,
+      JSON.stringify({ code: 403, message: blocked, metadata: { provider_name: null } }),
+      JSON.stringify({ error: { code: 403, message: blocked } }),
+      `403: ${JSON.stringify({ error: { code: 403, message: blocked } })}`,
+    ]) {
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBe("format");
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 401)).toBeUndefined();
+      expect(classifyOpenRouterFailure(errorMessage, "custom-openrouter", 403)).toBeUndefined();
+      expect(copy(errorMessage)).toMatch(/content filter blocked text.*\/new/);
+    }
+    const budget = {
+      code: 403,
+      message: blocked,
+      metadata: { limit_source: "openrouter_key_limit" },
+    };
+    for (const errorMessage of [
+      JSON.stringify(budget),
+      `403: ${JSON.stringify({ error: budget })}`,
+    ]) {
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBe("billing");
+      expect(copy(errorMessage)).toBeUndefined();
+    }
+    expect(copy(`403 ${blocked}`, "custom-openrouter")).toBeUndefined();
+    expect(copy(`401 ${blocked}`, "openrouter", 401)).toBeUndefined();
+    for (const errorMessage of [
+      "403 Invalid API key",
+      `403: ${JSON.stringify({ error: { code: 403, message: "Invalid API key" } })}`,
+      `403 User not found. ${blocked}`,
+    ]) {
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBeUndefined();
+      expect(copy(errorMessage)).toBeUndefined();
+    }
+  });
+
   it.each([undefined, "anthropic", "custom-openrouter"])(
     "does not apply OpenRouter policy to provider %s",
     (providerId) => {
