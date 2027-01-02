@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { redactCdpUrl } from "openclaw/plugin-sdk/browser-cdp";
+import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -12,6 +13,7 @@ import { getHeadersWithAuth, stripCdpUrlCredentials } from "./cdp-auth.js";
 import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import { CDP_HTTP_REQUEST_TIMEOUT_MS } from "./cdp-timeouts.js";
 import { withCdpSocket } from "./cdp-websocket.js";
+import { isCdpDnsResolutionError } from "./chrome.diagnostics.js";
 import type { BrowserTabOwnership } from "./client.types.js";
 import { BrowserCdpEndpointBlockedError } from "./errors.js";
 import { resolveBrowserRateLimitMessage } from "./rate-limit-message.js";
@@ -395,6 +397,119 @@ export async function closeTrackedCdpTarget(
     }
     return { status: "unavailable", reason: "target-lookup-failed" };
   }
+}
+
+export type CdpBlockReason = "private" | "blocklist" | "allowlist" | "authority-change";
+
+/**
+ * Single mapping from a failed diagnostic to the operator remedy. Status,
+ * attachment errors, and Doctor all render the same remedy for a given
+ * diagnostic: discovery-phase denials direct the operator to the redirect
+ * destination, everything else maps the policy reason.
+ */
+export function formatCdpDiagnosticRemedy(
+  diagnostic:
+    | {
+        ok: false;
+        discoveryPhase?: true;
+        redirectDestination?: string;
+        policyReason?: CdpBlockReason;
+      }
+    | { ok: true },
+  reason: CdpBlockReason,
+  profileName?: string,
+): string {
+  if (!diagnostic.ok && diagnostic.discoveryPhase === true) {
+    const destination = diagnostic.redirectDestination
+      ? ` at ${diagnostic.redirectDestination}`
+      : "";
+    return (
+      `The discovery redirect targets a denied endpoint${destination}. ` +
+      "Review the redirect destination (the Location of the discovery response) and " +
+      (reason === "blocklist"
+        ? "remove it from browser.ssrfPolicy.blockedHostnames if it is trusted."
+        : reason === "allowlist"
+          ? "allow it for this endpoint or review the hostname allowlist policy."
+          : "grant it via browser.ssrfPolicy.allowedHostnames, or set " +
+            "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted.")
+    );
+  }
+  return formatCdpBlockRemedy(reason, profileName);
+}
+
+/**
+ * Single mapping from a policy-block reason to the operator remedy. Status,
+ * attachment errors, and Doctor all render the same remedy for a given reason.
+ */
+export function formatCdpBlockRemedy(reason: CdpBlockReason, profileName?: string): string {
+  if (reason === "blocklist") {
+    return (
+      "The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list " +
+      "if this endpoint is trusted."
+    );
+  }
+  if (reason === "authority-change") {
+    return (
+      `Chrome advertises a debugger endpoint with a different authority than the configured ` +
+      `cdpUrl${profileName ? ` (browser.profiles.${profileName}.cdpUrl)` : ""}. Point cdpUrl at ` +
+      "the endpoint Chrome actually advertises, or allow the discovered authority change via " +
+      "browser.ssrfPolicy."
+    );
+  }
+  if (reason === "allowlist") {
+    return (
+      "The hostname is denied by a hostname allowlist on this OpenClaw install. " +
+      "Review the gateway hostname allowlist policy for this endpoint."
+    );
+  }
+  return (
+    "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
+    "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+    "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
+  );
+}
+
+export type CdpFailureClassification =
+  | { kind: "policy-blocked"; reason: CdpBlockReason }
+  | { kind: "dns"; terminal: boolean }
+  | { kind: "other" };
+
+export function classifyCdpFailure(error: unknown): CdpFailureClassification {
+  if (error instanceof BrowserCdpEndpointBlockedError) {
+    // A resolver failure wrapped by the CDP guard is still a DNS failure, not a
+    // policy denial — the guard wraps every rejected endpoint, including
+    // unresolvable hostnames.
+    if (isCdpDnsResolutionError(error)) {
+      return { kind: "dns", terminal: !containsEaiAgainCandidate(error) };
+    }
+    const cause = error.cause instanceof SsrFBlockedError ? error.cause.message : undefined;
+    if (cause?.includes("configured blocklist")) {
+      return { kind: "policy-blocked", reason: "blocklist" };
+    }
+    if (cause?.includes("not in allowlist")) {
+      return { kind: "policy-blocked", reason: "allowlist" };
+    }
+    if (cause?.includes("changed configured authority")) {
+      return { kind: "policy-blocked", reason: "authority-change" };
+    }
+    return { kind: "policy-blocked", reason: "private" };
+  }
+  const dnsError = isCdpDnsResolutionError(error);
+  if (dnsError) {
+    return { kind: "dns", terminal: !containsEaiAgainCandidate(error) };
+  }
+  return { kind: "other" };
+}
+
+function containsEaiAgainCandidate(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]).some(
+    (candidate) =>
+      extractErrorCode(candidate) === "EAI_AGAIN" ||
+      (candidate instanceof Error && candidate.message.includes("EAI_AGAIN")),
+  );
 }
 
 type CdpFetchResult = {

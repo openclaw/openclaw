@@ -130,3 +130,54 @@ it.each([
   }
   expect(report.ok).toBe(true);
 });
+
+it("reports an SSRF policy block as its own failing CDP state with a fix hint", () => {
+  const report = reportFor({
+    running: false,
+    cdpReady: false,
+    cdpHttp: false,
+    cdpBlockedByPolicy: true,
+    cdpBlockRemedy:
+      "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
+      "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+      "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
+    cdpUrl: "http://100.64.250.4:9223",
+  });
+  expect(report.ok).toBe(false);
+  const httpCheck = check(report, "cdp-http");
+  expect(httpCheck?.status).toBe("fail");
+  expect(httpCheck?.summary).toContain("blocked by the browser SSRF policy");
+  expect(httpCheck?.fixHint).toContain("browser.ssrfPolicy.allowedHostnames");
+  // Passive inventory only exercised HTTP; the WebSocket check was not run.
+  const wsCheck = check(report, "cdp-websocket");
+  expect(wsCheck?.status).toBe("info");
+  expect(wsCheck?.summary).toContain("was not exercised");
+  expect(wsCheck?.fixHint).toBeUndefined();
+});
+
+it("surfaces a blocklist denial with its specific remedy", () => {
+  const report = reportFor({
+    running: false,
+    cdpReady: false,
+    cdpHttp: false,
+    cdpBlockedByPolicy: true,
+    cdpBlockRemedy:
+      "The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list " +
+      "if this endpoint is trusted.",
+  });
+  const cdpHttp = check(report, "cdp-http");
+  expect(cdpHttp?.fixHint).toContain("blockedHostnames");
+  expect(cdpHttp?.fixHint).not.toContain("allowedHostnames");
+});
+
+it("keeps the reachable-state fix hint when the transport is merely down", () => {
+  const report = reportFor({
+    running: true,
+    cdpReady: false,
+    cdpHttp: false,
+    cdpBlockedByPolicy: false,
+  });
+  const cdpHttp = check(report, "cdp-http");
+  expect(cdpHttp?.status).toBe("fail");
+  expect(cdpHttp?.fixHint).toContain("openclaw browser start");
+});

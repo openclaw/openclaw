@@ -93,6 +93,8 @@ export type BrowserStatus = {
   running: boolean;
   cdpReady?: boolean;
   cdpHttp?: boolean;
+  cdpBlockedByPolicy?: boolean;
+  cdpBlockRemedy?: string;
   pageReady?: boolean;
   pid: number | null;
   cdpPort: number | null;

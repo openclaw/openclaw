@@ -1,13 +1,14 @@
 import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { SsrFBlockedError, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CHROME_REACHABILITY_TIMEOUT_MS, CHROME_WS_READY_TIMEOUT_MS } from "./cdp-timeouts.js";
 import { CdpSocketError } from "./cdp-websocket.js";
 import {
   appendCdpPath,
   assertCdpEndpointAllowed,
+  classifyCdpFailure,
   fetchCdpChecked,
   isDirectCdpWebSocketEndpoint,
   isWebSocketUrl,
@@ -16,6 +17,7 @@ import {
   redactCdpUrl,
   scopeCdpPolicyToConfiguredEndpoint,
   withCdpSocket,
+  type CdpBlockReason,
   type CdpEndpointPin,
 } from "./cdp.helpers.js";
 import { BrowserCdpEndpointBlockedError } from "./errors.js";
@@ -23,6 +25,7 @@ import { normalizeBrowserTimerDelayMs } from "./timer-delay.js";
 
 type ChromeCdpDiagnosticCode =
   | "ssrf_blocked"
+  | "dns_resolution_failed"
   | "http_unreachable"
   | "http_status_failed"
   | "invalid_json"
@@ -48,6 +51,12 @@ export type ChromeCdpDiagnostic =
       message: string;
       elapsedMs: number;
       connectionRefused?: true;
+      policyReason?: CdpBlockReason;
+      dnsTerminal?: boolean;
+      /** The policy denial was observed during discovery, not on the configured endpoint itself. */
+      discoveryPhase?: true;
+      /** Hostname the denial names, when the policy message includes it (redirect destination). */
+      redirectDestination?: string;
     };
 
 export type ChromeVersion = {
@@ -212,10 +221,13 @@ async function diagnoseCdpHealthCommand(
   }
 }
 
-function classifyChromeVersionError(error: unknown) {
+export function classifyChromeVersionError(error: unknown) {
   const message = safeChromeCdpErrorMessage(error);
   if (error instanceof BrowserCdpEndpointBlockedError) {
     return { code: "ssrf_blocked", message } as const;
+  }
+  if (isCdpDnsResolutionError(error)) {
+    return { code: "dns_resolution_failed", message } as const;
   }
   if (/^HTTP \d+/.test(message)) {
     return { code: "http_status_failed", message } as const;
@@ -228,6 +240,117 @@ function classifyChromeVersionError(error: unknown) {
     return { code: "invalid_json", message } as const;
   }
   return { code: "http_unreachable", message } as const;
+}
+
+/**
+ * Builds a failure diagnostic from a reachability probe's own error without any
+ * additional network I/O, so callers can reuse it instead of probing again.
+ */
+export function chromeReachabilityFailureDiagnostic(
+  cdpUrl: string,
+  startedAt: number,
+  error: unknown,
+  options?: { discoveryPhase?: boolean },
+): ChromeCdpDiagnostic {
+  const classification = classifyCdpFailure(error);
+  const code =
+    error instanceof CdpSocketError
+      ? error.kind === "timeout"
+        ? ("websocket_health_command_timeout" as const)
+        : error.kind === "protocol"
+          ? ("websocket_health_command_failed" as const)
+          : ("websocket_handshake_failed" as const)
+      : classification.kind === "dns"
+        ? ("dns_resolution_failed" as const)
+        : classifyChromeVersionError(error).code;
+  const message =
+    classification.kind === "dns"
+      ? renderCdpResolverCause(error)
+      : safeChromeCdpErrorMessage(error);
+  return {
+    ok: false,
+    code,
+    cdpUrl,
+    message,
+    elapsedMs: elapsedSince(startedAt),
+    ...(isConnectionRefused(error) ? { connectionRefused: true as const } : {}),
+    ...(classification.kind === "policy-blocked" ? { policyReason: classification.reason } : {}),
+    ...(classification.kind === "dns" ? { dnsTerminal: classification.terminal } : {}),
+    ...(options?.discoveryPhase ? { discoveryPhase: true as const } : {}),
+    ...(options?.discoveryPhase ? { redirectDestination: renderCdpPolicyTarget(error) } : {}),
+  };
+}
+
+export function isCdpDnsResolutionError(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]).some((candidate) => {
+    const code = extractErrorCode(candidate);
+    if (code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "ESERVFAIL") {
+      return true;
+    }
+    // dns.lookup returning no usable addresses throws a code-less error.
+    return candidate instanceof Error && candidate.message.startsWith("Unable to resolve hostname");
+  });
+}
+
+export function isTerminalDnsResolutionMessage(message: string): boolean {
+  return !message.includes("EAI_AGAIN");
+}
+
+/**
+ * Renders the resolver-level cause of a failed CDP hostname resolution without the
+ * "browser endpoint blocked by policy" wrapper, so DNS advice is unambiguous.
+ */
+export function renderCdpResolverCause(error: unknown): string {
+  const candidates = collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]);
+  const causeNode = candidates.find((candidate) => {
+    if (
+      candidate instanceof BrowserCdpEndpointBlockedError ||
+      candidate instanceof SsrFBlockedError
+    ) {
+      return false;
+    }
+    if (!(candidate instanceof Error)) {
+      return false;
+    }
+    const message = candidate.message;
+    return (
+      message.startsWith("Unable to resolve hostname") ||
+      ["ENOTFOUND", "EAI_AGAIN", "ESERVFAIL"].includes(extractErrorCode(candidate) ?? "")
+    );
+  });
+  if (causeNode instanceof Error && causeNode.message) {
+    return redactSensitiveText(causeNode.message);
+  }
+  return safeChromeCdpErrorMessage(error);
+}
+
+/**
+ * Extracts the hostname a policy denial names, when its message includes one
+ * (blocklist and allowlist denials embed the rejected hostname).
+ */
+export function renderCdpPolicyTarget(error: unknown): string | undefined {
+  const candidates = collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]);
+  for (const candidate of candidates) {
+    if (!(candidate instanceof Error)) {
+      continue;
+    }
+    const blocklistMatch = candidate.message.match(
+      /(?:configured blocklist|not in allowlist)\)?: ((?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+)/,
+    );
+    if (blocklistMatch?.[1]) {
+      return blocklistMatch[1];
+    }
+  }
+  return undefined;
 }
 
 export function formatChromeCdpDiagnostic(diagnostic: ChromeCdpDiagnostic): string {
@@ -301,8 +424,20 @@ export async function diagnoseChromeCdp(
     configuredPin = await assertCdpEndpointAllowed(cdpUrl, ssrfPolicy);
   } catch (err) {
     signal?.throwIfAborted();
-    return failure("ssrf_blocked", safeChromeCdpErrorMessage(err));
+    const classification = classifyCdpFailure(err);
+    return {
+      ...failure(
+        isCdpDnsResolutionError(err) ? "dns_resolution_failed" : "ssrf_blocked",
+        classification.kind === "dns"
+          ? renderCdpResolverCause(err)
+          : safeChromeCdpErrorMessage(err),
+      ),
+      ...(classification.kind === "policy-blocked" ? { policyReason: classification.reason } : {}),
+      ...(classification.kind === "dns" ? { dnsTerminal: classification.terminal } : {}),
+    };
   }
+  const classifyValidationError = (err: unknown): ChromeCdpDiagnosticCode =>
+    isCdpDnsResolutionError(err) ? "dns_resolution_failed" : "websocket_ssrf_blocked";
   signal?.throwIfAborted();
   const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(cdpUrl, ssrfPolicy);
   const webSocket = isWebSocketUrl(cdpUrl);
@@ -326,7 +461,20 @@ export async function diagnoseChromeCdp(
       return await diagnoseEndpoint(cdpUrl, configuredPin?.lookup);
     }
     const classified = classifyChromeVersionError(err);
-    return failure(classified.code, classified.message, undefined, err);
+    const discoveryClassification = classifyCdpFailure(err);
+    return {
+      ...failure(classified.code, classified.message, undefined, err),
+      ...(discoveryClassification.kind === "policy-blocked"
+        ? {
+            policyReason: discoveryClassification.reason,
+            discoveryPhase: true as const,
+            redirectDestination: renderCdpPolicyTarget(err),
+          }
+        : {}),
+      ...(discoveryClassification.kind === "dns"
+        ? { dnsTerminal: discoveryClassification.terminal, discoveryPhase: true as const }
+        : {}),
+    };
   }
 
   signal?.throwIfAborted();
@@ -354,7 +502,18 @@ export async function diagnoseChromeCdp(
     });
   } catch (err) {
     signal?.throwIfAborted();
-    return failure("websocket_ssrf_blocked", safeChromeCdpErrorMessage(err), wsUrl);
+    const classification = classifyCdpFailure(err);
+    return {
+      ...failure(
+        classifyValidationError(err),
+        classification.kind === "dns"
+          ? renderCdpResolverCause(err)
+          : safeChromeCdpErrorMessage(err),
+        wsUrl,
+      ),
+      ...(classification.kind === "policy-blocked" ? { policyReason: classification.reason } : {}),
+      ...(classification.kind === "dns" ? { dnsTerminal: classification.terminal } : {}),
+    };
   }
 
   const diagnostic = await diagnoseEndpoint(wsUrl, discoveredPin?.lookup, version);
