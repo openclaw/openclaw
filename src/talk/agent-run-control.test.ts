@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { RealtimeVoiceAgentRunActivity } from "./agent-run-control-shared.js";
+import {
+  isRealtimeVoiceAgentCancelRequest,
+  type RealtimeVoiceAgentRunActivity,
+} from "./agent-run-control-shared.js";
 import {
   classifyRealtimeVoiceAgentControlText as classify,
   controlRealtimeVoiceAgentRun,
@@ -90,6 +93,44 @@ describe("classifyRealtimeVoiceAgentControlText", () => {
     expect(resolveIntent({ text: "¿cómo va esto?" })).toMatchObject(safeDefault);
     expect(shouldAutoControl("¿cómo va esto?")).toBe(false);
     expect(shouldAutoControl("actually focus on WebUI")).toBe(true);
+  });
+
+  it.each([
+    "Отмени задачу",
+    "Отмени, пожалуйста, задачу",
+    "Отмени пожалуйста задачу",
+    "Останови задачу",
+    "Прекрати выполнение",
+    "Отменить задачу",
+    "Прекрати задачу",
+    "останови выполнение",
+    "Пожалуйста, отмени задачу.",
+  ])("recognizes explicit Russian task cancellation %s", (text) => {
+    expect(resolveIntent({ text })).toEqual({
+      mode: "cancel",
+      shouldAutoControl: true,
+    });
+    expect(shouldAutoControl(text)).toBe(true);
+    expect(isRealtimeVoiceAgentCancelRequest(text)).toBe(true);
+  });
+
+  it.each([
+    "Стоп",
+    "Помолчи",
+    "Не говори",
+    "Дай сказать",
+    "Не отменяй задачу",
+    "Не останавливай задачу",
+    "Не прекращай выполнение",
+    "отмени подписку",
+    "Не отменяй, пожалуйста, задачу",
+  ])("keeps ambiguous or negated Russian speech %s out of automatic cancel", (text) => {
+    expect(resolveIntent({ text })).toEqual({
+      mode: "status",
+      shouldAutoControl: false,
+    });
+    expect(shouldAutoControl(text)).toBe(false);
+    expect(isRealtimeVoiceAgentCancelRequest(text)).toBe(false);
   });
 
   it("parses semantic realtime control tool calls", () => {

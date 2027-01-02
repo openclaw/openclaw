@@ -91,6 +91,7 @@ const CANCEL_REQUEST_PATTERNS = [
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:please\s+)?stop(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:can|could|would)\s+you\s+(?:please\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right|actually)[,\s]+)?(?:can|could|would)\s+(?:we|you)\s+(?:just\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
+  /^(?:пожалуйста,?\s+)?(?:отмени(?:ть)?|останови(?:ть)?|прекрати(?:ть)?)(?:,?\s+пожалуйста,?)?\s+(?:задачу|выполнение)(?:\s+пожалуйста)?(?:\s*[.!?])?$/,
 ] as const;
 
 const CANCEL_CONTROL_PATTERNS = [
