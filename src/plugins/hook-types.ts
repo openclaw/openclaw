@@ -359,7 +359,7 @@ export type PluginHookReplyDispatchContext = {
   dispatcher: ReplyDispatcher;
   abortSignal?: AbortSignal;
   onReplyStart?: () => Promise<void> | void;
-  /** @deprecated Use onPreparedAgentRunStart. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use onPreparedAgentRunStart. Removal is pending until published plugins have migrated. */
   onAgentRunStart?: GetReplyOptions["onAgentRunStart"];
   onPreparedAgentRunStart?: GetReplyOptions["onPreparedAgentRunStart"];
   turnAdoption?: { adopt: () => Promise<void>; assertCurrent: () => void };

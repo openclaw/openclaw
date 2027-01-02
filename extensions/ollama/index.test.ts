@@ -511,6 +511,16 @@ describe("ollama plugin", () => {
     expect(pullMock).not.toHaveBeenCalled();
   });
 
+  it("forwards reset to non-interactive setup", async () => {
+    const ctx = resetContext({ reset: true });
+    await registerProvider().auth[0].runNonInteractive(ctx);
+    expect(nonInteractiveMock).toHaveBeenCalledExactlyOnceWith({
+      nextConfig: ctx.config,
+      opts: { customBaseUrl: undefined, customModelId: undefined, reset: true },
+      runtime: ctx.runtime,
+    });
+  });
+
   it("rejects an ollama.com base URL before destructive reset", async () => {
     modelsMock.mockResolvedValue({ reachable: true, models: [{ name: "kimi-k3" }] });
     const ctx = resetContext({ customBaseUrl: "https://ollama.com", customModelId: "kimi-k3" });

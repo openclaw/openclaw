@@ -7,6 +7,7 @@ import type { SessionStopOutcome } from "../../sessions/session-controller.stop.
 import { isAbortRequestText } from "./abort-primitives.js";
 import type { AbortReplyOutcome, FastAbortRequestParams, FastAbortResult } from "./abort.types.js";
 import { stripMentions } from "./mentions.js";
+import { selectStoredSession } from "./reply-session-selection.js";
 
 export function resolveAbortReplyOutcome(
   outcome: SessionStopOutcome,
@@ -63,12 +64,14 @@ export function formatAbortReplyText(outcome: AbortReplyOutcome): string {
 
 function resolveFastAbortRequest(params: FastAbortRequestParams) {
   const { ctx, cfg } = params;
-  const commandSessionKey =
+  const sourceKey =
     normalizeOptionalString(ctx.SessionKey) ?? normalizeOptionalString(ctx.ParentSessionKey);
-  const targetKey = normalizeOptionalString(ctx.CommandTargetSessionKey) ?? commandSessionKey;
+  const routedTargetKey = normalizeOptionalString(ctx.CommandTargetSessionKey) ?? sourceKey;
+  const commandSessionKey = sourceKey && selectStoredSession(cfg, ctx, sourceKey).sessionKey;
+  const targetKey = routedTargetKey && selectStoredSession(cfg, ctx, routedTargetKey).sessionKey;
   const resolveTargetAgentId = () =>
     resolveSessionAgentId({
-      sessionKey: targetKey ?? ctx.SessionKey ?? "",
+      sessionKey: routedTargetKey ?? "",
       config: cfg,
       fallbackAgentId: ctx.AgentId,
     });

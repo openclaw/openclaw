@@ -2,6 +2,13 @@ import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
+const personOf = (source: RestartResumeMarker["operatorSource"]) =>
+  source?.kind === "channel-owner"
+    ? source.sender.senderId
+    : source?.kind === "unavailable"
+      ? undefined
+      : source?.snapshot.profileId;
+
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,
@@ -28,6 +35,16 @@ export function hasCompletedPendingFinalDeliveryForRun(
     final.deliveries?.length &&
     final.deliveries.every((d) => d.state !== "prepared" && d.state !== "suppressed"),
   );
+}
+
+export function isIndependentSessionOwnedByAnotherRun(
+  entry:
+    | Pick<InternalSessionEntry, "createdIndependently" | "lifecycleRunId" | "lastRunId">
+    | undefined,
+  runId: string,
+): boolean {
+  const owner = entry?.lifecycleRunId ?? entry?.lastRunId;
+  return entry?.createdIndependently === true && owner !== undefined && owner !== runId;
 }
 
 export function matchesRestartResumeWriter(
@@ -94,6 +111,7 @@ export type PendingSessionShellCalls = {
     threadId?: string | number;
     replyToId?: string;
     operatorSource?: RestartResumeMarker["operatorSource"];
+    sourcePolicy?: RestartResumeMarker["sourcePolicy"];
   };
 };
 
@@ -119,6 +137,7 @@ export function createLiveRestartResumeMarker(
   >,
   {
     sourceRunId: liveRunId,
+    traceparent: liveTraceparent,
     stagedWriter,
     ...marker
   }: Omit<RestartResumeMarker, "scope"> & {
@@ -140,12 +159,18 @@ export function createLiveRestartResumeMarker(
     sourceRunId = undefined;
   }
   const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
+  const traceparent =
+    (sourceRunId && sourceRunId === liveRunId ? liveTraceparent : undefined) ?? exact?.traceparent;
   const captured = exact?.admittedSource ?? exact?.operatorSource;
+  const person = personOf(marker.operatorSource);
+  const earlier = personOf(captured ?? previous?.operatorSource);
 
   return createRestartResumeMarker(
     {
       ...marker,
+      ...(traceparent && { traceparent }),
       ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
+      ...(exact?.route && { route: exact.route }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??
@@ -155,6 +180,9 @@ export function createLiveRestartResumeMarker(
         (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
           ? (captured ?? marker.operatorSource)
           : (marker.operatorSource ?? previous?.operatorSource)),
+      sourcePolicy:
+        marker.sourcePolicy ??
+        (person && earlier && person !== earlier ? undefined : previous?.sourcePolicy),
     },
     scope,
   );

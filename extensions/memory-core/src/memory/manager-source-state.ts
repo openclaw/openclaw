@@ -1,5 +1,15 @@
+import path from "node:path";
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
-import type { ResolvedMemorySearchConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  isPathInside,
+  type ResolvedMemorySearchConfig,
+} from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import {
+  classifyMemoryMultimodalPath,
+  matchesExtraMemoryPathEntry,
+  normalizeExtraMemoryPathEntries,
+  shouldSkipMemorySearchPath,
+} from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import {
   buildFileEntry,
   listMemoryFiles,
@@ -34,6 +44,94 @@ type MemorySourceDatabase = {
   };
 };
 
+export type UnreadableMemoryDirectories = ReadonlyMap<string, string | undefined>;
+
+type MemoryScopeSettings = Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal"> & {
+  excludePaths?: readonly string[];
+};
+
+function countParentSegments(relativePath: string): number {
+  return relativePath.split("/").filter((segment) => segment === "..").length;
+}
+
+function findContainingDirectory(
+  rowPath: string,
+  unreadableDirectories: UnreadableMemoryDirectories,
+): string | undefined {
+  for (const directory of unreadableDirectories.keys()) {
+    const depth = Math.max(countParentSegments(directory), countParentSegments(rowPath));
+    const base = path.posix.join("/", ...Array.from({ length: depth }, (_, index) => `\0${index}`));
+    const containing = path.posix.resolve(base, directory);
+    const row = path.posix.resolve(base, rowPath);
+    if (row === containing || row.startsWith(containing === "/" ? "/" : `${containing}/`)) {
+      return directory;
+    }
+  }
+  return undefined;
+}
+
+function isOutsideConfiguredMemoryScope(
+  workspaceDir: string,
+  settings: MemoryScopeSettings,
+  rowPath: string,
+): boolean {
+  const absPath = path.resolve(workspaceDir, rowPath);
+  if (shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths: settings.excludePaths })) {
+    return true;
+  }
+  let contained = false;
+  if (isPathInside(path.join(workspaceDir, "memory"), absPath)) {
+    contained = true;
+    if (absPath.endsWith(".md")) {
+      return false;
+    }
+  }
+  const eligibleType =
+    absPath.endsWith(".md") || classifyMemoryMultimodalPath(absPath, settings.multimodal) !== null;
+  for (const entry of normalizeExtraMemoryPathEntries(workspaceDir, settings.extraPaths)) {
+    if (absPath === entry.path) {
+      return false;
+    }
+    if (isPathInside(entry.path, absPath)) {
+      contained = true;
+      if (eligibleType && matchesExtraMemoryPathEntry(entry, absPath)) {
+        return false;
+      }
+    }
+  }
+  return contained;
+}
+
+export function createUnreadableMemoryRowRetention(params: {
+  workspaceDir: string;
+  settings: MemoryScopeSettings;
+  unreadableDirectories: UnreadableMemoryDirectories;
+  unreadableFiles?: ReadonlyMap<string, string>;
+  listedPaths: ReadonlySet<string>;
+}): (rowPath: string) => string | undefined {
+  return (rowPath) => {
+    if (params.listedPaths.has(rowPath)) {
+      return undefined;
+    }
+    if (params.unreadableFiles?.has(rowPath)) {
+      return rowPath;
+    }
+    const directory = findContainingDirectory(rowPath, params.unreadableDirectories);
+    return directory !== undefined &&
+      !isOutsideConfiguredMemoryScope(params.workspaceDir, params.settings, rowPath)
+      ? directory
+      : undefined;
+  };
+}
+
+export function describeUnreadableMemoryDirectory(directory: string, code?: string): string {
+  return `memory folder "${directory || "."}" cannot be read${code ? ` (${code})` : ""}; its notes stay as last indexed until it is readable again`;
+}
+
+export function describeUnreadableMemoryFile(file: string, code: string): string {
+  return `memory file "${file}" cannot be read (${code}); any previously indexed content is kept. Make the file readable or exclude it from memory paths, then index again.`;
+}
+
 type MemorySourceInspection = {
   source: MemorySource;
   dirty: boolean;
@@ -49,6 +147,8 @@ export async function resolveMemorySourceFileEntries(params: {
   concurrency: number;
   signal?: AbortSignal;
   onSkippedSymlinkRoot?: (root: string) => void;
+  onUnreadableDirectory?: (relativePath: string, code?: string) => void;
+  onUnreadableFile?: (relativePath: string, code: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemoryFileEntry[]> {
   params.signal?.throwIfAborted();
@@ -58,15 +158,39 @@ export async function resolveMemorySourceFileEntries(params: {
     params.settings.multimodal,
     params.onSkippedSymlinkRoot,
     params.settings.excludePaths,
+    undefined,
+    params.onUnreadableDirectory,
   );
   const entries = await runWithConcurrency(
     files.map((file) => async () => {
       params.signal?.throwIfAborted();
-      return await (params.files?.inspectFile ?? buildFileEntry)(
-        file,
-        params.workspaceDir,
-        params.settings.multimodal,
-      );
+      try {
+        return await (params.files?.inspectFile ?? buildFileEntry)(
+          file,
+          params.workspaceDir,
+          params.settings.multimodal,
+        );
+      } catch (error) {
+        if (
+          !params.onUnreadableFile ||
+          !error ||
+          typeof error !== "object" ||
+          !("code" in error) ||
+          (error.code !== "EACCES" && error.code !== "EPERM")
+        ) {
+          throw error;
+        }
+        const memoryPath = params.files
+          ? "memoryPath" in error && typeof error.memoryPath === "string"
+            ? error.memoryPath
+            : undefined
+          : path.relative(params.workspaceDir, file).replace(/\\/g, "/");
+        if (memoryPath === undefined) {
+          throw error;
+        }
+        params.onUnreadableFile(memoryPath, error.code);
+        return null;
+      }
     }),
     params.concurrency,
   );
@@ -82,30 +206,48 @@ export async function inspectMemorySourceState(params: {
     excludePaths?: readonly string[];
   };
   concurrency: number;
-  files?: MemoryWorkspaceFiles;
+  files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemorySourceInspection> {
   const skippedRoots = new Set<string>();
+  const unreadableDirectories = new Map<string, string | undefined>();
+  const unreadableFiles = new Map<string, string>();
   const entries = await resolveMemorySourceFileEntries({
     ...params,
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
+    onUnreadableDirectory: (directory, code) => unreadableDirectories.set(directory, code),
+    onUnreadableFile: (file, code) => unreadableFiles.set(file, code),
   });
   params.signal?.throwIfAborted();
   const indexedRows = await params.readIndexedRows();
   params.signal?.throwIfAborted();
-  const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
+  const retainedBy = createUnreadableMemoryRowRetention({
+    workspaceDir: params.workspaceDir,
+    settings: params.settings,
+    unreadableDirectories,
+    unreadableFiles,
+    listedPaths: new Set(entries.map((entry) => entry.path)),
+  });
+  const indexedByPath = new Map(
+    indexedRows.filter((row) => retainedBy(row.path) === undefined).map((row) => [row.path, row]),
+  );
+  const eligible = entries.length + indexedRows.length - indexedByPath.size;
   return {
     source: "memory",
     dirty:
       indexedByPath.size !== entries.length ||
       entries.some((entry) => indexedByPath.get(entry.path)?.hash !== entry.hash),
-    eligible: entries.length,
+    eligible,
     issues: [
-      ...(entries.length === 0 ? ["no eligible memory files found"] : []),
+      ...(eligible === 0 ? ["no eligible memory files found"] : []),
       ...Array.from(
         skippedRoots,
         (root) =>
           `extra path "${root}" is a symlink root; symlinked roots are not traversed, so configure its resolved absolute directory instead`,
       ),
+      ...Array.from(unreadableDirectories, ([directory, code]) =>
+        describeUnreadableMemoryDirectory(directory, code),
+      ),
+      ...Array.from(unreadableFiles, ([file, code]) => describeUnreadableMemoryFile(file, code)),
     ],
   };
 }

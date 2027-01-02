@@ -59,7 +59,8 @@ public enum OpenClawNativeStateSQLiteValueType: Equatable, Sendable {
 }
 
 public final class OpenClawNativeStateSQLite: @unchecked Sendable {
-    private static let maximumSupportedSchemaVersion: Int64 = 43
+    private static let maximumSupportedSchemaVersion: Int64 = 42
+    private static let withdrawnSchemaVersion: Int64 = 43
     private static let defaultBusyTimeoutMilliseconds: Int32 = 5000
 
     private struct SchemaObject: Hashable {
@@ -326,7 +327,7 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
                         "use a compatible app and run openclaw doctor --fix")
             case .macosPortGuardianRecords: break
             }
-            guard userVersion <= Self.maximumSupportedSchemaVersion else {
+            guard Self.supportsSchemaVersion(userVersion) else {
                 throw OpenClawNativeStateError("The shared state database requires a newer OpenClaw app")
             }
 
@@ -466,9 +467,13 @@ public final class OpenClawNativeStateSQLite: @unchecked Sendable {
         }
     }
 
+    private static func supportsSchemaVersion(_ version: Int64) -> Bool {
+        version <= self.maximumSupportedSchemaVersion || version == self.withdrawnSchemaVersion
+    }
+
     private func admitReadOnlySchema() throws {
         let version = try self.scalarInt64("PRAGMA user_version")
-        guard version <= Self.maximumSupportedSchemaVersion else {
+        guard Self.supportsSchemaVersion(version) else {
             throw OpenClawNativeStateError("The shared state database requires a newer OpenClaw app")
         }
         if version == 0 {

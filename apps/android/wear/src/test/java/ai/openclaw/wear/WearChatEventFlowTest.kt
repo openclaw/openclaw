@@ -73,6 +73,7 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowPendingIntent
 import org.robolectric.shadows.ShadowTextToSpeech
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -1116,6 +1117,36 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun freshOfflineNotificationRepliesKeepTheirRecoveryActions() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.sendFails = true
+      flow.sendErrorCode = "gateway_changed"
+      val manager = flow.replyToNotification("Meet at five")
+      val first = manager.activeNotifications.single()
+      flow.replyFromNotification(first.notification, "Bring the tickets")
+      assertEquals(2, manager.activeNotifications.size)
+      val second = manager.activeNotifications.single { it.tag != first.tag }
+      flow.replyFromNotification(manager.activeNotifications.single { it.tag == first.tag }.notification, "I will bring snacks")
+      assertEquals(3, manager.activeNotifications.size)
+      assertEquals(3, flow.sentRunIds.distinct().size)
+      val third = manager.activeNotifications.single { it.tag != first.tag && it.tag != second.tag }
+
+      flow.sendFails = false
+      for ((tag, text) in listOf(first.tag to "Meet at five", second.tag to "Bring the tickets", third.tag to "I will bring snacks")) {
+        flow.openReply(manager.activeNotifications.single { it.tag == tag }.notification)
+        val draft = checkNotNull(flow.vm.drafts.value[target])
+        assertEquals(text, draft.text)
+        assertTrue(flow.vm.sendReply(target, draft.text, draft))
+        flow.finishReply()
+        flow.emit("final")
+      }
+      assertTrue(manager.activeNotifications.isEmpty())
+      assertEquals(listOf("Meet at five", "Bring the tickets", "I will bring snacks", "Meet at five", "Bring the tickets", "I will bring snacks"), flow.sentMessages)
+    }
+
+  @Test
   fun offlineNotificationKeepsBothTextsUntilTheyFitInOneDraft() =
     withFlow { flow ->
       flow.observeMainActivity(WearLaunchTarget.Chat)
@@ -1161,6 +1192,37 @@ class WearChatEventFlowTest {
       }
     }
   }
+
+  @Test
+  fun offlineNotificationRemainsRecoverableWhenTheStoppedAppReconnects() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.vm.editDraft(target, "Ordinary draft")
+      val manager = flow.replyToNotification(phoneReachable = false)
+      flow.openReply(manager.activeNotifications.single().notification)
+      flow.backgroundApp()
+      flow.changeReachablePhone("phone-a")
+      flow.finishReply()
+      assertEquals(
+        "Ordinary draft",
+        flow.vm.drafts.value[target]
+          ?.text,
+      )
+      assertEquals(1, manager.activeNotifications.size)
+      assertTrue(flow.sentRunIds.isEmpty())
+
+      flow.returnToApp()
+      flow.finishReply()
+      val restored = checkNotNull(flow.vm.drafts.value[target])
+      assertEquals("Ordinary draft\n\nMy reply", restored.text)
+      assertTrue(manager.activeNotifications.isEmpty())
+      assertTrue(flow.vm.sendReply(target, restored.text, restored))
+      flow.finishReply()
+      flow.emit("final")
+      assertEquals(listOf("Ordinary draft\n\nMy reply"), flow.sentMessages)
+      assertNull(flow.vm.drafts.value[target])
+    }
 
   @Test
   fun offlineNotificationStaysSeparateUntilTheEarlierSendIsConfirmed() =
@@ -4530,16 +4592,21 @@ class WearChatEventFlowTest {
       )
 
       if (!phoneReachable) changeReachablePhone(null)
+      replyFromNotification(manager.activeNotifications.single().notification, text)
+      return manager
+    }
+
+    fun replyFromNotification(
+      card: Notification,
+      text: String,
+    ) {
       val input = Intent()
       RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, text) })
-      manager.activeNotifications
-        .single()
-        .notification.actions
-        .single()
+      card.actions
+        .single { !it.remoteInputs.isNullOrEmpty() }
         .actionIntent
         .send(app, 0, input)
       finishReply()
-      return manager
     }
 
     fun openReply(card: Notification) {
@@ -4653,6 +4720,20 @@ class WearChatEventFlowTest {
       intent: Intent? = null,
     ) {
       checkNotNull(replyObserver).newIntent(intent ?: Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+      settleApp()
+    }
+
+    fun backgroundApp() {
+      checkNotNull(replyObserver).pause().saveInstanceState(Bundle()).stop()
+      idle()
+    }
+
+    fun returnToApp() {
+      checkNotNull(replyObserver)
+        .restart()
+        .start()
+        .resume()
+        .visible()
       settleApp()
     }
 
@@ -5058,6 +5139,8 @@ class WearChatEventFlowTest {
       clientField.set(app, previousClient)
       repositoryField.set(app, previousRepository)
       originalScale?.let { Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, it) }
+      app.getSystemService(NotificationManager::class.java).cancelAll()
+      ShadowPendingIntent.reset()
     }
   }
 }

@@ -20,7 +20,7 @@ function readPath(root: unknown, path: string | undefined): unknown {
     if (!key) {
       return undefined;
     }
-    if (!isRecord(current) || !(key in current)) {
+    if (!isRecord(current) || !Object.hasOwn(current, key)) {
       return undefined;
     }
     current = current[key];

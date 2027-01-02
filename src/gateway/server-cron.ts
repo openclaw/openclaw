@@ -14,6 +14,7 @@ import { listConfiguredSessionStoreAgentIds } from "../config/sessions/targets.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
+import { resolveCronReportDestination } from "../cron/delivery-preview.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
 import { cronScriptFailureMetadata, cronScriptFailureOutcome } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
@@ -47,15 +48,16 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { truncateUtf16WithEllipsis } from "../shared/text-truncate.js";
 import { bindAgentDatabaseAdmissionRefusalReader } from "../state/agent-database-admission.js";
 import { watchConversationLearning } from "./conversation-learning.js";
-import { runCronCommandUnderSource, withCronHostProcessSource } from "./cron-command-source.js";
 import {
   createCronExitWatchers,
   type CronExitWatcherHandlers,
   type CronExitWatchers,
 } from "./cron-exit-watchers.js";
+import { runCronHostCommand, withCronHostProcess } from "./cron-host-process.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
-import { assertCronOwnerSignIn } from "./cron-operator-source.js";
+import { assertCronOwnerSignIn } from "./cron-owner-admission.js";
 import { createCronStreamWatchers, resolveStreamStopReason } from "./cron-stream-watchers.js";
+import { readOperatorRefusalCause } from "./operator-refusal.js";
 import {
   createScheduledGatewayRunner,
   fenceScheduledGatewayContextResolver,
@@ -347,7 +349,11 @@ export function buildGatewayCronService(params: {
     listConfiguredChannels: () => listConfiguredMessageChannels(getRuntimeConfig()),
     admitScheduledOccurrence: async ({ job }) => {
       await assertCronOwnerSignIn(job, scheduledGatewayContextResolver?.());
-      return await admitGatewayCronOccurrence(job, resolveCronAgent);
+      return await admitGatewayCronOccurrence(
+        job,
+        resolveCronAgent,
+        scheduledGatewayContextResolver,
+      );
     },
     ...(scriptRuntime ? { evaluateCronTrigger: scriptRuntime.evaluateTrigger } : {}),
     ...(defaultAgentId ? { defaultAgentId } : {}),
@@ -385,6 +391,15 @@ export function buildGatewayCronService(params: {
     runSessionEvent: (request) => runGatewayCronSessionEvent(request, resolveCronTarget, storePath),
     resolveOriginDeliveryContext: (opts) =>
       resolveGatewayCronOriginDeliveryContext(opts, resolveCronTarget),
+    resolveReportDestination: (job, plan) => {
+      const cfg = getRuntimeConfig();
+      return resolveCronReportDestination({
+        cfg,
+        job,
+        plan,
+        defaultAgentId: tryResolveAmbientOwnerAgentId(cfg),
+      });
+    },
     runSchedulerOwned,
     ...sessionEventDeps,
     ...createGatewayCronAgentDeps({
@@ -396,7 +411,7 @@ export function buildGatewayCronService(params: {
     }),
     runCommandJob: async (run) => {
       const { job, abortSignal, deliveryAttemptFence } = run;
-      const result = await runCronCommandUnderSource(run, scheduledGatewayContextResolver);
+      const result = await runCronHostCommand(run, scheduledGatewayContextResolver);
       const silent = result.replyDisposition === "silent";
       const completion = await finalizeCronCompletionAnnouncement({
         deliveryAttemptFence,
@@ -618,6 +633,9 @@ export function buildGatewayCronService(params: {
           });
         }
       } else if (evt.action === "finished") {
+        if (jobSnapshot?.schedule.kind === "on-exit" && jobSnapshot.enabled) {
+          void reconcileExitWatchers();
+        }
         if (jobSnapshot?.enabled === false) {
           void routeStreamWatcherMutation(evt.jobId, "finished").catch((err: unknown) => {
             cronLogger.warn(
@@ -642,12 +660,8 @@ export function buildGatewayCronService(params: {
   });
 
   const exitWatcherHandlers = {
-    runUnderSource: (job, sourceGuard, run) =>
-      withCronHostProcessSource(
-        { job, deliveryAttemptFence: null, sourceGuard },
-        scheduledGatewayContextResolver,
-        run,
-      ),
+    runAsOwner: (job, assertCurrent, run) =>
+      withCronHostProcess({ job, assertCurrent }, scheduledGatewayContextResolver, run),
     getDefaultAgentId: () => cron.getDefaultAgentId(),
     getJob: (id) => cron.getJob(id),
     getProcessSupervisor,
@@ -701,9 +715,17 @@ export function buildGatewayCronService(params: {
         controls.signal,
       );
     },
-    updateWatcherState: async (job, patch) =>
+    updateWatcherState: async (job, patch, senderNotOwner) =>
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         try {
+          const status = cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus;
+          if (
+            (senderNotOwner || readOperatorRefusalCause(patch.lastError)) &&
+            (patch.consecutiveErrors === 1 || status === "not-delivered")
+          ) {
+            const detail = senderNotOwner ? ({ kind: "sender-not-owner" } as const) : undefined;
+            await cron.recordExternalFailure(job.id, patch.lastError ?? "", {}, undefined, detail);
+          }
           return await cron.updateWithPrecondition(job.id, { state: patch }, (current) => {
             if (
               !current.enabled ||

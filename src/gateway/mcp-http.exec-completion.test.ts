@@ -27,6 +27,15 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { replaceSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
@@ -254,14 +263,23 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
     });
 
     const completionSurfaces: ToolSurface[] = [];
+    const retries: Array<{ permissionMode?: string; tools: string[]; write: unknown }> = [];
     const execute = vi
       .spyOn(cliExecution, "executePreparedCliRun")
       .mockImplementation(async (wake) => {
         wake.params.onExecutionPhase?.({ phase: "model_call_started" });
         expect(wake.params.sessionKey).toBe(sessionKey);
         expect(wake.params.prompt).toContain("exec-completion-proof");
-        completionSurfaces.push(await readToolSurface(wake, signal));
         const call = await connectPreparedTurn(wake, signal);
+        if (completionSurfaces.length > 0) {
+          retries.push({
+            permissionMode: wake.params.sessionEntry?.permissionMode,
+            tools: await readMcpToolNames(call),
+            write: await call("tools/call", writeCommand(`denied-${sessionId}.txt`, "forbidden")),
+          });
+          return { text: "Retry observed." };
+        }
+        completionSurfaces.push(await readToolSurface(wake, signal));
         const launches = vi.spyOn(getProcessSupervisor(), "spawn");
         const allowedName = `allowed-${sessionId}.txt`;
         const deniedName = `denied-${sessionId}.txt`;
@@ -330,7 +348,19 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
         expect(outcome.error).toContain("Session event permissions were restricted");
       }
       expect(completionSurfaces).toEqual([normalSurface]);
+      if (toolsAllow) {
+        await vi.waitFor(() => expect(retries).toHaveLength(1), { timeout: 10_000 });
+        const retry = expectDefined(retries[0], "retry after the permissions were restricted");
+        expect(retry.permissionMode).toBe("read-only");
+        expect(retry.tools).toContain("session_status");
+        expect(toolsAllow).toEqual(expect.arrayContaining(retry.tools));
+        expect(retry.write).toMatchObject({ status: 200, body: { result: { isError: true } } });
+        await expectMissing(`denied-${sessionId}.txt`);
+      }
     } finally {
+      const stop = captureExecRequestCancellation({ sessionKey });
+      stop.cancel();
+      await stop.settle();
       receipts.slice(receiptIndex).forEach((receipt) => receipt.cancel());
       await Promise.all(receipts.slice(receiptIndex).map((receipt) => receipt.settled));
       execute.mockRestore();
@@ -338,9 +368,18 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
   },
 );
 
-it("keeps the original request's process custody across CLI loopback callbacks", async ({
+it("keeps process custody and launch traces separate across CLI loopback callbacks", async ({
   signal,
+  onTestFinished,
 }) => {
+  const completions = new Map<string, DiagnosticTraceContext | undefined>();
+  onTestFinished(
+    onInternalDiagnosticEvent((event) => {
+      if (event.type === "exec.process.completed" && event.sessionKey) {
+        completions.set(event.sessionKey, event.trace);
+      }
+    }),
+  );
   const start = async (label: string) => {
     const sessionId = `mcp-custody-${label}`;
     const sessionKey = `agent:main:${sessionId}`;
@@ -388,7 +427,10 @@ it("keeps the original request's process custody across CLI loopback callbacks",
         }),
     );
     contexts.push(context);
-    const call = await connectPreparedTurn(context, signal);
+    const launch = createDiagnosticTraceContext();
+    const call = await runWithDiagnosticTraceContext(launch, () =>
+      connectPreparedTurn(context, signal),
+    );
     const result = await call("tools/call", {
       command: `node -e "const f=require('node:fs');f.writeFileSync('${label}.started','1');const t=setInterval(()=>{if(f.existsSync('${label}.release')){clearInterval(t);f.writeFileSync('${label}.effect','1')}},10)"`,
       background: true,
@@ -397,10 +439,10 @@ it("keeps the original request's process custody across CLI loopback callbacks",
     await vi.waitFor(async () =>
       expect(await fs.readFile(workspacePath(`${label}.started`), "utf8")).toBe("1"),
     );
+    return { sessionKey, launch };
   };
   try {
-    await start("selected");
-    await start("unrelated");
+    const launches = [await start("selected"), await start("unrelated")];
     const cancellation = captureExecRequestCancellation(
       {},
       (identity) => identity.initiatingPersonalOperator?.profileId === "selected",
@@ -414,6 +456,14 @@ it("keeps the original request's process custody across CLI loopback callbacks",
       expect(await fs.readFile(workspacePath("unrelated.effect"), "utf8")).toBe("1"),
     );
     await expectMissing("selected.effect");
+    await withinTest(
+      Promise.all(launches.map(({ sessionKey }) => waitForExecScope(sessionKey))),
+      signal,
+    );
+    await waitForDiagnosticEventsDrained();
+    for (const { sessionKey, launch } of launches) {
+      expect(completions.get(sessionKey)).toEqual(launch);
+    }
   } finally {
     for (const label of ["selected", "unrelated"]) {
       await fs.writeFile(workspacePath(`${label}.release`), "1");

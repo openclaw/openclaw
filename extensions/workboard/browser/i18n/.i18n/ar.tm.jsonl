@@ -87,6 +87,7 @@
 ["workboard.detailLastDispatch","Last dispatch","آخر إسناد","2026-10-14T14:21:17.537Z"]
 ["workboard.detailLastSeen","Last seen {time}","آخر ظهور {time}","2026-10-14T14:21:01.017Z"]
 ["workboard.detailNoSessionYet","No session yet","لا توجد جلسة بعد","2026-10-14T14:21:01.017Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","لم يتم تأكيد الملاحظة. تحقّق من النشاط قبل النشر مجددًا.","2027-01-01T04:32:51.743Z"]
 ["workboard.detailNotifications","Notifications","الإشعارات","2026-10-14T14:21:01.017Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} مرات ظهور","2026-10-14T14:21:01.017Z"]
 ["workboard.detailOpenManually","Open a session manually","فتح جلسة يدويًا","2026-10-14T14:21:01.017Z"]

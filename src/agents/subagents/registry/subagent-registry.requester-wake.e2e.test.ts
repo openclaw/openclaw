@@ -9,14 +9,30 @@ import {
 import { readDescendantSubagentFallbackReply } from "../../../cron/isolated-agent/subagent-followup.js";
 import { callGateway } from "../../../gateway/call.js";
 import { getAgentEventLifecycleGeneration, onAgentEvent } from "../../../infra/agent-events.js";
+import {
+  onTrustedInternalDiagnosticEvent,
+  runWithSubagentDiagnostics,
+} from "../../../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../../../infra/diagnostic-trace-context.js";
+import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
+import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { buildAgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
 import type { deliverAgentCommandResult } from "../../command/delivery.js";
+import { createAgentCommandLifecycle } from "../../command/lifecycle.js";
+import { startEmbeddedAttemptDiagnostics } from "../../embedded-agent-runner/run/attempt-setup.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
+import { createHarnessAttemptParams } from "../../harness/selection.test-support.js";
 import { createRequesterYieldCallback } from "../../openclaw-tools.requester-yield.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import "../spawn/subagent-spawn-model.mocks.shared.js";
@@ -386,6 +402,149 @@ describe("requester settle wake product flow", () => {
     getAgentCalls,
     wakeRequester,
   };
+
+  it.each(["lifecycle", "agent.wait"] as const)(
+    "parents a requester wake to the finished built-in run after its harness scope exits (%s)",
+    async (source) => {
+      const child = visibleChild("trace");
+      await activateRegistry();
+      const requesterTurnRunId = "requester-yield";
+      const terminal = createDeferred<GatewayResponse>();
+      const spawn = () => spawnVisibleChild({ ...child, requesterTurnRunId });
+      if (source === "agent.wait") {
+        const dispatch = callGatewayMock.getMockImplementation()!;
+        await callGatewayMock.withImplementation(
+          async (request) =>
+            request.method === "agent.wait" ? terminal.promise : dispatch(request),
+          spawn,
+        );
+        expect(callGatewayMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: "agent.wait",
+            params: expect.objectContaining({ runId: child.runId }),
+          }),
+        );
+        chatHistoryBySessionKey.set(child.childSessionKey, [
+          {
+            role: "assistant",
+            content: "attempt failed",
+            stopReason: "stop",
+            __openclaw: { runId: child.runId },
+          },
+        ]);
+      } else {
+        await spawn();
+      }
+      await createRequesterYieldTool(MAIN_REQUESTER_SESSION_KEY, requesterTurnRunId).execute(
+        "yield",
+        {},
+      );
+      await settleTurn(requesterTurnRunId, [child], true);
+      const { onAgentEvent: subscribe } = await vi.importActual<
+        typeof import("../../../infra/agent-events.js")
+      >("../../../infra/agent-events.js");
+      if (!lifecycleHandler) {
+        throw new Error("Missing registry listener");
+      }
+      onTestFinished(subscribe(lifecycleHandler));
+      const completed: DiagnosticTraceContext[] = [];
+      onTestFinished(
+        onTrustedInternalDiagnosticEvent((event) => {
+          if (event.type === "run.completed" && event.runId === child.runId && event.trace) {
+            completed.push(event.trace);
+          }
+        }),
+      );
+      const wakes: DiagnosticTraceContext[] = [];
+      const dispatch = callGatewayMock.getMockImplementation()!;
+      const admission = prepareSystemAgentRunAdmission(
+        getRuntimeConfig(),
+        child.runId,
+        "main",
+        "settle-test",
+      );
+      onTestFinished(() => admission.close());
+      const attempt = createHarnessAttemptParams(await admission.admit("embedded"));
+      const active = createReplyOperation({
+        sessionKey: MAIN_REQUESTER_SESSION_KEY,
+        sessionId: "sess-main",
+        resetTriggered: false,
+        target: captureSessionTarget({
+          sessionKey: MAIN_REQUESTER_SESSION_KEY,
+          storeScope: sessionStorePath,
+          agentId: "main",
+          incarnation: "sess-main",
+        }),
+      });
+      onTestFinished(() => active.complete());
+      const queued = createDeferred();
+      onTestFinished(
+        onSessionLifecycleEvent((event) => {
+          if (
+            event.reason === "agent.input.queued" &&
+            event.sessionKey === MAIN_REQUESTER_SESSION_KEY
+          ) {
+            queued.resolve();
+          }
+        }),
+      );
+      await callGatewayMock.withImplementation(
+        async (request) => {
+          if (
+            request.method === "agent" &&
+            request.params?.idempotencyKey?.startsWith("announce:requester-settle:")
+          ) {
+            wakes.push(createDiagnosticTraceContextFromActiveScope());
+          }
+          return dispatch(request);
+        },
+        async () => {
+          await runWithSubagentDiagnostics(
+            (runId) => runId === child.runId,
+            async () => {
+              runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () => {
+                startEmbeddedAttemptDiagnostics(attempt).emitCompleted(
+                  source === "agent.wait" ? "error" : "completed",
+                );
+              });
+              const lifecycle = createAgentCommandLifecycle({
+                runId: child.runId,
+                lifecycleGeneration: getAgentEventLifecycleGeneration,
+                startedAt: Date.now(),
+                state: { lifecycleEnded: false, lifecycleFinishing: false },
+              });
+              if (source === "agent.wait") {
+                lifecycle.emitBasicError(new Error("attempt failed"));
+              } else {
+                lifecycle.emitEnd({
+                  outcome: buildAgentRunTerminalOutcome({ status: "ok" }),
+                  metadata: { terminalReply: { disposition: "visible", text: "done" } },
+                });
+              }
+            },
+          );
+          if (source === "agent.wait") {
+            const result = {
+              status: "error",
+              error: "attempt failed",
+              startedAt: Date.now(),
+              endedAt: Date.now(),
+              terminalReply: { disposition: "visible", text: "attempt failed" },
+            };
+            terminal.resolve(result);
+          }
+          await queued.promise;
+          expect(wakes).toHaveLength(0);
+          active.complete();
+          await flushOwnedWork();
+        },
+      );
+      expect(completed).toHaveLength(1);
+      expect(wakes).toMatchObject([
+        { traceId: completed[0]!.traceId, parentSpanId: completed[0]!.spanId },
+      ]);
+    },
+  );
 
   it.each(["six-child DM batch", "nested three-child completion"])(
     "delivers a %s with execution-identity collection enabled",

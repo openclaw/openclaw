@@ -849,6 +849,11 @@ export async function packOpenClawPackageForDocker(
     "package-plugin-assets.mts",
     ["preparePackagedPluginAssets"],
   );
+  const sourceSandboxRuntime = await loadSourcePackageLifecycle(
+    sourcePath,
+    "package-sandbox-runtime.mts",
+    ["preparePackagedSandboxRuntime"],
+  );
   const sourceWorkerBundlePrepareLifecycle = packageOptions.prepareWorkerBundle
     ? null
     : await loadSourcePackageLifecycle(sourcePath, "package-worker-bundle.mts", [
@@ -886,6 +891,7 @@ export async function packOpenClawPackageForDocker(
   try {
     await prepareWorkerBundle(sourcePath);
     await sourcePluginAssets?.preparePackagedPluginAssets(sourcePath);
+    await sourceSandboxRuntime?.preparePackagedSandboxRuntime(sourcePath);
     console.error("==> Writing OpenClaw package inventory");
     await writePackageInventoryForDocker(sourcePath, packageOptions.runImpl ?? run);
 

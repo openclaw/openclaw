@@ -27,6 +27,7 @@ type MutableDownload = {
   suggestedFilename: () => string;
   saveAs: ReturnType<typeof vi.fn>;
   path?: () => Promise<string>;
+  page: () => unknown;
 };
 
 afterEach(() => {
@@ -119,6 +120,7 @@ function download(
     cancel: vi.fn(async () => {}),
     suggestedFilename: () => filename,
     saveAs,
+    page: () => ({ context: () => ({ browser: () => null }) }),
   };
 }
 

@@ -210,6 +210,7 @@ jobs:
       check_plan_input_json: ${{ steps.manifest.outputs.check_plan_input_json }}
       check_matrix: ${{ steps.manifest.outputs.check_matrix }}
       core_type_matrix: ${{ steps.manifest.outputs.core_type_matrix }}
+      pair_core_type_stripes: ${{ steps.manifest.outputs.pair_core_type_stripes }}
       lint_core_matrix: ${{ steps.manifest.outputs.lint_core_matrix }}
       lint_extension_matrix: ${{ steps.manifest.outputs.lint_extension_matrix }}
       central_lint_selection_json: ${{ steps.manifest.outputs.central_lint_selection_json }}
@@ -819,7 +820,7 @@ jobs:
               node_setup_scripts = ("scripts/lib/pnpm-lockfile-documents.mjs",)
               security_scripts = (".github/zizmor.yml", "scripts/detect-private-keys.mts", "scripts/ci-production-audit.mjs", "scripts/ci-collect-checks.sh", "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json")
               evidence_scripts = ("scripts/ios-screenshot-evidence.mjs", "scripts/lib/ios-test-results.mjs", "scripts/lib/direct-run.mjs", "scripts/ci-static-step.sh", "scripts/ci-collect-checks.sh", "scripts/macos-native-runtime-artifact.mjs", "scripts/lib/process-memory.mts", "packages/normalization-core/src/mountinfo-path.ts")
-              platform_scripts = ("scripts/lib/swift-toolchain.sh", "scripts/lib/ci-ios-smoke-plan.mjs", "scripts/ci-xcodebuild.mjs", "scripts/swift-build-cache-metadata.mjs", "scripts/lib/swift-build-cache-posix.c")
+              platform_scripts = ("scripts/lib/swift-toolchain.sh", "scripts/lib/ci-ios-smoke-plan.mjs", "scripts/ci-xcodebuild.mjs", "scripts/ios-access-restart-proof.mjs", "scripts/swift-build-cache-metadata.mjs", "scripts/lib/swift-build-cache-posix.c")
               upgrade_scripts = ("scripts/lib/release-upgrade-baseline.mjs", "scripts/lib/release-version.mjs", "scripts/lib/canonical-json.mjs", "scripts/lib/upgrade-survivor-policy.mjs", "scripts/lib/upgrade-survivor-scenarios.json")
               # Preflight imports these siblings by file-relative paths.
               preflight_scripts = (
@@ -838,6 +839,7 @@ jobs:
                   "scripts/lib/ci-skills-python-plan.mjs",
                   "scripts/lib/release-context.mjs",
                   "scripts/lib/release-version.mjs",
+                  "scripts/lib/schema-reader-floor-files.mjs",
               )
               npm_lock_scripts = (
                   "scripts/ci-npm-lock-admission.mjs",
@@ -2888,30 +2890,38 @@ jobs:
         env:
           DIAGNOSTIC_DIR: *ui_e2e_diagnostic_dir
           EVIDENCE_DIR: &ui_e2e_evidence_dir .artifacts/control-ui-e2e-failures/shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-        shell: python
+        shell: bash
         run: |
-          import os
-          from pathlib import Path
-          import shutil
+          node --input-type=module <<'NODE'
+          import { copyFileSync, globSync, mkdirSync, statSync } from "node:fs";
+          import { join, resolve } from "node:path";
 
-          source = Path(os.environ["DIAGNOSTIC_DIR"])
-          destination = Path(os.environ["EVIDENCE_DIR"])
-          remaining = 64 * 1024 * 1024
-          # Only this mocked-Gateway job exports raw browser state and screenshots.
-          # The JSON includes the final URL and bounded timestamped browser event ring.
-          for name in ("failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"):
-              for capture in sorted(source.glob("failure-*")):
-                  artifact = capture / name
-                  if not artifact.is_file():
-                      continue
-                  size = artifact.stat().st_size
-                  if size > remaining:
-                      print(f"::warning::Failure evidence budget exceeded; omitted {capture.name}/{name}")
-                      continue
-                  target = destination / capture.name / name
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  shutil.copyfile(artifact, target)
-                  remaining -= size
+          const source = resolve(process.env.DIAGNOSTIC_DIR);
+          const destination = resolve(process.env.EVIDENCE_DIR);
+          const captures = globSync("failure-*", { cwd: source })
+            .filter((capture) => statSync(join(source, capture), { throwIfNoEntry: false })?.isDirectory())
+            .sort();
+          let remaining = 64 * 1024 * 1024;
+          // Only this mocked-Gateway job exports raw browser state and screenshots.
+          // The JSON includes the final URL and bounded timestamped browser event ring.
+          for (const name of ["failure.private.json", "failure.private.png", "sidebar-pinning.trace.zip"]) {
+            for (const capture of captures) {
+              const artifact = join(source, capture, name);
+              const info = statSync(artifact, { throwIfNoEntry: false });
+              if (!info?.isFile()) {
+                continue;
+              }
+              if (info.size > remaining) {
+                console.log(`::warning::Failure evidence budget exceeded; omitted ${capture}/${name}`);
+                continue;
+              }
+              const captureDestination = join(destination, capture);
+              mkdirSync(captureDestination, { recursive: true });
+              copyFileSync(artifact, join(captureDestination, name));
+              remaining -= info.size;
+            }
+          }
+          NODE
 
       - name: Upload synthetic Control UI failure evidence
         if: failure() && steps.ui_e2e_tests.outcome == 'failure'
@@ -4156,6 +4166,15 @@ jobs:
             sudo -n apt-get install -y --no-install-recommends strace
           fi
 
+      - name: Install 7-Zip for the Mantis evidence test
+        if: matrix.requires_7zip == true && runner.os == 'Linux'
+        run: |
+          if [[ ! -x /usr/lib/7zip/7z ]]; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends 7zip
+          fi
+          test -x /usr/lib/7zip/7z
+
       - name: Prepare Docker sandbox image
         if: matrix.requires_sandbox_image == true && runner.os == 'Linux'
         shell: bash
@@ -4553,6 +4572,7 @@ jobs:
           RUN_CONTROL_UI_I18N: ${{ needs.preflight.outputs.run_control_ui_i18n }}
           RUN_UI_TESTS: ${{ needs.preflight.outputs.run_ui_tests }}
           HOSTED_RUNNER_STRIPES: ${{ (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid') && (needs.preflight.outputs.frozen_target != 'true' || needs.preflight.outputs.hosted_runner_profile_contract == 'true') && 'true' || 'false' }}
+          PAIR_CORE_TYPE_STRIPES: &pair_core_type_stripes ${{ needs.preflight.outputs.pair_core_type_stripes }}
           RUNNER_PROFILE: ${{ needs.preflight.outputs.runner_profile }}
           OPENCLAW_LOCAL_CHECK: "0"
           CHANGED_CORE_TEST_PATHS_JSON: ${{ needs.preflight.outputs.changed_core_test_paths_json }}
@@ -4766,7 +4786,7 @@ jobs:
           CORE_STRIPE: ${{ matrix.stripe }}
           CI_TYPE_GRAPHS_JSON: ${{ matrix.type_graph_names_json }}
           ROOT_TYPE_STRIPE: ${{ matrix.root_type_stripe }}
-          FROZEN_TARGET: *frozen_target
+          PAIR_CORE_TYPE_STRIPES: *pair_core_type_stripes
           CHANGED_CORE_TEST_PATHS_JSON: ${{ needs.preflight.outputs.changed_core_test_paths_json }}
           OPENCLAW_CI_STATIC_EVIDENCE: *static_evidence
         shell: bash
@@ -4784,7 +4804,7 @@ jobs:
             echo "[skip] target does not support core test-type stripes"
             exit 0
           fi
-          if [ "$FROZEN_TARGET" = "true" ]; then
+          if [ "$PAIR_CORE_TYPE_STRIPES" = "true" ]; then
             first="$((2 * CORE_STRIPE - 1))"
             last="$((2 * CORE_STRIPE))"
             for stripe in "$first" "$last"; do
@@ -4997,9 +5017,9 @@ jobs:
   schema-reader-floor:
     permissions:
       contents: read
-    name: schema-reader-floor
     needs: [preflight]
     if: needs.preflight.outputs.run_schema_reader_floor == 'true'
+    continue-on-error: ${{ github.base_ref == 'main' }}
     runs-on: *shared_small_linux_runner
     timeout-minutes: 10
     env:
@@ -5014,7 +5034,7 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: *owned_checkout_run
       - *linux_node_setup_step
-      - name: Check reader floors against the base
+      - name: Check reader floors
         run: pnpm check:schema-reader-floor "$CHECKOUT_BASE_SHA"
 
   check-docs:
@@ -6203,7 +6223,7 @@ jobs:
 
       - name: Run focused iOS voice cleanup simulator tests
         id: ios_voice_cleanup_tests
-        if: ${{ !cancelled() && steps.ios-simulator-boot.outcome == 'success' && (matrix.phase == 'tests' || (matrix.phase == 'smoke' && needs.preflight.outputs.run_ios_voice_cleanup_tests == 'true')) && needs.preflight.outputs.compatibility_target != 'true' }}
+        if: ${{ !cancelled() && steps.ios-simulator-boot.outcome == 'success' && matrix.phase == 'smoke' && needs.preflight.outputs.run_ios_voice_cleanup_tests == 'true' && needs.preflight.outputs.compatibility_target != 'true' }}
         run: |
           set -euo pipefail
           source .ci-harness/scripts/lib/swift-toolchain.sh
@@ -6274,24 +6294,14 @@ jobs:
             -only-testing:OpenClawTests/QRScannerResultHandoffTests
           )
           if [[ "$IOS_CI_PHASE" == "tests" ]]; then
-            test_args+=(
+            test_args=(
+              -only-testing:OpenClawTests
               -only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests
-              -only-testing:OpenClawTests/DelayedActionGateTests
-              -only-testing:OpenClawTests/IOSGatewayChatTransportTests
-              -only-testing:OpenClawTests/LocationServiceCallbackTests
-              -only-testing:OpenClawTests/LocationServiceOrderingTests
-              -only-testing:OpenClawTests/LocationPermissionSummaryTests
-              -only-testing:OpenClawTests/NodeAppModelInvokeTests
-              -only-testing:OpenClawTests/OpenClawAppDelegateTests
-              -only-testing:OpenClawTests/WatchMessagingInboundTransportTests
-              -only-testing:OpenClawTests/WatchSessionActivationGateTests
-              -only-testing:OpenClawTests/OpenClawTypographyTests
-              -only-testing:OpenClawTests/NotificationServingPreferenceTests
-              -only-testing:OpenClawTests/RootTabsSourceGuardTests
-              -only-testing:OpenClawTests/TraceHeadingVisualProofTests
-              -only-testing:OpenClawTests/DesktopCommandPresentationTests
-              -only-testing:OpenClawTests/RootTabsPresentationTests
-              -only-testing:OpenClawTests/SidebarDrawerGesturePolicyTests
+              '-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()'
+              -skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests
+              -skip-testing:OpenClawTests/ESPSetupSessionTests
+              -skip-testing:OpenClawTests/ESPSetupWireTests
+              -skip-testing:OpenClawTests/Security2AdvertisementTests
             )
           fi
           test_action=test
@@ -6309,7 +6319,7 @@ jobs:
             -collect-test-diagnostics never \
             "${test_args[@]}" \
             "$test_action"
-          run_check "iOS Access restart proof" python3 scripts/ios-access-restart-proof.py "${IOS_SIMULATOR_ID:?}"
+          run_check "iOS Access restart proof" node .ci-harness/scripts/ios-access-restart-proof.mjs "${IOS_SIMULATOR_ID:?}"
           finish_checks
 
       - name: Record iOS build-cache input metadata

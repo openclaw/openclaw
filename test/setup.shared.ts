@@ -1,3 +1,4 @@
+import "./vitest/vitest.bun-umask.ts";
 import "./vitest/vitest.sqlite-preload.mts";
 import { vi } from "vitest";
 import { installProcessWarningFilter } from "../src/infra/warning-filter.js";

@@ -94,9 +94,32 @@ enum ChatInlineCodeSwatchAttribute: AttributedStringKey {
 }
 #endif
 
+#if os(iOS)
+public struct OpenClawChatSessionLinkAvailability: Equatable {
+    let unavailable: Set<OpenClawChatSessionLink>
+    let check: @MainActor (URL) -> Bool?
+
+    public init(
+        unavailable: Set<OpenClawChatSessionLink>,
+        check: @escaping @MainActor (URL) -> Bool?)
+    {
+        self.unavailable = unavailable
+        self.check = check
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.unavailable == rhs.unavailable
+    }
+
+    @MainActor public func callAsFunction(_ url: URL) -> Bool? {
+        self.check(url)
+    }
+}
+#endif
+
 extension EnvironmentValues {
     #if os(iOS)
-    @Entry public var openClawChatSessionLinkAvailable: (@MainActor (URL) -> Bool?)?
+    @Entry public var openClawChatSessionLinkAvailable: OpenClawChatSessionLinkAvailability?
     #endif
     /// Message bodies turn file references into chips (web enables `fileLinks` only there).
     @Entry var openClawChatMarkdownFileLinks: Bool = false
@@ -181,6 +204,9 @@ enum ChatMarkdownInlineChips {
     private static let explicitPathPrefix = Self.regex(#"^(?:~/|\.{1,2}/|/|[A-Za-z]:[\\/])"#)
     private static let hostLocalHref = Self.regex(
         #"^(?:~/|/(?:Users|home|tmp|private/tmp|var/folders|private/var/folders)/|/[A-Za-z]:/|[A-Za-z]:[\\/])"#)
+    private static let encodedSeparator = Self.regex("%2[fF]|%5[cC]")
+    private static let windowsURLPath = Self.regex("^/[A-Za-z]:/")
+    private static let unsafePath = Self.regex(#"\p{Cc}|(?:^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])"#)
     private static let fileReferenceMarker = CharacterSet(charactersIn: "/\\:")
 
     /// ui/src/components/markdown-file-links.ts:40-94
@@ -208,6 +234,26 @@ enum ChatMarkdownInlineChips {
             return nil
         }
         return parsed
+    }
+
+    private static func relativeFileTarget(_ link: URL) -> FileTarget? {
+        guard link.scheme == nil, OpenClawChatSessionLink.parse(link, context: nil) == nil else { return nil }
+        let href = link.relativeString.removingPercentEncoding ?? link.relativeString
+        return self.fileTarget(href, authored: true) ??
+            (self.matches(self.hostLocalHref, href) ? self.splitLineSuffix(href) : nil)
+    }
+
+    private static func localFileTarget(_ link: URL) -> FileTarget? {
+        guard ["file", "sandbox"].contains(link.scheme?.lowercased()),
+              let parts = URLComponents(url: link, resolvingAgainstBaseURL: false),
+              ["", "localhost"].contains(parts.host?.lowercased() ?? "")
+        else { return nil }
+        let encoded = self.splitLineSuffix(parts.percentEncodedPath)
+        guard !self.matches(self.encodedSeparator, encoded.path),
+              var path = encoded.path.removingPercentEncoding
+        else { return nil }
+        if self.matches(self.windowsURLPath, path) { path.removeFirst() }
+        return self.matches(self.unsafePath, path) ? nil : FileTarget(path: path, line: encoded.line)
     }
 
     private static func isAllowlistedBareFilename(_ raw: String, _ bare: NSRegularExpression) -> Bool {
@@ -490,11 +536,7 @@ enum ChatMarkdownInlineChips {
                 guard generated || (plainLabel && (label == "#\(item.number)" || label == item.reference))
                 else { continue }
                 chips.append(Chip(range: range, mark: .github(kind: item.kind, url: link, label: item.reference)))
-            } else if link.scheme == nil, OpenClawChatSessionLink.parse(link, context: nil) == nil {
-                let href = link.relativeString.removingPercentEncoding ?? link.relativeString
-                let target = self.fileTarget(href, authored: true) ??
-                    (self.matches(self.hostLocalHref, href) ? self.splitLineSuffix(href) : nil)
-                guard let target else { continue }
+            } else if let target = self.localFileTarget(link) ?? self.relativeFileTarget(link) {
                 // Authored labels stay as written.
                 chips.append(Chip(range: range, mark: .file(ChatInlineFileReference(
                     path: target.path,
@@ -625,10 +667,9 @@ enum ChatMarkdownInlineChips {
         guard let size = fonts?.size, let textStyle = fonts?.relativeTo else { return source }
         let ink = fonts.flatMap(\.ink)
         let reading = OpenClawChatTypography.Reading.self
-        let codeInset = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
-            .scaledValue(for: size * reading.inlineCodeInset)
-        let swatchSize = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
-            .scaledValue(for: size * ChatInlineCodeSwatch.scale)
+        var metrics: UIFontMetrics?
+        var codeInset: CGFloat?
+        var swatchSize: CGFloat?
         var output = source
         for run in source.runs {
             let isLink = run.link != nil
@@ -656,16 +697,36 @@ enum ChatMarkdownInlineChips {
             // The face now carries these; left in place the system would apply its own on top.
             output[run.range].inlinePresentationIntent = intent.subtracting([.code, .stronglyEmphasized, .emphasized])
             guard ink != nil, isCode, run.link == nil, !run.range.isEmpty else { continue }
-            output[run.range][ChatInlineCodeInsetAttribute.self] = codeInset
-            let swatch = ChatInlineCodeSwatchAttribute.color(for: source[run.range]).map {
-                ChatInlineCodeSwatch(color: $0, size: swatchSize)
+            let resolvedCodeInset: CGFloat
+            if let codeInset {
+                resolvedCodeInset = codeInset
+            } else {
+                let resolvedMetrics = metrics ?? UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
+                metrics = resolvedMetrics
+                let computed = resolvedMetrics.scaledValue(for: size * reading.inlineCodeInset)
+                codeInset = computed
+                resolvedCodeInset = computed
+            }
+            output[run.range][ChatInlineCodeInsetAttribute.self] = resolvedCodeInset
+            let swatch = ChatInlineCodeSwatchAttribute.color(for: source[run.range]).map { color in
+                let resolvedSwatchSize: CGFloat
+                if let swatchSize {
+                    resolvedSwatchSize = swatchSize
+                } else {
+                    let resolvedMetrics = metrics ?? UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
+                    metrics = resolvedMetrics
+                    let computed = resolvedMetrics.scaledValue(for: size * ChatInlineCodeSwatch.scale)
+                    swatchSize = computed
+                    resolvedSwatchSize = computed
+                }
+                return ChatInlineCodeSwatch(color: color, size: resolvedSwatchSize)
             }
             if let swatch { output[run.range][ChatInlineCodeSwatchAttribute.self] = swatch }
             let last = output.characters.index(before: run.range.upperBound)
-            output[last..<run.range.upperBound].kern = codeInset + (swatch?.advance ?? 0)
+            output[last..<run.range.upperBound].kern = resolvedCodeInset + (swatch?.advance ?? 0)
             if run.range.lowerBound > output.startIndex {
                 let before = output.characters.index(before: run.range.lowerBound)
-                output[before..<run.range.lowerBound].kern = codeInset
+                output[before..<run.range.lowerBound].kern = resolvedCodeInset
             }
         }
         return output

@@ -29,8 +29,13 @@ const promptGateUrl = process.argv
   .find((value) => value.startsWith("--prompt-gate-url="))
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
+const captureRefreshLaunchId = process.argv.slice(3).includes("--capture-refresh-launch-id");
 const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
 const antigravity = process.argv.slice(3).includes("--antigravity");
+const outputChunks = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--output-chunks="))
+  ?.slice("--output-chunks=".length);
 const generationError = process.argv
   .slice(3)
   .find((value) => value.startsWith("--generation-error="))
@@ -241,10 +246,28 @@ agent()
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
+    if (outputChunks) {
+      for (const text of JSON.parse(outputChunks)) {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update:
+            text === "tool"
+              ? {
+                  sessionUpdate: "tool_call",
+                  toolCallId: "tool-1",
+                  title: "Read an example",
+                  kind: "read",
+                  status: "completed",
+                }
+              : { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        });
+      }
+      return { stopReason: "end_turn" };
+    }
     if (generationError && state.history.length === 1) {
       const sendUpdate = (update) =>
         client.notify(methods.client.session.update, { sessionId, update });
-      if (generationError === "failed") {
+      if (["failed", "quota", "unknown-model"].includes(generationError)) {
         await sendUpdate({
           sessionUpdate: "tool_call",
           toolCallId: "tool-1",
@@ -265,6 +288,21 @@ agent()
           messageId,
           content: { type: "text", text },
         });
+      if (generationError === "quota") {
+        await sendText(
+          "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 53m20s.\n",
+          "step-2",
+        );
+        return { stopReason: "end_turn" };
+      }
+      if (generationError === "unknown-model") {
+        await sendText(
+          "\n⚠ agent executor error: generating and executing: unknown model key ",
+          "step-2",
+        );
+        await sendText("MODEL_PLACEHOLDER_M123: model not found\n", "step-2");
+        return { stopReason: "end_turn" };
+      }
       const prose = generationError === "quoted" ? "```text" : "Partial answer.";
       const proseMessageId = ["quoted", "prose"].includes(generationError) ? "step-2" : "step-1";
       await sendText(prose, proseMessageId);
@@ -304,7 +342,15 @@ agent()
         sessionUpdate: "agent_message_chunk",
         content: {
           type: "text",
-          text: holdPromptReply ? "First chunk" : JSON.stringify({ sessionId, ...state }),
+          text: holdPromptReply
+            ? "First chunk"
+            : JSON.stringify({
+                sessionId,
+                ...state,
+                ...(captureRefreshLaunchId && {
+                  refreshLaunchId: process.env.ACPX_REFRESH_LAUNCH_ID ?? null,
+                }),
+              }),
         },
       },
     });

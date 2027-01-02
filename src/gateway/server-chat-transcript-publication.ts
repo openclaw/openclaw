@@ -23,6 +23,14 @@ type PendingPublication = {
   terminal?: () => void;
 };
 
+export function readSavedAssistantItemIds(event: InternalSessionTranscriptUpdate): string[] {
+  if (getTranscriptMessageRole(event.message) !== "assistant") {
+    return [];
+  }
+  const mirrorKey = readTranscriptMessageIdempotencyKey(event.message);
+  return [...(event.assistantItemIds ?? []), ...(mirrorKey ? [mirrorKey] : [])];
+}
+
 export function createChatTranscriptPublication(params: {
   chatRunState: ChatRunState;
   agentRunSeq: Map<string, number>;
@@ -129,8 +137,7 @@ export function createChatTranscriptPublication(params: {
       const context = getAgentRunContext(sourceRunId);
       const sessionKey = link?.sessionKey ?? context?.sessionKey;
       const source = readAgentAssistantSource(event.message);
-      const mirrorKey = readTranscriptMessageIdempotencyKey(event.message);
-      const itemIds = [...(event.assistantItemIds ?? []), ...(mirrorKey ? [mirrorKey] : [])];
+      const itemIds = readSavedAssistantItemIds(event);
       const content = asNullableRecord(event.message)?.content;
       if (
         event.messageId !== undefined &&

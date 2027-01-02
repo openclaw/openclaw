@@ -26,6 +26,7 @@ import { buildSessionParentLink } from "../config/sessions/session-entry-lineage
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
+import { SessionForkTooLargeError } from "../config/sessions/session-mutation-conflict-error.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -129,6 +130,7 @@ import {
   resolveGatewaySessionStoreTargetInWorker,
 } from "./session-utils-store-worker.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import { isPersistentSidebarSession } from "./sessions-patch-lifecycle-flags.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 
 export class SessionCreationNotCommittedError extends Error {
@@ -245,7 +247,11 @@ async function createGatewaySessionInScope(
   if (params.initialEntry?.pluginOwnerId && !authorizedPluginCreation) {
     return invalidSessionRequest("trusted plugin session owner is not authorized");
   }
-  const explicitTarget = await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
+  const explicitTarget =
+    params.requestedTarget?.canonicalKey === explicitTargetKey &&
+    params.requestedTarget?.agentId === agentId
+      ? params.requestedTarget
+      : await readRequestedSessionCreateTarget(params, agentId, explicitTargetKey);
   const initialTargetEntry = explicitTarget?.entry;
   if (params.deferInitialization && initialTargetEntry) {
     return invalidSessionRequest("deferred initialization requires a new ordinary session");
@@ -442,6 +448,8 @@ async function createGatewaySessionInScope(
           sessionId: creatorSessionId,
           requesterSenderIsOwner: params.creation?.requesterSenderIsOwner === true,
           spawnDepth: params.spawnDepth ?? 1,
+          ...(params.creation?.startedByAutomation ? { startedByAutomation: true as const } : {}),
+          ...(params.creation?.scopeLimit ? { scopeLimit: params.creation.scopeLimit } : {}),
         }
       : undefined;
   const spawnToolPolicy = resolveSpawnPolicy(params, canonicalParentSessionKey, parentSessionEntry);
@@ -937,6 +945,22 @@ async function createGatewaySessionInScope(
           }),
           ...(createdNewEntry && params.sidebarRoot ? { sidebarRoot: true } : {}),
         };
+        if (
+          createdNewEntry &&
+          params.nestUnderParent &&
+          explicitParentSessionKey &&
+          currentParentSessionEntry &&
+          parentSelectedAgentId === target.agentId &&
+          !entry.category &&
+          isPersistentSidebarSession(params.cfg, target.canonicalKey, entry) &&
+          isPersistentSidebarSession(
+            params.cfg,
+            explicitParentSessionKey,
+            currentParentSessionEntry,
+          )
+        ) {
+          entry.$sidebarParentKey = explicitParentSessionKey;
+        }
         let validateAccountModel: (() => ErrorShape | undefined) | undefined;
         if (params.fork !== true) {
           if (createdNewEntry && !entry.authProfileOverride && personalAccountDefaults) {
@@ -1088,7 +1112,10 @@ async function createGatewaySessionInScope(
         ...(runtimeCwd ? { cwd: runtimeCwd } : {}),
       },
     ).catch((error: unknown) => {
-      if (error instanceof Error && error.name === "SessionLabelConflictError") {
+      if (
+        error instanceof SessionForkTooLargeError ||
+        (error instanceof Error && error.name === "SessionLabelConflictError")
+      ) {
         return { ...invalidSessionRequest(error.message), phase: "entry" as const };
       }
       throw error;
