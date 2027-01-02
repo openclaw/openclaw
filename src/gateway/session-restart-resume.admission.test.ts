@@ -497,6 +497,18 @@ it.each([
   },
   {
     kind: "channel-owner",
+    chat: "batched Discord messages",
+    source: {
+      ...answered,
+      originatingChannel: "discord",
+      originatingReplyToMode: "batched",
+      originatingReplyThreading: { implicitCurrentMessage: "allow" },
+      recoveryRoute: { channel: "discord", to: "user:1", accountId: "default" },
+    },
+    run: { messageProvider: "discord", inputProvenance: { kind: "external_user" } },
+  },
+  {
+    kind: "channel-owner",
     chat: "a turn that already resumed once",
     source: { ...answered, messageId: "synthetic-event" },
     requester: { replyToId: "1.1" },
@@ -510,7 +522,7 @@ it.each([
   },
 ] as const)(
   "saves a $kind sender's access and reply target when an approved opening message from $chat is committed by its recorder",
-  ({ kind, source, replyToId, requester }) =>
+  ({ kind, source, replyToId, requester, run }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -586,6 +598,7 @@ it.each([
         followupRun.originatingChannel = "webchat";
         followupRun.toolsAllow = ["read"];
         Object.assign(followupRun, source);
+        Object.assign(followupRun.run, run);
         if (requester) {
           Object.assign(followupRun.run, {
             inputProvenance: { kind: "internal_system", sourceTool: "restart" },

@@ -196,9 +196,8 @@ export async function recordRestartResumeFailure(params: {
     const idempotencyKey =
       `main-session-restart-recovery:refused:${entry.sessionId}:${noteRunId}` as const;
     const isCurrent = () => !signal.aborted;
-    const thread = { threadId, replyToId: turnRoute?.replyToId };
     void noteContext?.lifecycleRuntime
-      ?.sendNotice({ channel, to, accountId, ...thread, text, idempotencyKey, isCurrent })
+      ?.sendNotice({ channel, to, accountId, threadId, text, idempotencyKey, isCurrent })
       .catch(() => log.warn("Could not deliver restart refusal note"));
   }
 }

@@ -140,7 +140,8 @@ export function createReplyInputAdmission(params: {
                 ...followupRun.recoveryRoute,
                 replyToId: followupRun.run.internalEventExecution
                   ? followupRun.run.internalEventExecution.restartRequester?.replyToId
-                  : followupRun.originatingReplyToId
+                  : followupRun.originatingReplyToId ||
+                      followupRun.recoveryRoute.channel !== "slack"
                     ? undefined
                     : resolveFollowupReplyAnchor(followupRun),
               },
