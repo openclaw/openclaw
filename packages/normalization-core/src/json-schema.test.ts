@@ -5,6 +5,22 @@ import {
 import { Compile } from "typebox/schema";
 import { expect, it } from "vitest";
 
+it("preserves escaped backslashes when repairing Unicode patterns", () => {
+  for (const [pattern, expected] of [
+    [String.raw`^[^\\/]+\:[^\\/]+$`, String.raw`^[^\\/]+:[^\\/]+$`],
+    [String.raw`^[^\\:]+\:[^\\:]+$`, String.raw`^[^\\:]+:[^\\:]+$`],
+    [String.raw`^[^\\\/]+\:[^\\\:]+$`, String.raw`^[^\\/]+:[^\\:]+$`],
+  ] as const) {
+    const normalized = normalizeJsonSchemaForTypeBox({ type: "string", pattern });
+    expect(normalized).toMatchObject({ pattern: expected });
+    const validator = Compile(normalized);
+    expect(validator.Check("a:b")).toBe(true);
+    expect(validator.Check("a\\b:c")).toBe(false);
+    const object = normalizeJsonSchemaForTypeBox({ patternProperties: { [pattern]: true } });
+    expect(object).toEqual({ patternProperties: { [expected]: true } });
+  }
+});
+
 it("repairs colliding patterns without losing __proto__", () => {
   const normalized = normalizeJsonSchemaForTypeBox({
     type: "object",
