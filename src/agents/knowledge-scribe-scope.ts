@@ -49,8 +49,12 @@ export function readConversationScribeScope(prompt: string) {
   }
   const lines = outsideFences(text.join("\n"));
   const fallback = indented.flatMap(outsideFences);
-  const start = lines.findIndex((line) => /^ {0,3}Settings:\s*$/.test(line));
-  const end = lines.findIndex((line, i) => i > start && /^ {0,3}Steps:\s*$/.test(line));
+  // A list item can contain its own Settings and Steps example. Prefer the
+  // outer block and only let Steps at its level close it.
+  const outer = lines.findIndex((line) => /^Settings:\s*$/.test(line));
+  const start = outer >= 0 ? outer : lines.findIndex((line) => /^ {1,3}Settings:\s*$/.test(line));
+  const steps = outer >= 0 ? /^Steps:\s*$/ : /^ {0,3}Steps:\s*$/;
+  const end = lines.findIndex((line, i) => i > start && steps.test(line));
   const section = start < 0 ? lines : lines.slice(start + 1, end < 0 ? undefined : end);
   function entries(pattern: RegExp) {
     const matches = (line: string) => pattern.test(line.trimStart());
@@ -69,12 +73,12 @@ export function readConversationScribeScope(prompt: string) {
     throw new ConversationScribeScopeError();
   }
   const limit = /^- Each run: learn up to (\d+) pending conversations\.[ \t]*$/;
-  const limits = [...new Set(entries(limit).map((line) => Number(limit.exec(line)?.[1])))];
+  const firstLimit = entries(limit)[0];
   return {
     activeOnly: settings[1] === "active only",
     range: settings[2],
     days: settings[3],
-    batch: limits.length === 1 ? limits[0] : 0,
+    batch: firstLimit ? Number(limit.exec(firstLimit)?.[1]) : 0,
   };
 }
 
