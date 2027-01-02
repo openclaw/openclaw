@@ -62,8 +62,10 @@ export function configIncludesDraftEdits(
 
 export function configIncludesPatch(config: unknown, patch: unknown): boolean {
   return isRecord(config) && isRecord(patch)
-    ? Object.entries(patch).every(([key, value]) =>
-        value === null ? !Object.hasOwn(config, key) : configIncludesPatch(config[key], value),
+    ? Object.entries(patch).every(
+        ([key, value]) =>
+          value === undefined ||
+          (value === null ? !Object.hasOwn(config, key) : configIncludesPatch(config[key], value)),
       )
     : stableStringify(config) === stableStringify(patch);
 }

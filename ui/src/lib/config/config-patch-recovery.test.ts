@@ -196,9 +196,11 @@ describe("config patch recovery", () => {
       }
       const before = state.configSnapshot;
       response.resolve();
-      await expect(patch).resolves.toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
       expect(state.configSnapshot).toBe(before);
       expect(state).toMatchObject({ configNeedsApply: false, configRaw: '{ "count": 7 }\n' });
+      runtimeConfig.dispose();
+      await expect(patch).resolves.toBe(false);
     },
   );
   it.each([
@@ -631,16 +633,16 @@ describe("config patch recovery", () => {
       }
       return dropped.promise;
     });
-    const { client, runtimeConfig, publish } = await createRecoveryCapability(request);
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
     const settled = vi.fn();
     const result = runtimeConfig.patchFromSnapshot(() => ({ options: { raw, note: "Edit" } }));
     void result.then(settled);
     await vi.advanceTimersByTimeAsync(0);
-    publish(client, false);
+    publish(false);
     dropped.reject(new Error("socket closed"));
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).not.toHaveBeenCalled();
-    publish(client, true);
+    publish(true);
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toHaveBeenCalledWith(saved);
     expectCalls(request, "config.patch", 1);
@@ -652,13 +654,13 @@ describe("config patch recovery", () => {
       const response = await server.request(method, params);
       return method === "config.patch" ? dropped.promise : response;
     });
-    const { client, runtimeConfig, publish } = await createRecoveryCapability(request);
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
     const result = runtimeConfig.patch(disableFeature);
     await vi.advanceTimersByTimeAsync(0);
-    publish(client, false);
+    publish(false);
     dropped.reject(new Error("socket closed"));
     await vi.advanceTimersByTimeAsync(0);
-    publish({ ...client } as GatewayBrowserClient, true);
+    publish(true, configHarness(request, true).client);
     await expect(result).resolves.toBe(false);
     expectCalls(request, "config.patch", 1);
   });

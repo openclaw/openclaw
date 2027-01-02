@@ -558,10 +558,10 @@ export function createConfigWriteCoordinator({
   const patches = createConfigPatchCoordinator({
     state,
     reconcileDraft: reconcileAutoSaveDraftConnection,
-    readAfterReconnect: async () => {
+    readAfterReconnect: async (client) => {
       do {
         await (state.connected || connectionWake.promise);
-        if (state.connected && !(await refreshSnapshot())) {
+        if (state.connected && state.client === client && !(await refreshSnapshot())) {
           await currentConfigRead(state)?.settled;
         }
       } while (!state.connected && !isDisposed());

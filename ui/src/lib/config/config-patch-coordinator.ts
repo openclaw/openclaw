@@ -17,7 +17,7 @@ export function createConfigPatchCoordinator(options: {
   dispatch: (task: (onSubmitted: ConfigSubmissionObserver) => Promise<boolean>) => Promise<boolean>;
   appliedRefresh: AppliedConfigRefresh;
   reconcileDraft: () => void;
-  readAfterReconnect: () => Promise<void>;
+  readAfterReconnect: (client: RuntimeConfigState["client"]) => Promise<void>;
   scheduleAutoSave: () => void;
 }) {
   const { state } = options;
@@ -57,11 +57,10 @@ export function createConfigPatchCoordinator(options: {
               onFailureReported?.();
             }
           } else {
-            const patch: unknown = JSON.parse(JSON.stringify(resolved.options.raw));
             confirmLost = async () => {
-              await options.readAfterReconnect();
+              await options.readAfterReconnect(client);
               const config = resolveEditableSnapshotConfig(state.configSnapshot);
-              return state.client === client && configIncludesPatch(config, patch);
+              return state.client === client && configIncludesPatch(config, resolved.options.raw);
             };
           }
           return patched;
