@@ -9,6 +9,7 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import type { WebMediaResult } from "openclaw/plugin-sdk/web-media";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./blocks.test-helpers.js";
+import { trackSlackDraftMessage } from "./draft-message-boundaries.js";
 import {
   clearSlackThreadParticipationCache,
   hasSlackThreadParticipation,
@@ -215,6 +216,29 @@ describe("sendMessageSlack file upload with user IDs", () => {
     expect(client.files.completeUploadExternal).toHaveBeenCalledOnce();
     expect(client.chat.postMessage).toHaveBeenCalledOnce();
     expect(hasRepliedRef.value).toBe(true);
+  });
+
+  it("reports an own message by its Slack timestamp and not by an uploaded file ID", async () => {
+    const onOwnMessage = vi.fn();
+    const threadTs = "171234.100";
+    const tracker = trackSlackDraftMessage({
+      channelId: "C123CHAN",
+      threadTs,
+      deliveryThreadTs: threadTs,
+      onInterveningMessage: vi.fn(),
+      onOwnMessage,
+    });
+    tracker.setMessageTs("171234.200");
+    try {
+      await sendUpload(client, { threadTs });
+      expect(client.files.completeUploadExternal).toHaveBeenCalledOnce();
+      expect(onOwnMessage).not.toHaveBeenCalled();
+      await sendUpload(client, { threadTs, mediaUrl: undefined });
+      expect(client.chat.postMessage).toHaveBeenCalledOnce();
+      expect(onOwnMessage).toHaveBeenCalledOnce();
+    } finally {
+      tracker.stop();
+    }
   });
 
   it("marks account_inactive from files.getUploadURLExternal as a permanent non-dispatch", async () => {

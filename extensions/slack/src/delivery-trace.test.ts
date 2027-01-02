@@ -32,6 +32,7 @@ import {
   createSlackSessionStoreFixture,
 } from "./monitor/message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./monitor/message-handler/types.js";
+import { sendMessageSlack } from "./send.js";
 import { setSlackSessionStatus } from "./session-status.js";
 import { markSlackStreamsStopped } from "./streaming.js";
 
@@ -1228,6 +1229,106 @@ describe("slack delivery trace goldens", () => {
         assertNoRuntimeError: () => expect(traceRuntimeError).not.toHaveBeenCalled(),
       }),
   );
+
+  describe("with the agent's own message in the thread", () => {
+    const answer = "Both files have been checked.";
+    const sendOwnMessage = (options: Partial<Parameters<typeof sendMessageSlack>[2]> = {}) =>
+      sendMessageSlack(`channel:${CHANNEL_ID}`, "Checking the second file.", {
+        cfg: { channels: { slack: { enabled: true } } },
+        token: "xoxb-trace",
+        threadTs: INBOUND_TS,
+        ...options,
+      });
+    const runWithOwnMessage = async (options: Parameters<typeof runSlackTrace>[1]) => {
+      const events = await runSlackTrace("progress-native-unified", {
+        steps: turnSteps(
+          { kind: "tool-progress", name: "read", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          { kind: "tool-progress", name: "read", phase: "result" },
+          { kind: "final", text: answer },
+        ),
+        ...options,
+      });
+      expect(collectSlackWireTexts(events).filter((text) => text.includes(answer))).toHaveLength(1);
+      expect(wirePayloads(events, "chat.stopStream")).toHaveLength(1);
+      expect(traceRuntimeError).not.toHaveBeenCalled();
+      return {
+        order: events
+          .map((event) => event.kind)
+          .filter((kind) => ["chat.startStream", "chat.postMessage"].includes(kind)),
+        posts: wirePayloads(events, "chat.postMessage"),
+      };
+    };
+    const button = {
+      type: "button",
+      action_id: "continue",
+      text: { type: "plain_text", text: "Continue" },
+    } as const;
+
+    it.each([
+      { post: "a note", send: () => sendOwnMessage() },
+      {
+        post: "a question with buttons",
+        send: () => sendOwnMessage({ blocks: [{ type: "actions", elements: [button] }] }),
+      },
+      {
+        post: "the first part of a note that then fails",
+        send: async () => {
+          const { chat } = traceState.client as {
+            chat: { postMessage: (args: Record<string, unknown>) => Promise<unknown> };
+          };
+          const post = chat.postMessage;
+          let calls = 0;
+          chat.postMessage = async (args) => {
+            calls += 1;
+            if (calls === 2) {
+              throw new Error("connection lost");
+            }
+            return await post(args);
+          };
+          await expect(sendOwnMessage({ textLimit: 12 })).rejects.toThrow("connection lost");
+        },
+      },
+    ])("puts the final answer below $post", async ({ send }) => {
+      const { order, posts } = await runWithOwnMessage({
+        beforeStep: async (step) => {
+          if (step.kind === "final") {
+            await send();
+          }
+        },
+      });
+      expect(order).toEqual(["chat.startStream", "chat.postMessage", "chat.postMessage"]);
+      expect(posts[1]).toMatchObject({ thread_ts: INBOUND_TS, text: answer });
+    });
+
+    it("keeps the final answer in the card after a note outside the thread", async () => {
+      const { order } = await runWithOwnMessage({
+        beforeStep: async (step) => {
+          if (step.kind === "final") {
+            await sendOwnMessage({ threadTs: undefined });
+          }
+        },
+      });
+      expect(order).toEqual(["chat.startStream", "chat.postMessage"]);
+    });
+
+    it("keeps the final answer in a card that Slack creates after the note", async () => {
+      const { order } = await runWithOwnMessage({
+        configure: () => {
+          const { users } = traceState.client as {
+            users: { info: (args: Record<string, unknown>) => Promise<unknown> };
+          };
+          const info = users.info;
+          users.info = async (args) => {
+            users.info = info;
+            await sendOwnMessage();
+            return await info(args);
+          };
+        },
+      });
+      expect(order).toEqual(["chat.postMessage", "chat.startStream"]);
+    });
+  });
 
   it("removes a progress card detached by a later human message", async () => {
     let progressEvents = 0;

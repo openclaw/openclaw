@@ -65,6 +65,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     streamLedger: new SlackStreamMessageLedger(streamRowLimit),
     ...boundaryState,
     streamInterrupted: false,
+    ownMessageBelowStream: false,
     nativeProgressStreamStartPromise: null as Promise<SlackStreamSession | null> | null,
     nativeProgressStreamThreadTs: undefined as string | undefined,
     streamFailed: false,
@@ -79,6 +80,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       "threadTs" | "text" | "chunks" | "taskDisplayMode"
     >,
   ) => {
+    state.ownMessageBelowStream = false;
     const boundary = trackSlackDraftMessage({
       accountId: account.accountId,
       teamId: prepared.eventScope?.teamId,
@@ -87,6 +89,9 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       deliveryThreadTs: params.threadTs,
       onInterveningMessage: () => {
         state.streamInterrupted = true;
+      },
+      onOwnMessage: () => {
+        state.ownMessageBelowStream = true;
       },
     });
     state.streamBoundary = boundary;

@@ -12,7 +12,10 @@ type SlackDraftConversation = {
 type ActiveSlackDraft = {
   messageTs?: string;
   latestHumanMessageTs?: string;
+  latestOwnMessageTs?: string;
+  deliveryThreadTs?: string;
   onInterveningMessage: () => void;
+  onOwnMessage?: () => void;
   onThreadReply?: () => string | undefined;
 };
 
@@ -43,7 +46,7 @@ function isLaterSlackMessage(candidate: string, current: string): boolean {
 }
 
 export function trackSlackDraftMessage(
-  conversation: SlackDraftConversation & ActiveSlackDraft & { deliveryThreadTs?: string },
+  conversation: SlackDraftConversation & ActiveSlackDraft,
 ): SlackDraftMessageTracker {
   const keys = [conversationKey(conversation)];
   if (conversation.deliveryThreadTs && conversation.deliveryThreadTs !== conversation.threadTs) {
@@ -64,6 +67,12 @@ export function trackSlackDraftMessage(
         isLaterSlackMessage(activeDraft.latestHumanMessageTs, messageTs)
       ) {
         activeDraft.onInterveningMessage();
+      }
+      if (
+        activeDraft.latestOwnMessageTs &&
+        isLaterSlackMessage(activeDraft.latestOwnMessageTs, messageTs)
+      ) {
+        activeDraft.onOwnMessage?.();
       }
     },
     stop() {
@@ -93,6 +102,25 @@ export function noteSlackDraftReply(
     }
   }
   return undefined;
+}
+
+export function noteSlackDraftOwnMessage(
+  conversation: SlackDraftConversation & { messageTs: string },
+): void {
+  for (const draft of activeDraftsByConversation.get(conversationKey(conversation)) ?? []) {
+    if (draft.deliveryThreadTs !== conversation.threadTs) {
+      continue;
+    }
+    if (!draft.messageTs) {
+      if (isLaterSlackMessage(conversation.messageTs, draft.latestOwnMessageTs ?? "0")) {
+        draft.latestOwnMessageTs = conversation.messageTs;
+      }
+      continue;
+    }
+    if (isLaterSlackMessage(conversation.messageTs, draft.messageTs)) {
+      draft.onOwnMessage?.();
+    }
+  }
 }
 
 export function noteSlackDraftConversationMessage(

@@ -47,6 +47,7 @@ import {
   getSlackWriteClient,
 } from "./client.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
+import { noteSlackDraftOwnMessage } from "./draft-message-boundaries.js";
 import { enrichSlackWebApiError, getSlackWebApiErrorData } from "./errors.js";
 import { chunkSlackMrkdwnText, markdownToSlackMrkdwnChunks } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
@@ -875,12 +876,22 @@ export async function sendMessageSlack(
         deliveredChannelId = confirmedChannelId ?? deliveredChannelId;
         const responseThreadTs = resolvePostedMessageThreadTs(response);
         canonicalDeliveredThreadTs ??= responseThreadTs;
+        const threadTs = responseThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs);
+        if (threadTs) {
+          noteSlackDraftOwnMessage({
+            accountId: account.accountId,
+            teamId: delivery.teamId,
+            channelId: deliveredChannelId,
+            threadTs,
+            messageTs: response.ts,
+          });
+        }
         return await reportDelivery(
           createSlackSendResult(
             response.ts,
             deliveredChannelId,
             part.blocks ? "card" : "text",
-            responseThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs),
+            threadTs,
           ),
           part.blocks,
           confirmedChannelId ? (blocks || opts.mediaUrl ? "" : posted.comparisonText) : undefined,
