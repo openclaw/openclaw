@@ -230,9 +230,7 @@ export async function buildTemplateAddPlan(params: {
         lifecycle: "native-seed-once",
       },
       blocked: workspaceBlocked,
-      ...(workspaceBlocked
-        ? { reason: `Workspace ${JSON.stringify(workspace)} already exists.` }
-        : {}),
+      ...(workspaceBlocked ? { reason: workspaceCollisionMessage } : {}),
     });
   }
 
@@ -306,7 +304,7 @@ export async function buildTemplateAddPlan(params: {
     }
     action.blocked ||= workspaceBlocked;
     if (workspaceBlocked) {
-      action.reason = `Workspace ${JSON.stringify(workspace)} already exists.`;
+      action.reason ??= workspaceCollisionMessage;
     }
     actions.push(action);
     if ("blocker" in result) {
@@ -351,7 +349,8 @@ export async function buildTemplateAddPlan(params: {
           source: planSource.manifestPath,
           sourceKind: "templateMarkdownBody",
           details: { expectedState: "absent" },
-          blocked: false,
+          blocked: workspaceBlocked,
+          ...(workspaceBlocked ? { reason: workspaceCollisionMessage } : {}),
         },
       };
       pendingWorkspaceFiles.push(pending);

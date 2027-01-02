@@ -106,6 +106,7 @@ export async function runAgentResetPhase(params: {
       return await performGatewaySessionReset({
         operatorAuthority: captured?.authority,
         key: requestedSessionKey,
+        requestId: params.runId,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         reason: resetReason,
         commandSource: "gateway:agent",
@@ -166,14 +167,15 @@ export async function runAgentResetPhase(params: {
     };
   }
 
+  const repeated = "repeated" in resetResult;
+  const deliver = params.request.deliver === true && !repeated;
   try {
-    const deliverySession =
-      params.request.deliver === true
-        ? await loadBareSessionResetDeliverySession({
-            sessionKey: resetResult.key,
-            ...(params.agentId ? { agentId: params.agentId } : {}),
-          })
-        : undefined;
+    const deliverySession = deliver
+      ? await loadBareSessionResetDeliverySession({
+          sessionKey: resetResult.key,
+          ...(params.agentId ? { agentId: params.agentId } : {}),
+        })
+      : undefined;
     const resetAckResult = await resolveBareSessionResetResult({
       cfg: deliverySession?.cfg ?? params.cfg,
       context: params.context,
@@ -182,7 +184,11 @@ export async function runAgentResetPhase(params: {
       sessionKey: resetResult.key,
       agentId: deliverySession?.agentId ?? params.agentId,
       sessionEntry: deliverySession?.entry,
-      request: params.sessionKeyFromTo ? { ...params.request, to: undefined } : params.request,
+      request: {
+        ...params.request,
+        deliver,
+        ...(params.sessionKeyFromTo ? { to: undefined } : {}),
+      },
       runId: params.runId,
       assertCurrent: () => {
         params.assertAdmissionCurrent?.();
@@ -200,11 +206,13 @@ export async function runAgentResetPhase(params: {
       entry: { ts: Date.now(), ok: true, payload: responsePayload },
     });
     params.respond(true, responsePayload, undefined, { runId: params.runId });
-    emitSessionsChanged(params.context, {
-      sessionKey: resetResult.key,
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      reason: resetReason,
-    });
+    if (!repeated) {
+      emitSessionsChanged(params.context, {
+        sessionKey: resetResult.key,
+        ...(params.agentId ? { agentId: params.agentId } : {}),
+        reason: resetReason,
+      });
+    }
     return { ...next, stop: true, accepted: true };
   } catch (err) {
     const error = errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(err));

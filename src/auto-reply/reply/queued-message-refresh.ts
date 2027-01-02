@@ -1,22 +1,26 @@
 import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
+import {
+  prepareChildSessionPublication,
+  retryChildSessionPublication,
+} from "../../channels/message-access/child-session-publication.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
+import { resolveEnvelopeFormatOptions } from "../envelope.js";
 import type { MsgContext } from "../templating.js";
+import { refreshQueuedReplyContext } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
-  type FollowupRun,
+  type InternalFollowupRun,
 } from "./queue/types.js";
 
 export function bindQueuedMessageRefresh(
-  source: FollowupRun,
-  {
-    MediaUnderstanding: media,
-    LinkUnderstanding: links,
-  }: Pick<MsgContext, "MediaUnderstanding" | "LinkUnderstanding">,
+  source: InternalFollowupRun,
+  context: MsgContext,
   selectPreparedLinks?: (edited: string) => string,
 ) {
+  const { MediaUnderstanding: media, LinkUnderstanding: links } = context;
   const lifecycle = source.turnAdoptionLifecycle;
   const message = lifecycle?.queuedMessage;
   const recorder = source.userTurnTranscriptRecorder;
@@ -57,13 +61,16 @@ export function bindQueuedMessageRefresh(
       const abort = resolveFollowupAbortSignal(source);
       const timeout = AbortSignal.timeout(remaining);
       const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
-      latest = await racePromiseWithAbortSignal(() => message.read(readSignal), readSignal).catch(
-        () => undefined,
-      );
+      latest = await racePromiseWithAbortSignal(async () => {
+        await prepareChildSessionPublication(source.run);
+        readSignal.throwIfAborted();
+        return await message.read(readSignal);
+      }, readSignal).catch(() => undefined);
     }
     if (signal.aborted || isFollowupRunAborted(source)) {
       return undefined;
     }
+    const reply = latest === undefined ? undefined : lifecycle.readQueuedReplyTarget?.();
     const previous = recorder.message?.content;
     let edited: { prompt: string; summaryLine: string; transcriptPrompt?: string } | undefined;
     if (latest !== undefined && latest !== message.original) {
@@ -92,11 +99,37 @@ export function bindQueuedMessageRefresh(
         (edited.transcriptPrompt ?? edited.prompt).slice(offset).trim(),
       );
     }
+    const refreshed = reply
+      ? {
+          summaryLine: source.summaryLine ?? body,
+          prompt: source.prompt,
+          transcriptPrompt: source.transcriptPrompt,
+          ...edited,
+          messageId: reply.messageId,
+          originatingThreadId: reply.threadId,
+          originatingReplyToId: reply.replyToId,
+          currentInboundContext: refreshQueuedReplyContext(
+            source.currentInboundContext,
+            context,
+            {
+              ...context,
+              MessageSid: reply.messageId,
+              MessageThreadId: reply.promptThreadId,
+              ReplyToId: reply.replyToId,
+              Timestamp: reply.timestamp,
+            },
+            resolveEnvelopeFormatOptions(source.run.config),
+          ),
+        }
+      : edited;
     return {
-      edited,
+      edited: refreshed,
       finish: (accepted: boolean) => {
+        if (!accepted) {
+          retryChildSessionPublication(source.run);
+        }
         if (accepted || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
-          Object.assign(source, edited);
+          Object.assign(source, refreshed);
           recorder.prepareQueuedMessage = undefined;
           lifecycle.queuedMessage = undefined;
         } else if (edited) {

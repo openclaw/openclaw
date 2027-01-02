@@ -725,6 +725,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 ...(missingCreatorChannel || routeFailure
                   ? { delivered: false, deliveryAttempted: false }
                   : {}),
+                deliveryError: routeFailure?.message,
                 failureNotificationDetail: budgetReached
                   ? budgetReached.failureNotificationDetail
                   : interruptedByRestart

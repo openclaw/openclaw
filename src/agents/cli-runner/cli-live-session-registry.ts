@@ -1,8 +1,13 @@
 import { racePromiseWithAbortSignal, raceWithTimeout } from "@openclaw/retry";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
-import { readHostFreeMemoryBytes, readProcessMemory } from "../../infra/host-memory.js";
+import {
+  readHostFreeMemoryBytes,
+  readLinuxFreeSwapBytes,
+  readProcessMemory,
+} from "../../infra/host-memory.js";
 import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionCloseReason,
@@ -109,16 +114,22 @@ function occupiedSlots(): number {
   );
 }
 
-function slotLimit(foreground: boolean): number {
+function automaticSlotLimit(): number {
   const host = getGatewayResourceProfile();
-  const total = host
-    ? Math.min(
-        MAX_LIVE_SESSIONS,
-        host.cpus * 2,
-        Math.floor(host.memoryLimitBytes / BYTES_PER_LIVE_SESSION),
-      )
-    : BASE_LIVE_SESSIONS;
-  return Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
+  if (!host) {
+    return BASE_LIVE_SESSIONS;
+  }
+  const capacity = Math.min(
+    host.cpus * 2,
+    Math.floor(host.memoryLimitBytes / BYTES_PER_LIVE_SESSION),
+  );
+  return Math.max(BASE_LIVE_SESSIONS, Math.min(MAX_LIVE_SESSIONS, capacity));
+}
+
+function slotLimit(context: PreparedCliRunContext, foreground: boolean): number {
+  const config = getRuntimeConfigSnapshot() ?? context.params.config;
+  const total = config?.agents?.defaults?.cliLiveSessionMax ?? automaticSlotLimit();
+  return !foreground && total > BASE_LIVE_SESSIONS ? total - 1 : total;
 }
 
 function tryReserveSlot(
@@ -128,7 +139,7 @@ function tryReserveSlot(
   canWait = true,
 ): "capacity" | "memory" | "priority" | "reserved" {
   const occupied = occupiedSlots();
-  if (occupied >= slotLimit(foreground)) {
+  if (occupied >= slotLimit(context, foreground)) {
     return "capacity";
   }
   if (!foreground && retiringSessions.size && waiters.length) {
@@ -141,7 +152,7 @@ function tryReserveSlot(
         }
       }
     }
-    if (occupied + replacements.size >= slotLimit(true)) {
+    if (occupied + replacements.size >= slotLimit(context, true)) {
       return "priority";
     }
   }
@@ -149,9 +160,15 @@ function tryReserveSlot(
   if (floor > 0) {
     const extra = occupied >= BASE_LIVE_SESSIONS;
     const hostFree = readHostFreeMemoryBytes();
-    const free = extra ? Math.min(hostFree, readProcessMemory().availableBytes ?? 0) : hostFree;
     const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
     const reserved = extra ? launching.size * BYTES_PER_LIVE_SESSION : 0;
+    const swapWeight = context.params.config?.agents?.defaults?.cliLiveSessionSwapWeight ?? 0;
+    const swap =
+      swapWeight > 0 && hostFree - reserved < required
+        ? Math.min(floor, readLinuxFreeSwapBytes() * swapWeight)
+        : 0;
+    const available = hostFree + swap;
+    const free = extra ? Math.min(available, readProcessMemory().availableBytes ?? 0) : available;
     if (free - reserved < required) {
       if (canWait) {
         if (!activeRetirementCount() && evictOneIdleSession()) {
@@ -267,7 +284,7 @@ function scheduleRecheck(): void {
   recheckTimer.unref();
 }
 
-function admitWaitingStarts(): void {
+function admitWaitingStarts(immediateOnly?: Waiter): void {
   while (waiters.length > 0) {
     const eligible = waiters.filter(isEligibleWaiter);
     const next = eligible.find((entry) => entry.foreground) ?? eligible[0];
@@ -275,8 +292,12 @@ function admitWaitingStarts(): void {
       return;
     }
     try {
-      const result = tryReserveSlot(next.context, next.signal, next.foreground);
+      const canWait = next !== immediateOnly;
+      const result = tryReserveSlot(next.context, next.signal, next.foreground, canWait);
       if (result !== "reserved") {
+        if (!canWait) {
+          return;
+        }
         if (result === "capacity") {
           makeRoomForWaiters(eligible);
         }
@@ -303,35 +324,47 @@ async function waitForAdmission(
 ): Promise<void> {
   const { context, signal, foreground } = entry;
   const instance = context.params.admittedRunContext.operationalRunInstance;
-  const now = performance.now();
-  const deadline = slotDeadlines.get(instance);
-  if (deadline !== undefined && deadline <= now) {
+  let deadline = slotDeadlines.get(instance);
+  if (deadline === 0 || (!foreground && deadline !== undefined && deadline <= performance.now())) {
     throw createSessionLimitError(context, signal, entry.cleanupScope);
-  }
-  const internalDeadline = foreground
-    ? undefined
-    : (deadline ?? now + resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config));
-  if (internalDeadline !== undefined) {
-    slotDeadlines.set(instance, internalDeadline);
   }
   const wait = async (operation: () => Promise<void>, queueDeadline?: number) => {
     signal.throwIfAborted();
+    if (foreground && entry.cleanupScope) {
+      return racePromiseWithAbortSignal(operation, signal);
+    }
     const start = performance.now();
-    const remaining = Math.min(
-      internalDeadline === undefined ? Infinity : internalDeadline - start,
-      queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2,
-    );
+    if (deadline === undefined) {
+      const timeoutMs = foreground
+        ? resolveTimeoutMs("agent.cli-session-slot-user", Infinity, context.params.config)
+        : resolveTimeoutMs("agent.cli-session-slot", 10_000, context.params.config);
+      deadline = start + timeoutMs;
+    }
+    const queueBudget = queueDeadline === undefined ? Infinity : (queueDeadline - start) / 2;
+    const remaining = Math.min(deadline - start, queueBudget);
     if (remaining === Infinity) {
       return racePromiseWithAbortSignal(operation, signal);
     }
     const expire = () => {
-      slotDeadlines.set(instance, 0);
+      if (!foreground || queueBudget <= 0 || remaining === queueBudget) {
+        slotDeadlines.set(instance, 0);
+      }
       throw createSessionLimitError(context, signal, entry.cleanupScope);
     };
     if (remaining <= 0) {
+      if (foreground && replace && queueBudget > 0) {
+        admitWaitingStarts(entry);
+        if (!waiters.includes(entry)) {
+          return entry.ready.promise;
+        }
+      }
       return expire();
     }
-    await raceWithTimeout(operation(), Math.ceil(remaining), expire, { signal });
+    const pending = operation();
+    if (deadline !== Infinity && !starting.has(signal)) {
+      slotDeadlines.set(instance, deadline);
+    }
+    await raceWithTimeout(pending, Math.ceil(remaining), expire, { signal });
   };
   onWait?.(true);
   try {
@@ -372,15 +405,15 @@ export async function prepareCliLiveSessionStart(
     if (forceNewSession && context.preparedBackend.closeLiveSession) {
       await restartCliLiveSession(context, signal);
     }
-    if (waiters.length > 0) {
-      admitWaitingStarts();
-    }
     const earlier = waiters.some(
       (entry) => (entry.foreground || !foreground) && isEligibleWaiter(entry),
     );
     const deadline = slotDeadlines.get(context.params.admittedRunContext.operationalRunInstance);
     const canWait = deadline === undefined || deadline > performance.now();
     if (!earlier && tryReserveSlot(context, signal, foreground, canWait) === "reserved") {
+      if (waiters.length > 0) {
+        admitWaitingStarts();
+      }
       if (unconfirmedExits.size && !recheckTimer) {
         void recheckUnconfirmedExits().catch(logCleanupFailure);
       }
@@ -678,7 +711,7 @@ export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): vo
     acceptsCliLiveSession(context) &&
     !liveSessions.has(buildCliLiveSessionKey(context)) &&
     !exitingProcesses.size &&
-    occupiedSlots() >= slotLimit(false) &&
+    occupiedSlots() >= slotLimit(context, false) &&
     !Array.from(liveSessions.values()).some(isIdleCandidate)
   ) {
     throw createSessionLimitError(context);

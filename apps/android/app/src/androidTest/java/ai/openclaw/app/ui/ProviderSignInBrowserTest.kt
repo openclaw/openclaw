@@ -49,7 +49,7 @@ class ProviderSignInBrowserTest {
       GatewaySession.RequestLease("fixture", requestImpl = { method, _, _, enqueue ->
         enqueue {}
         when (method) {
-          "models.authStatus" -> """{"providers":[],"providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"google/google-ai-ultra","label":"Browser sign-in"}]}]}"""
+          "models.authStatus" -> """{"providers":[],"providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"google/google-ai-ultra","label":"Browser sign-in","kind":"oauth"}]}]}"""
           "models.authLogin" -> """{"done":false,"status":"running","step":$step}"""
           "wizard.next" -> """{"done":false,"status":"running","step":$step,"error":"$denial"}"""
           "wizard.cancel" -> """{"done":true,"status":"cancelled"}"""
@@ -73,16 +73,9 @@ class ProviderSignInBrowserTest {
         val controller = ProviderAuthController(activity.lifecycleScope, lease, "fixture", Json) {}
         activity.setContent { ClawDesignTheme { ProviderSignInDialog(controller) {} } }
       }
-      checkNotNull(device.wait(Until.findObject(By.text("Browser sign-in")), 5000)).click()
-      val open = By.text("Open sign-in page")
-      val button = checkNotNull(device.wait(Until.findObject(open), 5000))
-      val fallback = checkNotNull(device.findObject(By.text("If sign-in doesn’t finish, paste the address from your browser.")))
-      assertTrue(button.visibleBounds.centerY() < fallback.visibleBounds.centerY())
-      checkNotNull(device.findObject(By.text("Open in browser"))).click()
-      assertTrue(device.wait(Until.gone(open), 5000))
-      assertThrows(ConnectException::class.java) { response() }
-      device.pressBack()
-      assertTrue(device.wait(Until.hasObject(open), 5000))
+      checkNotNull(device.wait(Until.findObject(By.text("Sign in with your browser")), 5000)).click()
+      val open = By.text("Continue in browser")
+      assertTrue(device.wait(Until.hasObject(By.text("Continue in browser").enabled(true)), 5000))
 
       val launches =
         instrumentation.addMonitor(
@@ -103,7 +96,7 @@ class ProviderSignInBrowserTest {
               .flatMap { it.allViews }
               .filterIsInstance<RootForTest>()
               .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
-              .first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Open sign-in page" } == true }
+              .first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Continue in browser" } == true }
               .config[SemanticsActions.OnClick]
               .action
           repeat(2) { checkNotNull(action).invoke() }
@@ -117,10 +110,17 @@ class ProviderSignInBrowserTest {
       }
       device.pressBack()
       assertTrue(device.wait(Until.hasObject(open), 5000))
-      assertNotNull(device.findObject(By.clazz("android.widget.EditText")))
       assertThrows(ConnectException::class.java) { response() }
 
-      checkNotNull(device.findObject(open)).click()
+      checkNotNull(device.findObject(By.text("Use a return address instead"))).click()
+      assertTrue(device.wait(Until.hasObject(By.clazz("android.widget.EditText")), 5000))
+      checkNotNull(device.findObject(By.text("Open sign-in page"))).click()
+      assertTrue(device.wait(Until.gone(By.clazz("android.widget.EditText")), 5000))
+      assertThrows(ConnectException::class.java) { response() }
+      device.pressBack()
+      checkNotNull(device.wait(Until.findObject(By.text("Cancel")), 5000)).click()
+
+      checkNotNull(device.wait(Until.findObject(open), 5000)).click()
       assertTrue(device.wait(Until.gone(open), 5000))
       assertTrue(response("/oauth2callback?error=access_denied&state=current") in setOf(200, 302))
       device.pressBack()

@@ -69,6 +69,7 @@ class RosterActivityStore {
   private involvingMe = false;
   private client: RosterContext["gateway"]["snapshot"]["client"];
   private presentationKey: number;
+  private detached?: { connection: SessionConnectionScope; result: SessionsListResult };
 
   constructor(private readonly context: RosterContext) {
     this.client = context.gateway.snapshot.client;
@@ -91,7 +92,12 @@ class RosterActivityStore {
       onDetach: () => {
         cleanups.forEach((stop) => stop());
         cleanups = [];
+        const connection = this.binding?.connection;
+        const { result } = this.current;
         this.retire();
+        if (connection && result) {
+          this.detached = { connection, result };
+        }
         this.publish({ ...emptySnapshot, involvingMe: this.involvingMe });
       },
     });
@@ -166,6 +172,7 @@ class RosterActivityStore {
   }
 
   private retire() {
+    this.detached = undefined;
     const previous = this.binding;
     this.binding = null;
     previous?.observation?.dispose();
@@ -198,6 +205,11 @@ class RosterActivityStore {
       return;
     }
     if (!this.binding) {
+      const previous = this.detached;
+      this.detached = undefined;
+      if (previous && this.context.sessions.isConnectionScopeCurrent(previous.connection)) {
+        this.current = { ...this.current, result: previous.result };
+      }
       const binding: RosterBinding = {
         connection,
         query: {

@@ -194,7 +194,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
 
     #if os(iOS)
-    var confirmedAlbumPreviewID: String?
+    var photoPreviewID: String?
 
     var localImageData: Data? {
         if case let .localImage(bytes) = self.payload { return bytes }
@@ -216,6 +216,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
               let bytes = Data(base64Encoded: text)
         else { return }
         self.payload = .localImage(bytes)
+        self.photoPreviewID = UUID().uuidString
     }
     #endif
 
@@ -224,6 +225,9 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
             self = photo
         } else if self.payload == nil {
             self.payload = photo.payload
+            #if os(iOS)
+            self.photoPreviewID = photo.photoPreviewID
+            #endif
         }
     }
 
@@ -233,7 +237,8 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
         fileName: String,
         data: Data,
         durationSeconds: Double?,
-        encoded: String? = nil) -> Self
+        encoded: String? = nil,
+        attachmentID: UUID = UUID()) -> Self
     {
         var block = Self(
             type: type,
@@ -243,6 +248,7 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
             durationSeconds: durationSeconds)
         #if os(iOS)
         if !data.isEmpty {
+            if block.mediaKind == .image { block.photoPreviewID = attachmentID.uuidString }
             block.payload = block.mediaKind == .image ? .localImage(data) : .localFile(data)
             return block
         }
@@ -819,7 +825,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     // Transient projection fields; deliberately absent from CodingKeys.
-    var presentationHasLiveReview = false
+    var presentationHasLiveRefusedReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
     var isTransientNarration = false

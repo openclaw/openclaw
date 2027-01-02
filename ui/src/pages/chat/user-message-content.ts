@@ -35,7 +35,7 @@ type LocalUserMessageInput = {
   mentions?: readonly HumanMention[];
   createdAt: number;
   pending?: {
-    reconciling?: boolean;
+    reconciling?: boolean | "admission";
     savedRecording?: ChatQueueItem["savedRecording"];
     error?: string;
     id?: string;
@@ -145,7 +145,7 @@ export function buildLocalUserMessage(
             ...(pending.id ? { id: pending.id } : {}),
             ...(pending.state ? { state: pending.state } : {}),
             ...(pending.error ? { error: pending.error } : {}),
-            ...(pending.reconciling ? { reconciling: true } : {}),
+            ...(pending.reconciling ? { reconciling: pending.reconciling } : {}),
             ...(pending.savedRecording ? { savedRecording: pending.savedRecording } : {}),
             ...(isFollowUpQueueMode(input.queueMode) ? { followUp: true } : {}),
           }

@@ -91,6 +91,7 @@ export function createSessionRosterRefresh(
     matches: (entry: ManagedSessionList) => boolean,
     excludedKey?: string,
     options: { foreground?: boolean; readAt?: number; workingOwners?: readonly unknown[] } = {},
+    bindingsReady?: () => boolean,
   ) => {
     primaryWindows.retire((entry) => entry.key !== excludedKey && matches(entry));
     for (const entry of managedLists.values()) {
@@ -127,7 +128,9 @@ export function createSessionRosterRefresh(
                   entry.snapshot.result?.sessions.some(
                     (row) => row.status === "queued" || isUnfinishedSubagent(row),
                   ) === false
-              : undefined,
+              : entry.scope.subagentView === "working"
+                ? undefined
+                : bindingsReady,
           );
         }
       }
@@ -622,6 +625,7 @@ export function createSessionRosterRefresh(
       options: {
         agentId?: string | null;
         primarySnapshotApplied?: boolean;
+        bindingsLoaded?: boolean;
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
         workingOwners?: readonly unknown[];
@@ -630,6 +634,7 @@ export function createSessionRosterRefresh(
     ) {
       const matchesAgent = sessionListAgentMatcher(options.agentId);
       const affected = options.affectedLists;
+      const bindingsReady = options.bindingsLoaded ? () => true : undefined;
       primaryWindows.invalidate(
         (entry) => affected?.has(entry) ?? matchesAgent(entry.query.agentId),
         lastListOptions,
@@ -638,13 +643,10 @@ export function createSessionRosterRefresh(
         !options.primarySnapshotApplied &&
         (options.affectsPrimary ?? matchesAgent(lastListOptions.agentId))
       ) {
-        eventRefreshCoordinator.schedule();
+        eventRefreshCoordinator.schedule(bindingsReady);
       }
       if (affected) {
-        scheduleManagedLists((entry) => affected.has(entry), undefined, {
-          readAt: options.readAt,
-          workingOwners: options.workingOwners,
-        });
+        scheduleManagedLists((entry) => affected.has(entry), undefined, options, bindingsReady);
       } else {
         invalidateManagedLists(options.agentId);
       }

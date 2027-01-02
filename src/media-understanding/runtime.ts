@@ -187,7 +187,9 @@ async function runFileInScope(
       },
     };
   }
-  const providerRegistry = execution?.providerRegistry ?? buildProviderRegistry(undefined, cfg);
+  let providerRegistry = execution?.providerRegistry;
+  const resolveProviderRegistry = () =>
+    (providerRegistry ??= buildProviderRegistry(undefined, cfg));
   const agentDir =
     params.agentDir ?? (params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined);
   const cache = createMediaAttachmentCache(attachments, {
@@ -204,7 +206,12 @@ async function runFileInScope(
       !path.extname(attachment.path) &&
       resolveScopeDecision({ scope: config.scope, ctx }) !== "deny"
     ) {
-      const entries = resolveModelEntries({ cfg, capability: "image", config, providerRegistry });
+      const entries = resolveModelEntries({
+        cfg,
+        capability: "image",
+        config,
+        providerRegistry: resolveProviderRegistry(),
+      });
       const maxBytes = entries.length
         ? Math.max(
             ...entries.map(({ entry }) =>
@@ -238,7 +245,7 @@ async function runFileInScope(
       ...(params.agentId ? { agentId: params.agentId } : {}),
       ...(agentDir ? { agentDir } : {}),
       ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
-      providerRegistry,
+      providerRegistry: resolveProviderRegistry,
       config,
       activeModel: params.activeModel,
       request: { ...request, timeoutMs: params.timeoutMs },

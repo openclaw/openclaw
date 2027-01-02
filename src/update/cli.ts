@@ -405,7 +405,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const line =
       step === run.phase || step.startsWith("notice:") ? run.phase : `${run.phase}: ${label}`;
     if (line !== lastLine) {
-      defaultRuntime[opts.json ? "error" : "log"](line);
+      defaultRuntime.log(line);
       lastLine = line;
     }
   };
