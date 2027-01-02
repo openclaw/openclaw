@@ -57,6 +57,7 @@ describe("Control UI MCP OAuth callbacks", () => {
     }
     clearOrigin?.();
     restoreDocumentFetch();
+    await suite.configure(suite.config, gatewayOrigin);
   });
 
   async function start(fixture: ClientFixture, loopback = false) {
@@ -179,18 +180,39 @@ describe("Control UI MCP OAuth callbacks", () => {
     { mode: "cimd", saved: false },
     { mode: "both", saved: false },
     { mode: "cimd", saved: true },
+    { mode: "cimd", saved: "CLI grant" },
   ] as const)(
     "uses the advertised relay through authorization and exchange ($mode, saved: $saved)",
     async ({ mode, saved }) => {
-      if (saved) {
+      const issuer = new URL(suite.resourceUrl).origin;
+      const fixture: ClientFixture = { mode, redirectUris: [relayCallback] };
+      if (saved === "CLI grant") {
+        fixture.grantedScope = "docs.read docs.search";
+        await suite.configure(
+          {
+            ...suite.config,
+            oauth: { ...suite.config.oauth, scope: fixture.grantedScope, strictScope: true },
+          },
+          gatewayOrigin,
+        );
         seedMcpOAuthStoreForTest(suite.identity().storeKey, {
           clientInformation: {
-            client_id: fixtureClientMetadataUrl,
-            issuer: new URL(suite.resourceUrl).origin,
+            client_id: "cli-client",
+            redirect_uris: ["http://127.0.0.1:8989/oauth/callback"],
+            issuer,
+          },
+          tokens: {
+            access_token: "saved-access",
+            token_type: "Bearer",
+            scope: "docs.read",
+            issuer,
           },
         });
+      } else if (saved) {
+        seedMcpOAuthStoreForTest(suite.identity().storeKey, {
+          clientInformation: { client_id: fixtureClientMetadataUrl, issuer },
+        });
       }
-      const fixture: ClientFixture = { mode, redirectUris: [relayCallback] };
       const { opened, state } = await start(fixture);
       expect(opened.origin + opened.pathname).toBe(relayStart);
       expect([...opened.searchParams.keys()].toSorted()).toEqual(["gateway", "state"]);
@@ -208,6 +230,10 @@ describe("Control UI MCP OAuth callbacks", () => {
       expect(authorization.searchParams.get("state")).toBe(state);
       expect(authorization.searchParams.get("client_id")).toBe(fixtureClientMetadataUrl);
       await finish(authorization, relayCallback, fixture);
+      expect((await suite.store()).clientInformation).toEqual({
+        client_id: fixtureClientMetadataUrl,
+        issuer,
+      });
       expect((await continuation(state)).status).toBe(410);
       expect(suite.requests).not.toContain("/register");
       expect(suite.requests.filter((p) => p === documentPath)).toHaveLength(1);

@@ -263,6 +263,8 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     'OAuth credential ownership for this server. Omit this field or use "shared" for operator-managed credentials; use "per-requester" to let each authenticated sender connect their own account.',
   "mcp.servers.*.oauth.authProfileId":
     "Refresh-capable auth profile id used to inject the current bearer token into this remote MCP server. When set, OpenClaw resolves and refreshes the profile at runtime and does not project refresh material downstream.",
+  "mcp.servers.*.oauth.strictScope":
+    'Treat oauth.scope as the complete list of OAuth scopes OpenClaw may request or use for this server, including offline_access. Challenges and grants with any other scope are refused, and an existing sign-in without a matching recorded scope needs a new sign-in. Requires auth: "oauth", an HTTP URL, and oauth.scope. Default: false.',
   "mcp.servers.*.codex.agents":
     "Optional non-empty OpenClaw agent ids that should receive this MCP server in Codex app-server thread config. Lists with no valid agent IDs grant no access; when omitted, the server is projected for all Codex app-server agents.",
   "mcp.servers.*.codex.defaultToolsApprovalMode":

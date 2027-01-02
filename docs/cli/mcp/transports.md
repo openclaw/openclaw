@@ -163,11 +163,99 @@ Otherwise it returns to `http://127.0.0.1:<gateway-port>/oauth/mcp/callback`.
 | `invalid_redirect_uri`                    | Ask the provider to allow OpenClaw's callback address.             |
 | `invalid_scope`                           | Check which scopes the provider supports.                          |
 | `insufficient_scope`                      | Run `openclaw mcp login <name>` again to approve more permissions. |
+| An error names `oauth.strictScope`        | If you accept the scope, list it and sign in again.                |
 | An older sign-in shows as needing sign-in | Sign in again once.                                                |
 | Files remain in `<state-dir>/mcp-oauth/`  | Run `openclaw doctor --fix` to import them.                        |
 
 Sign-ins are stored in `<state-dir>/state/openclaw.sqlite`. Protect this file: it
 contains access and refresh tokens.
+
+### Set a maximum for OAuth scopes
+
+By default, `oauth.scope` is what OpenClaw asks for first. The server can ask for more
+later, and OpenClaw adds `offline_access` when the provider supports it. To make
+`oauth.scope` a hard maximum, set `oauth.strictScope`:
+
+```json5
+{
+  mcp: {
+    servers: {
+      docs: {
+        url: "https://mcp.example.com/mcp",
+        transport: "streamable-http",
+        auth: "oauth",
+        oauth: {
+          scope: "docs.read",
+          strictScope: true,
+        },
+      },
+    },
+  },
+}
+```
+
+- OpenClaw asks for exactly the listed scopes, separated by spaces. If the server asks
+  for another scope, that request fails with an error that says so. The current sign-in
+  keeps working for everything else.
+- When a sign-in is refused, look for the scope name in the error from `openclaw mcp login`
+  or **Settings → MCP**. For a refused tool request, look up the scope with your provider
+  or in the MCP server's documentation. The Gateway log shows the server and the reason.
+- `offline_access` has no exception. If your provider needs it to keep you signed in,
+  list it before you sign in.
+- Use the scope names that the provider returns, with the same upper and lower case. If
+  a sign-in or a token refresh returns a name that is not listed, OpenClaw does not save
+  the new token. If you accept the scope, add it to the list. Sign-in errors
+  show `***` for some parts, such as everything after `?`, `#`, or `=`. Get the full name
+  from your provider.
+- When OpenClaw renews a sign-in, it asks only for the listed scopes that the provider
+  reported for it.
+- If a saved sign-in covers only part of the list, for example after you add a scope,
+  ask for the full list: open the server in **Settings → MCP** and select **Sign in**, or
+  run `openclaw mcp login <name>`. The server stays signed in, and the existing grant
+  stays saved until OpenClaw can confirm and save the new grant. The provider can still
+  grant a narrower set. **Sign in** then stays available, and another explicit sign-in may
+  ask for consent again.
+- For a browser sign-in, including a code pasted into the CLI or Settings, the token
+  response must report a nonempty scope. A narrower grant is fine. RFC 6749 allows the
+  provider to omit an unchanged scope, but OpenClaw's sign-in link only records what
+  OpenClaw prepared. It cannot confirm what request reached the provider.
+  If the scope cannot be confirmed, the operator should check whether the provider reports
+  granted scopes. If you have a per-requester sign-in, contact your operator.
+- OpenClaw saves only scopes that it asked for. If a renewal, or a sign-in that you
+  started before you changed the list, returns another listed scope, OpenClaw does not
+  save the new token. Sign in again to ask for the full list.
+- An existing sign-in needs a new sign-in if it has a scope that is not listed, or if
+  its scopes were never recorded. The same happens when you remove a scope from the list.
+- If a sign-in already needed a new sign-in before you set `strictScope`, it still does.
+  The new sign-in asks only for the listed scopes.
+
+Some providers need a new sign-in under `strictScope` where they would otherwise keep
+renewing the current one:
+
+- The provider refuses a renewal that names scopes.
+- The provider keeps renewing only with `offline_access`, and you did not list it.
+- The provider grants `offline_access` but does not report it, so OpenClaw leaves it out
+  of the renewal.
+- The provider returns an empty scope or a scope that OpenClaw did not ask for.
+
+The request that needs the account then fails with an error. Sign in again in
+**Settings → MCP** or with `openclaw mcp login <name>`. You can also ask the agent to
+connect in a direct chat and use its **Sign in** button. Automations that use the server
+fail until someone signs in again.
+
+`strictScope` relies on the scopes that the provider reports. It does not revoke access
+that you already granted at the provider; do that in the provider's account settings.
+You cannot combine it with `oauth.authProfileId` or use it for node host servers. It
+also has no effect when a plugin supplies the server's credentials.
+
+Before you go back to an OpenClaw version without this setting, remove `strictScope` from
+every server. Older versions reject a config that contains it, even when it is `false`:
+
+```bash
+openclaw config unset mcp.servers.docs.oauth.strictScope
+```
+
+Without it, `oauth.scope` is no longer a maximum.
 
 ### Use an existing auth profile
 

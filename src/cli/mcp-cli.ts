@@ -7,6 +7,10 @@ import {
 import { Command } from "commander";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
+import {
+  applyMcpOAuthScopeLimit,
+  resolveMcpOAuthScopeLimit,
+} from "../agents/mcp-oauth-scope-limit.js";
 import { readMcpOAuthStoreReadOnly } from "../agents/mcp-oauth-store.js";
 import {
   countMcpOAuthPrincipals,
@@ -296,9 +300,10 @@ async function collectMcpDoctorIssues(params: {
     if (resolved?.kind === "http") {
       if (server.auth === "oauth") {
         if (asRecord(server.oauth)?.identity !== "per-requester") {
-          const authStatus = await readMcpOAuthCredentialsStatus(
-            operatorMcpOAuthIdentity(name, resolved.url),
-          );
+          const authStatus = await readMcpOAuthCredentialsStatus({
+            ...operatorMcpOAuthIdentity(name, resolved.url),
+            oauth: resolved.oauth,
+          });
           if (authStatus.state !== "authorized") {
             const state =
               authStatus.state === "requires-authorization"
@@ -398,7 +403,10 @@ async function countConnectedMcpPrincipals(
   ) {
     return undefined;
   }
-  return countMcpOAuthPrincipals(operatorMcpOAuthIdentity(name, resolved.url));
+  return countMcpOAuthPrincipals({
+    ...operatorMcpOAuthIdentity(name, resolved.url),
+    oauth: resolved.oauth,
+  });
 }
 
 async function buildMcpStatusEntries(
@@ -430,8 +438,11 @@ async function buildMcpStatusEntries(
         resolved?.kind === "http" &&
         asRecord(server.oauth)?.identity !== "per-requester"
       ) {
-        const identity = operatorMcpOAuthIdentity(name, resolved.url);
-        const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
+        const identity = { ...operatorMcpOAuthIdentity(name, resolved.url), oauth: resolved.oauth };
+        const store = applyMcpOAuthScopeLimit(
+          await readMcpOAuthStoreReadOnly(identity.storeKey),
+          resolveMcpOAuthScopeLimit(resolved.oauth),
+        );
         entry.authStatus = {
           hasTokens: Boolean(store.tokens),
           requiresAuthorization:

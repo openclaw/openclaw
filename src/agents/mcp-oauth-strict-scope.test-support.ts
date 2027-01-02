@@ -1,0 +1,216 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  closeHttpServer,
+  listenLoopback,
+  readRequestText,
+  respondJson,
+} from "../../test/helpers/gateway-integration-fixtures.js";
+import type { McpServerConfig } from "../config/types.mcp.js";
+import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
+
+const scopeNames = (scope: string) => scope.split(" ").filter(Boolean);
+
+type RpcMessage = { id?: number; method?: string; params?: { name?: string } };
+
+export async function startScopedMcpServer() {
+  let origin = "";
+  let issued = 0;
+  let authorizedScope = "";
+  const accessScopes = new Map<string, string>();
+  const refreshScopes = new Map<string, string>();
+  const codeRequests: string[] = [];
+  const refreshRequests: string[] = [];
+  const registrations: Record<string, unknown>[] = [];
+  const bearers: string[] = [];
+  const control: {
+    codeScope?: string;
+    refreshScope?: string;
+    rejectsRefreshScope?: boolean;
+    refusesRegistration?: boolean;
+    refusesCode?: boolean;
+    rotatesOnlyForOfflineAccess?: boolean;
+    expiresIn: number;
+    unauthorizedError: string;
+    unauthorizedScope?: string;
+    firstChallenge?: { status: 401 | 403; header: string };
+    challengeOnlyDiscovery?: boolean;
+    writeStatus: number;
+    writeChallenge: string;
+    keepsRefusalsOpen?: boolean;
+    beforeRefusal?: () => void;
+  } = {
+    expiresIn: 3600,
+    unauthorizedError: "invalid_token",
+    writeStatus: 403,
+    writeChallenge: 'error="insufficient_scope", scope="docs.write"',
+  };
+  const openRefusals = new Set<ServerResponse>();
+  const refuse = (response: ServerResponse, status: number, challenge: string) => {
+    control.beforeRefusal?.();
+    response.writeHead(status, { "WWW-Authenticate": `Bearer ${challenge}` });
+    if (!control.keepsRefusalsOpen) {
+      return response.end();
+    }
+    openRefusals.add(response);
+    response.once("close", () => openRefusals.delete(response));
+    return response.write("refused");
+  };
+  const handle = async (request: IncomingMessage, response: ServerResponse) => {
+    const path = request.url ?? "/";
+    const issuer = control.challengeOnlyDiscovery ? `${origin}/sign-in` : origin;
+    if (
+      path === "/discovery" ||
+      (!control.challengeOnlyDiscovery && path.startsWith("/.well-known/oauth-protected-resource"))
+    ) {
+      return respondJson(response, {
+        resource: `${origin}/mcp`,
+        authorization_servers: [issuer],
+        scopes_supported: ["docs.read", "docs.write"],
+      });
+    }
+    if (
+      path ===
+      `/.well-known/oauth-authorization-server${control.challengeOnlyDiscovery ? "/sign-in" : ""}`
+    ) {
+      return respondJson(response, {
+        issuer,
+        authorization_endpoint: `${origin}/authorize`,
+        token_endpoint: `${origin}/token`,
+        ...(control.refusesRegistration ? {} : { registration_endpoint: `${origin}/register` }),
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        token_endpoint_auth_methods_supported: ["none"],
+        code_challenge_methods_supported: ["S256"],
+        scopes_supported: ["docs.read", "docs.write", "offline_access"],
+      });
+    }
+    if (path === "/register") {
+      const metadata = JSON.parse(await readRequestText(request)) as Record<string, unknown>;
+      registrations.push(metadata);
+      return respondJson(response, { ...metadata, client_id: "fixture-client" }, 201);
+    }
+    if (path === "/token") {
+      const body = await readRequestText(request);
+      const form = new URLSearchParams(body);
+      const refreshes = form.get("grant_type") === "refresh_token";
+      const presented = form.get("refresh_token") ?? "";
+      const originalScope = refreshes ? refreshScopes.get(presented) : authorizedScope;
+      if (originalScope === undefined || (!refreshes && control.refusesCode)) {
+        return respondJson(response, { error: "invalid_grant" }, 400);
+      }
+      const requestedScope = refreshes ? form.get("scope") : null;
+      (refreshes ? refreshRequests : codeRequests).push(body);
+      if (
+        requestedScope !== null &&
+        (control.rejectsRefreshScope ||
+          !scopeNames(requestedScope).every((name) => scopeNames(originalScope).includes(name)))
+      ) {
+        return respondJson(response, { error: "invalid_scope" }, 400);
+      }
+      const statedScope = refreshes ? control.refreshScope : control.codeScope;
+      const accessToken = `fixture-access-${++issued}`;
+      const refreshToken = `fixture-refresh-${issued}`;
+      accessScopes.set(accessToken, statedScope ?? requestedScope ?? originalScope);
+      const rotates =
+        !refreshes ||
+        !control.rotatesOnlyForOfflineAccess ||
+        scopeNames(requestedScope ?? originalScope).includes("offline_access");
+      refreshScopes.delete(presented);
+      if (rotates) {
+        refreshScopes.set(refreshToken, originalScope);
+      }
+      return respondJson(response, {
+        access_token: accessToken,
+        ...(rotates ? { refresh_token: refreshToken } : {}),
+        token_type: "Bearer",
+        expires_in: control.expiresIn,
+        ...(statedScope === undefined ? {} : { scope: statedScope }),
+      });
+    }
+    if (path !== "/mcp" || request.method !== "POST") {
+      return response.writeHead(405).end();
+    }
+    const message = JSON.parse(await readRequestText(request)) as RpcMessage;
+    const bearer = request.headers.authorization?.replace(/^Bearer /u, "") ?? "";
+    bearers.push(bearer);
+    const permissions = accessScopes.get(bearer);
+    if (permissions === undefined) {
+      if (!bearer && control.firstChallenge) {
+        return refuse(response, control.firstChallenge.status, control.firstChallenge.header);
+      }
+      const scope = control.unauthorizedScope;
+      return refuse(
+        response,
+        401,
+        `error="${control.unauthorizedError}"${scope ? `, scope="${scope}"` : ""}`,
+      );
+    }
+    if (message.id === undefined) {
+      return response.writeHead(202).end();
+    }
+    const reply = (result: unknown) =>
+      respondJson(response, { jsonrpc: "2.0", id: message.id, result });
+    if (message.method === "initialize") {
+      return reply({
+        protocolVersion: "2025-06-18",
+        capabilities: { tools: {} },
+        serverInfo: { name: "docs", version: "1" },
+      });
+    }
+    if (message.method === "tools/list") {
+      return reply({
+        tools: ["read_page", "write_page"].map((name) => ({
+          name,
+          inputSchema: { type: "object" },
+        })),
+      });
+    }
+    if (message.method === "tools/call") {
+      return message.params?.name === "write_page" &&
+        !scopeNames(permissions).includes("docs.write")
+        ? refuse(response, control.writeStatus, control.writeChallenge)
+        : reply({ content: [{ type: "text", text: "page text" }] });
+    }
+    return respondJson(response, {
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -32601, message: "Method not found" },
+    });
+  };
+  const server = createServer((request, response) => {
+    void handle(request, response).catch((error: unknown) => {
+      response.destroy(error instanceof Error ? error : new Error("MCP fixture failed"));
+    });
+  });
+  origin = await listenLoopback(server);
+  return {
+    origin,
+    url: `${origin}/mcp`,
+    control,
+    registrations,
+    bearers,
+    codeRequests,
+    refreshRequests,
+    openRefusals,
+    permissionsOf: (accessToken: string) => accessScopes.get(accessToken),
+    authorize: (scope: string) => {
+      authorizedScope = scope;
+    },
+    allow: (accessToken: string, scope: string) => accessScopes.set(accessToken, scope),
+    allowRefresh: (refreshToken: string, scope: string) => refreshScopes.set(refreshToken, scope),
+    revoke: (accessToken: string) => accessScopes.delete(accessToken),
+    revokeRefresh: (refreshToken: string) => refreshScopes.delete(refreshToken),
+    close: () => closeHttpServer(server),
+  };
+}
+
+export type ScopedMcpOAuthConfig = NonNullable<McpServerConfig["oauth"]>;
+
+export function scopedMcpServerConfig(url: string, oauth: ScopedMcpOAuthConfig) {
+  const server = { url, transport: "streamable-http" as const, auth: "oauth" as const, oauth };
+  const resolved = resolveMcpTransportConfig("docs", server, { logWarnings: false });
+  if (resolved?.kind !== "http") {
+    throw new Error("Expected an HTTP MCP server fixture");
+  }
+  return { server, resolved };
+}

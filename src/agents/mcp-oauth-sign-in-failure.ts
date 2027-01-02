@@ -1,8 +1,29 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isTransientNetworkError } from "../infra/retryable-network-errors.js";
-import { McpOAuthCredentialsRetainedError } from "./mcp-oauth-provider.js";
+import { logWarn } from "../logger.js";
+import {
+  McpOAuthCredentialsRetainedError,
+  McpOAuthRegistrationUnavailableError,
+} from "./mcp-oauth-provider.js";
+import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
-export async function createMcpOAuthSignInError(error: unknown, fallback: string): Promise<Error> {
+export type McpOAuthSignInAudience = "operator" | "anyone";
+
+export function logMcpOAuthScopeRefusal(error: unknown): void {
+  if (error instanceof McpOAuthScopeLimitError) {
+    logWarn(`bundle-mcp: OAuth scope limit: ${error.message}`);
+  }
+}
+
+export async function createMcpOAuthSignInError(
+  error: unknown,
+  fallback: string,
+  audience: McpOAuthSignInAudience = "anyone",
+): Promise<Error> {
+  logMcpOAuthScopeRefusal(error);
+  if (audience === "operator" && error instanceof McpOAuthScopeLimitError) {
+    return error;
+  }
   const failure = await describeMcpOAuthSignInFailure(error);
   // The SDK error can carry raw provider responses and submitted client metadata.
   // Only the sanitized message may cross the chat or Gateway boundary.
@@ -11,7 +32,9 @@ export async function createMcpOAuthSignInError(error: unknown, fallback: string
 
 export async function describeMcpOAuthSignInFailure(
   error: unknown,
-): Promise<{ reason: string; message: string; detail?: string } | undefined> {
+): Promise<
+  { reason: string; message: string; detail?: string; operatorMessage?: string } | undefined
+> {
   const {
     AuthorizationServerMismatchError,
     IssuerMismatchError,
@@ -55,6 +78,16 @@ export async function describeMcpOAuthSignInFailure(
       reason: "credentials-retained",
       message:
         "The sign-in service rejected this attempt. Your existing connection was kept. Review its settings before signing in again.",
+    };
+  }
+  if (error instanceof McpOAuthRegistrationUnavailableError) {
+    return { reason: "registration-unavailable", message: error.message };
+  }
+  if (error instanceof McpOAuthScopeLimitError) {
+    return {
+      reason: "scope-limit",
+      message: error.message,
+      operatorMessage: error.operatorMessage,
     };
   }
   if (error instanceof OAuthError) {

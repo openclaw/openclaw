@@ -484,6 +484,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "mcp.servers.*.oauth.identity": "MCP OAuth Identity",
   "mcp.servers.*.oauth.authProfileId": "MCP OAuth Auth Profile",
   "mcp.servers.*.oauth.scope": "MCP OAuth Scope",
+  "mcp.servers.*.oauth.strictScope": "MCP OAuth Strict Scope",
   "mcp.servers.*.oauth.redirectUrl": "MCP OAuth Redirect URL",
   "mcp.servers.*.oauth.clientMetadataUrl": "MCP OAuth Client Metadata URL",
   "mcp.servers.*.requestTimeoutMs": "MCP Request Timeout (ms)",

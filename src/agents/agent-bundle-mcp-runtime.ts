@@ -49,6 +49,7 @@ import {
   buildMcpClientProtocol,
   summarizeServerCapabilities,
 } from "./mcp-metadata.js";
+import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import { createMcpRequestLifecycle } from "./mcp-request-lifecycle.js";
 import {
   mcpGetPromptResultSchema,
@@ -91,7 +92,7 @@ function createServerMcpRuntime(
   const { loaded, fingerprint: computedFingerprint } = params.serverConfig;
   const serverName = params.serverName;
   const configFingerprint = params.configFingerprint ?? computedFingerprint;
-  let startupRetryAfterMs: number | undefined;
+  let startupFailure: McpStartupBackoffError | undefined;
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const createdAt = Date.now();
   let lastUsedAt = createdAt;
@@ -132,6 +133,7 @@ function createServerMcpRuntime(
   const followsShared = () =>
     !hasSessionDemand() && !currentSession && startsOnFirstUse && !catalog?.diagnostics?.length;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
+  let catalogRecovery: Promise<McpToolCatalog> | undefined;
   let processStart: Promise<McpToolCatalog> | undefined;
   const invalidateCatalog = () => {
     catalog = null;
@@ -162,6 +164,10 @@ function createServerMcpRuntime(
   const requireConnectedSession = (): BundleMcpSession => {
     const session = currentSession;
     if (!session || !session.connected || !session.toolMetadata) {
+      const refusal = startup.get()?.scopeLimitError;
+      if (refusal) {
+        throw refusal;
+      }
       throw new Error(
         session?.disconnectReason
           ? `bundle-mcp server "${serverName}" is disconnected: ${session.disconnectReason}`
@@ -238,7 +244,8 @@ function createServerMcpRuntime(
       } = await loadBundleMcpRuntimeModules();
       if (
         error instanceof McpSessionInputRefusalError ||
-        error instanceof McpSdkCompatibilityError
+        error instanceof McpSdkCompatibilityError ||
+        error instanceof McpOAuthScopeLimitError
       ) {
         clearServerFailures();
         throw error;
@@ -584,9 +591,10 @@ function createServerMcpRuntime(
           const subscribedSession = session;
           // The change stream is session-owned like the connection, so it starts detached too.
           await runDetachedMcpCatalogSetup(subscribedSession.client, async () => {
-            const subscription = subscribedSession.nativeBridge
-              ? await subscribedSession.nativeBridge.listenForCatalogChanges(
-                  subscribedSession.requestTimeoutMs,
+            const bridge = subscribedSession.nativeBridge;
+            const subscription = bridge
+              ? await startup.observeCatalog(() =>
+                  bridge.listenForCatalogChanges(subscribedSession.requestTimeoutMs),
                 )
               : await listenForMcpCatalogChanges(
                   subscribedSession.client,
@@ -602,17 +610,20 @@ function createServerMcpRuntime(
             });
           });
         }
-        startupRetryAfterMs = undefined;
+        startupFailure = undefined;
         failIfDisposed();
         const capabilities = summarizeServerCapabilities(session.client.getServerCapabilities());
         let listedTools: Tool[];
         try {
-          listedTools = await initializeWithDiscoveryContext(session, () =>
-            listAllMcpTools(
-              session!.client,
-              getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
-              lifecycleAbortController.signal,
-              runCatalogRequest,
+          const listingSession = session;
+          listedTools = await startup.observeCatalog(() =>
+            initializeWithDiscoveryContext(listingSession, () =>
+              listAllMcpTools(
+                listingSession.client,
+                getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
+                lifecycleAbortController.signal,
+                runCatalogRequest,
+              ),
             ),
           );
         } catch (error) {
@@ -651,8 +662,7 @@ function createServerMcpRuntime(
           lastListedCatalog = undefined;
           listedCatalogs?.forget(catalogIdentity);
         }
-        startupRetryAfterMs =
-          error instanceof McpStartupBackoffError ? error.retryAfterMs : undefined;
+        startupFailure = error instanceof McpStartupBackoffError ? error : undefined;
         if (
           !retiredCatalog &&
           (!(error instanceof McpStartupBackoffError) || error.reportFailure)
@@ -680,11 +690,13 @@ function createServerMcpRuntime(
         listedCatalogs?.remember(catalogIdentity, nextCatalog);
       }
       catalogRetryAfterMs = nextCatalog.diagnostics?.length
-        ? (startupRetryAfterMs ?? monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS))
+        ? (startupFailure?.retryAfterMs ??
+          monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS))
         : undefined;
       return nextCatalog;
     } finally {
       catalogInFlight = undefined;
+      catalogRecovery = undefined;
       processStart = undefined;
       retireUnclaimedStdioSession();
     }
@@ -695,8 +707,15 @@ function createServerMcpRuntime(
     awaitStartupRetry = false,
   ): Promise<McpToolCatalog> => {
     failIfDisposed();
-    if (startupRetryAfterMs === Infinity && !startup.get()) {
-      startupRetryAfterMs = undefined;
+    if (catalogRecovery) {
+      return catalogRecovery;
+    }
+    const replacedCatalogRefusal = !catalogInFlight && startup.clearReplacedCatalogRefusal();
+    const replacedStartupRefusal =
+      startupFailure?.scopeRefusalIsCurrent?.() === false ||
+      (startupFailure?.authorizationRequired === true && !startup.get());
+    if (replacedCatalogRefusal || replacedStartupRefusal) {
+      startupFailure = undefined;
       invalidateCatalog();
     }
     if (!catalog && !currentSession?.connected) {
@@ -707,9 +726,12 @@ function createServerMcpRuntime(
           listedCatalogs?.forget(catalogIdentity);
         }
         catalog = projectFailure(lastListedCatalog, serverName, backoff.message, backoff);
-        startupRetryAfterMs = backoff.retryAfterMs;
+        startupFailure = backoff;
         catalogRetryAfterMs = backoff.retryAfterMs;
       }
+    }
+    if ((replacedCatalogRefusal || replacedStartupRefusal) && !catalog) {
+      return (catalogRecovery = loadCatalog(discoveryContext));
     }
     if (listedCatalogs && followsShared()) {
       const shared = await listedCatalogs.discover(catalogIdentity, () =>
@@ -726,7 +748,7 @@ function createServerMcpRuntime(
       (!catalog &&
         (!lastListedCatalog ||
           (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))) ||
-      (!lastListedCatalog && awaitStartupRetry && startupRetryAfterMs !== undefined)
+      (!lastListedCatalog && awaitStartupRetry && startupFailure !== undefined)
     ) {
       return loadCatalog(discoveryContext);
     }
@@ -788,9 +810,9 @@ function createServerMcpRuntime(
       return nativeViewCount;
     },
     resetStartupBackoff() {
-      startup.reset();
-      if (startupRetryAfterMs !== undefined || (catalogInFlight && !currentSession?.connected)) {
-        startupRetryAfterMs = undefined;
+      const hadCatalogRefusal = startup.reset();
+      if (hadCatalogRefusal || startupFailure || (catalogInFlight && !currentSession?.connected)) {
+        startupFailure = undefined;
         invalidateCatalog();
       }
     },

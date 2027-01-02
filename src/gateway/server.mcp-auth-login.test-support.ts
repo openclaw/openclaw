@@ -47,6 +47,7 @@ type OAuthClientFixture = {
   registrationId?: string;
   authorizedRedirect?: string;
   tokenRedirect?: string | null;
+  grantedScope?: string;
 };
 
 function acceptsClientRedirect(registered: string[], redirect: string): boolean {
@@ -183,6 +184,7 @@ export function installMcpAuthLoginSuite(options?: {
             refresh_token: "fixture-refresh",
             token_type: "Bearer",
             expires_in: effects.tokenLifetimeSeconds,
+            ...(clientFixture?.grantedScope ? { scope: clientFixture.grantedScope } : {}),
           });
         }
       } else if (url.pathname === "/mcp") {

@@ -1,5 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   type McpAuthStatusResult,
@@ -14,11 +18,15 @@ export const mcpAuthStatusHandlers: GatewayRequestHandlers = {
   "mcp.authStatus": defineValidatedGatewayHandler(
     "mcp.authStatus",
     validateMcpAuthStatusParams,
-    async ({ context, respond }) => {
+    async ({ client, context, respond }) => {
       const config = context.getRuntimeConfig();
       const identities = Object.keys(config.mcp?.servers ?? {}).flatMap((serverName) => {
         const connection = resolveOperatorMcpOAuthConnection({ config, serverName });
-        return connection ? [operatorMcpOAuthIdentity(serverName, connection.config.url)] : [];
+        if (!connection) {
+          return [];
+        }
+        const { url, oauth } = connection.config;
+        return [{ ...operatorMcpOAuthIdentity(serverName, url), oauth }];
       });
       if (identities.length === 0) {
         respond(true, { servers: [] });
@@ -26,13 +34,19 @@ export const mcpAuthStatusHandlers: GatewayRequestHandlers = {
       }
       const { readMcpOAuthCredentialsStatuses } = await import("../../agents/mcp-oauth.js");
       const statuses = await readMcpOAuthCredentialsStatuses(identities);
+      const showsMissingScopes = hasGatewayClientCap(
+        client?.connect.caps,
+        GATEWAY_CLIENT_CAPS.MCP_AUTH_MISSING_SCOPES,
+      );
       let recheckAt = Infinity;
       const servers = identities.map(({ serverName }, index) => {
         const status = expectDefined(statuses[index], "shared MCP OAuth status");
         if (status.state === "authorized" && status.recheckAt !== undefined) {
           recheckAt = Math.min(recheckAt, status.recheckAt);
         }
-        return { serverName, state: status.state };
+        return showsMissingScopes && status.state === "authorized" && status.missingAllowedScopes
+          ? { serverName, state: status.state, missingAllowedScopes: true }
+          : { serverName, state: status.state };
       });
       respond(true, {
         servers,

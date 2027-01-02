@@ -184,9 +184,10 @@ export async function createRequesterMcpConnect(params: {
   const { requesterMcpOAuthIdentity } = await import("./mcp-oauth-identity.js");
   const { readMcpOAuthCredentialsStatuses, startMcpOAuthAuthorization } =
     await import("./mcp-oauth.js");
-  const identities = configured.map(({ serverName, resolved }) =>
-    requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
-  );
+  const identities = configured.map(({ serverName, resolved }) => ({
+    ...requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
+    oauth: resolved.oauth,
+  }));
   const statuses = await readMcpOAuthCredentialsStatuses(identities);
   const servers = new Map<
     string,

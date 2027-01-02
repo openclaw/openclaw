@@ -2,6 +2,7 @@ import type { FetchLike } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 
 const oauthMocks = vi.hoisted(() => ({
   recordAuthorizationRequired: vi.fn(),
@@ -15,8 +16,8 @@ vi.mock("./mcp-oauth.js", () => ({
   resolveMcpOAuthAccessToken: oauthMocks.resolve,
 }));
 
-function wrap(fetchFn: ReturnType<typeof vi.fn<FetchLike>>) {
-  return withMcpOAuthBearer({ fetchFn, authFetchFn: fetchFn, identity: IDENTITY });
+function wrap(fetchFn: ReturnType<typeof vi.fn<FetchLike>>, config?: McpOAuthConfig) {
+  return withMcpOAuthBearer({ fetchFn, authFetchFn: fetchFn, identity: IDENTITY, config });
 }
 
 function expectBearers(fetchFn: ReturnType<typeof vi.fn<FetchLike>>, tokens: (string | null)[]) {
@@ -118,7 +119,9 @@ describe("MCP OAuth bearer fetch", () => {
       .mockResolvedValueOnce("decoy-token")
       .mockResolvedValueOnce("test-auth-token");
     const fetchFn = vi.fn<FetchLike>(async () => makeResponse(401));
-    await expect(wrap(fetchFn)(IDENTITY.serverUrl)).resolves.toMatchObject({ status: 401 });
+    const response = await wrap(fetchFn)(IDENTITY.serverUrl);
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe("fixture");
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(oauthMocks.resolve).toHaveBeenCalledTimes(2);
     expect(oauthMocks.recordAuthorizationRequired).toHaveBeenCalledWith(
@@ -127,5 +130,23 @@ describe("MCP OAuth bearer fetch", () => {
         rejectedAccessToken: "test-auth-token",
       }),
     );
+  });
+
+  it("releases the second rejection under strictScope when it cannot be recorded", async () => {
+    oauthMocks.resolve
+      .mockResolvedValueOnce("decoy-token")
+      .mockResolvedValueOnce("test-auth-token");
+    const aborted = new DOMException("cancelled by the caller", "AbortError");
+    oauthMocks.recordAuthorizationRequired.mockRejectedValue(aborted);
+    const cancel = vi.fn(async () => {
+      throw new Error("cancel failed");
+    });
+    const fetchFn = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(makeResponse(401))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 401 }));
+    const wrapped = wrap(fetchFn, { scope: "docs.read", strictScope: true });
+    await expect(wrapped(IDENTITY.serverUrl)).rejects.toBe(aborted);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });

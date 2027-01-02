@@ -170,15 +170,22 @@ const browserStep = {
   status: "running",
   step: { id: "browser", type: "text", externalUrl: loginUrl },
 } satisfies WizardNextResult;
+const signedOut = { serverName: "docs", state: "unauthenticated" };
+const partialGrant = { serverName: "docs", state: "authorized", missingAllowedScopes: true };
 async function mountLoginCard(
-  options: { admin?: boolean; methods?: string[]; server?: Record<string, unknown> } = {},
+  options: {
+    admin?: boolean;
+    methods?: string[];
+    server?: Record<string, unknown>;
+    grant?: typeof signedOut;
+  } = {},
 ) {
   vi.spyOn(uuid, "generateUUID").mockReturnValue(loginSessionId);
   const open = vi.spyOn(window, "open").mockReturnValue(null);
   const client = new GatewayBrowserClient({ url: "ws://gateway-a.example.test" });
   const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
     if (method === "mcp.authStatus") {
-      return { servers: [{ serverName: "docs", state: "unauthenticated" }] };
+      return { servers: [options.grant ?? signedOut] };
     }
     throw new Error(`Unexpected request: ${method}`);
   });
@@ -305,6 +312,77 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
   await waitForFast(() => expect(card.querySelector("openclaw-modal-dialog")).toBeNull());
   await waitForFast(() => expect(actionButton(card, "Sign in").disabled).toBe(false));
 });
+it("signs in again for a saved grant that lacks an allowed scope", async () => {
+  const { card, request } = await mountLoginCard({ grant: partialGrant });
+  const finished = deferred<WizardNextResult>();
+  const steps: (WizardNextResult | Promise<WizardNextResult>)[] = [browserStep, finished.promise];
+  request.mockImplementation(async (method) => {
+    switch (method) {
+      case "mcp.authStatus":
+        return { servers: [partialGrant] };
+      case "mcp.authLogin":
+        return { done: false, status: "running" };
+      case "wizard.next":
+        return expectDefined(steps.shift(), "sign-in step");
+      default:
+        throw new Error(`Unexpected request: ${method}`);
+    }
+  });
+  const docsRow = () => card.querySelector('[data-mcp-name="docs"]')?.textContent;
+  const expectOffer = () => {
+    expectNamedAction(card, "Sign in to docs", "Sign in");
+    expect(actionButton(card, "Sign in to docs").disabled).toBe(false);
+    expect(docsRow()).toContain("Signed in");
+    expect(docsRow()).toContain("This sign-in doesn’t include every allowed scope.");
+  };
+  openRow(card, "docs");
+  await waitForFast(expectOffer);
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
+
+  actionButton(card, "Sign in to docs").click();
+  await waitForFast(() =>
+    expect(request).toHaveBeenCalledWith(
+      "mcp.authLogin",
+      { sessionId: loginSessionId, serverName: "docs" },
+      expect.anything(),
+    ),
+  );
+  await waitForFast(() => expect(card.querySelector(".wizard-step__external-link")).not.toBeNull());
+  expect(docsRow()).toContain("Signed in");
+
+  finished.resolve({ done: true, status: "done" });
+  await waitForFast(() => expect(card.querySelector(".wizard-step__external-link")).toBeNull());
+  actionButton(card, "Close").click();
+  await waitForFast(() => expect(card.querySelector("openclaw-modal-dialog")).toBeNull());
+  await waitForFast(expectOffer);
+  expect(card.querySelector('[role="alert"]')).toBeNull();
+  expect(request.mock.calls.filter(([method]) => method === "mcp.authLogin")).toHaveLength(1);
+});
+it("keeps the offer for more scopes in place while the saved grant is checked again", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { card, request } = await mountLoginCard({ grant: partialGrant });
+  openRow(card, "docs");
+  await waitForFast(() => expectNamedAction(card, "Sign in to docs", "Sign in"));
+  const button = actionButton(card, "Sign in to docs");
+  const recheck = deferred<unknown>();
+  request.mockReturnValueOnce(recheck.promise);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await waitForFast(() => expect(button.disabled).toBe(true));
+  expect(button.isConnected).toBe(true);
+  button.click();
+  recheck.resolve({ servers: [{ serverName: "docs", state: "authorized" }] });
+  await waitForFast(() => expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull());
+  expect(card.textContent).toContain("Signed in");
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "mcp.authStatus",
+    "mcp.authStatus",
+  ]);
+});
 it("offers sign-in on the open card after a saved grant is cleared elsewhere", async ({
   onTestFinished,
 }) => {
@@ -371,36 +449,40 @@ const unavailableLoginCases: [NonNullable<Parameters<typeof mountLoginCard>[0]>,
     "Sign in through the linked account in Models.",
   ],
 ];
-it.each(unavailableLoginCases)(
-  "withholds native login for %j and shows %s",
-  async (options, alternative) => {
-    const { card, request, open, harness } = await mountLoginCard(options);
-    openRow(card, "docs");
-    expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
-    expect(card.textContent).toContain(alternative);
-    if (options.admin === false) {
-      const controls = [
-        ...card.querySelectorAll<HTMLButtonElement>(
-          "button:not(.mcp-server-row__summary, .chat-copy-btn, .settings-section__help-button)",
-        ),
-      ];
-      expect(controls.length).toBeGreaterThan(0);
-      expect(controls.every((button) => button.disabled)).toBe(true);
-      expect(
-        controls.every(
-          (button) =>
-            button.title === "Only admins can change MCP servers. Ask an admin to make the change.",
-        ),
-      ).toBe(true);
-      expect(enabledSwitch(card, "docs").disabled).toBe(true);
-      enabledSwitch(card, "docs").click();
-      expect(harness.patch).not.toHaveBeenCalled();
-    }
-    expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
-    expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
-    expect(open).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  ...unavailableLoginCases,
+  ...unavailableLoginCases.map(([options, alternative]): (typeof unavailableLoginCases)[number] => [
+    { ...options, grant: partialGrant },
+    alternative,
+  ]),
+])("withholds native login for %j and shows %s", async (options, alternative) => {
+  const { card, request, open, harness } = await mountLoginCard(options);
+  openRow(card, "docs");
+  await flushPromises();
+  expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
+  expect(card.textContent).toContain(alternative);
+  if (options.admin === false) {
+    const controls = [
+      ...card.querySelectorAll<HTMLButtonElement>(
+        "button:not(.mcp-server-row__summary, .chat-copy-btn, .settings-section__help-button)",
+      ),
+    ];
+    expect(controls.length).toBeGreaterThan(0);
+    expect(controls.every((button) => button.disabled)).toBe(true);
+    expect(
+      controls.every(
+        (button) =>
+          button.title === "Only admins can change MCP servers. Ask an admin to make the change.",
+      ),
+    ).toBe(true);
+    expect(enabledSwitch(card, "docs").disabled).toBe(true);
+    enabledSwitch(card, "docs").click();
+    expect(harness.patch).not.toHaveBeenCalled();
+  }
+  expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
+  expect(open).not.toHaveBeenCalled();
+});
 it.each(["target replacement", "agent selection", "disconnect", "capability drop"] as const)(
   "cancels on the initiating client and hides late success after %s",
   async (change) => {

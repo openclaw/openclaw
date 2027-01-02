@@ -26,7 +26,11 @@ import {
   readMcpOAuthStoreReadOnly,
 } from "./mcp-oauth-store.js";
 import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
-import { recordMcpOAuthAuthorizationRequired, resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
+import {
+  recordMcpOAuthAuthorizationRequired,
+  resolveMcpOAuthAccessToken,
+  type McpOAuthConfig,
+} from "./mcp-oauth.js";
 import {
   resolvedOAuthConfig,
   seedMcpOAuthStoreForTest,
@@ -65,23 +69,26 @@ const clear = () =>
     clearMcpOAuthStore({ storeKey: identity.storeKey, lease, context }),
   );
 
-async function bindAdapter(resources: DisposableStack) {
+async function bindAdapter(resources: DisposableStack, oauth?: McpOAuthConfig & { scope: string }) {
   const client = new AbortController();
   resources.defer(() => client.abort());
   seedMcpOAuthStoreForTest(identity.storeKey, {
-    tokens,
+    tokens: oauth ? { ...tokens, scope: oauth.scope } : tokens,
     authorizationId: "fixture-stream-grant",
     tokenExpiresAt: Date.now() + 60_000,
   });
   const binding = await bindCodexMcpOAuth(
     { signal: client.signal, bindingKey: "fixture-stream" },
     identity,
-    resolvedOAuthConfig(identity),
+    { ...resolvedOAuthConfig(identity), oauth },
   );
   return () => fetch(binding.url, { headers: { authorization: "Bearer " + binding.token } });
 }
 
-async function bindStreamingAdapter(resources: DisposableStack) {
+async function bindStreamingAdapter(
+  resources: DisposableStack,
+  oauth?: McpOAuthConfig & { scope: string },
+) {
   const cancelled = createDeferredCore();
   const started = createDeferredCore<ReadableStreamDefaultController<Uint8Array>>();
   const upstream = vi.spyOn(mcpHttp, "buildMcpOAuthHttpFetch").mockImplementation(
@@ -96,7 +103,8 @@ async function bindStreamingAdapter(resources: DisposableStack) {
   );
   resources.defer(() => upstream.mockRestore());
   return {
-    request: await bindAdapter(resources),
+    upstream,
+    request: await bindAdapter(resources, oauth),
     started: started.promise,
     cancelled: cancelled.promise,
   };
@@ -180,6 +188,40 @@ it.each(["clear", "replacement"] as const)(
         }),
       ).rejects.toThrow(retired);
       expect(send).not.toHaveBeenCalled();
+    });
+  },
+);
+
+it.each([true, false])(
+  "applies the scope limit to a Codex stream when its saved grant widens (strictScope: %s)",
+  async (strictScope) => {
+    await withOpenClawTestState({ label: "mcp-oauth-stream-scope" }, async () => {
+      using resources = new DisposableStack();
+      const { request, started, cancelled, upstream } = await bindStreamingAdapter(resources, {
+        scope: "docs.read",
+        strictScope,
+      });
+      const reader = (await request()).body!.getReader();
+      const controller = await started;
+      const first = new TextEncoder().encode("data: first\n\n");
+      const second = new TextEncoder().encode("data: second\n\n");
+      controller.enqueue(first);
+      await expect(reader.read()).resolves.toMatchObject({ value: first });
+      seedMcpOAuthStoreForTest(identity.storeKey, {
+        tokens: { ...tokens, scope: "docs.read docs.write" },
+        authorizationId: "fixture-stream-grant",
+        tokenExpiresAt: Date.now() + 60_000,
+      });
+      controller.enqueue(second);
+      if (!strictScope) {
+        await expect(reader.read()).resolves.toMatchObject({ value: second });
+        return;
+      }
+      await expect(reader.read()).rejects.toThrow();
+      await cancelled;
+      const sends = upstream.mock.calls.length;
+      expect((await request()).status).toBe(401);
+      expect(upstream).toHaveBeenCalledTimes(sends);
     });
   },
 );

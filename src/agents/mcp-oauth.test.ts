@@ -622,6 +622,38 @@ describe("MCP OAuth provider", () => {
     });
   });
 
+  itWithHome("keeps the first refused challenge's discovery URL for explicit sign-in", async () => {
+    const resourceMetadataUrl = new URL("/discovery", REMOTE_IDENTITY.serverUrl);
+    const oauth = { strictScope: true, scope: "docs.read" };
+    await expect(
+      resolveRemoteToken({
+        config: oauth,
+        authorizationChallenge: true,
+        interactiveAuthorizationRequired: true,
+        resourceMetadataUrl,
+        scope: "docs.write",
+      }),
+    ).rejects.toThrow("asked for an OAuth scope that `oauth.strictScope` does not allow");
+    expect(await readStore()).toEqual({
+      credentialState: "uninitialized",
+      pendingAuthorizationChallenge: { resourceMetadataUrl: resourceMetadataUrl.href },
+    });
+    expect(authMock).not.toHaveBeenCalled();
+
+    authMock.mockImplementationOnce(persistRedirect);
+    await expect(
+      startMcpOAuthAuthorization(
+        REMOTE_IDENTITY,
+        { ...resolvedOAuthConfig(REMOTE_IDENTITY), oauth },
+        {},
+      ),
+    ).resolves.toMatchObject({ status: "redirect" });
+    expect(authMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Object),
+      expect.objectContaining({ resourceMetadataUrl, scope: "docs.read" }),
+    );
+  });
+
   itWithHome("stores tokens only in permission-restricted SQLite", async (home) => {
     await withProvider(async (provider) => {
       await provider.saveTokens({ access_token: "access", token_type: "Bearer", issuer: ISSUER });

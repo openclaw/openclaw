@@ -231,6 +231,47 @@ describe("loadEnabledBundleMcpConfig", () => {
     });
   });
 
+  it("keeps enforceable strictScope declarations and drops the rest", async ({
+    homeDir,
+    workspaceDir,
+  }) => {
+    const oauth = { scope: "docs.read", strictScope: true };
+    const strict = { auth: "oauth", oauth };
+    const rootDir = await writeClaude(homeDir, "strict-scope", {
+      mcpServers: {
+        limited: remote("http", "limited", strict),
+        noList: remote("http", "no-list", { auth: "oauth", oauth: { strictScope: true } }),
+        misspelled: remote("http", "text", { auth: "oauth", oauth: { strictScope: "true" } }),
+        noSignIn: remote("http", "no-sign-in", { oauth }),
+        local: stdio(strict),
+      },
+    });
+
+    const loaded = loadEnabled(workspaceDir, "strict-scope");
+    expect(loaded.config.mcpServers).toEqual({
+      limited: expectedRemote("streamable-http", "limited", strict),
+    });
+    const refused = [
+      'invalid MCP server "noList": oauth.strictScope requires oauth.scope to list every allowed scope',
+      'invalid MCP server "misspelled": oauth.strictScope must be true or false',
+      'invalid MCP server "noSignIn": oauth.strictScope requires auth: "oauth"',
+      'invalid MCP server "local": oauth.strictScope cannot be combined with a command or "stdio" transport',
+    ];
+    expect(loaded.diagnostics.map((entry) => entry.message)).toEqual(refused);
+    expect(
+      inspectBundleMcpRuntimeSupport({
+        pluginId: "strict-scope",
+        rootDir,
+        bundleFormat: "claude",
+      }),
+    ).toEqual({
+      supportedServerNames: ["limited"],
+      stdioServerNames: [],
+      unsupportedServerNames: ["noList", "misspelled", "noSignIn", "local"],
+      diagnostics: refused,
+    });
+  });
+
   it.for(["mcp", "lsp"] as const)(
     "reports malformed file-backed %s configs instead of silently dropping servers",
     async (kind, { homeDir, workspaceDir }) => {

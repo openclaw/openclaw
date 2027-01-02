@@ -5,6 +5,7 @@ import {
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
 import { MCP_OAUTH_LINK_CALLBACK_PATH } from "../agents/mcp-oauth-link.js";
+import { McpOAuthScopeLimitError } from "../agents/mcp-oauth-scope-limit.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
@@ -24,12 +25,14 @@ const CONNECTED_HTML = renderOAuthPage({
   heading: "You’re connected",
   message: "You can close this tab and return to the chat.",
 });
-const RETRY_HTML = renderOAuthPage({
-  title: "Sign-in incomplete",
-  heading: "Sign-in didn’t complete",
-  state: "error",
-  message: "Ask the bot to connect again.",
-});
+const renderRetryHtml = (message: string) =>
+  renderOAuthPage({
+    title: "Sign-in incomplete",
+    heading: "Sign-in didn’t complete",
+    state: "error",
+    message,
+  });
+const RETRY_HTML = renderRetryHtml("Ask the bot to connect again.");
 const EXPIRED_HTML = renderOAuthPage({
   title: "Sign-in link expired",
   heading: "This sign-in link expired or was already used",
@@ -162,10 +165,11 @@ export async function handleMcpOAuthCallback(
     }
     respondHtml(res, 200, CONNECTED_HTML);
   } catch (error) {
+    const refusal = error instanceof McpOAuthScopeLimitError ? error : undefined;
     params.log.warn(
-      `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,
+      `MCP OAuth callback failed for server "${configuredServer.serverName}": ${refusal?.message ?? formatErrorMessage(error)}`,
     );
-    respondHtml(res, 400, RETRY_HTML);
+    respondHtml(res, 400, refusal ? renderRetryHtml(refusal.message) : RETRY_HTML);
   }
   return true;
 }

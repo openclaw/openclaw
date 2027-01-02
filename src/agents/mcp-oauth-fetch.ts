@@ -1,5 +1,6 @@
 import { extractWWWAuthenticateParams, type FetchLike } from "@modelcontextprotocol/client";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
 import type { McpOAuthConfig } from "./mcp-oauth.js";
 
 type McpOAuthFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -28,6 +29,14 @@ async function toFetchInit(request: Request): Promise<RequestInit> {
   };
 }
 
+export function readMcpOAuthRefusal(response: Response, strictScope: boolean) {
+  const challenge = extractWWWAuthenticateParams(response);
+  const insufficientScope =
+    challenge.error === "insufficient_scope" &&
+    (response.status === 403 || (response.status === 401 && strictScope));
+  return { challenge, insufficientScope, refused: insufficientScope || response.status === 401 };
+}
+
 export function withMcpOAuthBearer(params: {
   fetchFn: FetchLike;
   authFetchFn: FetchLike;
@@ -35,6 +44,7 @@ export function withMcpOAuthBearer(params: {
   config?: McpOAuthConfig;
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
+  const strictScope = resolveMcpOAuthScopeLimit(params.config) !== undefined;
   return async (input, init) => {
     const source = input instanceof Request ? input.clone() : input;
     const request = new Request(source, init);
@@ -56,10 +66,8 @@ export function withMcpOAuthBearer(params: {
     const fetchInit = await toFetchInit(request);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
     const response = await params.fetchFn(requestUrl, firstInit);
-    const challenge = extractWWWAuthenticateParams(response);
-    const insufficientScope = response.status === 403 && challenge.error === "insufficient_scope";
-    const shouldRetry = response.status === 401 || insufficientScope;
-    if (!shouldRetry) {
+    const { challenge, insufficientScope, refused } = readMcpOAuthRefusal(response, strictScope);
+    if (!refused) {
       return response;
     }
 
@@ -78,18 +86,26 @@ export function withMcpOAuthBearer(params: {
     });
     const retryInit = withBearerHeader(fetchInit, nextAccessToken);
     const retryResponse = await params.fetchFn(requestUrl, retryInit);
-    const retryChallenge = extractWWWAuthenticateParams(retryResponse);
-    const retryInsufficientScope =
-      retryResponse.status === 403 && retryChallenge.error === "insufficient_scope";
-    if (retryResponse.status === 401 || retryInsufficientScope) {
+    const retry = readMcpOAuthRefusal(retryResponse, strictScope);
+    if (retry.refused) {
       const rejectedAccessToken = nextAccessToken;
-      await recordMcpOAuthAuthorizationRequired({
-        identity: params.identity,
-        rejectedAccessToken,
-        resourceMetadataUrl: retryChallenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
-        scope: retryChallenge.scope ?? challenge.scope,
-        signal: request.signal,
-      });
+      try {
+        await recordMcpOAuthAuthorizationRequired({
+          identity: params.identity,
+          config: params.config,
+          insufficientScope: retry.insufficientScope,
+          rejectedAccessToken,
+          resourceMetadataUrl: retry.challenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
+          scope: retry.challenge.scope,
+          earlierScope: challenge.scope,
+          signal: request.signal,
+        });
+      } catch (error) {
+        if (strictScope) {
+          void retryResponse.body?.cancel().catch(() => undefined);
+        }
+        throw error;
+      }
     }
     return retryResponse;
   };

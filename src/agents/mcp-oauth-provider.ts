@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
   OAuthClientProvider,
@@ -16,14 +15,26 @@ import {
 } from "./mcp-oauth-callback-relay.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
+import {
+  applyMcpOAuthScopeLimit,
+  confirmMcpOAuthGrantedScope,
+  createMcpOAuthState,
+  registrationCoversMcpOAuthScopeLimit,
+  resolveMcpOAuthRefreshScope,
+  resolveMcpOAuthScopeLimit,
+} from "./mcp-oauth-scope-limit.js";
 import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
-import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
-import type { McpOAuthMutation } from "./mcp-oauth-store.types.js";
+import {
+  MCP_OAUTH_DEFAULT_REDIRECT_URL,
+  resolveMcpOAuthAttemptClient,
+} from "./mcp-oauth-store.mutations.js";
+import type { McpOAuthMutation, McpOAuthScopeLimit } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthConfig = {
   scope?: unknown;
+  strictScope?: unknown;
   redirectUrl?: unknown;
   clientMetadataUrl?: unknown;
 };
@@ -42,6 +53,24 @@ export class McpOAuthCredentialsRetainedError extends Error {
   constructor() {
     super("Existing authentication was retained. Use the CLI sign-in flow.");
     this.name = "McpOAuthCredentialsRetainedError";
+  }
+}
+
+export class McpOAuthRegistrationUnavailableError extends Error {
+  constructor(uncovered: "callback" | "scope") {
+    super(
+      uncovered === "callback"
+        ? "This sign-in uses a different callback address from your existing connection, and the service does not let OpenClaw register it. Your existing connection was kept. Sign in the way you first connected, or ask the provider to support dynamic client registration."
+        : "This sign-in asks for permissions that OpenClaw's registration with the service does not cover, and the service does not let OpenClaw register again. Your existing connection was kept. Ask the provider to allow these permissions or to support dynamic client registration.",
+    );
+    this.name = "McpOAuthRegistrationUnavailableError";
+  }
+}
+
+export class McpOAuthReplacementClientRequiredError extends Error {
+  constructor() {
+    super("The saved OAuth client cannot be used for this sign-in.");
+    this.name = "McpOAuthReplacementClientRequiredError";
   }
 }
 
@@ -92,7 +121,10 @@ export async function createMcpOAuthClientProvider(params: {
   allowAuthorizationRedirect?: boolean;
   allowCallbackRelay?: boolean;
   suppressStoredTokens?: boolean;
+  retainStoredCredentials?: boolean;
+  forceReauthorization?: boolean;
   replaceAuthorization?: boolean;
+  exchangesCode?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
   login?: McpOAuthLoginLifecycle;
   storeContext: OpenClawStateWorkerContext;
@@ -102,13 +134,21 @@ export async function createMcpOAuthClientProvider(params: {
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
   const clientMetadataUrl = normalizeOptionalString(config.clientMetadataUrl);
+  const scopeLimit = resolveMcpOAuthScopeLimit(config);
   let selectedMetadataClientId: string | undefined;
   let callbackRelayUrl: string | undefined;
   let preparedVerifier: string | undefined;
+  let preparedClient: McpOAuthStore["clientInformation"];
+  let consentNeedsNewClient = false;
+  const consentLimit =
+    params.allowAuthorizationRedirect === true && !params.exchangesCode ? scopeLimit : undefined;
   let prepared: { redirectUrl?: string } | { error: unknown } = {};
   const readStore = async () => {
     params.login?.assertCurrent();
-    const store = await readMcpOAuthStore(storeKey, storeContext);
+    const store = applyMcpOAuthScopeLimit(
+      await readMcpOAuthStore(storeKey, storeContext),
+      scopeLimit,
+    );
     params.login?.assertCurrent();
     await params.lease.assertOwned();
     params.login?.assertCurrent();
@@ -152,15 +192,38 @@ export async function createMcpOAuthClientProvider(params: {
       throw mcpOAuthAuthorizationRequiredError(params.identity, storeContext.admission);
     }
   };
+  const confirmGrantedScope = async (tokens: OAuthTokens, limit: McpOAuthScopeLimit) => {
+    const store = await readStore();
+    const refresh = params.refreshBoundary?.claim ? params.refreshBoundary : undefined;
+    const requested = refresh
+      ? refresh.requestedScope
+      : (URL.parse(store.lastAuthorizationUrl ?? "")?.searchParams.get("scope") ?? undefined);
+    return confirmMcpOAuthGrantedScope(
+      params.identity,
+      limit,
+      requested,
+      refresh ? (refresh.reportedScope ?? refresh.requestedScope) : tokens.scope,
+      refresh ? "refresh" : "browser",
+    );
+  };
   return {
     get redirectUrl() {
       const direct = resolveOAuthRedirectUrl(config, preparedStore());
       return callbackRelayUrl ?? direct;
     },
     clientMetadataUrl,
+    ...(scopeLimit && !scopeLimit.includes("offline_access")
+      ? { skipOfflineAccessConsentPrompt: true }
+      : {}),
+    ...(scopeLimit
+      ? {
+          scopeForRefresh: (tokens: OAuthTokens) =>
+            resolveMcpOAuthRefreshScope(scopeLimit, tokens.scope),
+        }
+      : {}),
     get clientMetadata(): OAuthClientMetadata {
       const redirectUrl = resolveOAuthRedirectUrl(config, preparedStore());
-      const scope = normalizeOptionalString(config.scope);
+      const scope = scopeLimit?.join(" ") ?? normalizeOptionalString(config.scope);
       return {
         client_name: "OpenClaw MCP",
         client_uri: "https://openclaw.ai",
@@ -174,7 +237,7 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async state() {
       assertAuthorizationRedirectAllowed();
-      if (params.login && !params.suppressStoredTokens) {
+      if (params.login && !params.suppressStoredTokens && !params.forceReauthorization) {
         const store = await readStore();
         params.login.assertCurrent();
         if (
@@ -188,6 +251,9 @@ export async function createMcpOAuthClientProvider(params: {
             "Existing authentication could not be refreshed. Use the CLI sign-in flow.",
           );
         }
+      }
+      if (consentNeedsNewClient) {
+        throw new McpOAuthReplacementClientRequiredError();
       }
       if (
         params.allowCallbackRelay &&
@@ -204,7 +270,7 @@ export async function createMcpOAuthClientProvider(params: {
         params.lease.assertCurrent();
         params.login?.assertCurrent();
       }
-      return randomUUID();
+      return createMcpOAuthState(scopeLimit);
     },
     async clientInformation() {
       const store = await readStore();
@@ -212,37 +278,61 @@ export async function createMcpOAuthClientProvider(params: {
       if (!canReuseStoredTokens(store)) {
         assertAuthorizationRedirectAllowed();
       }
-      const clientInformation = store.clientInformation;
+      const clientInformation = params.exchangesCode
+        ? resolveMcpOAuthAttemptClient(store)
+        : store.clientInformation;
       if (clientInformation && !hasMcpOAuthIssuer(clientInformation)) {
         assertAuthorizationRedirectAllowed();
         return undefined;
       }
       const clientInUse =
+        !params.forceReauthorization &&
         store.tokens !== undefined &&
         (params.allowAuthorizationRedirect !== true ||
           projectMcpOAuthCredentialsStatus(store).state === "authorized");
-      if (
-        !clientInUse &&
+      const registration =
         clientInformation &&
         "redirect_uris" in clientInformation &&
-        Array.isArray(clientInformation.redirect_uris) &&
-        !hasRegisteredOAuthRedirect(
-          clientInformation.redirect_uris,
+        Array.isArray(clientInformation.redirect_uris)
+          ? clientInformation
+          : undefined;
+      const coversCallback =
+        !registration ||
+        hasRegisteredOAuthRedirect(
+          registration.redirect_uris,
           resolveOAuthRedirectUrl(config, store),
-        )
-      ) {
+        );
+      const coversConsent =
+        coversCallback && registrationCoversMcpOAuthScopeLimit(consentLimit, registration?.scope);
+      consentNeedsNewClient = consentLimit !== undefined && clientInUse && !coversConsent;
+      if (!clientInUse && !coversConsent) {
+        const metadata = store.discoveryState?.authorizationServerMetadata;
+        if (
+          consentLimit &&
+          store.tokens &&
+          metadata &&
+          !metadata.registration_endpoint &&
+          !(clientMetadataUrl && metadata.client_id_metadata_document_supported)
+        ) {
+          throw new McpOAuthRegistrationUnavailableError(coversCallback ? "scope" : "callback");
+        }
         return undefined;
       }
       selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       return clientInformation;
     },
     async saveClientInformation(clientInformation) {
-      await updateStore({ kind: "clientInformation", clientInformation });
+      if (consentLimit && (await readStore()).tokens) {
+        preparedClient = clientInformation;
+        consentNeedsNewClient = false;
+      } else {
+        await updateStore({ kind: "clientInformation", clientInformation });
+      }
       selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       params.login?.assertCurrent();
     },
     async tokens() {
-      if (params.suppressStoredTokens) {
+      if (params.suppressStoredTokens || preparedClient) {
         params.login?.assertCurrent();
         await params.lease.assertOwned();
         params.login?.assertCurrent();
@@ -264,8 +354,11 @@ export async function createMcpOAuthClientProvider(params: {
         ? store.tokens
         : undefined;
     },
-    async saveTokens(tokens) {
-      params.refreshBoundary?.assertTokens(tokens);
+    async saveTokens(issued) {
+      params.refreshBoundary?.assertTokens(issued);
+      const tokens = scopeLimit
+        ? { ...issued, scope: await confirmGrantedScope(issued, scopeLimit) }
+        : issued;
       const mutation: McpOAuthMutation = {
         kind: "tokens",
         tokens,
@@ -299,6 +392,9 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
+      if (scopeLimit) {
+        authorizationUrl.searchParams.set("scope", scopeLimit.join(" "));
+      }
       if (
         authorizationUrl.href.length > MAX_AUTHORIZATION_URL_LENGTH ||
         /\p{Cc}/u.test(authorizationUrl.href)
@@ -315,6 +411,7 @@ export async function createMcpOAuthClientProvider(params: {
           authorizationUrl: authorizationUrl.toString(),
           redirectUrl: callbackRelayUrl ?? normalizeOptionalString(config.redirectUrl),
           codeVerifier: preparedVerifier,
+          clientInformation: preparedClient,
         },
         {
           onAcknowledged: () => {
@@ -350,7 +447,7 @@ export async function createMcpOAuthClientProvider(params: {
     async invalidateCredentials(scope) {
       params.login?.assertCurrent();
       params.refreshBoundary?.assertCanInvalidate();
-      if (params.login) {
+      if (params.login || params.retainStoredCredentials) {
         throw new McpOAuthCredentialsRetainedError();
       }
       await updateStore({

@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
+import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { Command } from "commander";
 import { afterEach, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   operatorMcpOAuthIdentity,
@@ -13,9 +16,17 @@ import { readMcpOAuthPendingAuthorization } from "../agents/mcp-oauth-store.js";
 import { readMcpOAuthCredentialsStatus } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
 import { withTempHome } from "../config/home-env.test-harness.js";
+import { resolveStateDir } from "../config/paths.js";
 import * as gatewayCall from "../gateway/call.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "../logging/test-helpers/console-snapshot.js";
 import { defaultRuntime } from "../runtime.js";
 import { withOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import {
@@ -52,7 +63,10 @@ const oauthServer = (url: string, oauth?: object) => ({
   ...(oauth ? { oauth } : {}),
 });
 
-async function startOAuthFixture({ rejectRegistration = false } = {}) {
+async function startOAuthFixture({
+  rejectRegistration = false,
+  grantedScope,
+}: { rejectRegistration?: boolean; grantedScope?: string } = {}) {
   let issuer = "";
   let codeChallenge: string | undefined;
   let tokenRedirectUri: string | undefined;
@@ -121,7 +135,10 @@ async function startOAuthFixture({ rejectRegistration = false } = {}) {
       if (form.get("code") !== "fixture-code" || challenge !== codeChallenge) {
         return reply({ error: "invalid_grant" }, 400);
       }
-      return reply(oauthTokens("fixture-access-token", "fixture-refresh-token"));
+      return reply({
+        ...oauthTokens("fixture-access-token", "fixture-refresh-token"),
+        scope: grantedScope,
+      });
     }
     if (url.pathname === "/mcp" && request.method === "POST") {
       const body = await readBody(request);
@@ -190,6 +207,36 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+function captureCliLoginOutput(onLine?: (line: string) => void) {
+  const snapshot = captureConsoleSnapshot();
+  const { consolePatched, rawConsole } = loggingState;
+  const logFile = path.join(resolveStateDir(), "cli-sign-in.log");
+  setLoggerOverride({ level: "info", consoleStyle: "pretty", file: logFile });
+  loggingState.consolePatched = false;
+  const output: string[] = [];
+  vi.spyOn(console, "log").mockImplementation((line) => {
+    output.push(String(line));
+    onLine?.(String(line));
+  });
+  const error = vi.spyOn(console, "error").mockImplementation((line) => {
+    output.push(String(line));
+  });
+  enableConsoleCapture();
+  return {
+    error,
+    output,
+    async logs() {
+      await flushLogger();
+      return readFile(logFile, "utf8");
+    },
+    [Symbol.dispose]() {
+      restoreConsoleSnapshot(snapshot);
+      Object.assign(loggingState, { consolePatched, rawConsole });
+      setLoggerOverride(null);
+    },
+  };
+}
+
 it("keeps per-requester list, status, and doctor probes read only", async () => {
   await withTempHome(`openclaw-mcp-read-only-${randomUUID()}-`, async () => {
     const logs: string[] = [];
@@ -223,6 +270,52 @@ it("keeps per-requester list, status, and doctor probes read only", async () => 
           .get("mcp_oauth_pending_authorizations"),
       ).toBeUndefined();
     });
+  });
+});
+
+it("reports a saved grant outside strictScope as needing sign-in", async () => {
+  await withTempHome(`openclaw-mcp-strict-status-${randomUUID()}-`, async () => {
+    const json: unknown[] = [];
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation((value) => json.push(value));
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    const url = "https://mcp.example.com/rpc";
+    const oauth = { scope: "docs.read", strictScope: true };
+    const { run, set } = createCli();
+    await set(oauthServer(url, oauth));
+    const seed = (scope: string) =>
+      seedMcpOAuthStoreForTest(operatorMcpOAuthIdentity("fixture", url).storeKey, {
+        tokens: { ...oauthTokens("fixture-access"), scope },
+      });
+    seed("docs.read docs.write");
+    await run("status", "--json");
+    expect(json.at(-1)).toMatchObject({
+      servers: [
+        {
+          authStatus: {
+            hasTokens: true,
+            requiresAuthorization: true,
+            state: "requires-authorization",
+          },
+        },
+      ],
+    });
+    await run("doctor", "--json");
+    expect(json.at(-1)).toMatchObject({
+      servers: [
+        {
+          issues: [
+            {
+              message: expect.stringContaining(
+                "OAuth credentials require additional authorization",
+              ),
+            },
+          ],
+        },
+      ],
+    });
+    seed("docs.read");
+    await run("status", "--json");
+    expect(json.at(-1)).toMatchObject({ servers: [{ authStatus: { state: "authorized" } }] });
   });
 });
 
@@ -288,7 +381,14 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
         authorizationUrl: "https://accounts.example.com/authorize?state=agent-state",
         redirectUrl: "http://127.0.0.1:18789/oauth/mcp/callback",
         usesPublicOrigin: true,
-      });
+      })
+      .mockRejectedValueOnce(
+        new GatewayClientRequestError({
+          code: "INVALID_REQUEST",
+          message: "The sign-in service refused the scope.",
+          details: { mcpOAuthScopeNames: '"acme-tenant-4711.docs.write"' },
+        }),
+      );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const { run } = createCli();
     await withEnvAsync({ OPENCLAW_SHELL: undefined }, () => run("login", "fixture"));
@@ -322,6 +422,18 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
     expect(log).toHaveBeenCalledWith('MCP OAuth credentials cleared for "fixture".');
     await withEnvAsync({ OPENCLAW_SHELL: "exec" }, () => run("login", "fixture"));
     expect(log).toHaveBeenCalledWith(agentHint);
+
+    using capture = captureCliLoginOutput();
+    console.log("CLI capture marker");
+    await expect(run("login", "fixture", "--callback-url", callbackUrl)).rejects.toMatchObject({
+      code: 1,
+    });
+    expect(capture.error).toHaveBeenCalledExactlyOnceWith(
+      'The sign-in service refused the scope. Scope names: "acme-tenant-4711.docs.write".',
+    );
+    const captured = await capture.logs();
+    expect(captured).toContain("CLI capture marker");
+    expect(captured).not.toContain("acme-tenant-4711");
   });
 });
 
@@ -342,6 +454,82 @@ it.each([undefined, "1"])(
           "The service declined OpenClaw's registration (HTTP 400, invalid_client_metadata). There is no sign-in link to open yet. Ask the provider which app registration settings OpenClaw needs.",
         );
         expect(log).not.toHaveBeenCalled();
+      } finally {
+        await fixture.close();
+      }
+    });
+  },
+);
+
+it.each(["browser return", "--code"] as const)(
+  "names the refused scope when a sign-in finished by %s is granted more than strictScope allows",
+  async (finish) => {
+    await withTempHome(`openclaw-mcp-strict-login-${randomUUID()}-`, async () => {
+      const fixture = await startOAuthFixture({
+        grantedScope: "docs.read acme-tenant-4711.docs.write",
+      });
+      try {
+        const authorizationUrl = createDeferred<string>();
+        using capture = captureCliLoginOutput((line) => {
+          if (line.startsWith(`${fixture.issuer}/authorize`)) {
+            authorizationUrl.resolve(line);
+          }
+        });
+        const redirectUrl =
+          finish === "--code"
+            ? "https://gateway.example.com/oauth/callback"
+            : `http://127.0.0.1:${await getFreePort()}/oauth/callback`;
+        const { run, set } = createCli();
+        await set(
+          oauthServer(`${fixture.issuer}/mcp`, {
+            scope: "docs.read",
+            strictScope: true,
+            redirectUrl,
+          }),
+        );
+
+        const started = run("login", "fixture");
+        let finished = started;
+        if (finish === "--code") {
+          await started;
+          const approval = await fetch(await authorizationUrl.promise, { redirect: "manual" });
+          const callback = new URL(approval.headers.get("location") ?? "").searchParams;
+          finished = run(
+            "login",
+            "fixture",
+            "--code",
+            callback.get("code") ?? "",
+            "--issuer",
+            callback.get("iss") ?? "",
+          );
+        } else {
+          void authorizationUrl.promise.then((url) => fetch(url));
+        }
+
+        await expect(finished).rejects.toMatchObject({ code: 1 });
+        expect(capture.error).toHaveBeenCalledExactlyOnceWith(
+          'The sign-in service for MCP server "fixture" granted an OAuth scope that `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again. Scope names: "acme-tenant-4711.docs.write".',
+        );
+        await expect(
+          readMcpOAuthCredentialsStatus(
+            operatorMcpOAuthIdentity("fixture", `${fixture.issuer}/mcp`),
+          ),
+        ).resolves.toMatchObject({ state: "unauthenticated" });
+        const { tokenVerifier } = fixture.exchange();
+        expect(tokenVerifier).toEqual(expect.any(String));
+        const log = await capture.logs();
+        expect(
+          log.split("\n").filter((line) => line.includes("OAuth scope limit: The sign-in service")),
+        ).toHaveLength(1);
+        expect(log).not.toMatch(/acme-tenant-4711|Scope names:|\/authorize\?/);
+        for (const secret of [
+          "fixture-code",
+          "fixture-access-token",
+          "fixture-refresh-token",
+          tokenVerifier,
+        ]) {
+          expect(capture.output.join("\n") + log).not.toContain(secret);
+        }
       } finally {
         await fixture.close();
       }

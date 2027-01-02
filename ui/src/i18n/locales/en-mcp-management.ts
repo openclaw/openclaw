@@ -47,6 +47,8 @@ const enMcp = {
     signInHint: "Anyone allowed to use this Gateway connection can use the account you connect.",
     noToolsSignInHint:
       "This session has no tools from the server yet. Anyone allowed to use this Gateway connection can use the account you connect.",
+    missingScopesSignInHint:
+      "This sign-in doesn’t include every allowed scope. Sign in again to ask for the rest. Anyone allowed to use this Gateway connection can use the account you connect.",
     tools: "Tools",
     fieldCommand: "Command",
     commandRequired:

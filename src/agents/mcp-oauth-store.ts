@@ -24,7 +24,11 @@ import {
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
 import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
-import type { McpOAuthReadOnlyOperations } from "./mcp-oauth-store.kernel.js";
+import type {
+  McpOAuthPrincipalQuery,
+  McpOAuthReadOnlyOperations,
+  McpOAuthStatusQuery,
+} from "./mcp-oauth-store.kernel.js";
 import type { McpOAuthStore, McpOAuthMutation } from "./mcp-oauth-store.types.js";
 export type { McpOAuthStore } from "./mcp-oauth-store.types.js";
 
@@ -61,14 +65,14 @@ export async function readMcpOAuthStoreReadOnly(
 }
 
 export async function readMcpOAuthStoreStatuses(
-  storeKeys: readonly string[],
+  queries: readonly McpOAuthStatusQuery[],
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
 ): Promise<McpOAuthPrincipalStatus[]> {
-  if (storeKeys.length === 0) {
+  if (queries.length === 0) {
     return [];
   }
-  const result = await readExisting(context, { type: "mcpOAuth.statuses", input: [...storeKeys] });
-  return result?.value ?? storeKeys.map(() => projectMcpOAuthCredentialsStatus({}));
+  const result = await readExisting(context, { type: "mcpOAuth.statuses", input: [...queries] });
+  return result?.value ?? queries.map(() => projectMcpOAuthCredentialsStatus({}));
 }
 
 export async function listMcpOAuthStoreKeysByPrefix(
@@ -79,9 +83,9 @@ export async function listMcpOAuthStoreKeysByPrefix(
   return result?.value ?? [];
 }
 
-export async function countMcpOAuthStorePrincipals(prefix: string): Promise<number> {
+export async function countMcpOAuthStorePrincipals(query: McpOAuthPrincipalQuery): Promise<number> {
   const context = captureOpenClawStateWorkerContext();
-  const result = await readExisting(context, { type: "mcpOAuth.countPrincipals", input: prefix });
+  const result = await readExisting(context, { type: "mcpOAuth.countPrincipals", input: query });
   return result?.value ?? 0;
 }
 

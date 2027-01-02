@@ -8,7 +8,12 @@ import {
   projectMcpOAuthAuthorization,
 } from "./mcp-oauth-authorization-facts.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
+import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
+import { isWithinMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
+import {
+  mcpOAuthAuthorizationRequiredError,
+  retainMcpOAuthAuthorizationState,
+} from "./mcp-oauth-store.authorization.js";
 import {
   mutateMcpOAuthStore,
   readMcpOAuthStoreReadOnly,
@@ -17,13 +22,16 @@ import {
 
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
+  config?: McpOAuthConfig;
   assertCurrent: () => void;
   preparationSignal?: AbortSignal;
+  explainScopeLimit?: boolean;
   onMigrationIdentity?: (identity: { authorizationId: string; headerDigest: string }) => void;
 }): Promise<
   McpConnectionAuthority & { retirementSignal: AbortSignal; revalidateStream: () => Promise<void> }
 > {
   const storeKey = params.identity.storeKey;
+  const scopeLimit = resolveMcpOAuthScopeLimit(params.config);
   const assertCaller = params.assertCurrent;
   const context = captureOpenClawStateWorkerContext();
   const assertSource = () => {
@@ -37,6 +45,7 @@ export async function captureMcpOAuthAuthorization(params: {
   };
   assertSource();
   const owner = retainMcpOAuthAuthorizationState(context.admission, storeKey);
+  let withinScopeLimit = false;
   const readStore = () =>
     readMcpOAuthStoreReadOnly(storeKey, context).catch(() => {
       assertSource();
@@ -48,7 +57,14 @@ export async function captureMcpOAuthAuthorization(params: {
     const store = await readStore();
     assertSource();
     publish(projectMcpOAuthAuthorization(store));
+    withinScopeLimit = isWithinMcpOAuthScopeLimit(scopeLimit, store.tokens?.scope);
     return store;
+  };
+  const assertAuthorization = (authorizationId: string) => {
+    owner.assertAuthorization(authorizationId);
+    if (!withinScopeLimit) {
+      throw new McpConnectionAuthorityError("retired");
+    }
   };
   try {
     if (params.preparationSignal) {
@@ -62,6 +78,11 @@ export async function captureMcpOAuthAuthorization(params: {
         store.tokenExpiresAt <= Date.now())
     ) {
       throw new McpConnectionAuthorityError("retired");
+    }
+    if (!withinScopeLimit) {
+      throw params.explainScopeLimit
+        ? mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "scopeLimit")
+        : new McpConnectionAuthorityError("retired");
     }
     if (!store.authorizationId) {
       await withOpenClawStateLeaseAsync(
@@ -85,7 +106,7 @@ export async function captureMcpOAuthAuthorization(params: {
     const retirementSignal = AbortSignal.any([disposed.signal, owner.retirementSignal()]);
     const assertGrant = () => {
       assertSource();
-      owner.assertAuthorization(authorizationId);
+      assertAuthorization(authorizationId);
       if (retirementSignal.aborted) {
         throw new McpConnectionAuthorityError("retired");
       }
@@ -138,6 +159,10 @@ export async function captureMcpOAuthAuthorization(params: {
           }
         }
         await observe(projectMcpOAuthAuthorization(snapshot));
+        if (!isWithinMcpOAuthScopeLimit(scopeLimit, snapshot.tokens?.scope)) {
+          disposed.abort();
+          throw new McpConnectionAuthorityError("retired");
+        }
         assertObservation();
       },
       async revalidate() {

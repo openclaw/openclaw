@@ -14,9 +14,11 @@ import {
 } from "../shared/monotonic-time.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { McpOAuthDiagnosticError } from "./mcp-oauth-identity.js";
+import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 
 type LaunchHint = (error: unknown, diagnostic: string) => string | undefined;
 type RateLimitKeys = { catalog: string; initialize: string };
+type AuthorizationFailure = "required" | "scopeRefused";
 
 type StartupState = {
   owner: AbortSignal;
@@ -24,14 +26,19 @@ type StartupState = {
   retryAfterMs: number;
   message: string;
   promptMessage?: string;
+  scopeLimitError?: McpOAuthScopeLimitError;
   launchHint?: string;
   pending?: Promise<void>;
-  authorization?: AuthorizationObservation & { error: Error };
+  authorization?: AuthorizationObservation & { error: Error; kind: AuthorizationFailure };
 };
 
 type AuthorizationObservation = { isCurrent: () => boolean; dispose: () => void };
 type StartupCapture = {
-  authorization: (error: Error, observe: () => AuthorizationObservation) => void;
+  authorization: (
+    error: Error,
+    kind: AuthorizationFailure,
+    observe: () => AuthorizationObservation,
+  ) => void;
   initializeRetry: (deadline: number) => void;
 };
 const startupCapture = resolveGlobalSingleton(
@@ -55,11 +62,12 @@ export function recordMcpInitializeRetryDeadline(deadline: number): void {
   startupCapture.getStore()?.initializeRetry(deadline);
 }
 
-export function recordMcpStartupAuthorizationRequired(
+export function recordMcpStartupAuthorization(
   error: Error,
+  kind: AuthorizationFailure,
   observe: () => AuthorizationObservation,
 ): void {
-  startupCapture.getStore()?.authorization(error, observe);
+  startupCapture.getStore()?.authorization(error, kind, observe);
 }
 
 const startups = resolveGlobalSingleton(
@@ -73,6 +81,8 @@ export class McpStartupBackoffError extends Error {
   readonly retryAfterMs: number;
   readonly authorizationRequired: boolean;
   readonly promptMessage?: string;
+  readonly scopeLimitError?: McpOAuthScopeLimitError;
+  readonly scopeRefusalIsCurrent?: () => boolean;
   readonly launchHint?: string;
 
   constructor(
@@ -81,7 +91,8 @@ export class McpStartupBackoffError extends Error {
     signal: AbortSignal,
     recoveryRetryMs: number,
   ) {
-    const retryAfterMs = state.authorization
+    const authorizationRequired = state.authorization?.kind === "required";
+    const retryAfterMs = authorizationRequired
       ? Infinity
       : state.owner === signal && state.delayMs === 30_000
         ? state.retryAfterMs - state.delayMs + recoveryRetryMs
@@ -91,18 +102,21 @@ export class McpStartupBackoffError extends Error {
       ? "the server's requested delay"
       : retryAt.toISOString();
     super(
-      state.authorization
+      authorizationRequired
         ? state.message
         : `${state.message}; server unavailable; retry after ${retryHint}. Check server reachability or reload MCP after fixing it.`,
     );
     this.retryAfterMs = retryAfterMs;
-    this.authorizationRequired = state.authorization !== undefined;
+    this.authorizationRequired = authorizationRequired;
     this.launchHint = state.launchHint;
     this.promptMessage =
       state.promptMessage ??
       (state.launchHint
         ? `You can retry after ${retryHint} or reload MCP after repairs. ${state.launchHint}`
         : undefined);
+    this.scopeLimitError = state.scopeLimitError;
+    this.scopeRefusalIsCurrent =
+      state.authorization?.kind === "scopeRefused" ? state.authorization.isCurrent : undefined;
   }
 }
 
@@ -186,10 +200,10 @@ async function connectWithMcpStartupBackoff(
   try {
     state.pending = startupCapture.run(
       {
-        authorization(error, observe) {
+        authorization(error, kind, observe) {
           if (capturing && startups.get(key) === state) {
             state.authorization?.dispose();
-            state.authorization = { error, ...observe() };
+            state.authorization = { error, kind, ...observe() };
           }
         },
         initializeRetry(deadline) {
@@ -236,20 +250,32 @@ async function connectWithMcpStartupBackoff(
     }
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
-    const message = redactMcpDiagnosticError(error);
-    const hint = launchHint?.(error, message);
+    state.message = redactMcpDiagnosticError(error);
+    const causes = collectErrorGraphCandidates(error, readErrorCauses);
+    const oauthError = causes.find((candidate) => candidate instanceof McpOAuthDiagnosticError);
+    const hint =
+      launchHint &&
+      !state.authorization &&
+      !oauthError &&
+      !causes.some((candidate) => candidate instanceof McpOAuthScopeLimitError)
+        ? launchHint(error, state.message)
+        : undefined;
     state.launchHint = hint ? redactMcpDiagnosticError(hint) : undefined;
-    state.message = state.launchHint ? `${message}. ${state.launchHint}` : message;
-    const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
-      (candidate) => candidate instanceof McpOAuthDiagnosticError,
-    );
+    if (state.launchHint) {
+      state.message = `${state.message}. ${state.launchHint}`;
+    }
     state.promptMessage =
       oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : undefined;
+    state.scopeLimitError = causes.find(
+      (candidate): candidate is McpOAuthScopeLimitError =>
+        candidate instanceof McpOAuthScopeLimitError,
+    );
+    const authorizationRequired = state.authorization?.kind === "required";
     const reportFailure =
-      !state.authorization ||
+      !authorizationRequired ||
       !startups.has(authorizationKey) ||
       startups.get(authorizationKey) === state;
-    if (state.authorization && startups.get(key) === state && authorizationKey !== key) {
+    if (authorizationRequired && startups.get(key) === state && authorizationKey !== key) {
       resetMcpStartupBackoff(authorizationKey);
       startups.delete(key);
       stateKey = authorizationKey;
@@ -316,7 +342,49 @@ export function createMcpStartupBackoff(params: {
     catalog: JSON.stringify([...params.identity, "catalog-rate-limit"]),
     initialize: JSON.stringify([...params.identity, "initialize-rate-limit"]),
   };
+  let catalogCapture: { refusal?: AuthorizationObservation & { error: Error } } | undefined;
+  const clearCatalogCapture = () => {
+    const refusal = catalogCapture?.refusal;
+    catalogCapture = undefined;
+    refusal?.dispose();
+    return refusal !== undefined;
+  };
   return {
+    async observeCatalog<T>(request: () => Promise<T>): Promise<T> {
+      clearCatalogCapture();
+      const capture: NonNullable<typeof catalogCapture> = {};
+      catalogCapture = capture;
+      let capturing = true;
+      let retainRefusal = false;
+      try {
+        return await startupCapture.run(
+          {
+            authorization(error, kind, observe) {
+              if (kind === "scopeRefused" && capturing && catalogCapture === capture) {
+                capture.refusal?.dispose();
+                capture.refusal = { error, ...observe() };
+              }
+            },
+            initializeRetry() {},
+          },
+          request,
+        );
+      } catch (error) {
+        retainRefusal =
+          !params.signal.aborted &&
+          capture.refusal !== undefined &&
+          collectErrorGraphCandidates(error, readErrorCauses).includes(capture.refusal.error);
+        throw error;
+      } finally {
+        capturing = false;
+        if (!retainRefusal && catalogCapture === capture) {
+          clearCatalogCapture();
+        }
+      }
+    },
+    clearReplacedCatalogRefusal() {
+      return catalogCapture?.refusal?.isCurrent() === false && clearCatalogCapture();
+    },
     getCatalogBackoff: () => {
       const state = startups.get(rateLimitKeys.catalog);
       return state && monotonicNow() < state.retryAfterMs
@@ -371,8 +439,10 @@ export function createMcpStartupBackoff(params: {
       resetMcpStartupBackoff(authorizationKey);
       resetMcpStartupBackoff(rateLimitKeys.catalog);
       resetMcpStartupBackoff(rateLimitKeys.initialize);
+      return clearCatalogCapture();
     },
     dispose() {
+      clearCatalogCapture();
       if (params.runScoped) {
         resetMcpStartupBackoff(key);
       }

@@ -19,7 +19,14 @@ import {
   withoutMcpAuthorizationHeader,
 } from "./mcp-http-fetch.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
+import { readMcpOAuthRefusal } from "./mcp-oauth-fetch.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
+import {
+  assertMcpOAuthScopeChallengeAllowed,
+  McpOAuthScopeLimitError,
+  resolveMcpOAuthScopeLimit,
+} from "./mcp-oauth-scope-limit.js";
+import { logMcpOAuthScopeRefusal } from "./mcp-oauth-sign-in-failure.js";
 import { resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
@@ -333,6 +340,31 @@ function redirectKey(
     .digest("hex");
 }
 
+function readScopeLimitRefusal(
+  { identity, config }: Binding,
+  response: Response,
+  granted: string | undefined,
+): McpOAuthScopeLimitError | undefined {
+  const limit = resolveMcpOAuthScopeLimit(config.oauth);
+  if (!limit) {
+    return undefined;
+  }
+  const { challenge, insufficientScope } = readMcpOAuthRefusal(response, true);
+  if (!insufficientScope) {
+    return undefined;
+  }
+  try {
+    assertMcpOAuthScopeChallengeAllowed({ identity, limit, requested: challenge.scope, granted });
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof McpOAuthScopeLimitError)) {
+      throw error;
+    }
+    logMcpOAuthScopeRefusal(error);
+    return error;
+  }
+}
+
 async function forward(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -467,11 +499,15 @@ async function forward(
   }
   binding.redirects.delete(key);
   const manualRedirect = req.headers["x-openclaw-mcp-redirect"] === "stop";
+  let grantedScope: string | undefined;
   const token = await resolveMcpOAuthAccessToken({
     identity,
     config: config.oauth,
     expectedAuthorizationId: grant.authorizationId,
     fetchFn: authorizationFetch(config),
+    onGrantedScope: (scope) => {
+      grantedScope = scope;
+    },
     signal: admission,
   });
   admission.throwIfAborted();
@@ -556,6 +592,12 @@ async function forward(
       .end(
         "The MCP server returned 404. Check the tool outcome before reconnecting. The call was not retried.",
       );
+    return;
+  }
+  const scopeRefusal = readScopeLimitRefusal(binding, response, grantedScope);
+  if (scopeRefusal) {
+    void response.body?.cancel().catch(() => undefined);
+    res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }).end(scopeRefusal.message);
     return;
   }
   for (const name of [
@@ -659,7 +701,9 @@ export async function bindCodexMcpOAuth(
   }
   const grant = await captureMcpOAuthAuthorization({
     identity,
+    config: config.oauth,
     preparationSignal: signal ? AbortSignal.any([signal, client]) : client,
+    explainScopeLimit: true,
     assertCurrent: () => client.throwIfAborted(),
   });
   let retained = false;

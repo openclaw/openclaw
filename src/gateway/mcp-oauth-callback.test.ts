@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { requesterMcpOAuthStoreKeyPrefix } from "../agents/mcp-oauth-identity.js";
+import { confirmMcpOAuthGrantedScope } from "../agents/mcp-oauth-scope-limit.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 const mocks = vi.hoisted(() => ({
@@ -145,6 +146,30 @@ it.each(["provider", "exchange"])("does not expose %s failures", async (source) 
     expect(result.response.getBody()).not.toMatch(/invalid_grant|wrong-code/);
     expect(result.warn).toHaveBeenCalledOnce();
   }
+});
+
+it("explains a grant refused by the configured scope limit", async () => {
+  const privateValue = "synthetic-private-value-0123456789";
+  mocks.complete.mockImplementation(async (identity) =>
+    confirmMcpOAuthGrantedScope(
+      identity,
+      ["docs.read"],
+      "docs.read",
+      `acme-tenant-4711.docs https://scopes.example/docs.admin?tenant=${privateValue}`,
+    ),
+  );
+  const result = await dispatch();
+  expectPage(result, 400, "granted an OAuth scope that `oauth.strictScope` does not allow");
+  expect(result.response.getBody()).toContain("Ask an operator to review this permission");
+  expect(result.response.getBody()).not.toMatch(/4711|scopes\.example/);
+  expect(result.warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining(
+      'MCP OAuth callback failed for server "calendar": The sign-in service for MCP server "calendar" granted an OAuth scope that `oauth.strictScope` does not allow.',
+    ),
+  );
+  expect(result.response.getBody() + String(result.warn.mock.calls)).not.toMatch(
+    new RegExp(`4711|scopes\\.example|${privateValue}`),
+  );
 });
 
 it("leaves other methods and paths unclaimed", async () => {

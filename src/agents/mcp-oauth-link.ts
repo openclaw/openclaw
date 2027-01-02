@@ -4,7 +4,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
+import { canReuseMcpOAuthRequest, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
+import {
+  createMcpOAuthSignInError,
+  type McpOAuthSignInAudience,
+} from "./mcp-oauth-sign-in-failure.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
@@ -29,6 +33,7 @@ type ConnectionParams = {
   cfg: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
+  audience?: McpOAuthSignInAudience;
 };
 
 type SharedConnection = { config: ResolvedHttpMcpTransportConfig };
@@ -57,7 +62,7 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
 }
 
 export async function startOperatorMcpOAuthLink(
-  params: ConnectionParams & { assertCurrent?: () => void },
+  params: ConnectionParams & { assertCurrent?: () => void; requestFullScope?: boolean },
   connection?: SharedConnection,
 ): Promise<McpOAuthLinkStart> {
   const { identity, config } = resolveConnection(params, connection);
@@ -65,18 +70,24 @@ export async function startOperatorMcpOAuthLink(
   try {
     params.assertCurrent?.();
     const stored = await readMcpOAuthStore(identity.storeKey);
-    const state = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams.get("state");
+    const requested = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams;
+    const state = requested?.get("state");
     params.assertCurrent?.();
     const pending =
+      requested &&
       state &&
       stored.redirectUrl === redirectUrl &&
       stored.codeVerifier &&
+      canReuseMcpOAuthRequest(resolveMcpOAuthScopeLimit(config.oauth), requested) &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
     const result =
       pending && stored.lastAuthorizationUrl
         ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
-        : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
+        : await startMcpOAuthAuthorization(identity, config, {
+            redirectUrl,
+            requestFullScope: params.requestFullScope,
+          });
     params.assertCurrent?.();
     return result.status === "authorized"
       ? { status: "authorized", serverName: params.serverName }
@@ -91,6 +102,7 @@ export async function startOperatorMcpOAuthLink(
     throw await createMcpOAuthSignInError(
       error,
       "MCP sign-in could not be started. Check the MCP server settings and Gateway logs.",
+      params.audience,
     );
   }
 }
@@ -139,6 +151,7 @@ export async function completeOperatorMcpOAuthLink(
     throw await createMcpOAuthSignInError(
       error,
       "MCP sign-in could not be completed. Start a new sign-in.",
+      params.audience,
     );
   }
 }

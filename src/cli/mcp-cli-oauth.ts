@@ -4,24 +4,34 @@ import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import type { McpOAuthLoginLifecycle } from "../agents/mcp-oauth-provider.js";
-import { describeMcpOAuthSignInFailure } from "../agents/mcp-oauth-sign-in-failure.js";
+import {
+  isStrictMcpOAuthRequest,
+  McpOAuthScopeLimitError,
+} from "../agents/mcp-oauth-scope-limit.js";
+import {
+  describeMcpOAuthSignInFailure,
+  logMcpOAuthScopeRefusal,
+} from "../agents/mcp-oauth-sign-in-failure.js";
 import {
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
   startMcpOAuthAuthorization,
 } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
+import { isGatewayClientRequestError } from "../gateway/call.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   startOAuthLoopbackCallbackServer,
   waitForOAuthRedirect,
   type OAuthLoopbackCallbackServer,
 } from "../infra/oauth-loopback-callback.js";
+import { writeRootConsoleLine } from "../logging/console.js";
 import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { formatCliCommand } from "./command-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
+import { exitCliAfterOutput } from "./one-shot-exit.js";
 
 const MCP_OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -31,6 +41,30 @@ type McpOAuthCommandDeps = {
   loadServer: (name: string) => Promise<Record<string, unknown>>;
   fail: (message: string) => never;
 };
+
+function printAuthorizationUrl(authorizationUrl: string): void {
+  const requested = URL.parse(authorizationUrl)?.searchParams;
+  if (
+    !requested ||
+    !isStrictMcpOAuthRequest(requested) ||
+    !writeRootConsoleLine("log", authorizationUrl)
+  ) {
+    defaultRuntime.log(authorizationUrl);
+  }
+}
+
+function failScopeRefusal(message: string): never {
+  const line = terminalText`${message}`;
+  if (!writeRootConsoleLine("error", line)) {
+    process.stderr.write(`${line}\n`);
+  }
+  exitCliAfterOutput(defaultRuntime, 1);
+}
+
+function failLocalScopeRefusal(error: McpOAuthScopeLimitError): never {
+  logMcpOAuthScopeRefusal(error);
+  return failScopeRefusal(error.operatorMessage);
+}
 
 export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: McpOAuthCommandDeps) {
   mcp
@@ -55,6 +89,15 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           const result = await requestOwner<McpAuthLoginLinkResult>("mcp.authLogin", {
             serverName: name,
             ...(opts.callbackUrl ? { callbackUrl: opts.callbackUrl } : {}),
+          }).catch((error: unknown) => {
+            const cause = error instanceof Error ? error.cause : undefined;
+            if (isGatewayClientRequestError(cause)) {
+              const names = asRecord(cause.details)?.mcpOAuthScopeNames;
+              if (typeof names === "string") {
+                return failScopeRefusal(`${cause.message} Scope names: ${names}.`);
+              }
+            }
+            throw error;
           });
           if (result.status === "redirect") {
             if (process.env.OPENCLAW_SHELL === "exec") {
@@ -65,7 +108,7 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
             defaultRuntime.log(
               terminalText`Open this URL to connect the Gateway's shared account for "${name}":`,
             );
-            defaultRuntime.log(result.authorizationUrl);
+            printAuthorizationUrl(result.authorizationUrl);
             defaultRuntime.log(
               "After the page says you're connected, the next MCP call can use this account.",
             );
@@ -153,13 +196,18 @@ async function loginMcpServer(
     return fail(`MCP server "${name}" needs a valid HTTP transport for OAuth login.`);
   }
   const identity = operatorMcpOAuthIdentity(name, resolved.url);
-  if (code) {
+  const completeLogin = async (callback: { code: string; iss?: string }) => {
     owner.assertCurrent();
-    await completeMcpOAuthAuthorization(identity, resolved, {
-      code,
-      ...(issuer === undefined ? {} : { iss: issuer }),
+    await completeMcpOAuthAuthorization(identity, resolved, callback).catch((error: unknown) => {
+      if (error instanceof McpOAuthScopeLimitError) {
+        return failLocalScopeRefusal(error);
+      }
+      throw error;
     });
     defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);
+  };
+  if (code) {
+    await completeLogin({ code, ...(issuer === undefined ? {} : { iss: issuer }) });
     return;
   }
 
@@ -167,15 +215,18 @@ async function loginMcpServer(
   const manualCommand = formatCliCommand(`openclaw mcp login ${name} --code <code>`);
   try {
     owner.assertCurrent();
-    const session = await startMcpOAuthAuthorization(identity, resolved, {}).catch(
-      async (error: unknown) => {
-        const diagnosis = await describeMcpOAuthSignInFailure(error);
-        if (diagnosis) {
-          return fail(diagnosis.message);
-        }
-        throw error;
-      },
-    );
+    const session = await startMcpOAuthAuthorization(identity, resolved, {
+      requestFullScope: true,
+    }).catch(async (error: unknown) => {
+      if (error instanceof McpOAuthScopeLimitError) {
+        return failLocalScopeRefusal(error);
+      }
+      const diagnosis = await describeMcpOAuthSignInFailure(error);
+      if (diagnosis) {
+        return fail(diagnosis.message);
+      }
+      throw error;
+    });
     owner.assertCurrent();
     if (session.status === "authorized") {
       defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);
@@ -198,7 +249,7 @@ async function loginMcpServer(
     defaultRuntime.log(
       terminalText`Open this URL to connect the Gateway's shared account for "${name}":`,
     );
-    defaultRuntime.log(session.authorizationUrl);
+    printAuthorizationUrl(session.authorizationUrl);
     const interactive = process.stdin.isTTY;
     if (!interactive) {
       if (callbackServer) {
@@ -252,12 +303,7 @@ async function loginMcpServer(
       return fail("OAuth callback includes multiple issuer values. Retry login.");
     }
     const iss = callback.parameters.get("iss");
-    owner.assertCurrent();
-    await completeMcpOAuthAuthorization(identity, resolved, {
-      code: callback.code,
-      ...(iss === null ? {} : { iss }),
-    });
-    defaultRuntime.log(`MCP OAuth credentials saved for "${name}".`);
+    await completeLogin({ code: callback.code, ...(iss === null ? {} : { iss }) });
   } finally {
     await callbackServer?.close();
   }

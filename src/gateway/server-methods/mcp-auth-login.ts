@@ -13,6 +13,7 @@ import {
   startOperatorMcpOAuthLink,
 } from "../../agents/mcp-oauth-link.js";
 import type { McpOAuthLoginLifecycle } from "../../agents/mcp-oauth-provider.js";
+import { McpOAuthScopeLimitError } from "../../agents/mcp-oauth-scope-limit.js";
 import { describeMcpOAuthSignInFailure } from "../../agents/mcp-oauth-sign-in-failure.js";
 import {
   cancelMcpOAuthAuthorization,
@@ -70,11 +71,12 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
         cfg: context.getRuntimeConfig(),
         metadata,
         serverName: params.serverName,
+        audience: "operator" as const,
       };
       try {
         const result =
           params.callbackUrl === undefined
-            ? await startOperatorMcpOAuthLink(input, connection)
+            ? await startOperatorMcpOAuthLink({ ...input, requestFullScope: true }, connection)
             : {
                 status: await completeOperatorMcpOAuthLink(
                   { ...input, callbackUrl: params.callbackUrl },
@@ -84,11 +86,21 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
               };
         respond(true, result);
       } catch (error) {
-        reject(
-          error instanceof Error
-            ? error.message
-            : "MCP sign-in could not be completed. Try connecting again.",
-        );
+        if (error instanceof McpOAuthScopeLimitError) {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.INVALID_REQUEST, error.message, {
+              details: { mcpOAuthScopeNames: error.operatorDetail },
+            }),
+          );
+        } else {
+          reject(
+            error instanceof Error
+              ? error.message
+              : "MCP sign-in could not be completed. Try connecting again.",
+          );
+        }
       }
       return;
     }
@@ -175,6 +187,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
                   const started = await startMcpOAuthAuthorization(identity, config, {
                     redirectUrl,
                     allowCallbackRelay: true,
+                    requestFullScope: true,
                     login,
                   });
                   return started.status === "authorized" ? { result: "authorized" } : started;
@@ -207,7 +220,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             context.logGateway.warn(
               `MCP sign-in failed for server "${params.serverName}": ${diagnosis?.reason ?? "unexpected"}${diagnosis?.detail ? ` (${diagnosis.detail})` : ""}`,
             );
-            throw diagnosis ? new Error(diagnosis.message) : failure();
+            throw diagnosis ? new Error(diagnosis.operatorMessage ?? diagnosis.message) : failure();
           }
           if (saved && target) {
             try {

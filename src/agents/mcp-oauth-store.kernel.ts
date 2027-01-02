@@ -19,11 +19,16 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
+  applyMcpOAuthScopeLimit,
+  coversMcpOAuthScopeLimit,
+  isWithinMcpOAuthScopeLimit,
+} from "./mcp-oauth-scope-limit.js";
+import {
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
 import { McpOAuthStoreCorruptionError } from "./mcp-oauth-store-error.js";
-import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
+import type { McpOAuthScopeLimit, McpOAuthStore } from "./mcp-oauth-store.types.js";
 
 export type McpOAuthDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -127,11 +132,13 @@ export function parseMcpOAuthStoreJson(storeKey: string, raw: string): McpOAuthS
   if (!isRecord(value)) {
     throw new McpOAuthStoreCorruptionError(storeKey, "store_json must contain an object");
   }
-  if (
-    value.clientInformation !== undefined &&
-    !OAuthClientInformationSchema.safeParse(value.clientInformation).success
-  ) {
-    throw new McpOAuthStoreCorruptionError(storeKey, "clientInformation is invalid");
+  for (const field of ["clientInformation", "pendingClientInformation"] as const) {
+    if (
+      value[field] !== undefined &&
+      !OAuthClientInformationSchema.safeParse(value[field]).success
+    ) {
+      throw new McpOAuthStoreCorruptionError(storeKey, `${field} is invalid`);
+    }
   }
   if (value.tokens !== undefined && !OAuthTokensSchema.safeParse(value.tokens).success) {
     throw new McpOAuthStoreCorruptionError(storeKey, "tokens are invalid");
@@ -228,12 +235,15 @@ export function readMcpOAuthStoreInDatabase(
 
 export const MCP_OAUTH_PENDING_STATE_TTL_MS = 10 * 60 * 1000;
 
+export type McpOAuthStatusQuery = { storeKey: string; scopeLimit?: McpOAuthScopeLimit };
+export type McpOAuthPrincipalQuery = { prefix: string; scopeLimit?: McpOAuthScopeLimit };
+
 export type McpOAuthReadOnlyOperations = {
-  "mcpOAuth.statuses": { input: readonly string[]; output: McpOAuthPrincipalStatus[] };
+  "mcpOAuth.statuses": { input: readonly McpOAuthStatusQuery[]; output: McpOAuthPrincipalStatus[] };
   "mcpOAuth.readOnly": { input: string; output: McpOAuthStore };
   "mcpOAuth.keys": { input: string; output: string[] };
   "mcpOAuth.pending": { input: string; output: string | undefined };
-  "mcpOAuth.countPrincipals": { input: string; output: number };
+  "mcpOAuth.countPrincipals": { input: McpOAuthPrincipalQuery; output: number };
 };
 
 export function readMcpOAuthStoreIfPresentInDatabase(
@@ -247,11 +257,12 @@ export function readMcpOAuthStoreIfPresentInDatabase(
 
 export function readMcpOAuthStatusesInDatabase(
   database: EngineConnection,
-  storeKeys: readonly string[],
+  queries: readonly McpOAuthStatusQuery[],
 ): McpOAuthPrincipalStatus[] {
   if (!tableExists(database, "mcp_oauth_stores")) {
-    return storeKeys.map(() => projectMcpOAuthCredentialsStatus({}));
+    return queries.map(() => projectMcpOAuthCredentialsStatus({}));
   }
+  const storeKeys = queries.map((query) => query.storeKey);
   const rows = executeSqliteQuerySync(
     database,
     getNodeSqliteKysely<McpOAuthDatabase>(database)
@@ -260,11 +271,17 @@ export function readMcpOAuthStatusesInDatabase(
       .where("store_key", "in", sqliteStringSet(storeKeys)),
   ).rows;
   const rowsByKey = new Map(rows.map((row) => [row.store_key, row]));
-  return storeKeys.map((storeKey) =>
-    projectMcpOAuthCredentialsStatus(storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey))), {
+  return queries.map(({ storeKey, scopeLimit }): McpOAuthPrincipalStatus => {
+    const store = storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey)));
+    const status = projectMcpOAuthCredentialsStatus(applyMcpOAuthScopeLimit(store, scopeLimit), {
       includeRecheck: true,
-    }),
-  );
+    });
+    return status.state === "authorized" &&
+      scopeLimit &&
+      !coversMcpOAuthScopeLimit(scopeLimit, store.tokens?.scope)
+      ? { ...status, missingAllowedScopes: true }
+      : status;
+  });
 }
 
 export function listMcpOAuthStoreKeysInDatabase(
@@ -289,7 +306,7 @@ export function listMcpOAuthStoreKeysInDatabase(
 
 export function countMcpOAuthPrincipalsInDatabase(
   database: EngineConnection,
-  prefix: string,
+  { prefix, scopeLimit }: McpOAuthPrincipalQuery,
 ): number {
   if (!tableExists(database, "mcp_oauth_stores")) {
     return 0;
@@ -306,7 +323,8 @@ export function countMcpOAuthPrincipalsInDatabase(
   );
   let count = 0;
   for (const row of rows) {
-    if (storeFromRow(row.store_key, row).tokens !== undefined) {
+    const { tokens } = storeFromRow(row.store_key, row);
+    if (tokens !== undefined && isWithinMcpOAuthScopeLimit(scopeLimit, tokens.scope)) {
       count++;
     }
   }

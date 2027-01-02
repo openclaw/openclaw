@@ -246,6 +246,10 @@ describe("managed plugin inspection", () => {
     expect((await inspect()).mcpAuth).toBeUndefined();
     config.mcp.servers!.docs!.url = "https://example.test/mcp";
     expect((await inspect()).mcpAuth).toEqual(auth);
+    const oauth = { scope: "docs.read", strictScope: true };
+    config.mcp.servers!.docs!.oauth = oauth;
+    expect((await inspect()).mcpAuth).toEqual(auth);
+    expect(mocks.mcpAuth).toHaveBeenLastCalledWith([expect.objectContaining({ oauth })]);
     config.mcp.servers!.docs = { enabled: false };
     expect((await inspect()).mcpAuth).toBeUndefined();
     expect(await row()).not.toHaveProperty("mcpAuth");

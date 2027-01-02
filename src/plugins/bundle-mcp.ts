@@ -6,6 +6,7 @@ import {
   resolveConfiguredMcpTransport,
   resolveOpenClawMcpTransportAlias,
 } from "../config/mcp-config-normalize.js";
+import { findMcpStrictScopeIssue } from "../config/mcp-strict-scope.js";
 import { applyMergePatch } from "../config/merge-patch.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -496,6 +497,13 @@ export function inspectNativePluginMcpRuntimeSupport(params: {
   return inspectMcpServerRuntimeSupport(loadRootRelativeMcpConfig(params));
 }
 
+function listStrictScopeDiagnostics(servers: Record<string, BundleMcpServerConfig>): string[] {
+  return Object.entries(servers).flatMap(([name, server]) => {
+    const issue = findMcpStrictScopeIssue(server);
+    return issue ? [`invalid MCP server "${name}": ${issue}`] : [];
+  });
+}
+
 function inspectMcpServerRuntimeSupport(loaded: {
   config: BundleMcpConfig;
   diagnostics: string[];
@@ -503,7 +511,12 @@ function inspectMcpServerRuntimeSupport(loaded: {
   const supportedServerNames: string[] = [];
   const stdioServerNames: string[] = [];
   const unsupportedServerNames: string[] = [];
+  const strictScopeDiagnostics = listStrictScopeDiagnostics(loaded.config.mcpServers);
   for (const [serverName, server] of Object.entries(loaded.config.mcpServers)) {
+    if (findMcpStrictScopeIssue(server)) {
+      unsupportedServerNames.push(serverName);
+      continue;
+    }
     const transport = resolveMcpTransportConfig(serverName, server, { logWarnings: false });
     if (transport?.kind === "stdio") {
       supportedServerNames.push(serverName);
@@ -520,7 +533,7 @@ function inspectMcpServerRuntimeSupport(loaded: {
     supportedServerNames,
     stdioServerNames,
     unsupportedServerNames,
-    diagnostics: loaded.diagnostics,
+    diagnostics: [...loaded.diagnostics, ...strictScopeDiagnostics],
   };
 }
 
@@ -588,11 +601,15 @@ function withMcpPluginOwnership(
   pluginId: string,
   loaded: { config: BundleMcpRuntimeConfig; diagnostics: string[] },
 ) {
-  const mcpServers = Object.fromEntries(
+  const enabled = Object.fromEntries(
     Object.entries(loaded.config.mcpServers).filter(([, server]) => server.enabled !== false),
+  );
+  const mcpServers = Object.fromEntries(
+    Object.entries(enabled).filter(([, server]) => !findMcpStrictScopeIssue(server)),
   );
   return {
     ...loaded,
+    diagnostics: [...loaded.diagnostics, ...listStrictScopeDiagnostics(enabled)],
     config: {
       ...loaded.config,
       mcpServers,

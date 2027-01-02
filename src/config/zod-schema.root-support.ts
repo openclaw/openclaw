@@ -337,7 +337,20 @@ export const NodeHostSchema = z
       .optional(),
     mcp: z
       .strictObject({
-        servers: createMcpServersSchema(NodeHostMcpServerNameSchema).optional(),
+        servers: createMcpServersSchema(NodeHostMcpServerNameSchema)
+          .superRefine((servers, ctx) => {
+            for (const [name, server] of Object.entries(servers)) {
+              if (server.oauth?.strictScope === true) {
+                ctx.addIssue({
+                  code: z.ZodIssueCode.custom,
+                  path: [name, "oauth", "strictScope"],
+                  message:
+                    "oauth.strictScope is not supported for node host MCP servers; configure the server under mcp.servers instead",
+                });
+              }
+            }
+          })
+          .optional(),
       })
       .optional(),
     skills: z
