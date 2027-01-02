@@ -1040,7 +1040,15 @@ function protectedVenvLink(checkout: string, file: string) {
   if (!pythonLauncher.test(name)) {
     return false;
   }
-  if (cachePathAllowed(link, dirname(link))) {
+  const linkDir = dirname(link);
+  if (
+    cachePathAllowed(link, linkDir) ||
+    (dirname(target) === linkDir &&
+      pythonLauncher.test(basename(target)) &&
+      lstatSync(link).isSymbolicLink() &&
+      readlinkSync(link) === basename(target) &&
+      cachePathAllowed(target, linkDir))
+  ) {
     return true;
   }
   for (const directory of (process.env.PATH ?? "").split(delimiter)) {

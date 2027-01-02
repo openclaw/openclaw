@@ -2128,8 +2128,29 @@ describe("check-workflows", () => {
         symlinkSync(path.join(caller, "removed"), path.join(obsolete, "python"));
         const python = path.join(caller, "python3");
         writeFileSync(python, "", { mode: 0o700 });
-        symlinkSync(python, path.join(bin, "python"));
+        const launcher = path.join(bin, "python");
+        const runtime = path.join(realpathSync(temp), "runtime");
+        mkdirSync(runtime, { mode: 0o700 });
+        const aliasPath = path.join(runtime, "python");
+        const interpreter = path.join(runtime, "python3.14");
+        writeFileSync(interpreter, "", { mode: 0o700 });
+        symlinkSync(aliasPath, launcher);
         symlinkSync("python", path.join(bin, "python3"));
+        symlinkSync("python3.14", aliasPath);
+        expect(run()).toBe("warmed " + realpathSync(home));
+        for (const file of [runtime, interpreter]) {
+          chmodSync(file, 0o770);
+          expect(run()).toMatch(/^private /u);
+          chmodSync(file, 0o700);
+        }
+        symlinkSync("python3.14", path.join(runtime, "python3"));
+        for (const indirect of ["../runtime/python3.14", "python3"]) {
+          rmSync(aliasPath);
+          symlinkSync(indirect, aliasPath);
+          expect(run()).toMatch(/^private /u);
+        }
+        rmSync(launcher);
+        symlinkSync(python, launcher);
         expect(run()).toBe("warmed " + realpathSync(home));
         for (const helper of [
           python,
