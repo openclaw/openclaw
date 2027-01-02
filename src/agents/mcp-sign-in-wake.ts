@@ -10,6 +10,8 @@ import { runOutsidePluginRuntimeRegistryScope } from "../plugins/runtime/gateway
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isExactToolGrant } from "../shared/tool-grant.js";
+import { isInternalRouteContext } from "../utils/delivery-context.shared.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { formatOperatorMcpOAuthLinkResult } from "./agent-bundle-mcp-requester-connect.js";
 import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
@@ -71,11 +73,18 @@ async function armWake(state: string, { cfg, metadata, serverName }: SignIn, tur
       return false;
     }
     expectedTarget.toolsAllow = turnTools && [...turnTools, `${safeName}${TOOL_NAME_SEPARATOR}*`];
+    const { turnSourceChannel: channel, turnSourceTo: to } = caller;
+    const askedInternally = isInternalRouteContext({ channel }) && (!to || to === sessionKey);
+    const deliveryContext = askedInternally ? { channel: INTERNAL_MESSAGE_CHANNEL } : undefined;
     const wake = async () => {
+      const current = await captureSessionEventTargetForHost(agentId, sessionKey);
+      if (current.lifecycleRevision !== expectedTarget.lifecycleRevision) {
+        return;
+      }
       const text = `MCP server "${serverName}" is connected and its tools are available now. Continue the user's request.`;
       const contextKey = `mcp-sign-in:${randomUUID()}`;
       const { assertCurrent } = requester;
-      const options = { ...target, contextKey, expectedTarget, assertCurrent };
+      const options = { ...target, contextKey, expectedTarget, deliveryContext, assertCurrent };
       const event = await requester.runWithRequester(async () =>
         runOutsidePluginRuntimeRegistryScope(() =>
           enqueueSessionEventForHost(text, { ...options, source: "tool_handoff" }),

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   release: vi.fn(),
   settings: vi.fn(),
+  revision: vi.fn(),
 }));
 
 // mock-isolation: The provider redirect is external I/O.
@@ -25,6 +26,8 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
     agentId,
     sessionKey,
     settings: mocks.settings(),
+    lifecycleRevision: mocks.revision(),
+    deliveryContext: { channel: "telegram", to: "42" },
   }),
   enqueueSessionEventForHost: mocks.enqueue,
 }));
@@ -34,7 +37,12 @@ const cfg = { mcp: { servers: { "my-docs": server, "my:docs": server } } };
 const CONTINUES = "continues by itself";
 const NEXT_MESSAGE = "works on their next message";
 
-async function signIn(sessionKey: string, state: string, toolNames: string[] | undefined) {
+async function signIn(
+  sessionKey: string,
+  state: string,
+  toolNames: string[] | undefined,
+  turnSourceChannel?: string,
+) {
   mocks.startLink.mockResolvedValueOnce({
     status: "redirect",
     serverName: "my:docs",
@@ -42,11 +50,13 @@ async function signIn(sessionKey: string, state: string, toolNames: string[] | u
     redirectUrl: "http://127.0.0.1:18789/oauth/mcp/callback",
     usesPublicOrigin: true,
   });
-  const result = await withGatewayToolCallerIdentity({ agentId: "main", sessionKey }, () =>
-    startChatMcpSignIn(
-      { cfg, serverName: "my:docs" },
-      toolNames && { workspaceDir: "/workspace", toolNames },
-    ),
+  const result = await withGatewayToolCallerIdentity(
+    { agentId: "main", sessionKey, turnSourceChannel },
+    () =>
+      startChatMcpSignIn(
+        { cfg, serverName: "my:docs" },
+        toolNames && { workspaceDir: "/workspace", toolNames },
+      ),
   );
   return JSON.stringify(result.content);
 }
@@ -55,6 +65,7 @@ beforeEach(() => {
   mocks.startLink.mockReset();
   mocks.release.mockReset();
   mocks.settings.mockReset();
+  mocks.revision.mockReset();
   mocks.enqueue.mockReset().mockResolvedValue({ settled: Promise.resolve({ status: "ok" }) });
 });
 afterEach(() => vi.useRealTimers());
@@ -94,6 +105,24 @@ it.each([
 ])("does not continue $chat", async ({ sessionKey, tools }) => {
   expect(await signIn(sessionKey, "refused", tools)).toContain(NEXT_MESSAGE);
   expect(wakeChatAfterMcpSignIn("refused")).toBe(false);
+  expect(mocks.enqueue).not.toHaveBeenCalled();
+});
+
+it.each([
+  { asked: "webchat", answers: { channel: "webchat" } },
+  { asked: "telegram", answers: undefined },
+])("answers where the person asked: $asked", async ({ asked, answers }) => {
+  await signIn("agent:main:route", "route", ["read"], asked);
+  wakeChatAfterMcpSignIn("route");
+  await vi.waitFor(() => expect(mocks.enqueue).toHaveBeenCalledOnce());
+  expect(mocks.enqueue.mock.calls[0]?.[1].deliveryContext).toEqual(answers);
+});
+
+it("does not continue an old request in a chat that was reset", async () => {
+  mocks.revision.mockReturnValueOnce("before").mockReturnValue("after");
+  await signIn("agent:main:was-reset", "was-reset", ["read"]);
+  wakeChatAfterMcpSignIn("was-reset");
+  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledOnce());
   expect(mocks.enqueue).not.toHaveBeenCalled();
 });
 
