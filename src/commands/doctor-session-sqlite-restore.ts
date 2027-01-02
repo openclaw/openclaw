@@ -25,6 +25,7 @@ import {
   listSessionSqliteMigrationManifestPaths,
   migrationMoveKey,
   readSessionSqliteMigrationManifest,
+  sessionSqliteMigrationTargetKey,
   uniqueRestoreMoves,
   writeSessionSqliteMigrationManifest,
   type SessionSqliteMigrationManifest,
@@ -47,9 +48,25 @@ export async function restoreSessionSqliteMigrationRuns(params: {
   return restoreManifestContexts(contexts, params.env);
 }
 
+function appendRestoreResults(
+  report: DoctorSessionSqliteRestoreReport,
+  results: DoctorSessionSqliteRestoreReport,
+) {
+  for (const conflict of results.conflicts) {
+    report.conflicts.push(conflict);
+  }
+  for (const file of results.restoredFiles) {
+    report.restoredFiles.push(file);
+  }
+  for (const file of results.skippedFiles) {
+    report.skippedFiles.push(file);
+  }
+}
+
 async function restoreManifestContexts(
   contexts: readonly RestoreManifestContext[],
   env: NodeJS.ProcessEnv,
+  byTarget?: Map<string, DoctorSessionSqliteRestoreReport>,
 ): Promise<DoctorSessionSqliteRestoreReport> {
   const restoreReport = emptyRestoreReport();
   await reconcileRestorePublications(contexts, env);
@@ -58,6 +75,7 @@ async function restoreManifestContexts(
     const manifestRestoreReport = emptyRestoreReport(manifestPath);
     restoreReport.manifestPaths.push(manifestPath);
     for (const target of targets) {
+      const targetReport = byTarget ? emptyRestoreReport(manifestPath) : manifestRestoreReport;
       for (const move of uniqueRestoreMoves(target)) {
         await restoreMigrationMove({
           manifest,
@@ -65,8 +83,18 @@ async function restoreManifestContexts(
           target,
           move,
           restorePlan,
-          restoreReport: manifestRestoreReport,
+          restoreReport: targetReport,
         });
+      }
+      if (byTarget) {
+        const key = sessionSqliteMigrationTargetKey(target);
+        const previous = byTarget.get(key);
+        if (previous) {
+          appendRestoreResults(previous, targetReport);
+        } else {
+          byTarget.set(key, targetReport);
+        }
+        appendRestoreResults(manifestRestoreReport, targetReport);
       }
     }
     const consumedArchives = collectRecordedConsumedArchives(manifest);
@@ -78,15 +106,7 @@ async function restoreManifestContexts(
       skippedFiles: manifestRestoreReport.skippedFiles,
       status: resolveRestoreStatus(manifestRestoreReport),
     };
-    for (const conflict of manifestRestoreReport.conflicts) {
-      restoreReport.conflicts.push(conflict);
-    }
-    for (const file of manifestRestoreReport.restoredFiles) {
-      restoreReport.restoredFiles.push(file);
-    }
-    for (const file of manifestRestoreReport.skippedFiles) {
-      restoreReport.skippedFiles.push(file);
-    }
+    appendRestoreResults(restoreReport, manifestRestoreReport);
     writeSessionSqliteMigrationManifest({ manifest, manifestPath });
   }
   return restoreReport;
@@ -496,6 +516,7 @@ function inspectRestoreArchive(move: SessionSqliteMigrationMove): RestoreArchive
 export async function restoreSessionSqliteMigrationRun(params: {
   env?: NodeJS.ProcessEnv;
   manifestPath: string;
+  byTarget?: Map<string, DoctorSessionSqliteRestoreReport>;
   trustedTargets: readonly SessionSqliteMigrationTargetInput[];
 }): Promise<DoctorSessionSqliteRestoreReport> {
   const restoreReport = emptyRestoreReport(params.manifestPath);
@@ -514,6 +535,7 @@ export async function restoreSessionSqliteMigrationRun(params: {
   return restoreManifestContexts(
     [{ manifest, manifestPath: params.manifestPath, targets }],
     params.env ?? process.env,
+    params.byTarget,
   );
 }
 
