@@ -946,12 +946,26 @@ function windowsPreCommitInterpreter(command: string, env: NodeJS.ProcessEnv) {
   });
 }
 
+function installProbeTimeoutMs(env: NodeJS.ProcessEnv, fallbackMs: number) {
+  const value = env.OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS?.trim();
+  if (!value) {
+    return fallbackMs;
+  }
+  const ms = Math.round(Number(value) * 1000);
+  if (!/^(?:\d+|\d*\.\d{1,3})$/u.test(value) || !(ms >= 1 && ms <= 2_147_483_647)) {
+    throw new Error(
+      "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS must be 0.001 to 2147483.647 seconds with at most three decimal places",
+    );
+  }
+  return ms;
+}
+
 export function probePythonMinor(executable: string, env: NodeJS.ProcessEnv) {
   const version = spawnSync(executable, ["-I", "-S", "--version"], {
     encoding: "utf8",
     env,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 5000,
+    timeout: installProbeTimeoutMs(env, 5_000),
     killSignal: "SIGKILL",
     maxBuffer: 4096,
   });
@@ -1738,7 +1752,10 @@ function withHookIndex<T>(
     if (!cachePathAllowed(index, root, mode) || !lstatSync(index).isFile()) {
       return undefined;
     }
-    const db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
+    const db = new DatabaseSync(index, {
+      readOnly: true,
+      timeout: installProbeTimeoutMs(process.env, 250),
+    });
     try {
       return read(db, root);
     } finally {
@@ -1864,6 +1881,14 @@ function matchesHookRevision(checkout: string, revision: string) {
   }
   if (head === revision) {
     return true;
+  }
+  if (
+    revision.length < head.length &&
+    /^[a-f0-9]{4,}$/iu.test(revision) &&
+    head.startsWith(revision.toLowerCase())
+  ) {
+    const matches = hookGit(checkout, ["rev-parse", "--disambiguate=" + revision]);
+    return matches.status === 0 && matches.stdout.trim() === head && commit(revision) === head;
   }
   const ref = "refs/tags/" + revision;
   if (

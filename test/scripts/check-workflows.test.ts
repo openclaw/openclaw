@@ -30,6 +30,7 @@ import {
   withConfiguredHook,
   preparePrekConfig,
   pinnedActionlintBuild,
+  probePythonMinor,
   stageZizmor,
   workflowCacheAclAllowed,
   workflowHookEnv,
@@ -159,6 +160,8 @@ describe("check-workflows", () => {
   );
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
     { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "installed-secondary", expected: ["probe", "offline"], status: 7 },
+    { store: "installed-secondary-stale", expected: ["probe", "offline"], status: 7 },
     { store: "installed-no-links", expected: ["probe", "no-link", "offline"], status: 7 },
     { store: "npm-no-links", expected: ["no-link", "probe", "checkout", "offline"], status: 7 },
     { store: "installed-same-no-links", expected: ["probe", "no-link", "offline"], status: 7 },
@@ -190,9 +193,11 @@ describe("check-workflows", () => {
       const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
       const bin = path.join(base, "bin");
-      const home = store.includes("-same-")
-        ? path.join(base, ".cache", "openclaw", "check-workflows", "prek")
-        : path.join(base, "prek");
+      const secondary = store.startsWith("installed-secondary");
+      const home =
+        secondary || store.includes("-same-")
+          ? path.join(base, ".cache", "openclaw", "check-workflows", "prek")
+          : path.join(base, "prek");
       const repo = "https://github.com/rhysd/actionlint";
       const rev = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
       if (store !== "no-repos") {
@@ -260,7 +265,10 @@ describe("check-workflows", () => {
           ...incompletePrekRecords[store],
           repo: {
             url: repo,
-            rev: store === "different-revision" ? "previous" : rev,
+            rev:
+              store === "different-revision" || store === "installed-secondary-stale"
+                ? "previous"
+                : rev,
           },
           dependencies: [],
           env_path: hook,
@@ -286,9 +294,7 @@ describe("check-workflows", () => {
         } finally {
           vi.unstubAllEnvs();
         }
-        if (store.startsWith("installed-")) {
-          writeCommand(bin, "prek", ['exec pnpm --offline dlx @j178/prek@0.6.2 "$@"']);
-        }
+
         const inject = path.join(base, "unsupported-links.mjs");
         writeFileSync(
           inject,
@@ -304,14 +310,21 @@ describe("check-workflows", () => {
         );
         args.unshift("--import", inject);
       }
+      if (store.startsWith("installed-")) {
+        writeCommand(bin, "prek", ['exec pnpm --offline dlx @j178/prek@0.6.2 "$@"']);
+      }
+      const configured = secondary ? path.join(base, "empty") : home;
+      if (secondary) {
+        mkdirSync(configured, { mode: 0o700 });
+      }
       const result = spawnSync(testNodeExecPath, args, {
         cwd: base,
         encoding: "utf8",
         env: {
           PATH: bin,
           HOME: base,
-          EXPECTED_STORE: home,
-          PREK_HOME: home,
+          EXPECTED_STORE: store === "installed-secondary-stale" ? configured : home,
+          PREK_HOME: configured,
           PREK_QUIET: "1",
           SKIP: "zizmor",
         },
@@ -320,6 +333,9 @@ describe("check-workflows", () => {
       expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual(
         expected,
       );
+      if (store === "installed-secondary") {
+        expect(readdirSync(configured)).toEqual([]);
+      }
       if (expected.includes("offline")) {
         const checked = readFileSync(path.join(base, "checked"), "utf8").trimEnd();
         expect(readFileSync(checked, "utf8")).toContain(repo);
@@ -3258,6 +3274,28 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "uses the installed tool probe budget for copied interpreters",
+    () => {
+      const bin = tempDirs.make("check-workflows-probe-");
+      writeCommand(bin, "python", [
+        'test "$*" = "-I -S --version" || exit 1',
+        `exec "$NODE" -e 'setTimeout(() => console.log("Python 3.14.4"), 80)'`,
+      ]);
+      const probe = (seconds?: string) =>
+        probePythonMinor(path.join(bin, "python"), {
+          NODE: testNodeExecPath,
+          OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: seconds,
+        });
+      expect(probe()).toBe("3.14");
+      expect(probe("0.01")).toBeUndefined();
+      expect(probe("10")).toBe("3.14");
+      for (const invalid of ["no", "0", "-1", "0.0001", "2147483.648"]) {
+        expect(() => probe(invalid)).toThrow("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS");
+      }
+    },
+  );
+
   it.each(["actionlint", "zizmor"] as const)(
     "reads only a completed %s hook for the indexed checkout and revision",
     (tool) => {
@@ -3324,6 +3362,12 @@ describe("check-workflows", () => {
           tool === "zizmor" ? { VIRTUAL_ENV: realpathSync(hookDir) } : {},
         ),
       };
+      try {
+        vi.stubEnv("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS", "-2");
+        expect(() => resolveCachedHook(hook)).toThrow("OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS");
+      } finally {
+        vi.unstubAllEnvs();
+      }
       const state = path.join(hookDir, ".install_state_v1");
       writeFileSync(state, '{"additional_dependencies":');
       expect(resolveCachedHook(hook, () => true)).toBeUndefined();
@@ -3356,6 +3400,20 @@ describe("check-workflows", () => {
           git(["-c", "tag.gpgSign=false", "tag", tagged.revision]);
           rmSync(fetched);
           expect(lookup()).toEqual(expected);
+          const abbreviated = revision.slice(0, 12);
+          for (const ref of [abbreviated, abbreviated.toUpperCase()]) {
+            update.prepare("UPDATE repos SET ref = ?").run(ref);
+            expect(resolveCachedHook({ ...hook, revision: ref }, () => true)).toEqual(expected);
+          }
+          const other = git(["rev-parse", "HEAD^{tree}"]);
+          git(["-c", "tag.gpgSign=false", "tag", abbreviated, other]);
+          const probe = vi.fn(() => true);
+          for (const ref of [abbreviated, revision.slice(0, 3), other.slice(0, 12)]) {
+            update.prepare("UPDATE repos SET ref = ?").run(ref);
+            expect(resolveCachedHook({ ...hook, revision: ref }, probe)).toBeUndefined();
+          }
+          expect(probe).not.toHaveBeenCalled();
+          git(["tag", "-d", abbreviated]);
           update.prepare("UPDATE repos SET ref = ?").run(revision);
           writeFileSync(state, '{"additional_dependencies":["other"]}');
         }

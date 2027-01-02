@@ -397,9 +397,10 @@ directly or through a protected store alias. To reuse prek offline, restore both
 the pinned checkout in `repos/` and the compiled hook in `hooks/` at their original
 paths. The installation record needs the Go language version and the
 `extra` map [written by prek](https://github.com/j178/prek/blob/8b60ba11d50f6c73a33886d70a78876893a6b925/crates/prek/src/hook.rs#L906-L919).
-The checker asks prek to validate the cached checkout without fetching.
-If either part is incomplete, it prefers an installed pre-commit runner over
-a download. If you uninstall Go, the checker can still use the hook offline when
+An installed prek searches protected stores for a completed hook before
+using an empty `PREK_HOME`. With the npm runner, the checker asks prek to
+validate the checkout without fetching. If either part is incomplete, it
+prefers an installed pre-commit runner over a download. If you uninstall Go, the checker can still use the hook offline when
 other users cannot recreate the toolchain directory.
 Both prek and completed Go hooks put the hook's bin directory first on PATH,
 then the managed toolchain if present. The checker verifies the default
@@ -445,8 +446,10 @@ or `ssh://git@github.com/`, with an optional trailing `.git` or slash.
 The checker keeps each original spelling as a separate cache key,
 including the checkout used to read its manifest.
 
-The checker also looks up extra remote hooks in the same store. For a tag,
-it checks the local tag against the checked-out commit. A [shallow pre-commit
+Extra remote hooks can use a shortened commit ID. Git must [resolve it
+unambiguously](https://git-scm.com/docs/git-rev-parse)
+to the checked-out commit. For a tag, the checker compares the local tag
+with that commit. A [shallow pre-commit
 checkout](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L169-L174)
 can have only a [`FETCH_HEAD` record](https://git-scm.com/docs/git-fetch).
 In that case the tag name and the commit it resolves to must both match.
@@ -464,6 +467,12 @@ for the `pre-commit` stage. Active local hooks share a
 [pre-commit environment](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L194-L197)
 by dependency list and language version. The checker verifies that directory
 before reuse. Pre-commit installs missing environments in the same protected store.
+
+When checking a pre-commit installation, the checker waits up to 250 ms for
+the cache index lock and 5 seconds for the interpreter version. To set both
+limits, use `OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS` with a positive number
+of seconds, from 0.001 to 2147483.647, at millisecond precision. This setting
+does not limit scanner execution.
 
 On Unix, the checker reads the pre-commit launcher's interpreter line.
 It also recognizes the [shell launcher pip generates](https://github.com/pypa/pip/blob/2f4d4a836ed00076001376fbb0ce6dc4f22cdae2/src/pip/_vendor/distlib/scripts.py#L147-L164)

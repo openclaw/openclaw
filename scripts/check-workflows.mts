@@ -799,7 +799,9 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const warm = packaged ? cachedPrekConfig(configText, plan.cache) : undefined;
   const offline = Boolean(warm && cachedPrekAvailable(env, warm));
   const scan = (runner: typeof local) => {
-    const config = warm ?? preparePrekConfig(configText, plan.cache);
+    const config =
+      (runner ? cachedPrekConfig(configText, plan.cache) : warm) ??
+      preparePrekConfig(configText, plan.cache);
     if (!config) {
       console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
       return runHookRunner(plan, selected, env, installedPreCommit(env), runner);
