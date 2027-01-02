@@ -734,11 +734,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
-  const silentModel =
-    idleTimedOut ||
-    (recoveryReason === "timeout" &&
-      attempt.providerRetryMaxWindowMs === undefined &&
-      didModelStaySilent(attempt));
+  const silentModel = idleTimedOut || (recoveryReason === "timeout" && didModelStaySilent(attempt));
   const rejectedWithoutOutput =
     canResumeStep &&
     !outputLimitFailure &&
@@ -782,7 +778,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      idleTimedOut: silentModel,
+      idleTimedOut: idleTimedOut || (silentModel && attempt.providerRetryMaxWindowMs === undefined),
       providerAnswered,
       failoverEligible:
         !(modelWentSilent && commandStillRunning) &&
