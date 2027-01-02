@@ -86,6 +86,7 @@ export function createAttemptResults(
   const attempt = {};
   if (results) {
     results.attempt = attempt;
+    results.canRead = false;
   }
   const isCurrent = () => results?.attempt === attempt;
   let sent: ResultMessage | undefined;
@@ -93,7 +94,8 @@ export function createAttemptResults(
   let reportedRoute: string | undefined;
   const noteRoute = () => {
     if (run && results && isCurrent()) {
-      results.canRead = reportedRoute === route && !readReplyOperationPermissionCeiling(run);
+      results.canRead =
+        route !== undefined && reportedRoute === route && !readReplyOperationPermissionCeiling(run);
     }
   };
   return {

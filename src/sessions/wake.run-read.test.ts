@@ -29,6 +29,7 @@ const queued = vi.hoisted(
     [] as {
       id?: string;
       text: string;
+      tools: unknown;
       isCancelled: boolean;
       cancel: () => boolean;
       clear: () => void;
@@ -40,12 +41,12 @@ const queued = vi.hoisted(
 // mock-isolation: turns wait behind the active run without a model; the wake owner is real.
 vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auto-reply/reply/session-event-handoff.js")>()),
-  combineSessionEventTargetsForHost: ([first]: SessionEventTarget[]) => first,
   enqueueSessionEventForHost: (text: string, options: SessionEventOptions) => {
     const settled = createDeferredCore<SessionEventOutcome>();
     const turn = {
       id: options.contextKey ?? undefined,
       text,
+      tools: options.expectedTarget?.toolsAllow,
       isCancelled: false,
       settled: settled.promise,
       clear: () =>
@@ -86,6 +87,11 @@ vi.mock("./session-controller.message-injection.js", async (importOriginal) => (
   ...(await importOriginal<typeof import("./session-controller.message-injection.js")>()),
   readReplyOperationPermissionCeiling: () => undefined,
 }));
+// mock-isolation: no agent is being deleted; the combination of targets is real.
+vi.mock("../agents/agent-lifecycle-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-lifecycle-registry.js")>()),
+  prepareAgentDeletionBlocked: () => () => false,
+}));
 vi.mock("./session-controller.identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-controller.identity.js")>()),
   isCurrentSessionControllerOperation: () => true,
@@ -103,6 +109,11 @@ const target: SessionEventTarget = {
   generation: "g",
   storePath: "chat",
 };
+const limits = ["a", "b", "c"].map((name) => `without-${name}`);
+const targetOf = (...names: string[]) => ({
+  ...target,
+  toolsAllow: limits.filter((tool) => !names.some((name) => tool.endsWith(name))),
+});
 const rows = new Map<string, string>();
 const log: string[] = [];
 const model = {
@@ -551,6 +562,83 @@ test("a result taken before the route stopped confirming is not joined with a la
   expect(texts()).toEqual(["a", "b"]);
 });
 
+test.each(["can read it", "polled it"])(
+  "a result leaves no limit on a turn it did not join, because its run %s meanwhile",
+  async (event) => {
+    route = undefined;
+    take();
+    send();
+    const checked = createDeferredCore();
+    const admitsTo = (...names: string[]) => ({ target: targetOf(...names) });
+    owed("a", { admit: async () => admitsTo("a") });
+    owed("x", { model: { provider: "other", model: "other" } });
+    const receipt = owed("b", {
+      startedBy: reader(),
+      admit: async () => {
+        await checked.promise;
+        return admitsTo("b");
+      },
+    });
+    owed("c", { admit: async () => admitsTo("c") });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(queued).toEqual([]);
+    if (event === "polled it") {
+      receipt.withdraw();
+    } else {
+      route = "model";
+      take();
+      send();
+    }
+    checked.resolve(undefined);
+    await settle();
+    const joined = event === "polled it" ? ["a", "c"] : ["a"];
+    expect(queued).toMatchObject([
+      { text: joined.join("\n"), tools: targetOf(...joined).toolsAllow },
+    ]);
+  },
+);
+
+test.each([false, true])(
+  "a run does not read results while they are joined past another one (joining fails: %s)",
+  async (fails) => {
+    const saved = createDeferredCore();
+    const store = vi.mocked(owedStore.fold).getMockImplementation()!;
+    vi.mocked(owedStore.fold).mockImplementationOnce(async (...write) => {
+      await saved.promise;
+      await store(...write);
+    });
+    route = undefined;
+    take();
+    send();
+    owed("a");
+    const middle = owed("x", { model: { provider: "other", model: "other" } });
+    owed("c");
+    await vi.advanceTimersByTimeAsync(1_000);
+    route = "model";
+    take();
+    send();
+    expect(take()).toBeUndefined();
+    if (fails) {
+      saved.reject(new Error("disk is full"));
+    } else {
+      saved.resolve(undefined);
+    }
+    await vi.advanceTimersByTimeAsync(fails ? 2_000 : 0);
+    expect(texts()).toEqual([fails ? "a" : "a\nc"]);
+    expect(take()).toBe(fails ? "a" : undefined);
+    middle.withdraw();
+  },
+);
+
+test("results of a run are batched as on main until its new attempt has reported", async () => {
+  attempt = createAttemptResults(run, () => branch);
+  owed("a");
+  owed("b", { startedBy: undefined, model: { provider: "other", model: "other" } });
+  owed("c");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(texts()).toEqual(["a\nc"]);
+});
+
 test("a result whose turn failed is not offered to a run and comes back with its note", async () => {
   const receipt = owed("a");
   await vi.advanceTimersByTimeAsync(1_000);
@@ -714,12 +802,15 @@ async function play(
     }
   };
   const readTurn = (detail = 0) => {
-    const { id, text, isCancelled, read: finish, fail, clear } = queued.shift()!;
+    const { id, text, tools, isCancelled, read: finish, fail, clear } = queued.shift()!;
     if (isCancelled || !rows.delete(id!)) {
       clear();
       return;
     }
     const told = namesIn(text);
+    expect(tools, `the limits of a turn for ${told.join("+")}`).toEqual(
+      targetOf(...told).toolsAllow,
+    );
     told.forEach((name) => seen.add(name));
     if (held.length === 0) {
       expect(told.filter((name) => answered.has(name) && !closed.has(name))).toEqual([]);
@@ -757,7 +848,7 @@ async function play(
             },
           },
           requester: "owner",
-          admit: async () => ({ target }),
+          admit: () => step(() => ({ target: targetOf(name) })),
           sessionId: "chat",
           startedBy: bindsRun && owner === "this run" ? reader() : undefined,
           options,
@@ -827,6 +918,14 @@ async function play(
       can: () => routes === "changes",
       run: (detail) => {
         route = [undefined, "model", "other"][detail % 3];
+        inRequest = undefined;
+      },
+    },
+    {
+      weight: 1,
+      can: () => routes !== "reports",
+      run: () => {
+        attempt = createAttemptResults(run, () => branch);
         inRequest = undefined;
       },
     },

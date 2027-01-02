@@ -125,7 +125,7 @@ type Waiting = Omit<OwedWake, "admit" | "startedBy"> & {
   outcome?: SessionEventOutcome;
 };
 
-type Folding = { others: Waiting[]; owed: Owed };
+type Folding = { others: Waiting[]; owed: Owed; passedOne?: boolean };
 
 /** The permissions one attempt holds. */
 export function openAdmissions() {
@@ -255,6 +255,9 @@ export function takeOwedForRun(run: ResultReader) {
 }
 
 function textFor(run: ResultReader, item: Waiting): string | undefined {
+  if (item.folding?.passedOne) {
+    return undefined;
+  }
   const unread = partsOf(item).filter((part) => part.text !== undefined && !isOver(part));
   return unread.length > 0 && unread.every((part) => part.startedBy === run)
     ? unread.map((part) => part.text).join("\n")
@@ -487,7 +490,7 @@ function join(first: Owed, next: Owed): Owed {
   };
 }
 
-function absorb(waiting: Waiting[], head: Waiting, { others, owed }: Folding) {
+function absorb(waiting: Waiting[], head: Waiting, { others, owed, passedOne }: Folding) {
   head.folding = undefined;
   head.owed = owed;
   for (const item of others) {
@@ -495,6 +498,9 @@ function absorb(waiting: Waiting[], head: Waiting, { others, owed }: Folding) {
     head.parts.push(...item.parts);
     item.releaseRequest();
     remove(waiting, item);
+  }
+  if (passedOne) {
+    head.parts.forEach((part) => (part.startedBy = undefined));
   }
 }
 
@@ -542,7 +548,7 @@ async function gather(
     return undefined;
   }
   const others: Waiting[] = [];
-  const folding = (head.folding = { others, owed: head.owed });
+  const folding: Folding = (head.folding = { others, owed: head.owed });
   let passedOne = false;
   const isBarred = (item: Waiting) =>
     !sharesReader(head, item) || (passedOne && readerOf(item) !== undefined);
@@ -561,25 +567,23 @@ async function gather(
       break;
     }
     const unchecked = [...item.admits].filter((admit) => !admits.has(admit));
-    if (unchecked.length > 0) {
-      try {
-        const next = [...targets, ...(await ask(unchecked))];
-        target = combine(next);
-        targets = next;
-      } catch {
-        // It gets its own turn, which reports what is wrong with it.
+    try {
+      const next = [...targets, ...(await ask(unchecked))];
+      if (isStopped(item)) {
+        continue;
+      }
+      if (isBarred(item)) {
         break;
       }
-    }
-    if (isStopped(item)) {
-      continue;
-    }
-    if (isBarred(item)) {
+      if (unchecked.length > 0) {
+        target = combine(next);
+        targets = next;
+      }
+    } catch {
+      // It gets its own turn, which reports what is wrong with it.
       break;
     }
-    if (passedOne) {
-      [...head.parts, ...item.parts].forEach((part) => (part.startedBy = undefined));
-    }
+    folding.passedOne = passedOne;
     unchecked.forEach((admit) => admits.add(admit));
     item.taken = true;
     folding.owed = join(folding.owed, item.owed);

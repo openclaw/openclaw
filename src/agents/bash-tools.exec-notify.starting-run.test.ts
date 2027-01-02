@@ -751,6 +751,14 @@ async function playChat(
         }
       },
     },
+    replace: {
+      weight: 1,
+      can: () => chat.active,
+      run: () => {
+        chat.active!.attempt = startAttempt(chat.active!);
+        lastRequest = undefined;
+      },
+    },
     accept: {
       weight: 6,
       can: () => chat.active && lastRequest,
