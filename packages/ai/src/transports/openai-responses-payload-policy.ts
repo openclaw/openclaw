@@ -28,6 +28,7 @@ type OpenAIResponsesPayloadPolicy = {
   defaultManagedReasoningEffort: "none" | undefined;
   explicitContinuationOptIn: boolean;
   explicitStore: boolean | undefined;
+  shouldCompleteInputStatus: boolean;
   shouldStripDisabledReasoningPayload: boolean;
   shouldStripInputStatus: boolean;
   shouldStripPromptCache: boolean;
@@ -60,6 +61,12 @@ function resolveOpenAIResponsesEndpointClass(baseUrl: unknown) {
       return "openai";
     case "api.x.ai":
       return "xai-native";
+  }
+  if (
+    host.startsWith("ark.") &&
+    (host.endsWith(".volces.com") || host.endsWith(".bytepluses.com"))
+  ) {
+    return "ark";
   }
   if (
     [
@@ -156,6 +163,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
       provider !== undefined &&
       OPENAI_RESPONSES_PROVIDERS.has(provider) &&
       usesKnownNativeOpenAIEndpoint,
+    endpointClass,
     explicitContinuationOptIn,
     isResponsesApi,
     shouldStripResponsesPromptCache,
@@ -274,6 +282,24 @@ function stripDisabledOpenAIReasoningPayload(payloadObj: Record<string, unknown>
   }
 }
 
+function completeInputItemStatuses(input: unknown): void {
+  if (!Array.isArray(input)) {
+    return;
+  }
+  for (let index = 0; index < input.length; index++) {
+    const item = input[index];
+    if (
+      item &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      (item.type === "function_call" || item.type === "reasoning") &&
+      typeof item.status !== "string"
+    ) {
+      input[index] = { ...item, status: "completed" };
+    }
+  }
+}
+
 function stripInputItemStatuses(input: unknown): void {
   if (!Array.isArray(input)) {
     return;
@@ -316,7 +342,9 @@ export function resolveOpenAIResponsesPayloadPolicy(
         : { compat: model.compat, thinkingLevelMap: model.thinkingLevelMap },
       "none",
     );
-  const shouldStripInputStatus = isResponsesApi && !capabilities.usesKnownNativeOpenAIRoute;
+  const isArkResponsesRoute = isResponsesApi && capabilities.endpointClass === "ark";
+  const shouldStripInputStatus =
+    isResponsesApi && !capabilities.usesKnownNativeOpenAIRoute && !isArkResponsesRoute;
   const instructionsCompat = readCompatPayloadBoolean(model.compat, "supportsInstructions");
   const embedForNativeCache =
     readCompatPayloadBoolean(model.compat, "cachesInstructions") === false &&
@@ -338,6 +366,7 @@ export function resolveOpenAIResponsesPayloadPolicy(
         : undefined,
     explicitContinuationOptIn: capabilities.explicitContinuationOptIn,
     explicitStore,
+    shouldCompleteInputStatus: isArkResponsesRoute,
     shouldStripDisabledReasoningPayload,
     shouldStripInputStatus,
     shouldStripPromptCache:
@@ -369,5 +398,8 @@ export function applyOpenAIResponsesPayloadPolicy(
   }
   if (policy.shouldStripInputStatus) {
     stripInputItemStatuses(payloadObj.input);
+  }
+  if (policy.shouldCompleteInputStatus) {
+    completeInputItemStatuses(payloadObj.input);
   }
 }

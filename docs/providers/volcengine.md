@@ -46,6 +46,8 @@ One API key configures both providers. Onboarding sets
 
 The catalog is static; OpenClaw does not discover other models.
 
+A custom `openai-responses` model on an Ark host (`ark.*.volces.com` or `ark.*.bytepluses.com`) replays tool calls and reasoning items with `status: "completed"` when they have none, which Ark requires. Other custom Responses hosts still have replayed `status` stripped.
+
 ## Text-to-speech
 
 Volcengine TTS uses the BytePlus Seed Speech HTTP API

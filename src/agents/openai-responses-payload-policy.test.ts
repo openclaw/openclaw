@@ -85,6 +85,31 @@ describe("openai responses payload policy", () => {
   });
 
   it.each([
+    "https://ark.cn-beijing.volces.com/api/v3",
+    "https://ark.ap-southeast.bytepluses.com/api/v3",
+  ])("completes status on replayed calls and reasoning for %s", (baseUrl) => {
+    const resolved = policy({ id: "doubao-seed", provider: "custom-volces", baseUrl });
+    expect(resolved.shouldStripInputStatus).toBe(false);
+
+    const payload = {
+      input: [
+        { type: "message", role: "assistant", content: [], status: "completed" },
+        { type: "function_call", call_id: "call_1", name: "test", arguments: "{}" },
+        { type: "reasoning", summary: [] },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
+      ],
+    };
+    apply(payload, resolved);
+
+    expect(payload.input.map((item) => (item as Record<string, unknown>).status)).toEqual([
+      "completed",
+      "completed",
+      "completed",
+      undefined,
+    ]);
+  });
+
+  it.each([
     [false, undefined, false, undefined],
     [true, undefined, true, true],
     [true, "openai-chatgpt-responses", false, false],
