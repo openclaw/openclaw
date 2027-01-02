@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, lstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
@@ -28,7 +30,6 @@ import {
 } from "./workspace-bootstrap-read.js";
 import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
-  SharedWorkspaceAccount,
   WorkspaceFilesystemCommand,
   WorkspaceFilesystemReply,
   WorkspaceLegacyResetOperation,
@@ -79,31 +80,25 @@ function isUnusableStagedInput(error: unknown): boolean {
   );
 }
 
-async function createSharedWorkspace(
-  dir: string,
-  account: SharedWorkspaceAccount,
-  assertCurrent: () => void,
-): Promise<boolean> {
+async function createSharedWorkspace(dir: string, assertCurrent: () => void): Promise<boolean> {
   const parentDir = path.dirname(dir);
   const parent = await statIfExists(parentDir);
   const uid = process.geteuid?.();
   if (!parent || uid === undefined) {
     return false;
   }
-  let owner = parent.uid;
-  const user = account.user?.trim();
-  if (user) {
-    const ids = /^(\d+):(\d+)$/.exec(user);
-    if (!ids || Number(ids[2]) !== parent.gid) {
-      return false;
+  const recovery =
+    "Cannot preserve sandbox workspace permissions. Have the owner prepare the shared folder with the same access as the parent, then retry.";
+  if (process.platform === "linux" || process.platform === "darwin") {
+    const flags = process.platform === "darwin" ? "-ldne" : "-ldn";
+    const { stdout } = await promisify(execFile)("/bin/ls", [flags, parentDir], {
+      env: { LC_ALL: "C" },
+    }).catch((cause: unknown) => {
+      throw new Error(recovery, { cause });
+    });
+    if (!/^d[\w-]{9}[@.]?\s/.test(stdout) || stdout.trimEnd().includes("\n")) {
+      throw new Error(recovery);
     }
-    owner = Number(ids[1]);
-  } else if (account.backend === "podman" && (!parent.uid || !parent.gid)) {
-    return false;
-  }
-  const access = parent.mode & 0o070 & (owner === parent.uid ? parent.mode >> 3 : 0o070);
-  if (owner === uid || (access & 0o030) !== 0o030) {
-    return false;
   }
   const root = await fsRoot(parentDir);
   assertCurrent();
@@ -119,17 +114,16 @@ async function createSharedWorkspace(
       }
       assertCurrent();
     };
-    if (child.gid !== parent.gid) {
+    const mode = parent.mode & 0o3777;
+    if (child.uid !== parent.uid || child.gid !== parent.gid) {
       assertStage();
-      await folder.chown(uid, parent.gid);
+      await folder.chown(parent.uid, parent.gid);
     }
     assertStage();
-    const inherited = child.mode & 0o2000;
-    await folder.chmod(0o700 | access | inherited);
-    if (inherited && !((await folder.stat()).mode & inherited)) {
-      throw new Error(
-        "Cannot preserve group inheritance. Have the owner prepare the shared sandbox folder.",
-      );
+    await folder.chmod(mode);
+    const actual = await folder.stat();
+    if (actual.uid !== parent.uid || actual.gid !== parent.gid || (actual.mode & 0o3777) !== mode) {
+      throw new Error(recovery);
     }
     await root.move(path.basename(stage), path.basename(dir), {
       assertBeforeMutation: assertStage,
@@ -137,11 +131,12 @@ async function createSharedWorkspace(
     moved = true;
     return true;
   } catch (error) {
-    if (error instanceof FsSafeError && error.code === "helper-unavailable") {
-      throw new Error(
-        "Cannot safely create the shared sandbox folder. Have its owner prepare a separate folder with write access for the Gateway and container account, then retry.",
-        { cause: error },
-      );
+    if (
+      (error instanceof FsSafeError && error.code === "helper-unavailable") ||
+      hasErrnoCode(error, "EPERM") ||
+      hasErrnoCode(error, "EACCES")
+    ) {
+      throw new Error(recovery, { cause: error });
     }
     throw error;
   } finally {
@@ -488,8 +483,8 @@ export async function executeWorkspaceFilesystemOperation(
         assertCurrent();
         if (
           original.root[1] ||
-          !operation.sharedAccount ||
-          !(await createSharedWorkspace(dir, operation.sharedAccount, assertCurrent))
+          !operation.sharedNative ||
+          !(await createSharedWorkspace(dir, assertCurrent))
         ) {
           assertCurrent();
           await fs.mkdir(dir, { recursive: true });

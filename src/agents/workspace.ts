@@ -41,7 +41,6 @@ import {
   readWorkspaceFileWithGuards,
 } from "./workspace-file-read.js";
 import { runWorkspaceFilesystemOperation } from "./workspace-filesystem.js";
-import type { SharedWorkspaceAccount } from "./workspace-filesystem.types.js";
 import { ensureGitRepo } from "./workspace-git.js";
 import { LEGACY_WORKSPACE_STATE_CURRENT_FILENAME } from "./workspace-legacy-state.js";
 import {
@@ -454,7 +453,7 @@ export async function ensureSandboxWorkspace(
   skipBootstrap?: boolean,
   skipOptionalBootstrapFiles?: OptionalBootstrapFileName[],
   guard?: WorkspaceStateGuard,
-  sharedAccount?: SharedWorkspaceAccount,
+  sharedNative?: boolean,
 ): Promise<void> {
   const dir = resolveUserPath(workspaceDir);
   const seed = seedFrom ? resolveUserPath(seedFrom) : undefined;
@@ -472,7 +471,7 @@ export async function ensureSandboxWorkspace(
     };
     capturedGuard?.assertHost?.();
     await runWorkspaceFilesystemOperation(
-      { kind: "copy", dir, seed, sharedAccount },
+      { kind: "copy", dir, seed, sharedNative },
       { ...preparationGuard, assertHost: assertCallerCurrent },
     );
     await ensureAgentWorkspaceOwned({

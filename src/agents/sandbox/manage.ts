@@ -12,11 +12,7 @@ import {
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { inspectSharedDockerRuntime } from "./container-inspect.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
-import {
-  dockerSandboxBackendManager,
-  prepareSharedDockerRemoval,
-  SharedDockerInspectionTimeoutError,
-} from "./docker-backend.js";
+import { dockerSandboxBackendManager, prepareSharedDockerRemoval } from "./docker-backend.js";
 import {
   SharedDockerIdentityError,
   sandboxInspectionSignal,
@@ -44,7 +40,7 @@ import { resolveSandboxAgentId } from "./shared.js";
 type ListedRuntime<T> = T & {
   running: boolean | null;
   imageMatch: boolean | null;
-  unknownReason?: "docker-identity" | "docker-inspection";
+  unknownReason?: "docker-identity" | "docker-inspection" | "inspection";
   inspectionFailure?: { error: unknown };
 };
 export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
@@ -86,24 +82,19 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
         results.push({ ...entry, running: null, imageMatch: null });
         continue;
       }
-      runtime = selected.manager
-        ? await selected.manager.describeRuntime({
-            entry: selected.entry,
-            config,
-            agentId: resolveSandboxAgentId(entry.sessionKey),
-          })
-        : { running: false, configLabelMatch: true };
+      if (!selected.manager) {
+        throw new Error("Sandbox runtime manager is unavailable.");
+      }
+      runtime = await selected.manager.describeRuntime({
+        entry: selected.entry,
+        config,
+        agentId: resolveSandboxAgentId(entry.sessionKey),
+      });
     } catch (error) {
       if (isAbortError(error)) {
         throw error;
       }
-      const sharedDocker =
-        entry.sessionKey === "shared" && (entry.backendId ?? "docker") === "docker";
-      if (
-        error instanceof SharedDockerIdentityError ||
-        error instanceof SharedDockerInspectionTimeoutError ||
-        (requireLiveStatus && sharedDocker)
-      ) {
+      if (entry.sessionKey === "shared" && (entry.backendId ?? "docker") === "docker") {
         results.push({
           ...entry,
           running: null,
@@ -117,14 +108,18 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
       const remote =
         entry.sessionKey === "shared" &&
         (entry.backendId === "ssh" || entry.backendId === "openshell");
-      const missingDocker =
-        !requireLiveStatus &&
-        error instanceof SandboxContainerEngineNotFoundError &&
-        error.engineId === "docker";
-      if (!remote && !missingDocker) {
+      if (requireLiveStatus && !remote) {
         throw error;
       }
-      runtime = null;
+      const missingDocker =
+        error instanceof SandboxContainerEngineNotFoundError && error.engineId === "docker";
+      results.push({
+        ...entry,
+        running: null,
+        imageMatch: null,
+        ...(!remote && !missingDocker ? { unknownReason: "inspection" as const } : {}),
+      });
+      continue;
     }
     results.push({
       ...entry,

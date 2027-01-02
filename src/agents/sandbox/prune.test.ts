@@ -498,7 +498,7 @@ it("keeps an expired Podman parent recorded through an alias before the first sh
   registryMocks.readRegistry.mockResolvedValue({
     entries: [
       entry("parent", "main", { ...shared, workspaceDir: alias }),
-      entry("ordinary", "main", { ...shared, workspaceDir: team }),
+      entry("ordinary", "main", { ...shared, workspaceDir: team, sharedWorkspaceAccess: "none" }),
     ],
   });
   await maybePruneSandboxes({
@@ -528,7 +528,7 @@ it.each([true, false])(
       agents: {
         defaults: {
           sandbox: {
-            workspaceRoot: retained ? "/changed" : workspaceDir,
+            workspaceRoot: "/changed",
             prune: { idleHours: 1, maxAgeDays: 1 },
           },
         },

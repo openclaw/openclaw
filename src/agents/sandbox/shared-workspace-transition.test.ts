@@ -108,12 +108,32 @@ async function original(
   const effects: string[][] = [];
   const inspect = vi.fn();
   const afterStop = vi.fn();
+  const afterRename = vi.fn();
+  const recovery = "openclaw-recovery-" + id;
+  const occupied = vi.fn(() => false);
   vi.spyOn(commands, "execContainer").mockImplementation(async (_engine, args, options) => {
     if (args[0] === "inspect") {
       inspect();
+      const name = args.at(-1);
+      if (name === recovery && occupied()) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ ...live, Id: "c".repeat(64), Name: recovery }),
+          stderr: "",
+        };
+      }
+      if (name !== live.Id && name !== live.Name.replace(/^\//, "")) {
+        return { code: 1, stdout: "", stderr: "No such container" };
+      }
       return { code: 0, stdout: JSON.stringify(live), stderr: "" };
     }
     effects.push(args);
+    if (args[0] === "rename" && args[1] === id && args[2] === recovery && !live.State.Running) {
+      options?.assertCurrent?.();
+      live.Name = kind === "podman" ? recovery : "/" + recovery;
+      afterRename();
+      return { code: 0, stdout: id, stderr: "" };
+    }
     if (args[0] !== "stop" || args.at(-1) !== id) {
       throw new Error("Unexpected runtime mutation");
     }
@@ -123,11 +143,15 @@ async function original(
     afterStop();
     return { code: 0, stdout: id, stderr: "" };
   });
-  const prepare = async (abortSignal?: AbortSignal) => {
+  const prepare = async (abortSignal?: AbortSignal, workspaceRootOverride?: string) => {
     using lifetime = new DisposableStack();
     return await ensureSandboxWorkspaceLayout(
       { config, workspaceDir, abortSignal },
-      { cfg, rawSessionKey, runtime },
+      {
+        cfg: workspaceRootOverride ? { ...cfg, workspaceRoot: workspaceRootOverride } : cfg,
+        rawSessionKey,
+        runtime,
+      },
       undefined,
       lifetime,
     );
@@ -137,6 +161,13 @@ async function original(
     live,
     inspect,
     afterStop,
+    afterRename,
+    occupied,
+    recovery,
+    transition: [
+      ["stop", id],
+      ["rename", id, recovery],
+    ],
     custody,
     effects,
     team,
@@ -163,10 +194,11 @@ it.each([
     expect((await fixture.prepare()).workspaceDir).toBe(team);
     expect(await fixture.read()).toBeUndefined();
     expect((await fixture.prepare()).workspaceDir).toBe(team);
-    expect(effects).toEqual([["stop", id]]);
+    expect(effects).toEqual(fixture.transition);
     expect(live.Mounts[0]?.RW).toBe(access !== "ro");
     expect((await readSharedSandboxMounts())[0]?.entry).toMatchObject({
-      containerName: "original-shared",
+      containerName: fixture.recovery,
+      retainedFrom: "original-shared",
       instanceId: id,
       workspaceDir: path.dirname(team),
     });
@@ -176,8 +208,8 @@ it.each([
     live.State.Pid = 15;
     expect(await fixture.read()).toBeTruthy();
     live.Id = "b".repeat(64);
-    await expect(fixture.prepare()).rejects.toThrow(/original-shared/);
-    expect(effects).toHaveLength(1);
+    await expect(fixture.prepare()).rejects.toThrow(/openclaw-recovery/);
+    expect(effects).toHaveLength(2);
   },
 );
 
@@ -214,6 +246,42 @@ it.each(["docker", "browser"] as const)(
   },
 );
 
+it.each(["docker", "browser", "podman"] as const)(
+  "keeps the original %s recoverable across a name collision and interrupted rename",
+  async (kind) => {
+    const fixture = await original(kind);
+    fixture.occupied.mockReturnValue(true);
+    await expect(fixture.prepare()).rejects.toThrow(/original-shared/);
+    expect(fixture.effects).toEqual([]);
+    fixture.occupied.mockReturnValue(false);
+    fixture.afterRename.mockImplementationOnce(() => {
+      throw new Error("lost rename receipt");
+    });
+    await expect(fixture.prepare()).rejects.toThrow(/original-shared/);
+    expect(fixture.effects).toEqual(fixture.transition);
+    expect(await fixture.read()).toBeTruthy();
+    await fixture.prepare();
+    const [runtime] = await readSharedSandboxMounts();
+    expect(runtime?.entry).toMatchObject({
+      containerName: fixture.recovery,
+      instanceId: fixture.id,
+      retainedFrom: "original-shared",
+    });
+    await fixture.prepare();
+    expect(fixture.effects).toEqual(fixture.transition);
+  },
+);
+
+it("preserves the original on first shared use after a root change", async () => {
+  const fixture = await original("docker");
+  const next = path.join(state.root, "changed");
+  expect((await fixture.prepare(undefined, next)).workspaceDir).toBe(
+    resolveSandboxWorkspaceDir(next, "shared"),
+  );
+  expect(fixture.effects).toEqual(fixture.transition);
+  expect(await fs.readFile(fixture.file, "utf8")).toBe("owner");
+});
+
 it.each([
   ["C:/Users/Example/project", "C:/users/example/project", true],
   ["C:/Users/Example/project", "C:/Users/Example/other", false],
@@ -224,15 +292,25 @@ it.each([
     { type: "bind", source, destination: path.dirname(fixture.team), writable: true },
   ]);
   expectDefined(fixture.live.Mounts[0], "original bind").Source = inspected;
-  expect((await fixture.prepare()).workspaceDir).toBe(fixture.team);
-  expect(fixture.effects).toEqual(matches ? [["stop", fixture.id]] : []);
+  if (matches) {
+    expect((await fixture.prepare()).workspaceDir).toBe(fixture.team);
+  } else {
+    await expect(fixture.prepare()).rejects.toThrow(/Cannot verify the shared container/);
+    expect(
+      await resolveSandboxWorkspaceRefusal(
+        path.join(path.dirname(fixture.team), "private"),
+        "session",
+      ),
+    ).toBeUndefined();
+  }
+  expect(fixture.effects).toEqual(matches ? fixture.transition : []);
 });
 
 it("retains a shared parent recorded through an alias", async () => {
   const fixture = await original("docker", "alias");
   await fs.symlink(path.dirname(fixture.team), path.join(state.root, "alias"), "junction");
   expect((await fixture.prepare()).workspaceDir).toBe(fixture.team);
-  expect(fixture.effects).toEqual([["stop", fixture.id]]);
+  expect(fixture.effects).toEqual(fixture.transition);
   expect(await fixture.read()).toBeUndefined();
   expect(await fs.readFile(fixture.file, "utf8")).toBe("owner");
 });

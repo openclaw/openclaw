@@ -39,7 +39,10 @@ For Docker and Podman, check which account needs to write to the new folder. Wit
 `none` or `ro` access, the container keeps using `docker.user` if you set it. Otherwise
 it uses the owner and group of `workspaceRoot`. Podman still skips root IDs.
 
-OpenClaw leaves permissions on existing folders alone. If you create the shared folder
+OpenClaw leaves permissions on existing folders alone. On Linux and macOS, if OpenClaw
+can't preserve the parent folder's permissions, have its owner prepare just the new folder.
+For a parent with an access control list, check the effective permissions and inheritance
+on the new folder before opening a chat. If you create the shared folder
 before the first chat, check that both the Gateway and the container account can write
 there. For example, if they used the same writable group before the upgrade, have the
 folder owner assign that group to the new folder and give it read, write and search
@@ -59,7 +62,8 @@ destination and `:ro` mode. Files inside a writable shared folder remain writabl
 Keep agent checkouts outside the shared folder, including paths reached through links.
 When a Docker or Podman sandbox or a Docker browser still mounts the old root, finish any
 active work and open a chat. OpenClaw checks the original runtime and stops it when idle.
-It keeps the old container and starts a separate one for the new folder. Files can open
+It renames the stopped container to `openclaw-recovery-<container ID>` and starts a separate
+one for the new folder. Update any scripts that refer to the old container by name. Files can open
 the new folder after the check succeeds. Opening Files alone won't stop a container.
 
 Leave the old container stopped. Restarting it can give it access to private folders.
@@ -68,6 +72,13 @@ Automatic cleanup skips retained containers. [Recreating them](/cli/sandbox#open
 can delete those files, including when you select `--all`. If you roll back to an older
 version, `openclaw sandbox list` may omit retained containers. Use `docker ps -a` or
 `podman ps -a` to find them without starting them.
+
+Older releases can mount the entire root when you open a shared chat. Before rolling back,
+finish active work and keep shared chats off any root that contains private workspaces.
+Use a separate root for shared use on that release. On upgrade, compare edits made at
+the old root with files in the shared folder. Keep both copies until you've reviewed them.
+OpenClaw won't merge them or replace a newer file automatically. If the transition was
+interrupted, restore the original engine and retry on the updated version before rolling back.
 
 If OpenClaw can't verify the original, restore the original connection and check for active
 commands, a paused container, automatic removal or an automatic restart policy. If the

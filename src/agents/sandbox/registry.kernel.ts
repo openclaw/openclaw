@@ -45,7 +45,7 @@ export type SandboxRegistryWrite =
       operation: "bindShared";
       binding:
         | { instanceId: string; dockerDaemonId: string }
-        | { instanceId: string; retainedParent: true };
+        | { instanceId: string; retainedParent: true; containerName?: string };
       kind: "container" | "browser";
       entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry;
     }
@@ -173,17 +173,25 @@ export function beginSandboxRegistryRemovalInDatabase(
 function insertSandboxRegistryRowInDatabase(
   db: EngineConnection,
   row: SandboxRegistryInsert,
+  previous?: SandboxRegistryRow,
 ): void {
-  const { rows } = executeSqliteQuerySync(
-    db,
-    getNodeSqliteKysely<SandboxRegistryDatabase>(db)
-      .insertInto("sandbox_registry_entries")
-      .values(row)
-      .onConflict((conflict) =>
-        conflict.columns(["registry_kind", "container_name"]).doUpdateSet(rowToUpdate(row)),
-      )
-      .returningAll(),
-  );
+  const database = getNodeSqliteKysely<SandboxRegistryDatabase>(db);
+  const query = previous
+    ? database
+        .updateTable("sandbox_registry_entries")
+        .set(row)
+        .where("registry_kind", "in", registryKinds(previous.registry_kind))
+        .where("container_name", "=", previous.container_name)
+    : database
+        .insertInto("sandbox_registry_entries")
+        .values(row)
+        .onConflict((conflict) =>
+          conflict.columns(["registry_kind", "container_name"]).doUpdateSet(rowToUpdate(row)),
+        );
+  const { rows } = executeSqliteQuerySync(db, query.returningAll());
+  if (previous && previous.container_name !== row.container_name) {
+    sandboxRegistryPublication.stage(db, [previous], true);
+  }
   sandboxRegistryPublication.stage(db, rows.map(logicalRegistryRow));
 }
 
@@ -295,20 +303,24 @@ export function writeSandboxRegistryInDatabase(
       ) {
         throw new Error("Shared runtime identity changed.");
       }
+      const name = "containerName" in write.binding ? write.binding.containerName : undefined;
+      if (name) {
+        if (
+          !current.retainedParent ||
+          current.retainedFrom ||
+          readSandboxRegistryRowInDatabase(db, kind, name)
+        ) {
+          throw new Error("Shared sandbox recovery name is already in use.");
+        }
+      }
+      const binding = name
+        ? { ...write.binding, retainedFrom: current.containerName }
+        : write.binding;
       const bound =
         "cdpPort" in current
-          ? browserEntryToRow({ ...current, ...write.binding })
-          : containerEntryToRow({ ...current, ...write.binding });
-      const { rows } = executeSqliteQuerySync(
-        db,
-        getNodeSqliteKysely<SandboxRegistryDatabase>(db)
-          .updateTable("sandbox_registry_entries")
-          .set(bound)
-          .where("registry_kind", "in", registryKinds(kind))
-          .where("container_name", "=", entry.containerName)
-          .returningAll(),
-      );
-      sandboxRegistryPublication.stage(db, rows.map(logicalRegistryRow));
+          ? browserEntryToRow({ ...current, ...binding })
+          : containerEntryToRow({ ...current, ...binding });
+      insertSandboxRegistryRowInDatabase(db, bound, expectDefined(row, "shared registration"));
       return;
     }
     removeRegistryRowInDatabase(db, kind, entry.containerName, current.retainedParent);
@@ -395,6 +407,7 @@ function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegi
     ...entry,
     backendId: entry.backendId ?? existing?.backendId,
     dockerDaemonId: entry.dockerDaemonId ?? existing?.dockerDaemonId,
+    sharedWorkspaceAccess: entry.sharedWorkspaceAccess ?? existing?.sharedWorkspaceAccess,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     runtimeLabel: entry.runtimeLabel ?? existing?.runtimeLabel,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
@@ -415,6 +428,7 @@ function browserEntryToRow(
   const next: SandboxBrowserRegistryEntry = {
     ...entry,
     dockerDaemonId: entry.dockerDaemonId ?? existing?.dockerDaemonId,
+    sharedWorkspaceAccess: entry.sharedWorkspaceAccess ?? existing?.sharedWorkspaceAccess,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
     image: existing?.image ?? entry.image,

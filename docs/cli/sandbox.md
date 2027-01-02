@@ -21,7 +21,9 @@ openclaw sandbox list --json
 ```
 
 Shows each sandbox with its status, backend, age, idle time, and session or agent. For Docker and Podman,
-`imageMatch` checks only the image. If Docker is unavailable, `running` and `imageMatch` are `null` in JSON.
+`imageMatch` checks only the image. If a backend can't verify one runtime, that row shows
+`unknown` and the other results stay visible. In JSON, `running` and `imageMatch` are `null` for that row.
+A container saved for recovery shows its recovery name followed by its original name.
 
 ### `openclaw sandbox recreate`
 
@@ -49,7 +51,8 @@ Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 | `--force`          | Skip the confirmation.                           |
 
 Several runtimes can share a scope key. To remove just one, use `--runtime` with the name from
-`sandbox list`. When a label differs, the name appears in parentheses. In JSON, use `containerName`.
+`sandbox list`. For a saved container, use the `openclaw-recovery-` name. For other runtimes
+with a different label, use the name in parentheses. In JSON, use `containerName`.
 Add `--browser` to both commands for a browser. If the name, key, or kind doesn't match, nothing is removed.
 
 Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
@@ -61,7 +64,7 @@ For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes tha
 next run copies your local workspace again.
 </Warning>
 
-The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
+The selected sandbox's backend must be reachable. If a Podman runtime shows `unknown` after a connection change,
 restore the original connection, or use `recreate --session` with the exact key and `--runtime` with the known name.
 Do not guess a name or key or fall back to `--all`.
 

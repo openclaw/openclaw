@@ -7,6 +7,8 @@ export type SandboxRegistryEntry = {
   dockerDaemonId?: string;
   instanceId?: string;
   retainedParent?: true;
+  retainedFrom?: string;
+  sharedWorkspaceAccess?: "none" | "ro" | "rw";
   runtimeLabel?: string;
   sessionKey: string;
   createdAtMs: number;
@@ -29,6 +31,8 @@ export type SandboxBrowserRegistryEntry = {
   dockerDaemonId?: string;
   instanceId?: string;
   retainedParent?: true;
+  retainedFrom?: string;
+  sharedWorkspaceAccess?: "none" | "ro" | "rw";
   workspaceDir?: string;
   containerName: string;
   sessionKey: string;

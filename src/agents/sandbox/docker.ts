@@ -447,6 +447,7 @@ async function ensureSandboxContainerLifecycle<T>(
   const readyEntry = {
     containerName,
     ...(sharedDocker && hasContainer ? { instanceId: containerId } : {}),
+    ...(params.scopeKey === "shared" ? { sharedWorkspaceAccess: params.cfg.workspaceAccess } : {}),
     backendId: engine.id,
     ...(podmanRuntimeInfo ? { backendTarget: podmanRuntimeInfo.target } : {}),
     ...(params.dockerTarget

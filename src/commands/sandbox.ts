@@ -23,6 +23,9 @@ function unknownStatus(container: SandboxContainerInfo) {
   if (container.unknownReason === "docker-inspection") {
     return "unknown (Docker inspection failed)";
   }
+  if (container.unknownReason === "inspection") {
+    return "unknown (runtime inspection failed)";
+  }
   if (container.backendId === "ssh" || container.backendId === "openshell") {
     return container.backendId === "ssh"
       ? "unknown (check SSH ownership and connection)"
@@ -57,7 +60,14 @@ function displayUsage(container: SandboxContainerInfo, runtime: RuntimeEnv): voi
   runtime.log("");
 }
 
-function formatRuntimeName({ runtimeLabel, containerName }: SandboxContainerInfo): string {
+function formatRuntimeName({
+  runtimeLabel,
+  containerName,
+  retainedFrom,
+}: SandboxContainerInfo): string {
+  if (retainedFrom) {
+    return containerName + " (saved for recovery from " + retainedFrom + ")";
+  }
   return runtimeLabel && runtimeLabel !== containerName
     ? `${runtimeLabel} (${containerName})`
     : containerName;
@@ -157,7 +167,7 @@ export async function sandboxListCommand(
     } else {
       runtime.log("\n🌐 Sandbox Browser Containers:\n");
       for (const browser of browsers) {
-        runtime.log(`  ${browser.containerName}`);
+        runtime.log(`  ${formatRuntimeName(browser)}`);
         displayStatus(browser, runtime);
         runtime.log(`    CDP:     ${browser.cdpPort}`);
         if (browser.noVncPort) {
@@ -454,7 +464,7 @@ export async function sandboxRecreateCommand(
       runtime.log(selected.browser ? "\n🌐 Browser Containers:" : "📦 Sandbox Runtimes:");
       for (const container of containers) {
         const label = selected.browser
-          ? container.containerName
+          ? formatRuntimeName(container)
           : formatRecreateRuntimeLabel(container);
         runtime.log(
           `  - ${label} (${container.running === null ? unknownStatus(container) : container.running ? "running" : "stopped"})`,

@@ -476,6 +476,7 @@ async function ensureSandboxBrowserContainer(
   const registryEntry = {
     containerName,
     ...(shared && hasContainer ? { instanceId: runtimeId } : {}),
+    ...(shared ? { sharedWorkspaceAccess: params.cfg.workspaceAccess } : {}),
     ...(selected ? { dockerDaemonId: selected.dockerDaemonId } : {}),
     ...(target ? { backendTarget: dockerPersistentTargetToEngineTarget(target) } : {}),
     sessionKey: params.scopeKey,

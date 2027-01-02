@@ -30,6 +30,7 @@ export async function inspectSharedParent(
   signal: AbortSignal,
   instanceId: string,
   daemonId = runtime.entry.dockerDaemonId,
+  name = runtime.entry.containerName,
 ) {
   const { entry, kind } = runtime;
   const verify = () =>
@@ -37,7 +38,7 @@ export async function inspectSharedParent(
       ? verifyDockerDaemon(engine, daemonId, signal)
       : validateSandboxContainerEngineTarget(engine, entry.backendTarget, signal);
   await verify();
-  const state = await containerState(engine, entry.containerName, {
+  const state = await containerState(engine, name, {
     strict: true,
     retention: true,
     signal,
@@ -87,6 +88,7 @@ export async function retainSharedParent(
   if (kind === "container" && entry.runtimeState && entry.runtimeState !== "ready") {
     return false;
   }
+  const recoveryName = entry.retainedFrom ? entry.containerName : "openclaw-recovery-" + id;
   let stopped = false;
   await withSandboxRuntimePrune(entry, (assertIdle) =>
     withSandboxRegistryEntryLock(entry, () =>
@@ -110,17 +112,32 @@ export async function retainSharedParent(
         };
         const inspect = async () => {
           check();
+          const signal = sandboxInspectionSignal(turn.signal);
+          const destination = await containerState(engine, recoveryName, { strict: true, signal });
+          if (destination.exists && (!current.retainedParent || destination.id !== id)) {
+            throw new Error("Shared sandbox recovery name is already in use.");
+          }
+          const moved = destination.exists;
+          if (
+            moved &&
+            !entry.retainedFrom &&
+            (await containerState(engine, entry.containerName, { strict: true, signal })).exists
+          ) {
+            throw new Error("The old shared sandbox name is in use. Check both containers.");
+          }
           const state = await inspectSharedParent(
             runtime,
             engine,
-            sandboxInspectionSignal(turn.signal),
+            signal,
             id,
+            entry.dockerDaemonId,
+            moved ? recoveryName : entry.containerName,
           );
           if (await hasSandboxPersistentExecCustody({ containerName: entry.containerName })) {
             throw new Error("Shared sandbox has persistent commands.");
           }
           check();
-          return state;
+          return { ...state, moved };
         };
         let state = await inspect();
         if (!entry.retainedParent) {
@@ -139,7 +156,31 @@ export async function retainSharedParent(
           });
           state = await inspect();
         }
-        stopped = state.stopped === true;
+        if (!state.stopped) {
+          return;
+        }
+        if (!state.moved) {
+          await execContainer(engine, ["rename", id, recoveryName], {
+            signal: sandboxInspectionSignal(turn.signal),
+            assertCurrent: check,
+            prepareCurrent: turn.guard?.prepareHost,
+          });
+          state = await inspect();
+        }
+        if (!state.moved || !state.stopped) {
+          return;
+        }
+        if (!entry.retainedFrom) {
+          await bindSharedSandboxRuntime(
+            "cdpPort" in current
+              ? { kind: "browser", entry: current }
+              : { kind: "container", entry: current },
+            { ...binding, containerName: recoveryName },
+            check,
+            turn.guard,
+          );
+        }
+        stopped = true;
       }),
     ),
   );

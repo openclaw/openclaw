@@ -69,81 +69,70 @@ async function workspaceFixture(files: Record<string, string> = {}, rootMode?: n
   };
 }
 
+it.skipIf(process.platform === "win32").each([0o700, 0o755, 0o1770, 0o2775])(
+  "preserves shared workspace ownership and mode %i only on first creation",
+  async (mode) => {
+    const { root, sandbox: dir } = await workspaceFixture({}, mode);
+    const parent = await fs.stat(root);
+    const prepare = () => ensureSandboxWorkspace(dir, undefined, true, undefined, undefined, true);
+    await prepare();
+    expect(await fs.stat(dir)).toMatchObject({
+      uid: parent.uid,
+      gid: parent.gid,
+      mode: parent.mode,
+    });
+    await fs.chmod(dir, 0o700);
+    const custom = await fs.stat(dir);
+    await prepare();
+    expect(await fs.stat(dir)).toMatchObject({ mode: custom.mode, ino: custom.ino });
+    expect((await fs.stat(root)).mode).toBe(parent.mode);
+  },
+);
+
 it.skipIf(process.platform === "win32")(
-  "preserves the shared native group only on creation",
+  "does not replace a shared folder restored during creation or publish partial permissions",
   async () => {
     const { executeWorkspaceFilesystemOperation } =
       await import("../workspace-filesystem.worker.js");
     const { captureWorkspaceFilesystemEvidence } = await import("../workspace-state-guard.js");
-    const { root, sandbox: dir } = await workspaceFixture(
-      {},
-      process.platform === "linux" ? 0o2775 : 0o775,
-    );
-    const canonical = await fs.realpath(root);
-    const parent = await fs.stat(canonical);
-    let restore: string | undefined;
-    const stat = fs.stat.bind(fs);
-    using _ = vi.spyOn(fs, "stat").mockImplementation(async (target, options) => {
-      const info = await stat(target, options);
-      if (target === canonical && info && typeof info.uid === "number") {
-        if (restore) {
-          await fs.rename(restore, dir);
-          restore = undefined;
-        }
-        Object.assign(info, { uid: parent.uid + 1 });
-      }
-      return info;
-    });
-    const prepare = async (user?: string) =>
+    const { root, sandbox: dir } = await workspaceFixture({}, 0o755);
+    const prepare = async () =>
       executeWorkspaceFilesystemOperation(
         {
           type: "workspace",
           nativeMode: "auto",
-          operation: { kind: "copy", dir, sharedAccount: { backend: "docker", user } },
+          operation: { kind: "copy", dir, sharedNative: true },
           filesystem: [await captureWorkspaceFilesystemEvidence(dir)],
           decision: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
         },
         () => {},
       );
-    expect((await prepare()).type).toBe("workspace");
-    const child = await stat(dir);
-    expect(child.gid).toBe(parent.gid);
-    expect(child.mode & 0o2072).toBe(process.platform === "linux" ? 0o2070 : 0o070);
-    await fs.rmdir(dir);
-    expect((await prepare("worker")).type).toBe("workspace");
-    expect((await stat(dir)).mode).toBe((await stat(path.join(root, "seed"))).mode);
-    await fs.rmdir(dir);
-    const user = `${parent.uid + 1}:${parent.gid}`;
-    {
-      using groups = vi.spyOn(process, "getgroups");
-      groups.mockReturnValue([]);
-      const open = fs.open.bind(fs);
-      using opening = vi.spyOn(fs, "open");
-      opening.mockImplementationOnce(async (...args) => {
-        const handle = await open(...args);
-        const info = await handle.stat();
-        vi.spyOn(handle, "stat").mockResolvedValueOnce(
-          Object.assign(info, { gid: parent.gid + 1 }),
-        );
-        return handle;
-      });
-      expect((await prepare(user)).type).toBe("workspace");
-    }
-    expect((await stat(dir)).mode & 0o072).toBe(0o070);
-    await fs.chmod(dir, 0o700);
-    expect((await prepare()).type).toBe("workspace");
-    expect((await stat(dir)).mode & 0o777).toBe(0o700);
-    await fs.rmdir(dir);
-    restore = path.join(root, "restore");
+    const open = fs.open.bind(fs);
+    const restore = path.join(root, "restore");
     await fs.mkdir(restore, { mode: 0o700 });
-    const restored = await stat(restore);
-    expect((await prepare(user)).type).toBe("workspace-failed");
-    expect(await stat(dir)).toMatchObject({
+    const restored = await fs.stat(restore);
+    using opening = vi.spyOn(fs, "open");
+    opening.mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      const info = await handle.stat();
+      vi.spyOn(handle, "stat").mockResolvedValueOnce(Object.assign(info, { gid: info.gid + 1 }));
+      vi.spyOn(handle, "chown").mockRejectedValueOnce(
+        Object.assign(new Error("denied"), { code: "EPERM" }),
+      );
+      return handle;
+    });
+    expect((await prepare()).type).toBe("workspace-failed");
+    expect((await fs.readdir(root)).toSorted()).toEqual(["restore", "seed"]);
+    opening.mockImplementationOnce(async (...args) => {
+      await fs.rename(restore, dir);
+      return open(...args);
+    });
+    expect((await prepare()).type).toBe("workspace-failed");
+    expect(await fs.stat(dir)).toMatchObject({
       ino: restored.ino,
       mode: restored.mode,
       gid: restored.gid,
     });
-    expect((await stat(root)).mode).toBe(parent.mode);
     expect((await fs.readdir(root)).toSorted()).toEqual(["sandbox", "seed"]);
   },
 );

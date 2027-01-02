@@ -43,6 +43,7 @@ import {
 } from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import {
+  isLegacySharedWorkspace,
   isSandboxWorkspaceLink,
   matchesSandboxWorkspaceRoot,
   resolveSandboxWorkspaceLayoutPaths,
@@ -76,6 +77,7 @@ async function sharedMountCoversWorkspace(
   dir: string,
   shared: boolean,
   signal: AbortSignal,
+  legacy: boolean,
 ) {
   const { localWorkspaceRuntimeEngine } = await import("./local-workspace-quiescence.js");
   const { engine, backendTarget, containerName } = await localWorkspaceRuntimeEngine(
@@ -98,6 +100,9 @@ async function sharedMountCoversWorkspace(
     throw error;
   }
   signal.throwIfAborted();
+  if (runtime.entry.retainedParent && runtime.entry.instanceId && !runtime.entry.retainedFrom) {
+    return { engine, id: runtime.entry.instanceId };
+  }
   const state = await containerState(engine, containerName, {
     strict: true,
     signal,
@@ -134,6 +139,7 @@ async function sharedMountCoversWorkspace(
     if (state.stopped) {
       return false;
     }
+    return { engine, id: state.id };
   }
   const covers = await sharedSourcesOverlapWorkspace(
     state.mounts.filter((entry) => entry.type === "bind").map((entry) => entry.source),
@@ -141,7 +147,7 @@ async function sharedMountCoversWorkspace(
     shared,
     (await resolveDockerSourceNamespace(engine)) ?? "local",
   );
-  if (covers && (await isRecordedParent(runtime.entry, dir))) {
+  if (covers ? await isRecordedParent(runtime.entry, dir) : legacy && runtime.entry.configHash) {
     return { engine, id: state.id };
   }
   return covers;
@@ -155,24 +161,27 @@ export async function resolveSandboxWorkspaceRefusal(
     abortSignal?: AbortSignal;
     additionalWorkspaceRoots?: readonly string[];
     agentWorkspaceDir?: string;
+    direct?: boolean;
     turn?: { assertCurrent?: () => void; guard?: WorkspaceStateGuard };
   } = {},
 ): Promise<string | undefined> {
   options.abortSignal?.throwIfAborted();
-  if (await isSandboxWorkspaceLink(dir)) {
+  if (!options.direct && (await isSandboxWorkspaceLink(dir))) {
     return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
   }
-  if (scopeKey === "shared") {
-    const [first, ...others] = [
-      ...listAgentWorkspaceDirs(options.config ?? {}),
-      ...(options.agentWorkspaceDir ? [options.agentWorkspaceDir] : []),
-    ];
+  const agentDirs = [
+    ...listAgentWorkspaceDirs(options.config ?? {}),
+    ...(options.agentWorkspaceDir ? [options.agentWorkspaceDir] : []),
+  ];
+  if (scopeKey === "shared" && !options.direct) {
+    const [first, ...others] = agentDirs;
     if (first && (await sharedSourcesOverlapWorkspace([dir], first, false, "local", others))) {
       return "Keep the shared sandbox folder separate from agent workspaces. Choose a different workspaceRoot before retrying.";
     }
   }
   if (
     scopeKey === "shared" &&
+    !options.direct &&
     (await sharedSourcesOverlapWorkspace(
       [dir],
       dir,
@@ -200,8 +209,13 @@ export async function resolveSandboxWorkspaceRefusal(
       ? AbortSignal.any([options.abortSignal, deadline])
       : deadline;
     try {
+      const legacy =
+        scopeKey === "shared" && (await isLegacySharedWorkspace(runtime.entry, agentDirs));
+      if (options.direct && !legacy) {
+        continue;
+      }
       const covers = await racePromiseWithAbortSignal(
-        () => sharedMountCoversWorkspace(runtime, dir, scopeKey === "shared", signal),
+        () => sharedMountCoversWorkspace(runtime, dir, scopeKey === "shared", signal, legacy),
         signal,
       );
       assertSandboxRegistryRetirementCurrent(runtime.kind, runtime.entry);
@@ -286,9 +300,10 @@ export async function ensureSandboxWorkspaceLayout(
     });
 
   assertCurrent?.();
-  if (cfg.workspaceAccess !== "rw") {
+  if (cfg.workspaceAccess !== "rw" || (scopeKey === "shared" && lifetime)) {
     const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey, {
       ...params,
+      direct: cfg.workspaceAccess === "rw",
       agentWorkspaceDir,
       turn: lifetime ? { assertCurrent, guard } : undefined,
       additionalWorkspaceRoots: cfg.additionalWorkspaceRoots,
@@ -314,9 +329,7 @@ export async function ensureSandboxWorkspaceLayout(
       params.config?.agents?.defaults?.skipBootstrap,
       params.config?.agents?.defaults?.skipOptionalBootstrapFiles,
       guard,
-      scopeKey === "shared" && (cfg.backend === "docker" || cfg.backend === "podman")
-        ? { backend: cfg.backend, user: cfg.docker.user }
-        : undefined,
+      scopeKey === "shared" && (cfg.backend === "docker" || cfg.backend === "podman"),
     );
   } else {
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);

@@ -90,6 +90,17 @@ export async function matchesSandboxWorkspaceRoot(workspaceDir: string, roots: I
   return false;
 }
 
+export async function isLegacySharedWorkspace(
+  entry: { workspaceDir?: string; sharedWorkspaceAccess?: string },
+  agentDirs: readonly string[],
+) {
+  return Boolean(
+    entry.workspaceDir &&
+    !entry.sharedWorkspaceAccess &&
+    !(await matchesSandboxWorkspaceRoot(entry.workspaceDir, agentDirs)),
+  );
+}
+
 export async function isSandboxWorkspaceLink(dir: string): Promise<boolean> {
   return (await lstatIfExists(dir, "ENOENT"))?.isSymbolicLink() ?? false;
 }

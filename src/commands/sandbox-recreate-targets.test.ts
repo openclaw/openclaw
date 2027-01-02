@@ -82,6 +82,66 @@ it("keeps other runtimes manageable beside an unverifiable shared SSH registrati
   });
 });
 
+it("keeps both neighbors around an unavailable provider and stops on cancellation", async () => {
+  const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+  const { updateRegistry } = await import("../agents/sandbox/registry.js");
+  const { registerSandboxBackend } = await import("../agents/sandbox/backend.js");
+  const { listSandboxContainers } = await import("../agents/sandbox/manage.js");
+  const { setRuntimeConfigSnapshot } = await import("../config/config.js");
+  await withOpenClawTestState({ label: "provider-list", layout: "state-only" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const unavailable = new Error("provider unavailable");
+    let failure = unavailable;
+    const calls: string[] = [];
+    const removeRuntime = vi.fn(async () => {});
+    using registrations = new DisposableStack();
+    registrations.defer(
+      registerSandboxBackend("fixture", {
+        factory: async () => {
+          throw new Error("Unexpected allocation");
+        },
+        manager: {
+          describeRuntime: async ({ entry }) => {
+            calls.push(entry.containerName);
+            if (entry.containerName === "b") {
+              throw failure;
+            }
+            return { running: true, configLabelMatch: true };
+          },
+          removeRuntime,
+        },
+      }),
+    );
+    for (const name of ["a", "b", "c", "d"]) {
+      await updateRegistry({
+        containerName: name,
+        sessionKey: "agent:main:" + name,
+        image: name,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        backendId: name === "c" ? "missing" : "fixture",
+      });
+    }
+    const rows = await listSandboxContainers();
+    expect(rows.map(({ image, running, imageMatch }) => [image, running, imageMatch])).toEqual([
+      ["a", true, true],
+      ["b", null, null],
+      ["c", null, null],
+      ["d", true, true],
+    ]);
+    await expect(listSandboxContainers({ requireLiveStatus: true })).rejects.toBe(unavailable);
+    for (failure of [
+      new DOMException("cancelled", "AbortError"),
+      new Error("This operation was aborted"),
+    ]) {
+      calls.length = 0;
+      await expect(listSandboxContainers()).rejects.toBe(failure);
+      expect(calls).toEqual(["a", "b"]);
+    }
+    expect(removeRuntime).not.toHaveBeenCalled();
+  });
+});
+
 it.each(["container", "browser"] as const)(
   "binds a shared %s on exact offline confirmation and keeps a later replacement unverified",
   async (kind) => {
@@ -252,15 +312,12 @@ it.each(["container", "browser"] as const)(
         }
         live.Id = "b".repeat(64);
         setRuntimeConfigSnapshot({});
-        for (const error of [
-          new Error("engine unavailable"),
-          new DOMException("canceled", "AbortError"),
-        ]) {
-          engine.mockRejectedValueOnce(error);
-          await expect(
-            sandboxListCommand({ browser, json: false }, createThrowingTestRuntime()),
-          ).rejects.toBe(error);
-        }
+        engine.mockRejectedValueOnce(new Error("engine unavailable"));
+        const unavailable = createThrowingTestRuntime();
+        await sandboxListCommand({ browser, json: false }, unavailable);
+        expect(unavailable.log).toHaveBeenCalledWith(
+          expect.stringMatching(/unknown.*Docker inspection failed/i),
+        );
         for (const [failure, message] of [
           ["instance", /old-shared.*identity changed/i],
           ["daemon", /old-shared.*original Docker daemon/i],
@@ -290,23 +347,13 @@ it.each(["container", "browser"] as const)(
             ).rejects.toBe(cancel);
             failInspection = failure;
           }
-          if (failure === "inspect") {
-            await expect(sandboxListCommand({ browser, json: false }, runtime)).rejects.toThrow(
-              message,
-            );
-          } else {
-            await sandboxListCommand({ browser, json: false }, runtime);
-            expect(runtime.log).toHaveBeenCalledWith(
-              expect.stringMatching(
-                failure === "timeout"
-                  ? /unknown.*Docker inspection failed/i
-                  : /unknown.*Docker.*identity/i,
-              ),
-            );
-            expect(runtime.log).toHaveBeenCalledWith(
-              expect.stringContaining("1 running, 1 unknown"),
-            );
-          }
+          await sandboxListCommand({ browser, json: false }, runtime);
+          expect(runtime.log).toHaveBeenCalledWith(
+            expect.stringMatching(
+              inspection ? /unknown.*Docker inspection failed/i : /unknown.*Docker.*identity/i,
+            ),
+          );
+          expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 running, 1 unknown"));
           expect(await stored()).toEqual(bound);
           failInspection = inspection ? failure : undefined;
           await expect(
@@ -595,9 +642,25 @@ it.each([
             runtime,
           );
 
-        await expect(sandboxListCommand({ browser: false, json: true }, runtime)).rejects.toThrow(
-          "active Podman connection changed",
-        );
+        const list = createThrowingTestRuntime();
+        await sandboxListCommand({ browser: false, json: true }, list);
+        const output: unknown = JSON.parse(String(vi.mocked(list.log).mock.calls[0]?.[0]));
+        const [active, inactive] = mismatchedTarget ? [newEntry, oldEntry] : [oldEntry, newEntry];
+        expect(output).toMatchObject({
+          containers: expect.arrayContaining([
+            expect.objectContaining({
+              containerName: active.containerName,
+              running: true,
+              imageMatch: true,
+            }),
+            expect.objectContaining({
+              containerName: inactive.containerName,
+              running: null,
+              imageMatch: null,
+              unknownReason: "inspection",
+            }),
+          ]),
+        });
         if (mismatchedTarget) {
           await expect(recreate()).rejects.toThrow("active Podman connection changed");
           expect(await readRegistryEntry(oldEntry.containerName)).toEqual(oldEntry);

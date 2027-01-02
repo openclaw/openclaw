@@ -2,8 +2,8 @@ import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { resolveUserPath } from "../../infra/home-dir.js";
 import { defaultRuntime } from "../../runtime.js";
+import { listAgentWorkspaceDirs } from "../workspace-dirs.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
@@ -35,7 +35,7 @@ import {
   type SandboxRegistryEntry,
 } from "./registry.js";
 import { shouldPruneSandboxRegistryEntry, type SandboxRegistryPrune } from "./registry.kernel.js";
-import { matchesSandboxWorkspaceRoot, resolveSandboxAgentId } from "./shared.js";
+import { isLegacySharedWorkspace, resolveSandboxAgentId } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
 const IDLE_STOP_MS = 15 * 60 * 1000;
@@ -78,14 +78,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
         params.entries.findIndex((entry) => entry.containerName > startAfter),
       )
     : 0;
-  const parentRoots = new Set([
-    resolveUserPath(resolveSandboxConfigForAgent(params.config).workspaceRoot),
-  ]);
-  for (const agent of Object.values(params.config.agents?.entries ?? {})) {
-    if (agent?.sandbox?.workspaceRoot) {
-      parentRoots.add(resolveUserPath(agent.sandbox.workspaceRoot));
-    }
-  }
+  const agentDirs = listAgentWorkspaceDirs(params.config);
   for (let offset = 0; offset < params.entries.length; offset++) {
     const entry = params.entries[(start + offset) % params.entries.length]!;
     const prune = {
@@ -118,8 +111,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
         (entry.backendId === undefined ||
           entry.backendId === "docker" ||
           entry.backendId === "podman") &&
-        entry.workspaceDir &&
-        (await matchesSandboxWorkspaceRoot(entry.workspaceDir, parentRoots))
+        (await isLegacySharedWorkspace(entry, agentDirs))
       ) {
         continue;
       }

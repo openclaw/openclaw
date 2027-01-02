@@ -565,8 +565,6 @@ export async function createPodmanSandboxBackend(
   );
 }
 
-export class SharedDockerInspectionTimeoutError extends Error {}
-
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
 ): SandboxBackendManager & {
@@ -588,7 +586,7 @@ function createContainerSandboxBackendManager(
       });
     } catch (error) {
       if (!signal && inspection.aborted && isAbortError(error)) {
-        throw new SharedDockerInspectionTimeoutError("Shared Docker inspection timed out", {
+        throw new Error("Shared Docker inspection timed out", {
           cause: error,
         });
       }
@@ -657,7 +655,9 @@ function createContainerSandboxBackendManager(
     async describeRuntime({ entry, config, agentId }) {
       const shared = await inspectShared(entry);
       const runtimeEngine = shared?.engine ?? (await resolveEngine(entry));
-      const state = shared?.state ?? (await containerState(runtimeEngine, entry.containerName));
+      const state =
+        shared?.state ??
+        (await containerState(runtimeEngine, entry.containerName, { strict: true }));
       let actualConfigLabel = (state.exists && state.image) || entry.image;
       let actualImageId: string | undefined;
       if (state.exists && runtimeEngine.id === "podman") {
@@ -672,7 +672,11 @@ function createContainerSandboxBackendManager(
             actualConfigLabel = imageName || actualConfigLabel;
             actualImageId = imageId;
           }
-        } catch {}
+        } catch (error) {
+          if (isAbortError(error)) {
+            throw error;
+          }
+        }
       }
       const sandboxCfg = resolveSandboxConfigForAgent(config, agentId);
       const configuredImage =
@@ -691,7 +695,11 @@ function createContainerSandboxBackendManager(
             const normalizeImageId = (value: string) => value.trim().replace(/^sha256:/u, "");
             configLabelMatch = normalizeImageId(actualImageId) === normalizeImageId(result.stdout);
           }
-        } catch {}
+        } catch (error) {
+          if (isAbortError(error)) {
+            throw error;
+          }
+        }
       }
       return {
         running: state.running,
