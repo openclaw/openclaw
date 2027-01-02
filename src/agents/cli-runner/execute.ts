@@ -291,27 +291,28 @@ export async function executePreparedCliRun(
       ? []
       : undefined;
   const forkImages = params.controlOperation === "fork" ? historyImages : options?.forkImages;
-  let imageNotice: string | undefined;
+  let imageNotice: ((fileReferences?: boolean) => string) | undefined;
   if (sentForkHandoff && forkImages) {
     const current = imagePayload.images ?? options?.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, forkImages);
     promptContext ??= {};
-    let notice: string | undefined;
+    let notice: ((fileReferences?: boolean) => string) | undefined;
     const numberedImages = historyImages ?? context.forkImages ?? forkImages;
     const imageFactIndexes = readRuntimePromptImageFactIndexes(numberedImages);
     if (historyImages || imageFactIndexes || !numberedImages.length) {
       const numbers = (imageFactIndexes ?? []).flatMap((index, i) =>
         index !== null && inherited.includes(numberedImages[i]!) ? [index + 1] : [],
       );
-      notice = `Selected screenshot numbers: ${numbers.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
+      notice = (fileReferences = false) =>
+        `${fileReferences ? "Screenshot file references" : "Attached screenshots"} in order: ${numbers.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
     } else if (inherited.length < (context.forkImages?.length ?? 0)) {
-      notice = "[Some requester images exceeded the fork image budget.]";
+      notice = () => "[Some requester images exceeded the fork image budget.]";
     }
     if (localProcess && !backendResolved.encodeInput && !backendResolved.openInputSession) {
       if (notice || inherited.length) {
         imagePayload = await prepareCliPromptImagePayload({
           ...imagePayloadInput,
-          prompt: composeCliPromptContext(promptWithoutImages, { appendContext: notice }),
+          prompt: composeCliPromptContext(promptWithoutImages, { appendContext: notice?.() }),
           preparedImages:
             options?.promptImages || inherited.length ? [...inherited, ...current] : undefined,
         });
@@ -321,7 +322,7 @@ export async function executePreparedCliRun(
       if (notice && localProcess) {
         imageNotice = notice;
       } else if (notice) {
-        promptContext.appendContext = [promptContext.appendContext, notice]
+        promptContext.appendContext = [promptContext.appendContext, notice()]
           .filter(Boolean)
           .join("\n\n");
       }
@@ -359,7 +360,7 @@ export async function executePreparedCliRun(
     await params.beforePrompt();
   }
   const imagePrompt = imageNotice
-    ? composeCliPromptContext(prompt, { appendContext: imageNotice })
+    ? composeCliPromptContext(prompt, { appendContext: imageNotice() })
     : prompt;
   const inputSession =
     localProcess && !manualCompaction
@@ -389,7 +390,7 @@ export async function executePreparedCliRun(
         ...imagePayloadInput,
         prompt: imageNotice
           ? composeCliPromptContext(prompt, {
-              appendContext: `${imageNotice} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
+              appendContext: `${imageNotice(true)} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
             })
           : prompt,
         preparedImages: inputImages.map((image) => ({
