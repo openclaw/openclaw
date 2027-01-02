@@ -9,6 +9,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerChatComposerContextEnglish } from "../../../i18n/locales/en-chat-composer-context.ts";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import {
   formatCompactMs,
   formatCompactTokenCount,
@@ -27,6 +28,7 @@ import { ContextCompactButton, createContextCompactRequest } from "./chat-contex
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 registerEnglishCatalog(registerChatComposerContextEnglish);
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 const ChatContextBreakdown = lazy(() => import("./chat-context-breakdown.tsx"), {
   export: "ChatContextBreakdown",
@@ -314,28 +316,29 @@ export function ChatComposerContextPanel(
       </div>
     );
   };
-  const details = (total: () => SessionCostTotal | null = () => null) => (
-    <>
-      <Show when={props.onOpenContext || props.onCompact}>
-        <div class="context-usage__actions">
-          <Show when={props.onOpenContext}>
-            <button
-              type="button"
-              class="context-usage__open"
-              onClick={() => props.onOpenContext?.()}
-            >
-              {t("chat.sessionDetails.contextOpen")}
-              <Icon name="chevronRight" />
-            </button>
-          </Show>
+  const actions = () => (
+    <Show when={props.onOpenContext || (props.model && props.onCompact)}>
+      <div class="context-usage__actions">
+        <Show when={props.onOpenContext}>
+          <button type="button" class="context-usage__open" onClick={() => props.onOpenContext?.()}>
+            {t("chat.sessionDetails.contextOpen")}
+            <Icon name="chevronRight" />
+          </button>
+        </Show>
+        <Show when={props.model}>
           <ContextCompactButton
             request={compactRequest}
             compactionStatus={props.compactionStatus}
             runActive={props.runActive}
             connected={props.connected !== false}
           />
-        </div>
-      </Show>
+        </Show>
+      </div>
+    </Show>
+  );
+  const details = (total: () => SessionCostTotal | null = () => null) => (
+    <>
+      {actions()}
       <div class="context-usage__separator" />
 
       <UsageTable total={total} />
@@ -386,6 +389,12 @@ export function ChatComposerContextPanel(
             </Show>
           </>
         )}
+      </Show>
+      <Show when={!props.model && props.onOpenContext}>
+        <p class="context-usage__stats" role="status">
+          {t("chat.sessionDetails.contextUsageUnavailable")}
+        </p>
+        {actions()}
       </Show>
       <Show when={props.currentGroup}>
         {(group) => <QuotaGroup group={group()} usageHref={usageHref()} />}
