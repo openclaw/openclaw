@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { QueuedFollowupReplyBatch } from "../../auto-reply/get-reply-options.types.js";
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
@@ -11,16 +10,13 @@ import {
   captureSteeredReplyPayloads,
   finishSteeredReplyCompletion,
 } from "../../auto-reply/reply/steered-reply-completion.js";
-import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { estimateAggregateUsageCost } from "../../utils/usage-format.js";
 import type { BlockReplyPayload } from "../embedded-agent-payloads.js";
-import { createSubscribedSessionHarness } from "../embedded-agent-subscribe.e2e-harness.js";
 import type { AgentHarness } from "../harness/types.js";
 import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import type { PreparedModelRuntimePluginGeneration } from "../prepared-model-runtime.types.js";
-import { setSteeringMessageIdentity } from "../sessions/steering-message-identity.js";
 import { completionConfig, completionModelDefinition } from "../simple-completion.test-support.js";
 import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { releaseRunEntryTurnState } from "./run-entry-turn-state.js";
@@ -172,6 +168,12 @@ afterEach(async () => {
 it.each(["separate", "silent", "shared"] as const)(
   "keeps task answers scoped across a runtime refresh (%s)",
   async (boundary) => {
+    const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+    const { clearAgentRunContext, registerAgentRunContext } =
+      await import("../../infra/agent-run-registry.js");
+    const { createSubscribedSessionHarness } =
+      await import("../embedded-agent-subscribe.e2e-harness.js");
+    const { setSteeringMessageIdentity } = await import("../sessions/steering-message-identity.js");
     const { runId } = fixtureRunParams();
     registerAgentRunContext(runId, {});
     onTestFinished(() => clearAgentRunContext(runId));
