@@ -466,7 +466,7 @@ function stateFolderWarning(stateDir: string): string | undefined {
   return sanitizeTerminalText(
     `- Doctor is using ${stateDir}. ${filePath} sets OPENCLAW_STATE_DIR to ${other}.` +
       (both ? " Both folders contain OpenClaw data." : "") +
-      " To choose a folder, set OPENCLAW_PROFILE to the same profile and OPENCLAW_STATE_DIR to the absolute path in your shell or service environment before starting OpenClaw.",
+      " To choose a state folder, set OPENCLAW_PROFILE to the same profile and OPENCLAW_STATE_DIR to the folder's absolute path in your shell or service environment. Check OPENCLAW_CONFIG_PATH separately before starting OpenClaw.",
   );
 }
 
