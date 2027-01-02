@@ -469,7 +469,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   return isInformationalInvocation(unwrapped.argv);
 }
 
-export function isMutableScriptRunner(executable: string): boolean {
+function isMutableScriptRunner(executable: string): boolean {
   return (
     GENERIC_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
     OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable) ||

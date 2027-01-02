@@ -1,20 +1,20 @@
 import { describe, expect, test } from "vitest";
 import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
+  extractEnvAssignmentKeysFromDispatchWrappers,
   inspectDispatchEnvironment,
   inspectDispatchInvocation,
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
+  unwrapKnownDispatchWrapperInvocation,
 } from "./dispatch-wrapper-resolution.js";
 import {
-  extractEnvAssignmentKeysFromDispatchWrappers,
   extractShellWrapperCommand,
   hasEnvManipulationBeforeShellWrapper,
   isShellWrapperExecutable,
   isShellWrapperInvocation,
   normalizeExecutableToken,
   resolveShellWrapperTransportArgv,
-  unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
 import { extractShellWrapperInlineCommand } from "./shell-wrapper-resolution.js";

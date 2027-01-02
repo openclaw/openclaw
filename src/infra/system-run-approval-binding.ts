@@ -532,28 +532,6 @@ export async function resolvePreparedFileOperandSnapshot(
   };
 }
 
-export async function revalidateApprovedMutableFileOperand(params: {
-  snapshot: SystemRunApprovalFileOperand;
-  env?: NodeJS.ProcessEnv;
-  argv: string[];
-  cwd: string | undefined;
-}): Promise<boolean> {
-  const current = await resolvePreparedFileOperandSnapshot({
-    env: params.env,
-    argv: params.argv,
-    cwd: params.cwd,
-    shellCommand: isDispatchWrapperExecutable(params.argv[0] ?? "")
-      ? extractShellCommandFromArgv(params.argv)
-      : null,
-  });
-  return (
-    current.ok &&
-    current.snapshot?.argvIndex === params.snapshot.argvIndex &&
-    current.snapshot.path === params.snapshot.path &&
-    current.snapshot.sha256 === params.snapshot.sha256
-  );
-}
-
 export type SystemRunMutableFileBinding = {
   commands: string[][];
   operands: Array<
