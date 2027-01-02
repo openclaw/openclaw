@@ -41,6 +41,7 @@ import {
   setCanonicalUserPreferences,
 } from "../../state/user-preferences.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { resolveIosPushDestination } from "../ios-completion-push.js";
 import { prepareDeviceTokenBindingLookup } from "../openclaw-id/device-token-binding.js";
 import { openClawIdGrantPrincipalSchema } from "../openclaw-id/tunnel-principal-schema.js";
 import { isOpenClawIdTunnelPrincipalCurrent } from "../openclaw-id/tunnel-principal.js";
@@ -199,7 +200,15 @@ export const pushHandlers = {
   "push.test": defineValidatedGatewayHandler(
     "push.test",
     validatePushTestParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, client }) => {
+      const sessionKey = normalizeOptionalString(params.sessionKey);
+      if (
+        !sessionKey &&
+        (params.sessionKey !== undefined || params.expectedSessionId !== undefined)
+      ) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "sessionKey required for a linked push");
+        return;
+      }
       const nodeId = normalizeOptionalString(params.nodeId) ?? "";
       if (!nodeId) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "nodeId required");
@@ -231,7 +240,27 @@ export const pushHandlers = {
           respondError(respond, ErrorCodes.INVALID_REQUEST, transport.error);
           return;
         }
-        const result = await sendApnsAlert({ ...transport.transport, nodeId, title, body });
+        const destination =
+          sessionKey && client
+            ? await resolveIosPushDestination({
+                getRuntimeConfig: context.getRuntimeConfig,
+                nodeId,
+                client,
+                sessionKey,
+                expectedSessionId: params.expectedSessionId,
+              })
+            : undefined;
+        if (sessionKey && !destination) {
+          respondError(respond, ErrorCodes.FORBIDDEN, "Push destination unavailable");
+          return;
+        }
+        const result = await sendApnsAlert({
+          ...transport.transport,
+          nodeId,
+          title,
+          body,
+          ...(destination ? { destination } : {}),
+        });
         if (
           shouldClearStoredApnsRegistration({
             registration,

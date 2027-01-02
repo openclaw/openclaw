@@ -283,13 +283,15 @@ Chat shows pending Gateway questions as native cards for connections with `opera
 
 ## Agent finished alerts
 
-In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent finished** (off by default). Replies to chats you started on that iPhone then alert you while you are away, with generic text only. If the Gateway has not confirmed the change, tap **Retry**. After a Gateway restart, reconnect the app to register again.
+In **Settings → Notifications**, enable **Allow Notifications**, then **Agent finished** (off by default). Get generic alerts while away for replies to chats started on this iPhone. Tap **Retry** if unconfirmed. Reconnect after Gateway restarts.
+
+Separately, pass `sessionKey` to `push.test` to open a chat on tap. Both sender and device need chat access. Add `expectedSessionId` to prevent delivery after a reset.
 
 ## Relay-backed push for official builds
 
-Official iOS builds send push through an external relay, so the Gateway never receives the raw APNs token and needs no relay token or APNs key. App Store builds use the hosted relay at `https://ios-push-relay.openclaw.ai`, which is hardcoded.
+Official builds use a relay. The Gateway never sees raw APNs tokens or needs relay tokens or APNs keys. App Store builds always use `https://ios-push-relay.openclaw.ai`.
 
-Install the official app and pair it. It registers for push by itself. Use `push.test` to check it. Connecting to a different Gateway registers again.
+Pairing or switching Gateways registers the app automatically. Test delivery with `push.test`.
 
 After `410 Unregistered`, reopen the iOS app with notifications enabled. Until it restarts, the Gateway offers at most one automatic renewal for that pairing and account. Verify delivery on the phone with `push.test`; registration alone is not proof.
 

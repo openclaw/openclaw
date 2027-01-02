@@ -1,10 +1,96 @@
 import Foundation
+import OpenClawKit
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
 
-struct AgentFinishedNotificationTests {
+@Suite(.serialized) struct AgentFinishedNotificationTests {
+    @Test @MainActor func `explicit tap before app startup is handed off once`() {
+        withUserDefaults([
+            NotificationServingPreference.storageKey: true,
+            AgentFinishedNotification.storageKey: false,
+        ]) {
+            let previous = OpenClawAppModelRegistry.appModel
+            OpenClawAppModelRegistry.appModel = nil
+            defer { OpenClawAppModelRegistry.appModel = previous }
+            let delegate = OpenClawAppDelegate()
+            #expect(!delegate.handleChatPushTap(userInfo: ["openclaw": ["kind": "push.test"]]))
+            let payload = ["kind": "push.test", "gatewayDeviceId": "gateway", "sessionId": UUID().uuidString]
+            #expect(delegate.handleChatPushTap(userInfo: ["openclaw": payload]))
+            let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+            delegate.appModel = model
+            #expect(model.completionLaunch == .resolving)
+            model.cancelCompletionLaunch()
+            delegate.appModel = model
+            #expect(model.completionLaunch == nil)
+        }
+    }
+
+    @Test(.testWaitLimit) @MainActor
+    func `explicit push resolves a different chat only on the matching gateway`() async throws {
+        let session = UUID().uuidString
+        let target = "agent:main:reports"
+        let initial = "agent:main:initial"
+        let id = "test-gateway"
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        defer { server.stop() }
+        server.acceptedOperatorScopes = ["operator.read", "operator.write"]
+        server.requestHandler = { _, method, params in
+            switch method {
+            case "gateway.identity.get":
+                return ["deviceId": id, "publicKey": "test-key"]
+            case "sessions.resolve":
+                guard params["sessionId"] as? String == session else { return ["ok": false] }
+                return ["ok": true, "key": target]
+            default:
+                return [:]
+            }
+        }
+        let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        try await model.operatorSession.connect(
+            url: server.url(),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: nil,
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        model.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        defer {
+            model.apply(.dropped, to: .operator, route: nil)
+            Task { await model.operatorSession.disconnect() }
+        }
+        try await withUserDefaults([
+            NotificationServingPreference.storageKey: true,
+            AgentFinishedNotification.storageKey: false,
+        ]) {
+            let delegate = OpenClawAppDelegate()
+            delegate.appModel = model
+            model.openChat(sessionKey: initial)
+            try #require(model.chatSessionKey == initial)
+            let before = model.openChatRequestID
+            for (gateway, sessionID) in [("foreign", session), (id, UUID().uuidString), (id, session)] {
+                try #require(delegate.handleChatPushTap(userInfo: [
+                    "openclaw": ["kind": "push.test", "gatewayDeviceId": gateway, "sessionId": sessionID],
+                ]))
+                let launch = try #require(model.completionLaunch)
+                if gateway == id, sessionID == session {
+                    try await TestWait.observed("authorized chat opened") { model.chatSessionKey == target }
+                } else {
+                    try await TestWait.state("unavailable destination") {
+                        model.completionLaunchResult(for: launch) == .unavailable
+                    }
+                    #expect(model.chatSessionKey == initial)
+                    model.finishCompletionLaunch(.unavailable)
+                }
+            }
+            #expect(model.openChatRequestID == before + 1)
+        }
+    }
+
     @Test @MainActor func `retained chat stops suppressing alerts when its presentation closes`() {
         let model = OpenClawChatViewModel(
             sessionKey: "agent:main:release",
@@ -127,7 +213,7 @@ struct AgentFinishedNotificationTests {
     @Test @MainActor func `resolves only an existing chat from an opaque session ID`() throws {
         let id = UUID().uuidString
         var payload = ["kind": "agent.finished", "gatewayDeviceId": "gateway", "sessionId": id]
-        let push = try #require(AgentFinishedNotification(userInfo: ["openclaw": payload]))
+        let push = try #require(ChatPushNotification(userInfo: ["openclaw": payload]))
         let defaults = UserDefaults.standard
         let keys = [NotificationServingPreference.storageKey, AgentFinishedNotification.storageKey]
         let saved = keys.map { defaults.object(forKey: $0) }
@@ -140,10 +226,10 @@ struct AgentFinishedNotificationTests {
             defaults.set(true, forKey: key)
         }
         let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
-        model.handleAgentFinishedTap(push)
+        model.handleChatPushTap(push)
         model.cancelCompletionLaunch()
         #expect(model.completionLaunch == nil)
-        model.handleAgentFinishedTap(push)
+        model.handleChatPushTap(push)
         let launch = try #require(model.completionLaunch)
         #expect(launch == .resolving)
         model.setScenePhase(.active)
@@ -155,23 +241,23 @@ struct AgentFinishedNotificationTests {
         model.finishCompletionLaunch(.offline)
         #expect(model.completionLaunch == .deferred)
         payload["sessionId"] = UUID().uuidString
-        let replacement = try #require(AgentFinishedNotification(userInfo: ["openclaw": payload]))
-        model.handleAgentFinishedTap(replacement)
+        let replacement = try #require(ChatPushNotification(userInfo: ["openclaw": payload]))
+        model.handleChatPushTap(replacement)
         #expect(model.completionLaunch == .deferred)
         model.requestNewChat()
         #expect(model.completionLaunch == nil)
         model.setScenePhase(.background)
-        model.handleAgentFinishedTap(push)
+        model.handleChatPushTap(push)
         #expect(model.completionLaunch == nil)
         #expect(push.gatewayDeviceID == "gateway")
         #expect(push.lookupJSON == #"{"sessionId":"\#(id)","allowMissing":true}"#)
-        #expect(AgentFinishedNotification.resolvedKey(Data(#"{"ok":true,"key":"agent:main:target"}"#.utf8)) ==
+        #expect(ChatPushNotification.resolvedKey(Data(#"{"ok":true,"key":"agent:main:target"}"#.utf8)) ==
             "agent:main:target")
-        #expect(AgentFinishedNotification.resolvedKey(Data(#"{"ok":false,"candidates":[]}"#.utf8)) == nil)
+        #expect(ChatPushNotification.resolvedKey(Data(#"{"ok":false,"candidates":[]}"#.utf8)) == nil)
         payload["sessionId"] = "agent:main:target"
-        #expect(AgentFinishedNotification(userInfo: ["openclaw": payload]) == nil)
+        #expect(ChatPushNotification(userInfo: ["openclaw": payload]) == nil)
         payload["sessionId"] = id
         payload["kind"] = "push.test"
-        #expect(AgentFinishedNotification(userInfo: ["openclaw": payload]) == nil)
+        #expect(ChatPushNotification(userInfo: ["openclaw": payload]) == nil)
     }
 }

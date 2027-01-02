@@ -75,7 +75,10 @@ export async function withNotificationSessionFacts<T>(
   }
 }
 
-function notificationSessionAccess(snapshot: NotificationAuthoritySnapshot, client: GatewayClient) {
+export function notificationSessionAccess(
+  snapshot: NotificationAuthoritySnapshot,
+  client: GatewayClient,
+) {
   return {
     sharing: prepareProjectedSessionSharing({
       cfg: snapshot.cfg,

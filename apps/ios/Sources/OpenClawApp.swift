@@ -99,7 +99,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     private var shareAuthUpdateLink: UIUpdateLink?
     private var didScheduleShareAuthCleanup = false
     private var pendingAPNsDeviceToken: Data?
-    private var pendingCompletion: AgentFinishedNotification?
+    private var pendingCompletion: ChatPushNotification?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalRequestedPushes: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalResolvedPushes: [ApprovalNotificationPrompt] = []
@@ -109,7 +109,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
             guard let model = resolvedAppModel() else { return }
             if let completion = self.pendingCompletion {
                 self.pendingCompletion = nil
-                model.handleAgentFinishedTap(completion)
+                model.handleChatPushTap(completion)
             }
             if let token = pendingAPNsDeviceToken {
                 self.pendingAPNsDeviceToken = nil
@@ -421,7 +421,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void)
     {
         let userInfo = notification.request.content.userInfo
-        if let completion = AgentFinishedNotification(userInfo: userInfo) {
+        if let completion = ChatPushNotification(userInfo: userInfo) {
             let visible = self.resolvedAppModel()?.chatPresentation.viewModel?.viewedSessionID
             completionHandler(AgentFinishedNotification.enabled && visible != completion.sessionID
                 ? [.banner, .list, .sound] : [])
@@ -436,19 +436,24 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         completionHandler([])
     }
 
+    func handleChatPushTap(userInfo: [AnyHashable: Any]) -> Bool {
+        guard let notification = ChatPushNotification(userInfo: userInfo, forTap: true) else { return false }
+        if let model = self.resolvedAppModel() {
+            model.handleChatPushTap(notification)
+        } else {
+            self.pendingCompletion = notification
+        }
+        return true
+    }
+
     func userNotificationCenter(
         _: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void)
     {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-           let completion = AgentFinishedNotification(userInfo: response.notification.request.content.userInfo)
+           self.handleChatPushTap(userInfo: response.notification.request.content.userInfo)
         {
-            if let model = self.resolvedAppModel() {
-                model.handleAgentFinishedTap(completion)
-            } else {
-                self.pendingCompletion = completion
-            }
             completionHandler()
             return
         }
