@@ -12,8 +12,8 @@ import {
   canToggleSessionPin,
   isSubagentSessionKey,
   resolveUiConfiguredMainKey,
-  resolveUiSessionRowAgentId,
 } from "../lib/sessions/session-key.ts";
+import { canMoveSidebarSession, canNestSidebarSession } from "../lib/sessions/sidebar-move.ts";
 import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 import {
   createSessionMenuSettings,
@@ -140,37 +140,48 @@ export class SessionMenuActions {
     );
   }
 
-  private sessionRow(key: string | undefined): GatewaySessionRow | undefined {
+  private sourceRow(): GatewaySessionRow | undefined {
+    const key = this.readState().session.target?.key;
     return this.context?.sessions.state.result?.sessions.find((row) => row.key === key);
   }
 
   get handedOver(): boolean {
-    return this.sessionRow(this.readState().session.target?.key)?.reportsToParent === true;
+    return this.sourceRow()?.reportsToParent === true;
+  }
+
+  private canMove(row: GatewaySessionRow): boolean {
+    const snapshot = this.gateway?.read().snapshot;
+    const agentsList = this.context?.agents.state.agentsList;
+    const mainKey = resolveUiConfiguredMainKey({ agentsList, hello: snapshot?.hello });
+    return (
+      !isSubagentSessionKey(row.key) &&
+      canArchiveSessionRow(row, mainKey) &&
+      canMoveSidebarSession(row, snapshot)
+    );
+  }
+
+  get canHandOver(): boolean {
+    const row = this.sourceRow();
+    return row !== undefined && !isCronSessionDisplayKey(row.key) && this.canMove(row);
   }
 
   handOverTargets(): GatewaySessionRow[] {
-    const source = this.sessionRow(this.readState().session.target?.key);
-    const mainKey = resolveUiConfiguredMainKey({
-      agentsList: this.context?.agents.state.agentsList,
-      hello: this.gateway?.read().snapshot.hello,
-    });
-    const eligible = (row: GatewaySessionRow) =>
-      canArchiveSessionRow(row, mainKey) &&
-      !row.archived &&
-      !row.incognito &&
-      !isSubagentSessionKey(row.key) &&
-      !isCronSessionDisplayKey(row.key);
-    const isBelowSource = (row?: GatewaySessionRow, depth = 0): boolean =>
-      row !== undefined &&
-      depth < 256 &&
-      (row === source ||
-        isBelowSource(this.sessionRow(resolveUiSessionPlacementParentKey(row)), depth + 1));
-    return source && eligible(source)
-      ? this.context!.sessions.state.result!.sessions.filter(
+    const source = this.sourceRow();
+    const rows = this.context?.sessions.state.result?.sessions ?? [];
+    const byKey = new Map(rows.map((row) => [row.key, row]));
+    const isBelowSource = (target: GatewaySessionRow) => {
+      const visited = new Set<string>();
+      let key = resolveUiSessionPlacementParentKey(target);
+      while (key && key !== source?.key && !visited.has(key)) {
+        visited.add(key);
+        key = resolveUiSessionPlacementParentKey(byKey.get(key));
+      }
+      return key !== undefined && key === source?.key;
+    };
+    return source
+      ? rows.filter(
           (row) =>
-            eligible(row) &&
-            resolveUiSessionRowAgentId(row, "") === resolveUiSessionRowAgentId(source, "") &&
-            !isBelowSource(row),
+            this.canMove(row) && canNestSidebarSession(source, row, () => isBelowSource(row)),
         )
       : [];
   }

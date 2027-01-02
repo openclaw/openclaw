@@ -489,7 +489,7 @@ export function useSessionMenuEntries(
               icon: "arrowUpRight",
             }),
           ]
-        : !batch() && actions.handOverTargets().length
+        : !batch() && actions.canHandOver
           ? [
               submenu({
                 view: "hand-over",
