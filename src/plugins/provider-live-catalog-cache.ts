@@ -127,7 +127,7 @@ export async function getCachedLiveCatalogValue<T>(params: {
   if (
     shared?.result.state === "pending" &&
     shared.expiresAt > rawNow &&
-    (!warm || !shared.superseded)
+    (refresh || !shared.superseded)
   ) {
     return await consumeLiveCatalog(shared, params.signal);
   }

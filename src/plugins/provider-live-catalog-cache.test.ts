@@ -148,6 +148,29 @@ describe("live catalog cache lifecycle", () => {
     },
   );
 
+  it("does not rejoin a superseded load after the newer result expires", async () => {
+    const older = createDeferred<string>();
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValueOnce("newer")
+      .mockResolvedValue("refreshed");
+    let now = 0;
+    const read = (budget: number, ttlMs: number) =>
+      withProviderCatalogDiscoveryBudget(budget, () =>
+        getCachedLiveCatalogValue({ keyParts: ["expiry-order"], load, ttlMs, now: () => now }),
+      );
+    const first = read(30_000, 60_000);
+    await expect(read(1_000, 200)).resolves.toBe("newer");
+    now = 201;
+    const next = read(30_000, 60_000);
+    older.resolve("older");
+    await expect(first).resolves.toBe("older");
+    await expect(next).resolves.toBe("refreshed");
+    await expect(read(1_000, 200)).resolves.toBe("refreshed");
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
   it("lets an admitted load finish without repopulating a closed cache", async () => {
     const completion = createDeferred<string[]>();
     const keyParts = ["pending-lifecycle"];

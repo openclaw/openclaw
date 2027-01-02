@@ -203,6 +203,7 @@ function describeFallback(node: t.Node | null | undefined, scope: Scope): Fallba
   }
   return node ? runtime : delegated;
 }
+const sdkTimeRuntime = "openclaw/plugin-sdk/time-runtime";
 function imported(
   node: t.Node,
   scope: Scope,
@@ -243,6 +244,9 @@ function imported(
     const call = binding.node.argument;
     const source = t.isImportExpression(call) ? call.source : undefined;
     const name = literal(node.property);
+    if (name && t.isStringLiteral(source, { value: sdkTimeRuntime })) {
+      return { name, module: sdkTimeRuntime };
+    }
     if (name && t.isStringLiteral(source) && source.value.startsWith(".")) {
       return {
         name,
@@ -286,7 +290,7 @@ const owners = new Map<string, Surface>([
   ["ui/src/pages/page-retry-window", "ui"],
 ]);
 function timeoutSurface(ref: ReturnType<typeof imported>): Surface | undefined {
-  if (ref?.module === "openclaw/plugin-sdk/time-runtime") {
+  if (ref?.module === sdkTimeRuntime) {
     return ref.name === "resolveTimeoutMs" || ref.name === "resolveTimeoutSeconds"
       ? "operation"
       : undefined;

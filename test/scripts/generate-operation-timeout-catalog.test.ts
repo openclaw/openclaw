@@ -188,6 +188,8 @@ describe("operation timeout catalog", () => {
       'import { resolveTimeoutMs as js } from "openclaw/plugin-sdk/time-runtime.js";',
       'import { resolveTimeoutSeconds as ts } from "openclaw/plugin-sdk/time-runtime.ts";',
       'js("example.unexported-js", 5000); ts("example.unexported-ts", 30);',
+      'const time = await import("openclaw/plugin-sdk/time-runtime");',
+      'time.resolveTimeoutSeconds("example.poll", 30);',
     ].join("\n");
     expect(buildTimeoutCatalog([{ file, text }])).toEqual([
       {
@@ -203,7 +205,7 @@ describe("operation timeout catalog", () => {
         key: "example.poll",
         unit: "s",
         fallback: 30,
-        locations: [file + ":3"],
+        locations: [file + ":3", file + ":8"],
       },
     ]);
   });
