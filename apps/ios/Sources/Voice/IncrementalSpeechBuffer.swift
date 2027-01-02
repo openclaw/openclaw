@@ -25,6 +25,7 @@ struct IncrementalSpeechBuffer {
     mutating func ingest(text: String, isFinal: Bool) -> [String] {
         self.correctedFrom = nil
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "~~~", with: "```")
         guard let usable = stripDirectiveIfReady(from: normalized, isFinal: isFinal) else { return [] }
         self.updateText(usable)
         return self.extractSegments(isFinal: isFinal)

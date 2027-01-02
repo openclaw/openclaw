@@ -57,12 +57,21 @@ struct TalkModeIncrementalSpeechBufferTests {
     @Test(arguments: [
         ("Here:\n```ts\nconst x = 123;\n```", false),
         ("Here:\n```ts\nconst total = items.length;\n```", true),
+        ("Here:\n~~~ts\nconst total = items.length;\n~~~", true),
         ("No code here.", false),
     ])
     func `counts only the lines inside a code block`(_ reply: String, _ isMostlyCode: Bool) {
         var buffer = IncrementalSpeechBuffer()
         _ = buffer.ingest(text: reply, isFinal: true)
         #expect(buffer.isMostlyCode == isMostlyCode)
+    }
+
+    @Test(arguments: ["```", "~~~"])
+    func `holds a code block back until the reply is complete`(_ fence: String) {
+        var buffer = IncrementalSpeechBuffer(splitsLongSentences: false)
+        let reply = "To see where you are, run this:\n\(fence)sh\npwd\n"
+        #expect(buffer.ingest(text: reply, isFinal: false) == ["To see where you are, run this:"])
+        #expect(buffer.ingest(text: reply + fence, isFinal: true) == ["pwd"])
     }
 
     @Test func `keeps the character that replaces a line break`() {
