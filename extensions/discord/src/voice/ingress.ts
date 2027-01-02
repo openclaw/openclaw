@@ -9,6 +9,7 @@ import type { Client } from "../internal/discord.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
+import { resolveFetchedDiscordThreadLikeChannelContext } from "../monitor/thread-channel-context.js";
 import { getDiscordRuntime } from "../runtime.js";
 import { formatMention } from "../target-parsing.js";
 import { authorizeDiscordVoiceIngress } from "./access.js";
@@ -37,6 +38,21 @@ function summarizeAgentTurnPayloads(
   ).length;
 
   return `payloadCount=${payloads.length} textPayloads=${payloads.length} nonEmptyTextPayloads=${nonEmptyTextPayloads} reasoningPayloads=0 errorPayloads=${errorPayloads} mediaPayloads=${mediaPayloads}`;
+}
+
+async function refreshAgentSessionChannel(client: Client, entry: VoiceSessionEntry): Promise<void> {
+  const { groupId, groupSpace } = entry.agentSessionContext;
+  const channel = groupId && (await client.fetchChannel(groupId).catch(() => null));
+  if (!channel) {
+    return;
+  }
+  const context = await resolveFetchedDiscordThreadLikeChannelContext({ client, channel });
+  entry.agentSessionContext = {
+    groupId,
+    groupSpace,
+    groupParentId: context.threadParentId,
+    groupChannel: context.isThreadChannel ? context.threadParentName : context.channelName,
+  };
 }
 
 export async function resolveDiscordVoiceIngressContext(params: {
@@ -77,6 +93,7 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
+  await refreshAgentSessionChannel(params.client, entry);
   const policySpeaker = await params.speakerContext
     .resolvePolicyIdentity(entry.agentSessionContext.groupSpace, userId)
     .catch(async (error: unknown) => {

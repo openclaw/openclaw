@@ -4,7 +4,6 @@ import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { ChannelType, type Client } from "../internal/discord.js";
-import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
 import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
@@ -245,11 +244,9 @@ export class DiscordVoiceSessions {
     }
     let route: ReturnType<typeof resolveAgentRoute>;
     let voiceRoute: ReturnType<typeof resolveAgentRoute>;
-    const voiceChannelSlug = normalizeDiscordSlug(channelInfo.name ?? "");
     let agentSessionContext: VoiceAgentSessionContext = {
       groupId: sessionChannelId,
       groupSpace: guildId,
-      groupChannel: voiceChannelSlug ? `#${voiceChannelSlug}` : undefined,
     };
     let agentSessionMode: "voice" | "target" = "voice";
     let agentSessionTarget: string | undefined;
@@ -306,13 +303,11 @@ export class DiscordVoiceSessions {
             directUserId,
             conversationId: targetChannel.id,
           });
-          const targetSlug = normalizeDiscordSlug(targetChannel.name ?? "");
           agentSessionContext = isDirectMessage
             ? {}
             : {
                 groupId: targetChannel.id,
                 groupSpace: targetChannel.guildId,
-                groupChannel: targetSlug ? `#${targetSlug}` : undefined,
               };
         }
         route = resolveAgentRoute({
