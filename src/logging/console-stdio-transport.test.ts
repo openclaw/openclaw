@@ -1,40 +1,52 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { spawnNodeEvalSync } from "../test-utils/node-process.js";
-import { createAsyncConsoleSink } from "./console-stdio-transport.js";
-import { resetLogger, setLoggerOverride } from "./logger.js";
 
-const tempDirs: string[] = [];
-const makeTempFile = (name: string) => {
+function runWithRedirectedConsole(script: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-console-stdio-"));
-  tempDirs.push(dir);
-  return path.join(dir, name);
-};
-
-afterEach(() => {
-  setLoggerOverride(null);
-  resetLogger();
-  tempDirs.splice(0).forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }));
-});
-
-describe("console-stdio-transport", () => {
-  it("drops oversized bursts over the byte cap, emits a JSON overflow notice, and flushes", async () => {
-    setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
-    const file = makeTempFile("overflow.log");
+  const file = path.join(dir, "gateway.log");
+  try {
     const fd = fs.openSync(file, "w");
+    let res;
     try {
-      const sink = createAsyncConsoleSink(fd, 16);
-      expect(sink.write("first")).toBe(true);
-      expect(sink.write("x".repeat(24))).toBe(true);
-      await sink.flush();
-      expect(sink.write("after")).toBe(true);
-      await sink.flush();
+      res = spawnNodeEvalSync(script, {
+        imports: ["./scripts/tsx.mjs"],
+        stdio: ["ignore", fd, fd],
+        env: { ...process.env, VITEST: "" },
+      });
     } finally {
       fs.closeSync(fd);
     }
-    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+    const output = fs.readFileSync(file, "utf8").trim();
+    expect(res.status, output).toBe(0);
+    return output.split("\n");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("console-stdio-transport", () => {
+  it("drops oversized bursts over the byte cap, emits a JSON overflow notice, and flushes", () => {
+    const lines = runWithRedirectedConsole(`
+      import assert from "node:assert/strict";
+      import {
+        flushConsoleStdioTransport,
+        setAsyncRegularFileConsoleEnabled,
+        tryWriteAsyncRegularFileConsoleLine,
+      } from "./src/logging/console-stdio-transport.ts";
+      import { setLoggerOverride } from "./src/logging/logger.ts";
+      setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+      setAsyncRegularFileConsoleEnabled(true);
+      const write = (line) => assert.equal(tryWriteAsyncRegularFileConsoleLine("stdout", line), true);
+      write("first");
+      write("x".repeat(4 * 1024 * 1024));
+      await flushConsoleStdioTransport();
+      write("after");
+      await flushConsoleStdioTransport();
+    `);
+    expect(lines).toHaveLength(3);
     expect(lines[0]).toBe("first");
     expect(JSON.parse(lines[1]!)).toMatchObject({
       level: "warn",
@@ -44,9 +56,7 @@ describe("console-stdio-transport", () => {
   });
 
   it("writes info/warn async on a shared file while keeping error/fatal and CLI sync", () => {
-    const outFile = makeTempFile("gateway.log");
-    const outFd = fs.openSync(outFile, "w");
-    const script = `
+    const lines = runWithRedirectedConsole(`
       import { setAsyncRegularFileConsoleEnabled } from "./src/logging/console-stdio-transport.ts";
       import { flushLogger, setLoggerOverride } from "./src/logging/logger.ts";
       import { createSubsystemLogger } from "./src/logging/subsystem.ts";
@@ -70,19 +80,7 @@ describe("console-stdio-transport", () => {
       log.error("crash-detail");
       log.fatal("fatal-exit");
       if (afterCli !== 1 || afterAsync !== 1 || syncWrites !== 3) process.exitCode = 42;
-    `;
-    let res;
-    try {
-      res = spawnNodeEvalSync(script, {
-        imports: ["./scripts/tsx.mjs"],
-        stdio: ["ignore", outFd, outFd],
-        env: { ...process.env, VITEST: "" },
-      });
-    } finally {
-      fs.closeSync(outFd);
-    }
-    expect(res.status).toBe(0);
-    const lines = fs.readFileSync(outFile, "utf8").trim().split("\n");
+    `);
     const idx = ["cli-sync", "ready", "retrying", "recovered", "crash-detail", "fatal-exit"].map(
       (token) => lines.findIndex((line) => line.includes(token)),
     );

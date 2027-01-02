@@ -539,7 +539,10 @@ extension OpenClawChatViewModel {
     }
 
     private func optimisticContent(_ draft: SendDraft) -> [OpenClawChatMessageContent] {
-        Self.userContent(messageText: draft.outgoingMessageText, attachments: draft.attachments)
+        self.userContent(
+            messageText: draft.outgoingMessageText,
+            attachments: draft.attachments,
+            sessionKey: draft.session.key)
     }
 
     /// Waits for the tiles the send took to be staged, then shows their bytes in the message. A tile that
@@ -896,9 +899,10 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         inlineVideos.remember(draft.attachments, messageKey: Self.outboxUserIdempotencyKey(runId))
         #endif
-        let userContent = Self.userContent(
+        let userContent = self.userContent(
             messageText: draft.outgoingMessageText,
             attachments: draft.attachments,
+            sessionKey: draft.session.key,
             encodedAttachments: encodedAttachments)
         let userMessageTimestamp = Date().timeIntervalSince1970 * 1000
         // The row shown at the tap becomes the sent message in place.
@@ -947,22 +951,34 @@ extension OpenClawChatViewModel {
             acceptedComposerRevision: acceptedComposerRevision)
     }
 
-    private static func userContent(
+    private func userContent(
         messageText: String,
         attachments: [OpenClawPendingAttachment],
+        sessionKey: String,
         encodedAttachments: [OpenClawChatAttachmentPayload]? = nil) -> [OpenClawChatMessageContent]
     {
         var content: [OpenClawChatMessageContent] = [
             OpenClawChatMessageContent(type: "text", text: messageText),
         ]
+        #if os(iOS)
+        let scope = attachments.isEmpty ? nil : (self.transport as? any OpenClawChatImageTransport)?
+            .imageScope(sessionKey: sessionKey)
+        #endif
         content.append(contentsOf: attachments.enumerated().map { index, attachment in
-            .sentAttachment(
+            let item = OpenClawChatMessageContent.sentAttachment(
                 type: attachment.type,
                 mimeType: attachment.mimeType,
                 fileName: attachment.fileName,
                 data: attachment.data,
                 durationSeconds: attachment.durationSeconds,
-                encoded: encodedAttachments?[index].content)
+                encoded: encodedAttachments?[index].content,
+                attachmentID: attachment.id)
+            #if os(iOS)
+            if let preview = attachment.preview, let id = ChatUserImageSource.pageID(item) {
+                scope?.tile(id).store(preview, isPreview: true)
+            }
+            #endif
+            return item
         })
         return content
     }

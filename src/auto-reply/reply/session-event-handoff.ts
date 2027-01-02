@@ -461,7 +461,7 @@ export function enqueueSessionEventForHost(
     try {
       assertEffectCurrent();
       void progress
-        .sendNotice({
+        .sendNotice?.({
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
@@ -726,6 +726,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    errorReason: () => errorReason,
     shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&

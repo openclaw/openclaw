@@ -7,6 +7,7 @@ import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import type { DraftPreferenceOptions } from "./draft-gateway-contract.ts";
 import { isNewSessionCatalogTarget, type NewSessionRouteData } from "./location.ts";
+import type { SavedModelPatch } from "./model-selection.ts";
 import {
   decodeIdentityPreferences,
   encodeIdentityPreferences,
@@ -201,8 +202,13 @@ export class DraftPreferenceState {
     return this.preparePreferenceWrite(agentId, workspace, { worktreeName: "" }, expected);
   }
 
-  persistPreference(agentId: string, workspace: string | undefined, patch: NewSessionPreference) {
-    return this.preparePreferenceWrite(agentId, workspace, patch)?.();
+  persistPreference(
+    agentId: string,
+    workspace: string | undefined,
+    patch: NewSessionPreference,
+    patchSaved?: SavedModelPatch,
+  ) {
+    return this.preparePreferenceWrite(agentId, workspace, patch, undefined, patchSaved)?.();
   }
 
   private preparePreferenceWrite(
@@ -210,6 +216,7 @@ export class DraftPreferenceState {
     workspace: string | undefined,
     patch: NewSessionPreference,
     expected?: SubmittedWorktreePreference,
+    patchSaved?: SavedModelPatch,
   ): ((consume?: () => void) => void | Promise<void>) | undefined {
     const { source, client, gatewayUrl, recoveryScope, bootId, data, pendingPlacementSessionKey } =
       this.read();
@@ -306,7 +313,11 @@ export class DraftPreferenceState {
             if (match !== "match") {
               return match === "superseded";
             }
-            let next = { ...preference, ...nextPatch };
+            const change = patchSaved ? patchSaved(preference) : nextPatch;
+            if (!change) {
+              return true;
+            }
+            let next = { ...preference, ...change };
             if (current && client) {
               const entries = encodeIdentityPreferences({ [agentId]: next });
               const result = await saveUserPreferences(client, {

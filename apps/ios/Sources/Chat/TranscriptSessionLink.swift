@@ -8,9 +8,10 @@ extension OpenClawForwardedSessionAccess {
         generation: UInt64,
         missing: Binding<Set<OpenClawChatSessionLink>>,
         readSend: @escaping @MainActor (String, String) async -> Data? = { _, _ in nil },
+        resender: OpenClawSentMessageResender? = nil,
         read: @escaping @MainActor (OpenClawChatSessionLink) async throws -> OpenClawChatSessionEntry?)
     {
-        self.init(generation: generation, readSend: readSend) { link in
+        self.init(generation: generation, readSend: readSend, resender: resender) { link in
             guard let found = try? await read(link) != nil, !Task.isCancelled else { return false }
             if missing.wrappedValue.contains(link) == found {
                 if found { missing.wrappedValue.remove(link) } else { missing.wrappedValue.insert(link) }
@@ -54,8 +55,9 @@ extension NodeAppModel {
         return OpenClawChatSessionLink.parse(url, context: context, mainKey: mainKey)
     }
 
-    func readSentMessage(sessionKey: String, runID: String) async -> Data? {
-        guard !self.isLocalChatFixtureEnabled, let gatewayID = self.chatTranscriptCacheGatewayID,
+    func readSentMessage(sessionKey: String, runID: String, authority: UInt64) async -> Data? {
+        guard !self.isLocalChatFixtureEnabled, authority == self.operatorAuthorityGeneration,
+              let gatewayID = self.chatTranscriptCacheGatewayID,
               let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return nil }
         return try? await self.operatorSession.request(.init(
             method: "sessions.get",
@@ -64,6 +66,35 @@ extension NodeAppModel {
                 "inputRunIds": AnyCodable([runID, runID + ":resend"]),
             ],
             timeoutMs: 10000), ifCurrentRoute: route)
+    }
+
+    var sentMessageResender: OpenClawSentMessageResender {
+        let gatewayID = self.chatTranscriptCacheGatewayID
+        let authority = self.operatorAuthorityGeneration
+        return OpenClawSentMessageResender(
+            isAllowed: {
+                guard let gatewayID, let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID),
+                      let scopes = await self.operatorSession.currentOperatorScopes(ifCurrentRoute: route),
+                      authority == self.operatorAuthorityGeneration
+                else { return false }
+                return ChatSideChat.canCreate(scopes: scopes)
+            },
+            send: { message in
+                guard let gatewayID, let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID),
+                      authority == self.operatorAuthorityGeneration
+                else { throw URLError(.notConnectedToInternet) }
+                _ = try await self.operatorSession.request(.init(
+                    method: "chat.send",
+                    params: [
+                        "sessionKey": AnyCodable(message.sessionKey),
+                        "expectedSessionId": AnyCodable(message.sessionID),
+                        "message": AnyCodable(message.text),
+                        "deliver": AnyCodable(false),
+                        "widgetPrompt": AnyCodable(true),
+                        "idempotencyKey": AnyCodable(message.runID),
+                    ],
+                    timeoutMs: Double(OpenClawChatGatewayRequests.sendTimeoutMs([]))), ifCurrentRoute: route)
+            })
     }
 
     /// Read the selected row, not the sidebar's first page. A missing or invisible row must not create a chat.

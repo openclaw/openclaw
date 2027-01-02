@@ -33,7 +33,10 @@ import {
   type StoredChatOutboxReadiness,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
+import {
+  CHAT_OUTBOX_RETRY_DEFAULT_MS,
+  retryableGatewayDelayMs,
+} from "./chat-outbox-retry-delay.ts";
 import { chatOutboxDeliveryTarget } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
@@ -173,7 +176,7 @@ export async function retryChatDelivery(
         : undefined))
     : undefined;
   if (host.chatLoading && (manualRetry || (retriesFailedDelivery && item.offlineTarget))) {
-    const ready = await waitForQueuedChatHistory(host, item, host.sessionKey);
+    const ready = await waitForQueuedChatHistory(host, item, host.sessionKey, { userInitiated });
     if (!ready || ready === "storage-failed") {
       return;
     }
