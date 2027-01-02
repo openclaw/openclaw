@@ -7,7 +7,8 @@ files (1,064,520,000 bytes). Each payload is distinct. Disable compression on
 the measured filesystem. No production data is required.
 
 Use an exclusively owned directory, a 12-GiB loop-backed btrfs filesystem mounted
-at `<root>/mount`, and a 3-GiB tmpfs mounted at `<root>/store`. Create `<root>/tmp`
+at `<root>/mount` with `user_subvol_rm_allowed`, and a 3-GiB tmpfs mounted at
+`<root>/store`. Create `<root>/tmp`
 and `<root>/home`. Write `projection-write-cost-v1` plus a newline to
 `<root>/.projection-write-fixture`. The tools refuse other mount types or a missing
 marker. Never reuse an operator filesystem or shared dependency directory.
@@ -17,6 +18,18 @@ campaign used Node 26.10.0 and pnpm 12.15.0. Run with the repository's pinned
 fs-safe dependency available to `clone.mjs`. On a separate host, copy that helper
 to a task-owned tooling directory, install the pinned fs-safe version there with
 scripts disabled and a task-owned store, and pass `--tool-dir`.
+
+Use Linux with the `BTRFS_IOC_SUBVOL_SYNC_WAIT` ioctl and matching kernel headers.
+Build the small wait helper as the fixture owner. It waits for deleted snapshots
+to finish cleaning up without requesting administrative access. For a local
+checkout, use a new, private `TOOL_DIR` and link the clone driver so it resolves
+the checkout's dependencies.
+
+```sh
+bench=scripts/perf/projection-write-cost
+cc -std=c17 -O2 -Wall -Wextra -Werror "$bench/wait-for-deletions.c" -o "$TOOL_DIR/wait-for-deletions"
+ln -s "$PWD/$bench/clone.mjs" "$TOOL_DIR/clone.mjs"
+```
 
 From the root of the checkout being measured, bundle the owner with the
 checkout's pinned esbuild. Set `TOOL_DIR` to the absolute path of your tooling

@@ -55,6 +55,7 @@ function fixture() {
     "findmnt",
     'test "$4" = --mountpoint\ncase "$5" in\n */mount) echo "btrfs /dev/loop13 /";;\n */store) echo "tmpfs tmpfs /";;\n *) exit 55;;\nesac',
   );
+  tool("wait-for-deletions", 'test "$1" = "$PWD/mount"');
   const node = tool("node", 'test -z "${PNPM_CONFIG_STORE_DIR-}"\necho "fixture child"\nexit 7');
   const pnpm = tool("pnpm", "exit 8");
   const bun = execFileSync(
@@ -74,6 +75,8 @@ function fixture() {
         node,
         "--pnpm",
         pnpm,
+        "--tool-dir",
+        bin,
         ...args,
       ],
       {
@@ -94,6 +97,14 @@ describe.runIf(process.platform === "linux")("projection campaign", () => {
     writeFileSync(marker, "projection-write-cost-v1\n");
     tool("findmnt", 'echo "btrfs /dev/sda1 /"');
     expect(run("cold").stderr).toContain("dedicated btrfs loop mount");
+    expect(existsSync(join(root, "metrics"))).toBe(false);
+  });
+  it("stops before sampling when the kernel cannot wait for snapshot deletion", () => {
+    const { root, tool, run } = fixture();
+    tool("wait-for-deletions", "echo 'wait unavailable' >&2\nexit 1");
+    const result = run("cold");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("wait unavailable");
     expect(existsSync(join(root, "metrics"))).toBe(false);
   });
   it("rejects a linked or pre-existing store without changing its contents", () => {

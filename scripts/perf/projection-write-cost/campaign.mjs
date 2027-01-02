@@ -113,6 +113,9 @@ function campaign() {
     });
     return;
   }
+  // Fail before sampling if the host cannot drain a snapshot between runs.
+  const waitForDeletions = () => run(join(tools, "wait-for-deletions"), mount);
+  waitForDeletions();
   for (const name of ["metrics", "logs"]) {
     const dir = join(root, name);
     mkdirSync(dir, { recursive: true });
@@ -267,7 +270,7 @@ function campaign() {
     );
     run("btrfs", "subvolume", "delete", ownedDirectory(dest));
     sync();
-    run("btrfs", "subvolume", "sync", mount);
+    waitForDeletions();
     if (parent !== snapshotStore && existsSync(parent)) {
       rmSync(ownedDirectory(parent), { recursive: true });
     }
