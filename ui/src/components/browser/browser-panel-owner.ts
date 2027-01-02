@@ -55,6 +55,7 @@ export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
   let errorFromAction = false;
+  let errorFromPassiveAction = false;
   const pendingCloses = new Set<Promise<void>>();
   const operations = createBrowserPanelOperations(host);
   let pendingTab: { isCurrent: () => boolean; url: string } | null = null;
@@ -118,6 +119,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.errorRetry = null;
         }
         errorFromAction = false;
+        errorFromPassiveAction = false;
       }
       if (Object.is(panel[key], value)) {
         return;
@@ -359,6 +361,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("errorText", null);
         }
         await action(client);
+        if (current() && passive && errorFromPassiveAction) {
+          panel.setState("errorText", null);
+        }
         if (current() && refreshView) {
           snapshots.scheduleRefresh(epoch, current);
         }
@@ -370,9 +375,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (isBrowserEvaluateDisabledError(error)) {
           panel.setState("evaluateUnavailable", true);
         }
-        if (!passive || !panel.tabCheckFailed) {
+        if (!passive || (!panel.tabCheckFailed && (!panel.errorText || errorFromPassiveAction))) {
           panel.reportError(error);
           errorFromAction = !passive;
+          errorFromPassiveAction = passive;
         }
         if (!operations.hasPendingCapture) {
           panel.setState("loading", false);
