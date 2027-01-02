@@ -70,7 +70,11 @@ const RemoteQrSetupReplySchema = Type.Object(
 );
 
 function isRemoteQrSetupReply(reply: unknown): reply is RemoteQrSetupReply {
-  return Value.Check(RemoteQrSetupReplySchema, reply) && hasNonEmptyString(reply.setupCode);
+  return (
+    Value.Check(RemoteQrSetupReplySchema, reply) &&
+    hasNonEmptyString(reply.setupCode) &&
+    hasNonEmptyString(reply.urlSource)
+  );
 }
 
 function decodeRemoteSetupCode(setupCode: string): ReturnType<typeof decodePairingSetupCode> {

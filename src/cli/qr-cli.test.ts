@@ -498,6 +498,7 @@ describe("registerQrCli", () => {
     ["missing auth", { ...validRemoteSetupReply(), auth: undefined }],
     ["unknown auth", { ...validRemoteSetupReply(), auth: "none" }],
     ["missing urlSource", { ...validRemoteSetupReply(), urlSource: undefined }],
+    ["blank urlSource", { ...validRemoteSetupReply(), urlSource: " " }],
     ["unknown access", { ...validRemoteSetupReply(), access: "admin" }],
     ["non-boolean accessDowngraded", { ...validRemoteSetupReply(), accessDowngraded: "yes" }],
   ];
