@@ -1150,13 +1150,21 @@ it("does not let a configurable cap pay for a fixed deadline", async () => {
   expect
     .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))
     .toEqual([file + ":4 fixed timeoutMs: 30000"]);
-  write(file, job(["other", cap], hard));
-  git("add", ".");
-  git("commit", "-m", "cap a different command");
-  write(file, job(hard, ["other", hard]));
-  expect
-    .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]))
-    .toEqual([file + ":4 fixed timeoutMs: 30000"]);
+  for (const [read, writeCommand] of [
+    ["other", "argv"],
+    ["[`read-${id}`]", "[`write-${id}`]"],
+    ["[`${dir}/read-${id}`]", "[`${dir}/write-${id}`]"],
+    ["[`${id}-read`]", "[`${id}-write`]"],
+    ["args(pair(a), b)", "args(pair(a, b))"],
+  ] as const) {
+    write(file, job([read, cap], [writeCommand, hard]));
+    git("add", ".");
+    git("commit", "-m", "cap a different command");
+    write(file, job([writeCommand, hard], [read, hard]));
+    expect
+      .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"]), read)
+      .toEqual([file + ":4 fixed timeoutMs: 30000"]);
+  }
 });
 
 it("does not flag simplifying a minimum of fixed numeric durations", async () => {

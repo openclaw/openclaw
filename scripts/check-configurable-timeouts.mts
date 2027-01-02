@@ -5518,15 +5518,14 @@ function fixedTimeouts(
         return;
       }
       parts.push(node.kind);
-      if (
-        ts.isIdentifier(node) ||
-        ts.isStringLiteral(node) ||
-        ts.isNoSubstitutionTemplateLiteral(node) ||
-        ts.isNumericLiteral(node)
-      ) {
+      if ("text" in node && typeof node.text === "string") {
         parts.push(node.text);
       }
+      if ("operator" in node && typeof node.operator === "number") {
+        parts.push(node.operator);
+      }
       node.forEachChild(collect);
+      parts.push(-1);
     }
     collect(caller);
     return parts;
