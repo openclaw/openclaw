@@ -565,7 +565,11 @@ export async function prepareReplyAgentPayloads(state: {
   ).filter(isPayloadLaneEnabled);
   let replyPayloads = await buildFinalPayloads(payloadCandidates);
   if (context.execution.automation) {
-    replyPayloads = retainAutomationReasoningWithFinal(replyPayloads);
+    replyPayloads = retainAutomationReasoningWithFinal(
+      replyPayloads,
+      followupRun.run.reasoningForJobOnly,
+      replyOperation,
+    );
   }
   if (sourceReplyDelivery !== "delivered" && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
