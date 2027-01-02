@@ -177,7 +177,9 @@ extension OpenClawChatViewModel {
             composerSessionKey: self.visibleComposerKey,
             composerRevision: self.composerRevision(for: session.key),
             optimisticMessageID: nil,
-            isDraftStored: false)
+            isDraftStored: false,
+            sessionID: self.composedSessionID,
+            isOffline: !self.healthOK)
         draft.isSeparate = true
         draft.attachmentSourceMessageID = sourceID
         self.isSubmittingDraft = true
@@ -274,6 +276,7 @@ extension OpenClawChatViewModel {
             return false
         }
 
+        guard hasAttachments else { return true }
         await self.loadSlashCommands(force: false)
         guard await self.waitForSendPreparation(while: { self.isLoadingSlashCommands }) else { return false }
 
@@ -411,6 +414,8 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        let sessionID: String?
+        var isOffline: Bool
         var onLocalAcceptance: (@MainActor () -> Void)?
         var isRecalled = false
         var isSeparate = false
@@ -639,6 +644,10 @@ extension OpenClawChatViewModel {
         self.sessionPresence.mentionPicks = restoredPicks
     }
 
+    var composedSessionID: String? {
+        self.sessionId ?? (self.hasAppliedLiveHistory ? nil : self.currentSessionEntry()?.sessionId)
+    }
+
     private func captureSendDraft(
         queueMode: OpenClawChatQueueMode?,
         onLocalAcceptance: (@MainActor () -> Void)?) -> SendDraft?
@@ -684,7 +693,9 @@ extension OpenClawChatViewModel {
             optimisticMessageID: !self.isAwaitingSessionOpen &&
                 (localSessionCommands.contains(trimmed.lowercased()) || self.newChatMessage(in: trimmed) != nil)
                 ? nil : UUID(),
-            isDraftStored: composerDraftKey != nil)
+            isDraftStored: composerDraftKey != nil,
+            sessionID: self.composedSessionID,
+            isOffline: !self.healthOK)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
         draft.isRecalled = workingDraft != nil
         draft.onLocalAcceptance = (workingDraft ?? "").isEmpty ? onLocalAcceptance : nil
@@ -803,11 +814,16 @@ extension OpenClawChatViewModel {
             return await .finished(self.enqueueOutboxDraft(draft))
         }
         if outbox != nil, draft.attachments.isEmpty, draft.mentionPicks.isEmpty,
-           !Self.isSlashCommandDraft(draft.trimmed), await transport.supportsLocalOutboxCapture()
+           draft.isOffline || !Self.isSlashCommandDraft(draft.trimmed), await transport.supportsLocalOutboxCapture()
         {
             guard isCurrentSession(draft.session), self.composerModelAvailabilityMessage == nil else {
                 return .finished(false)
             }
+            return await .finished(self.enqueueOutboxDraft(draft))
+        }
+        if outbox != nil, await self.transport.hasLiveConnection() == false {
+            var draft = draft
+            draft.isOffline = true
             return await .finished(self.enqueueOutboxDraft(draft))
         }
         return .live
@@ -823,6 +839,8 @@ extension OpenClawChatViewModel {
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
             replyToId: draft.replyToID,
+            expectedSessionID: draft.isOffline ? draft.sessionID : nil,
+            mentions: draft.outgoingMentions,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
@@ -1153,6 +1171,7 @@ extension OpenClawChatViewModel {
                 runId: attempt.runId,
                 text: attempt.draft.outgoingMessageText,
                 replyToId: attempt.draft.replyToID,
+                mentions: attempt.draft.outgoingMentions,
                 thinking: preparedDelivery.thinking,
                 messageID: attempt.userMessageID,
                 session: attempt.draft.session,

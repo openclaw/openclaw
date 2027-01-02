@@ -614,6 +614,52 @@ it("lets a channel redelivery reopen its own cancelled attempt under a fresh run
   expect(await readPending(first.inputId)).toBeUndefined();
 });
 
+it.each<{ name: string; limits?: { toolsAllow: string[] }; stored?: object; saved: boolean }>([
+  { name: "no tool limit", saved: true },
+  { name: "a limited tool list", limits: { toolsAllow: ["read"] }, saved: false },
+  { name: "an empty tool list", limits: { toolsAllow: [] }, saved: false },
+  { name: "a null tool list", stored: { toolsAllow: null }, saved: false },
+  { name: "delivery to a chat", stored: { deliver: true }, saved: false },
+])(
+  "saves a direct agent command with $name for restart: $saved",
+  async ({ limits, stored, saved }) => {
+    const runId = "agent-command";
+    const source = {
+      kind: "gateway",
+      snapshot: operatorRecoverySnapshotFixture("guest", "current"),
+    } as const;
+    await upsertSessionEntryCore(scope(), {
+      sessionId,
+      updatedAt: 1,
+      lifecycleRunId: runId,
+      permissionMode: "guarded",
+    });
+    const agentRequest = { idempotencyKey: runId, deliver: false as const, ...limits };
+    const receipt = await stage(runId, { recoverySource: { ...source, agentRequest } });
+    if (stored) {
+      database()
+        .db.prepare("UPDATE session_pending_inputs SET origin_source_json = ? WHERE input_id = ?")
+        .run(
+          JSON.stringify({ ...source, agentRequest: { ...agentRequest, ...stored } }),
+          receipt.inputId,
+        );
+    }
+    await promote(receipt);
+    await closeOpenClawAgentDatabasesAsync();
+    const marker = loadExactSessionEntry(scope())?.entry.resumeAfterRestart;
+    if (saved) {
+      expect(marker).toMatchObject({
+        sourceRunId: runId,
+        sourcePolicy: { settings: { permissionMode: "guarded" } },
+        route: { channel: "webchat" },
+      });
+      expect(marker?.admittedSource).toEqual(source);
+    } else {
+      expect(marker).toBeUndefined();
+    }
+  },
+);
+
 it.each(["stopped", "dismissed"] as const)(
   "never reopens a source turn the user %s",
   async (retirement) => {

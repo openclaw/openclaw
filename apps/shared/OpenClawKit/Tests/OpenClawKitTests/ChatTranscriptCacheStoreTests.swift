@@ -1335,6 +1335,8 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-composer-drafts-v11",
             "client-state-outbox-reply-v12",
             "client-state-outbox-new-chat-v14",
+            "client-state-outbox-expected-session-v15",
+            "client-state-outbox-mentions-v16",
         ])
     }
 }
@@ -2078,6 +2080,120 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         #expect(await !store.updateLastActiveLeafEntryID("later", expectedEpoch: 0, for: scope))
         _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
         #expect(await store.claimNextCommand()?.expectedLeafEntryID == "first-read")
+    }
+
+    @Test(arguments: [
+        ("/reset plan the week", true), ("/NEW: plan", true), ("/reset software update", true),
+        ("/reset soft\nkeep the plan", false), ("/newsletter draft", false),
+    ], [false, true])
+    func `a message queued behind an own reset is released once that reset is proven`(
+        command: (text: String, releases: Bool), isAccepted: Bool) async throws
+    {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        let now = Date().timeIntervalSince1970
+        for (id, text) in [("reset", command.text), ("after", "Written after the reset")] {
+            var queued = outboxCommand(id: id, text: text, createdAt: now)
+            queued.expectedSessionID = "session"
+            #expect(await store.enqueueCommand(queued))
+        }
+        let state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        let reset = try #require(await store.claimNextCommand())
+        #expect(reset.expectedSessionID == "session")
+        if isAccepted {
+            #expect(await store.markCommandAwaitingConfirmation(
+                id: reset.id, attemptVersion: reset.attemptVersion) == .updated)
+        }
+        if command.releases {
+            #expect(await store.claimNextCommand() == nil)
+        }
+        #expect(await store.confirmCommand(id: reset.id, attemptVersion: reset.attemptVersion + 1) == .missing)
+        #expect(await store.loadCommandsIfAvailable()?.count == 2)
+        #expect(await store.confirmCommand(id: reset.id, attemptVersion: reset.attemptVersion) == .updated)
+        let after = try #require(await store.claimNextCommand())
+        #expect(after.id == "after")
+        #expect(after.expectedSessionID == (command.releases ? nil : "session"))
+    }
+
+    @Test func `a cancelled reset keeps the session of the messages behind it`() async throws {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        let now = Date().timeIntervalSince1970
+        for (id, text) in [("reset", "/reset plan the week"), ("after", "Written after the reset")] {
+            var queued = outboxCommand(id: id, text: text, createdAt: now)
+            queued.expectedSessionID = "session"
+            #expect(await store.enqueueCommand(queued))
+        }
+        let state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        let reset = try #require(await store.claimNextCommand())
+        #expect(await store.confirmCancellation(id: reset.id, attemptVersion: reset.attemptVersion) == .updated)
+        #expect(await store.claimNextCommand()?.expectedSessionID == "session")
+    }
+
+    @Test(arguments: ["main", "agent:main:main"])
+    func `a message written before an own reset is proven is released with it`(sessionKey: String) async throws {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        #expect(await store.enqueueCommand(outboxCommand(id: "reset", text: "/reset plan the week")))
+        let state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        let reset = try #require(await store.claimNextCommand())
+        #expect(await store.markCommandAwaitingConfirmation(
+            id: reset.id, attemptVersion: reset.attemptVersion) == .updated)
+        var later = outboxCommand(id: "later", sessionKey: sessionKey, text: "Written while the reset runs")
+        later.expectedSessionID = "session"
+        #expect(await store.enqueueCommand(later))
+        #expect(await store.confirmCommand(id: reset.id, attemptVersion: reset.attemptVersion) == .updated)
+        if sessionKey != scope.sessionKey {
+            let alias = OpenClawChatOutboxScope(sessionKey: sessionKey, agentID: "main")
+            let aliasState = try #require(await store.branchState(for: alias))
+            _ = try #require(await store.reconcileForTest(alias, previousState: aliasState, gatewayChecksLeaf: true))
+        }
+        let released = try #require(await store.claimNextCommand())
+        #expect(released.id == "later")
+        #expect(released.expectedSessionID == nil)
+    }
+
+    @Test(arguments: [nil, "broken", #"[{"profileId":"sam","start":0,"end":4}]"#] as [String?])
+    func `a message waiting from an older app still goes out`(saved: String?) async throws {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        #expect(await store.enqueueCommand(outboxCommand(id: "waiting", text: "@Sam look")))
+        try await databases.stateQueue.write { db in
+            try db.execute(sql: "UPDATE outbox_commands SET mentions_json = ?", arguments: [saved])
+        }
+        let state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        let claimed = try #require(await store.claimNextCommand())
+        #expect(claimed.text == "@Sam look")
+        #expect(claimed.mentions.map(\.profileId) == (saved?.hasPrefix("[") == true ? ["sam"] : []))
+    }
+
+    @Test(arguments: [OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError, "refused"])
+    func `only Try Again after a proven refusal forgets the session it was written in`(
+        reason: String) async throws
+    {
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        var queued = outboxCommand(id: "offline", text: "Written offline")
+        queued.expectedSessionID = "session"
+        #expect(await store.enqueueCommand(queued))
+        let state = try #require(await store.branchState(for: scope))
+        _ = try #require(await store.reconcileForTest(scope, previousState: state, gatewayChecksLeaf: true))
+        let first = try #require(await store.claimNextCommand())
+        #expect(await store.markCommandQueued(
+            id: first.id, attemptVersion: first.attemptVersion, retryCount: 1, lastError: nil) == .updated)
+        let repeated = try #require(await store.claimNextCommand())
+        #expect(repeated.expectedSessionID == "session")
+        #expect(await store.markCommandFailedIfPresent(
+            id: repeated.id, attemptVersion: repeated.attemptVersion, retryCount: 1, lastError: reason) == .updated)
+        let failed = try #require(await store.loadCommands().first)
+        #expect(await store.markCommandRetriedIfPresent(
+            id: failed.id,
+            expectation: retryExpectation(failed),
+            agentID: "main",
+            deliverySessionKey: "agent:main:main",
+            routingContract: "per-sender|main|main",
+            expectedSessionSettings: OpenClawChatSessionSettingsExpectation(permissionMode: nil, toolOverrides: nil),
+            replacementID: nil) == .updated)
+        #expect(await store.claimNextCommand()?.expectedSessionID == (reason == "refused" ? nil : "session"))
     }
 
     @Test func `empty root reconcile permits first row and parks a wiped scope`() async throws {

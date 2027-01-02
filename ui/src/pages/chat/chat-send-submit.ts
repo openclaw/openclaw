@@ -661,7 +661,7 @@ async function submitChat(
               Boolean(newChatReply),
             );
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
-        if (isRunCommand) {
+        if (isRunCommand && key !== "steer") {
           scheduleChatScroll(host, true, false, { source: "manual" });
         }
         const dispatchResult = await dispatchChatSlashCommand(
@@ -932,6 +932,7 @@ async function submitChat(
     if (
       !inlineEdit &&
       !opts.replacesQueued &&
+      !queued.waitingForInjection &&
       !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)
     ) {
       scheduleChatScroll(host, true, true, { source: "manual" });

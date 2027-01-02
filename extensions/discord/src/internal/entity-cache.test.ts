@@ -84,3 +84,26 @@ it("invalidates member and user entries for GuildMemberUpdate", async () => {
   await client.fetchUser("u1");
   expect(get).toHaveBeenCalledTimes(4);
 });
+
+it.each([
+  GatewayDispatchEvents.GuildRoleCreate,
+  GatewayDispatchEvents.GuildRoleUpdate,
+  GatewayDispatchEvents.GuildRoleDelete,
+])("reloads only the server whose roles change on %s", async (event) => {
+  await client.fetchGuild("g1");
+  await client.fetchGuild("g2");
+  await client.dispatchGatewayEvent(event, { guild_id: "g1", role: { id: "r1" } });
+  await client.fetchGuild("g1");
+  await client.fetchGuild("g2");
+  expect(get).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a missing thread member for the cache TTL", async () => {
+  get.mockRejectedValueOnce(new Error("Unknown Member"));
+  for (let check = 0; check < 3; check += 1) {
+    await expect(client.fetchThreadMember("t1", "u1")).rejects.toThrow("Unknown Member");
+  }
+  expect(get).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(30_000);
+  await expect(client.fetchThreadMember("t1", "u1")).resolves.toEqual({ id: "u1" });
+});

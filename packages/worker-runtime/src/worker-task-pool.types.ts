@@ -49,6 +49,7 @@ export type WorkerTaskInput<Input> = Input | (() => Input | Promise<Input>);
 
 export type WorkerTaskOptions<Input> = {
   affinityKey?: string;
+  waitForCapacity?: false;
   inputBytes?: number;
   timeoutMs?: number;
   hostTimeout?: "owner";

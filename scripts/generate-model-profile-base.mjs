@@ -131,6 +131,13 @@ const openAISolProfileSources = /** @type {const} */ ([
 const deepSeekFlashProfileSource = "extensions/deepseek/model-profiles/v4-flash.yml";
 const deepSeekCatalogProfileSource = /** @type {const} */ ({
   profileFile: deepSeekFlashProfileSource,
+  pluginId: "deepseek",
+});
+
+const moonshotK3ProfileSource = "extensions/moonshot/model-profiles/kimi-k3.yml";
+const kimiFlashCatalogProfileSource = /** @type {const} */ ({
+  profileFile: "extensions/kimi-coding/model-profiles/k3-2-flash.yml",
+  pluginId: "kimi",
 });
 
 const geminiFlashProfileSource = "extensions/google/model-profiles/gemini-3-5-flash.yml";
@@ -433,12 +440,16 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "MOONSHOT_KIMI_K3",
-    "extensions/moonshot/model-profiles/kimi-k3.yml",
+    moonshotK3ProfileSource,
     { provider: "moonshot", model: "kimi-k3", scope: "catalog" },
   ],
   [
     "MOONSHOT_KIMI_K3_1_PRO",
-    "extensions/moonshot/model-profiles/kimi-k3-1-pro.yml",
+    {
+      profileFile: moonshotK3ProfileSource,
+      pluginId: "moonshot",
+      profileName: "moonshot-kimi-k3-1-pro",
+    },
     { provider: "moonshot", model: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
@@ -487,27 +498,27 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "KIMI_K3",
-    "extensions/kimi-coding/model-profiles/k3.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k3" },
     { provider: "kimi", model: "k3", scope: "catalog" },
   ],
   [
     "KIMI_K3_256K",
-    "extensions/kimi-coding/model-profiles/k3-256k.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k3-256k" },
     { provider: "kimi", model: "k3-256k", scope: "catalog" },
   ],
   [
     "KIMI_K3_1_PRO",
-    "extensions/kimi-coding/model-profiles/k3-1-pro.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k3-1-pro" },
     { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
     "KIMI_K3_2_FLASH",
-    "extensions/kimi-coding/model-profiles/k3-2-flash.yml",
+    kimiFlashCatalogProfileSource.profileFile,
     { provider: "kimi", model: "k3.2-flash", scope: "catalog" },
   ],
   [
     "KIMI_K2_8_PREVIEW",
-    "extensions/kimi-coding/model-profiles/k2-8-preview.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k2-8-preview" },
     { provider: "kimi", model: "kimi-for-coding", scope: "catalog" },
   ],
   [
@@ -553,7 +564,12 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "ZAI_GLM_52",
-    "extensions/zai/model-profiles/glm-5-2.yml",
+    {
+      profileFile: "extensions/zai/model-profiles/glm-binary.yml",
+      pluginId: "zai",
+      profileName: "zai-glm-5-2",
+      outputBasename: "glm-5-2",
+    },
     {
       provider: "zai",
       canonicalModelId: "glm-5.2",
@@ -684,7 +700,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "ZAI_GLM_54",
-    "extensions/zai/model-profiles/glm-5-4.yml",
+    {
+      profileFile: "extensions/zai/model-profiles/glm-5-3.yml",
+      pluginId: "zai",
+      profileName: "zai-glm-5-4",
+    },
     { provider: "zai", model: "glm-5.4", scope: "catalog" },
   ],
   [
@@ -741,7 +761,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "QWEN_38_MAX",
-    "extensions/qwen/model-profiles/qwen-3-8-max.yml",
+    {
+      profileFile: "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
+      profileName: "qwen-3-8-max",
+      outputBasename: "qwen-3-8-max",
+    },
     { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
   ],
   [
@@ -783,17 +807,29 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "XIAOMI_MIMO_2_6_FLASH",
-    "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml",
+    {
+      profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+      profileName: "xiaomi-mimo-2-6-flash",
+      outputBasename: "mimo-2-6-flash",
+    },
     { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-flash" },
   ],
   [
     "XIAOMI_MIMO_2_5",
-    "extensions/xiaomi/model-profiles/mimo-2-5.yml",
+    {
+      profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+      profileName: "xiaomi-mimo-2-5",
+      outputBasename: "mimo-2-5",
+    },
     { ...mimoChatDefault, canonicalModelId: "mimo-v2.5" },
   ],
   [
     "XIAOMI_MIMO_2_5_PRO",
-    "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
+    {
+      profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+      profileName: "xiaomi-mimo-2-5-pro",
+      outputBasename: "mimo-2-5-pro",
+    },
     { ...mimoChatDefault, canonicalModelId: "mimo-v2.5-pro" },
   ],
   [
@@ -803,7 +839,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
-    "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml",
+    {
+      profileFile: "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml",
+      profileName: "qwen-token-plan-qwen-3-8-max",
+      outputBasename: "token-plan-qwen-3-8-max",
+    },
     { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
   ],
   [
@@ -1325,6 +1365,22 @@ function manifestDefaultKey({ pluginId, provider, model }) {
   return JSON.stringify([pluginId, provider, model]);
 }
 
+/**
+ * @param {import("../packages/model-catalog-core/src/model-catalog-types.ts").ModelCatalog | undefined} catalog
+ * @param {string} provider
+ * @param {string} modelId
+ */
+function findExactProfileCatalogModel(catalog, provider, modelId) {
+  const providers = catalog?.providers;
+  const keys = Object.keys(providers ?? {}).filter((key) => key.trim().toLowerCase() === provider);
+  const models = providers?.[provider]?.models;
+  if (keys.length !== 1 || keys[0] !== provider || !Array.isArray(models)) {
+    return undefined;
+  }
+  const rows = models.filter((row) => typeof row?.id === "string" && row.id.trim() === modelId);
+  return rows.length === 1 && rows[0]?.id === modelId ? rows[0] : undefined;
+}
+
 /** @param {ReadonlyMap<string, ProfileDefaultSource>} current */
 function checkRetiredManifestDefaults(current) {
   const previous = new URL(manifestTable, root);
@@ -1718,23 +1774,43 @@ function validateAstraHostBinding(profiles, bindings) {
 function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
   if (typeof input === "string" || "profileFile" in input) {
     const source = typeof input === "string" ? input : input.profileFile;
-    const sourcePluginId =
+    const sourcePluginDirectory =
       typeof input === "string" ? undefined : pluginProfileSource.exec(source)?.[1];
-    const kind = typeof input !== "string" && "profileName" in input ? "host" : "catalog";
-    if (typeof input !== "string" && (!sourcePluginId || posix.normalize(source) !== source)) {
+    const kind = binding && "model" in binding ? "catalog" : "host";
+    if (
+      typeof input !== "string" &&
+      (!sourcePluginDirectory || posix.normalize(source) !== source)
+    ) {
       throw new Error("Invalid named " + kind + " profile source: " + source);
     }
+    const outputBasename =
+      typeof input !== "string" && "outputBasename" in input ? input.outputBasename : undefined;
+    if (typeof input !== "string" && (kind === "catalog" || outputBasename !== undefined)) {
+      const basename = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+      if (
+        !sourcePluginDirectory ||
+        !basename.test(sourcePluginDirectory) ||
+        !basename.test(posix.basename(source, ".yml")) ||
+        (outputBasename !== undefined &&
+          (typeof outputBasename !== "string" || !basename.test(outputBasename)))
+      ) {
+        const label = kind === "host" ? "host profile fallback path" : "catalog profile source";
+        throw new Error("Invalid named " + label + ": " + source);
+      }
+    }
     const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-    if (sourcePluginId && typeof input !== "string") {
+    if (sourcePluginDirectory && typeof input !== "string") {
       const invalid = "Invalid named " + kind + " profile binding: " + source;
+      const providers = profile.appliesTo?.providers;
+      const sourcePluginId = "pluginId" in input ? input.pluginId : undefined;
       if (
         !binding ||
         !("provider" in binding) ||
-        typeof binding.provider !== "string" ||
-        Object.keys(binding).length !== 3 ||
+        Object.keys(binding).length !== (outputBasename === undefined ? 3 : 4) ||
         profile.metadata.namespace !== "openclaw" ||
+        !providers?.length ||
         !isDeepStrictEqual(profile.appliesTo, {
-          providers: [binding.provider],
+          providers,
           runtimes: ["embedded"],
           tasks: ["chat"],
         })
@@ -1742,10 +1818,34 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
         throw new Error(invalid);
       }
       let name;
-      /** @type {{ provider: string; id: string } | undefined} */
+      /** @type {{ id: string; fallbackOutput?: string } | undefined} */
       let namedHostModel;
-      if ("profileName" in input) {
+      if ("model" in binding) {
+        const models = typeof binding.model === "string" ? [binding.model] : binding.model;
         if (
+          typeof binding.provider !== "string" ||
+          !providers.includes(binding.provider) ||
+          !Array.isArray(models) ||
+          models.length === 0 ||
+          models.some((model) => typeof model !== "string" || !model || model.trim() !== model) ||
+          typeof sourcePluginId !== "string" ||
+          !sourcePluginId ||
+          sourcePluginId.trim() !== sourcePluginId ||
+          binding.scope !== "catalog" ||
+          outputBasename !== undefined ||
+          (input.profileName !== undefined && typeof input.profileName !== "string")
+        ) {
+          throw new Error(invalid);
+        }
+        name = input.profileName ?? (typeof binding.model === "string" ? binding.model : "");
+      } else {
+        const providerIds =
+          typeof binding.provider === "string" ? [binding.provider] : binding.provider;
+        if (
+          (typeof binding.provider !== "string" && outputBasename === undefined) ||
+          !Array.isArray(providerIds) ||
+          new Set(providerIds).size !== providerIds.length ||
+          !isDeepStrictEqual(providers, providerIds) ||
           typeof input.profileName !== "string" ||
           !("canonicalModelId" in binding) ||
           typeof binding.canonicalModelId !== "string" ||
@@ -1758,18 +1858,18 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
           throw new Error(invalid);
         }
         name = input.profileName;
-        namedHostModel = { provider: binding.provider, id: binding.canonicalModelId };
-      } else {
-        if (
-          !("model" in binding) ||
-          typeof binding.model !== "string" ||
-          binding.scope !== "catalog"
-        ) {
-          throw new Error(invalid);
+        namedHostModel = { id: binding.canonicalModelId };
+        if (outputBasename !== undefined) {
+          if (!("fallback" in binding) || binding.fallback !== "defaultThinkingLevel") {
+            throw new Error(invalid);
+          }
+          namedHostModel.fallbackOutput = posix.join(
+            posix.dirname(source),
+            outputBasename + ".generated.ts",
+          );
         }
-        name = binding.model;
       }
-      if (name.trim() !== name || name === profile.metadata.name) {
+      if (!name || name.trim() !== name || name === profile.metadata.name) {
         throw new Error(invalid);
       }
       const namedProfile = parseAgentProfileV2Yaml(
@@ -2042,19 +2142,25 @@ export async function generateModelProfileModules(sources = profileSources, opti
         (consumer !== undefined && association.provider !== match[1]) ||
         !Array.isArray(providers) ||
         associationProviders.length === 0 ||
-        associationProviders.some((providerId) => !providers.includes(providerId))
+        associationProviders.some(
+          (providerId) =>
+            !providers.includes(providerId) ||
+            (namedHostModel !== undefined &&
+              providers.filter(
+                (declared) =>
+                  typeof declared === "string" && declared.trim().toLowerCase() === providerId,
+              ).length !== 1),
+        )
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
       if (namedHostModel) {
-        const rows = manifest.modelCatalog?.providers?.[namedHostModel.provider]?.models;
-        if (
-          !Array.isArray(rows) ||
-          rows.filter((row) => row.id === namedHostModel.id).length !== 1
-        ) {
-          throw new Error(
-            `Named host profile binding must match one catalog row: ${namedHostModel.provider}/${namedHostModel.id} (${source})`,
-          );
+        for (const providerId of associationProviders) {
+          if (!findExactProfileCatalogModel(manifest.modelCatalog, providerId, namedHostModel.id)) {
+            throw new Error(
+              `Named host profile binding must match one catalog row: ${providerId}/${namedHostModel.id} (${source})`,
+            );
+          }
         }
       }
       if (consumer !== undefined) {
@@ -2090,7 +2196,9 @@ export async function generateModelProfileModules(sources = profileSources, opti
       }
       const byModel = "defaultThinkingLevels" in association && "fallback" in association;
       if (consumer || !("defaultThinkingLevels" in association) || byModel) {
-        const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
+        const target = hostScalar
+          ? hostTarget
+          : (namedHostModel?.fallbackOutput ?? source.replace(/\.yml$/, ".generated.ts"));
         const symbol = `${exportStem}_${suffix}`;
         let declaration = `export const ${symbol} = ${JSON.stringify(value)} as const;`;
         if (byModel) {
@@ -2168,21 +2276,16 @@ export async function generateModelProfileModules(sources = profileSources, opti
     if (providerCatalogEntry !== undefined) {
       keys.push(providerCatalogEntry);
     }
-    const catalogs = manifest.modelCatalog?.providers;
-    const providerKeys = Object.keys(catalogs ?? {}).filter(
-      (key) => key.trim().toLowerCase() === provider,
-    );
     const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
-      ("sourcePluginId" in manifestDefault && manifestDefault.sourcePluginId !== manifest.id) ||
       !defaultThinkingLevel ||
       keys.some((key) => typeof key !== "string" || !key || key.trim() !== key) ||
       !Array.isArray(manifest.providers) ||
       !manifest.providers.includes(provider) ||
-      providerKeys.length !== 1 ||
-      providerKeys[0] !== provider ||
-      !Array.isArray(catalogs[provider]?.models)
+      ("sourcePluginId" in manifestDefault &&
+        (manifestDefault.sourcePluginId !== manifest.id ||
+          !profile.appliesTo?.providers?.every((id) => manifest.providers.includes(id))))
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
@@ -2196,10 +2299,8 @@ export async function generateModelProfileModules(sources = profileSources, opti
     }
     let changed = false;
     for (const model of models) {
-      const rows = catalogs[provider].models.filter(
-        (row) => typeof row?.id === "string" && row.id.trim() === model,
-      );
-      if (rows.length !== 1 || rows[0].id !== model) {
+      const row = findExactProfileCatalogModel(manifest.modelCatalog, provider, model);
+      if (!row) {
         throw new Error("Invalid profile-to-manifest default association: " + source);
       }
       const entry = {
@@ -2219,7 +2320,6 @@ export async function generateModelProfileModules(sources = profileSources, opti
         );
       }
       manifestDefaults.set(key, entry);
-      const [row] = rows;
       if (row.compat?.defaultThinkingLevel !== defaultThinkingLevel) {
         row.compat = { ...row.compat, defaultThinkingLevel };
         changed = true;

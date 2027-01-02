@@ -2,6 +2,7 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { buildGoogleProvider } from "./provider-registration.js";
 
 const model: Model = {
@@ -40,6 +41,31 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it.each(["gemini-4-neon", "gemini-4-hydrogen"])(
+    "sends catalog xhigh on the %s subscription route",
+    async (id) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
+      vi.stubGlobal("fetch", fetch);
+      const row = GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(id);
+      assert(row);
+      const requestModel = { ...model, id, thinkingLevelMap: row.thinkingLevelMap };
+      const streamFn = select(requestModel);
+      assert(streamFn);
+      await (
+        await streamFn(requestModel, context, {
+          apiKey: JSON.stringify({ token: "synthetic-plan-token" }),
+          reasoning: "xhigh",
+        })
+      ).result();
+      const [url, init] = fetch.mock.calls[0] ?? [];
+      expect(url).toContain("/interactions:createPerUserQuota");
+      assert(typeof init?.body === "string");
+      expect(JSON.parse(init.body)).toMatchObject({
+        generation_config: { thinking_level: "xhigh" },
+      });
+    },
+  );
+
   it("keeps the header timeout code when a request fails before streaming", async () => {
     const message = "Model response headers timed out after 2000ms (retry.provider.timeoutMs).";
     const timeout = Object.assign(new Error(message), {

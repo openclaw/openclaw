@@ -18,6 +18,7 @@ import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { showToast } from "../../lib/toast.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatRevision,
@@ -33,9 +34,14 @@ import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { locateVisibleQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import {
+  locateVisibleQueuedMessage,
+  readQueuedMessageById,
+  updateQueuedMessage,
+} from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { chatSendJoinsRun } from "./chat-send-queue-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { chatOfflineQueueStorageError, chatSendAdmissionHoldReason } from "./chat-send-support.ts";
 import {
@@ -100,6 +106,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       return;
     }
     setChatError(host, null);
+    view.steerErrors?.delete(input.id);
     const current = captureChatConnectionOwner(host, false);
     const client = host.client;
     const steering: typeof input = {
@@ -113,6 +120,8 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       chatRunPresentation(host).publish();
     };
     show(input, steering);
+    let steerError: unknown;
+    let failed = false;
     const result = await client
       .request("chat.steerNow", {
         sessionKey: view.sessionKey,
@@ -121,15 +130,30 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
         runId: input.runId,
         retryQueued: true,
       })
-      .catch(() => undefined);
-    if (!result) {
+      .catch((error: unknown) => {
+        failed = true;
+        steerError = error;
+        return undefined;
+      });
+    if (failed) {
+      const disconnected = !host.connected || !client.connected;
+      const reason = disconnected
+        ? t("chat.pendingInputs.steerUnconfirmed")
+        : formatUiError(steerError);
+      view.steerErrors ??= new Map();
+      view.steerErrors.set(input.id, reason);
       show(steering, input);
-    }
-    if (!current() || getChatPendingInputs(host) !== view) {
+      if (!current() || getChatPendingInputs(host) !== view) {
+        return;
+      }
+      setChatError(host, reason);
+      if (disconnected) {
+        return;
+      }
+      await requestPendingInputPage(host, view.before, "refresh");
       return;
     }
-    if (!result && !client.connected) {
-      setChatError(host, t("chat.pendingInputs.steerUnconfirmed"));
+    if (!current() || getChatPendingInputs(host) !== view) {
       return;
     }
     await requestPendingInputPage(host, view.before, result ? "after-steer" : "refresh");
@@ -147,12 +171,41 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, QUEUED_MESSAGE_STEER_CONFLICT_ERROR);
     return;
   }
-  const item = updateQueuedMessage(host, id, (entry) => ({ ...entry, queueMode: "steer" }));
+  const previous = source.item;
+  const joining = Boolean(
+    host.connected && host.client && chatSendJoinsRun(host, previous.sendRunId, true),
+  );
+  const item = updateQueuedMessage(host, id, (entry) => ({
+    ...entry,
+    queueMode: "steer",
+    ...(joining
+      ? {
+          waitingForInjection: true,
+          sendRunId: entry.sendRunId ?? entry.pendingRunId ?? generateUUID(),
+          sendError: undefined,
+        }
+      : {}),
+  }));
   if (!item) {
     setChatError(host, chatOfflineQueueStorageError());
     return;
   }
   await retryQueuedChatMessage(host, id, { source: "user" });
+  const remaining = readQueuedMessageById(host, id);
+  if (
+    joining &&
+    remaining?.waitingForInjection &&
+    remaining.sendState !== "submitting" &&
+    remaining.sendState !== "sending"
+  ) {
+    updateQueuedMessage(host, id, (entry) => ({
+      ...entry,
+      waitingForInjection: undefined,
+      ...(entry.sendState === previous.sendState && !entry.sendError
+        ? { queueMode: previous.queueMode }
+        : {}),
+    }));
+  }
 }
 
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";

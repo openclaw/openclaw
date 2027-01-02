@@ -226,6 +226,7 @@ function buildVoiceTestHarness() {
     const context = {
       extraSystemPrompt: params.extraSystemPrompt,
       senderIsOwner,
+      session: entry,
       speakerLabel: params.speakerLabel ?? (senderIsOwner ? "Owner" : "Guest"),
     };
     if (params.realAdmission) {

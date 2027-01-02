@@ -18,6 +18,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
+import { retainsPatchConversation } from "./session-accessor.sqlite-conversation.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   applySessionEntryPatchInDatabase,
@@ -48,6 +49,7 @@ import type {
 } from "./session-entry-patch.types.js";
 import { sealSessionEntryPublicationSource } from "./session-entry-publication-source.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
+import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
 import { readSessionPendingInputAuthorityFactsInTransaction } from "./session-pending-input-authority.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
@@ -167,6 +169,7 @@ export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
   { writeTransaction, admit }: AgentWorkerOperationContext,
 ): SessionEntryPatchReceipt {
+  const sourceKeys = input.sourceWriteKeys?.length ? input.sourceWriteKeys : undefined;
   const commit = (database: OpenClawAgentDatabase) => {
     const reuseEntry =
       input.retainedEntry &&
@@ -267,6 +270,9 @@ export function commitSessionEntryPatch(
             lifecycleEffects = effects;
           },
         });
+        if (sourceKeys && next && !retainsPatchConversation(input.sessionKey, fresh[0], next)) {
+          throw new SqliteSessionMutationConflictError(input.operationLabel);
+        }
         mutation = writeSessionEntryPatchInDatabase(database, {
           ...writeIntent,
           sessionKey: input.sessionKey,
@@ -345,8 +351,8 @@ export function commitSessionEntryPatch(
     commit,
     undefined,
     false,
-    input.sources?.length
-      ? undefined
+    input.sourceWriteKeys || input.sources?.length
+      ? sourceKeys
       : input.selection.kind === "target"
         ? [input.sessionKey, ...input.selection.target.storeKeys]
         : input.sessionKey,
