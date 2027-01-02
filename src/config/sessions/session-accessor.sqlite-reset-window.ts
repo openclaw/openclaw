@@ -356,7 +356,10 @@ function findLatestResetMessageWindow(
   let contextPrefixEventCount = includesBoundary ? 1 : 0;
   let contextPrefixSizeBytes = includesBoundary ? boundary.sizeBytes : 0;
   const firstKeptEntryId = boundary.firstKeptEntryId;
-  if (typeof firstKeptEntryId === "string") {
+  if (
+    typeof firstKeptEntryId === "string" &&
+    (projection.hasUnindexedPrefix || firstKeptEntryId !== latestBoundary.event_id)
+  ) {
     const lookup = (candidateId: string) =>
       executeSqliteQueryTakeFirstSync(
         projection.database.db,

@@ -19,6 +19,7 @@ import { appendSqliteTrajectoryRuntimeEventsWithWriter } from "../../trajectory/
 import { readSessionTranscriptBoundedActiveContextCore as readBoundedContext } from "./session-accessor.sqlite-active-context.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readCurrentProjectionSnapshot as readProjection } from "./session-accessor.sqlite-projection-read.js";
+import { resolveTranscriptBoundaryWindow } from "./session-accessor.sqlite-reset-window.js";
 import {
   appendTranscriptEventsInTransaction,
   rewriteSqliteTranscriptEventRowsInTransaction as rewriteEvents,
@@ -246,6 +247,41 @@ it("serves committed actor postimages without projection SQL and confines facts 
         readProjection(f.database, f.scope, () => undefined);
       });
       expect(observed.counts.snapshot).toBe(2);
+    });
+  });
+});
+
+it("reads just the summary header for an indexed compaction that keeps itself", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      assistant,
+      {
+        type: "compaction",
+        id: "compact",
+        parentId: "assistant",
+        summary: "summary",
+        firstKeptEntryId: "compact",
+        tokensBefore: 10,
+      },
+    ]);
+    const db = requireNativeSqliteDatabase(f.database.db);
+    expect(
+      readProjection(f.database, f.scope, (projection) => {
+        const { result, queries } = captureTranscriptSql(db, () =>
+          resolveTranscriptBoundaryWindow(projection, "context", 3),
+        );
+        expect(queries.filter(({ columns }) => columns.includes("event_json"))).toHaveLength(1);
+        return result;
+      }),
+    ).toMatchObject({
+      kind: "value",
+      value: {
+        boundarySeq: 2,
+        boundaryType: "compaction",
+        contextPrefixEventCount: 1,
+        keptMessagePositions: [],
+      },
     });
   });
 });
