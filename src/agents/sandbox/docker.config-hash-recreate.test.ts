@@ -805,6 +805,25 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     }
   });
 
+  it("preserves a stopped writable sandbox without starting it under stale isolation", async () => {
+    const sync = vi.fn(async () => {});
+    const temporarySkills = await prepareTemporarySkills(sync);
+    prepareCreation();
+    spawnState.containerExists = true;
+    spawnState.readOnlyRoot = false;
+    spawnState.labelHash = "previous-isolation";
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    cfg.docker.network = "none";
+    const rejected = ensure({ temporarySkills });
+    await expect(rejected).rejects.toThrow(
+      /Sandbox config changed.*stopped.*agent#recover-a-retained-container/,
+    );
+    await expect(rejected).rejects.not.toThrow("sandbox recreate");
+    expectNoMutation();
+    expect(calls("start")).toHaveLength(0);
+    expect(sync).not.toHaveBeenCalled();
+  });
+
   it.each(["disposable", "persistent", "writable"])(
     "checks custody before replacing a stopped %s temporary sandbox with obsolete mounts",
     async (kind) => {

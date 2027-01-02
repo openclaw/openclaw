@@ -310,12 +310,13 @@ async function ensureSandboxContainerLifecycle<T>(
         plan: mountPlan,
         mounts: state.mounts,
       });
-      if (mounts !== "match" && params.temporarySkills) {
+      if (params.temporarySkills && (mounts !== "match" || (!running && hashMismatch))) {
+        const changed = mounts !== "match" ? "mounts" : "config";
         const recovery = params.temporarySkills.sourceInaccessible
           ? "The reusable skills directory is inaccessible. Check its ownership and restore write access to the original source before retrying."
           : "Verify the container and its mounts, then back up any files you need before replacing it.";
         throw new Error(
-          `Sandbox mounts changed for ${containerName}. The ${running ? "running" : "stopped"} container was preserved. ${recovery} See https://docs.openclaw.ai/cli/agent#recover-a-retained-container`,
+          `Sandbox ${changed} changed for ${containerName}. The ${running ? "running" : "stopped"} container was preserved. ${recovery} See https://docs.openclaw.ai/cli/agent#recover-a-retained-container`,
         );
       }
       return mounts;
@@ -345,7 +346,8 @@ async function ensureSandboxContainerLifecycle<T>(
           (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
       if (isHot) {
         phases.mark("attempt.setup.sandbox.backend.mount_compare");
-        const mounts = params.requireCurrentConfig ? "match" : await compareMounts();
+        const mounts =
+          params.requireCurrentConfig && !params.temporarySkills ? "match" : await compareMounts();
         if (
           mounts === "protected-mounts-added" &&
           !params.temporarySkills &&
