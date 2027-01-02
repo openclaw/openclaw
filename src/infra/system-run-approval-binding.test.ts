@@ -1364,6 +1364,12 @@ describe("mutable file operand binding", () => {
           ],
           ["bash -lc 'node --jitless ./report.js ./input.txt >report.log'", "report.js"],
           ["bash -lc 'node --trace-opt ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --trace-gc-object-stats ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --trace-gc-freelists ./report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --trace_gc_freelists_verbose --trace-gc-heap-layout --no-trace-gc-heap-layout-ignore-minor-gc -- report.js input.txt >out'",
+            "report.js",
+          ],
           [
             "bash -lc 'node --trace_deopt --trace-file-names --notrace-opt -- report.js input.txt >out'",
             "report.js",
@@ -2801,6 +2807,9 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --test --no-experimental-test-snapshots app.ts >out'", interpreter],
           ["bash -lc 'node --test --no-warnings-other=true app.ts >out'", interpreter],
           ["bash -lc 'node --test --trace-opt=false app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-gc-freelists=false app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-gc-object-stats-extra app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-gc-object-stats --require loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --enable-etw-stack-walking=false app.ts >out'", interpreter],
           ["bash -lc 'node --heap-snapshot-on-oom=false app.ts >out'", interpreter],
           ["bash -lc 'node --experimental-default-type=unknown loader.js >out'", interpreter],
