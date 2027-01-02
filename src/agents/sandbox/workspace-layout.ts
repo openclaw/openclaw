@@ -283,9 +283,9 @@ export async function ensureSandboxWorkspaceLayout(
               if (!syncedSkills.skillsPending) {
                 return syncedSkills;
               }
-              const seeded = !writableSkills
-                ? await syncSandboxSkillsToWorkspace({ seedReleased: true })
-                : syncedSkills;
+              // Older plugins upload the managed skills directory lazily, including
+              // for writable workspaces. Only seed a manifest-approved helper.
+              const seeded = await syncSandboxSkillsToWorkspace({ seedReleased: true });
               return seeded.skillsPending
                 ? {
                     ...seeded,

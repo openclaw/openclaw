@@ -683,7 +683,7 @@ function prepareUpgrade(
 }
 
 it.each(
-  (["ro", "none"] as const).flatMap((workspaceAccess) =>
+  (["rw", "ro", "none"] as const).flatMap((workspaceAccess) =>
     ["ssh", "fixture-mirror"].map((id) => ({ id, workspaceAccess })),
   ),
 )(
@@ -840,7 +840,33 @@ it.skipIf(process.platform === "win32").each([
         ...backend,
         skillRuntimeTransport: { prepare: start, runCommand, publish },
       });
+    const render = (selected: Awaited<ReturnType<typeof complete>>) =>
+      resolveRuntimeSkillsPrompt({
+        sandbox: {
+          ...createAgentToolsSandboxContext({
+            workspaceDir: f.workspace,
+            skillsWorkspaceDir: f.target,
+            workspaceAccess,
+            containerWorkdir: "/workspace",
+          }),
+          ...selected,
+          backendId: id,
+        },
+        skillsAnchorWorkspace: f.workspace,
+        config: f.config,
+        agentId: "main",
+      });
     try {
+      if (id === "openshell" && workspaceAccess === "rw") {
+        const legacy = await (await prepare()).completeSkillRuntime!(backend);
+        const { prompt } = await render(legacy);
+        expect(prompt).toContain("/workspace/.openclaw/sandbox-skills/skills/model-usage/SKILL.md");
+        expect(legacy.skillsPending).toBeUndefined();
+        expect(runShellCommand).not.toHaveBeenCalled();
+        await expect(
+          fs.access(path.join(f.workspace, "skills", "model-usage")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      }
       if (retry) {
         const missing = await complete();
         expect(missing.skillsPending).toContain("model-usage");
@@ -866,21 +892,7 @@ it.skipIf(process.platform === "win32").each([
       expect(start).toHaveBeenCalledTimes(2);
       expect(start.mock.calls.every(([value]) => value === signal)).toBe(true);
       expect(runCommand.mock.calls.every(([options]) => options.signal === signal)).toBe(true);
-      const prompt = await resolveRuntimeSkillsPrompt({
-        sandbox: {
-          ...createAgentToolsSandboxContext({
-            workspaceDir: f.workspace,
-            skillsWorkspaceDir: f.target,
-            workspaceAccess,
-            containerWorkdir: "/workspace",
-          }),
-          ...selected,
-          backendId: id,
-        },
-        skillsAnchorWorkspace: f.workspace,
-        config: f.config,
-        agentId: "main",
-      });
+      const prompt = await render(selected);
       expect(prompt.prompt).toContain("/workspace/");
       expect(prompt.prompt).toContain("/skills/" + destination + "/SKILL.md");
       expect(prompt.prompt).not.toContain(f.packageRoot);
