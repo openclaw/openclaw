@@ -255,10 +255,13 @@ export type SessionActorCommitObserver<Value> = {
   committed(outcome: Extract<SessionActorOutcome<Value>, { kind: "committed" }>): void;
 };
 
+type SessionActorWorkerHandoff = Pick<SessionActorHotState, "version" | "writeToken">;
+
 export type SessionActorWorkerInput<Phase extends SessionActorPhase> = SessionActorCommandContext &
   SessionActorPhaseInputs[Phase] & {
     target: SessionActorTarget;
     entryReference?: string;
+    handoff?: SessionActorWorkerHandoff;
     accountingSeed?: SessionTranscriptAccountingSeed;
     hotStateReference?: true;
     reusePreparedAppendMessage?: true;
@@ -273,7 +276,7 @@ export type SessionActorOperations = {
   };
 } & {
   "session.actor.read": {
-    input: { target: SessionActorTarget };
+    input: { target: SessionActorTarget; handoff?: SessionActorWorkerHandoff };
     output: SessionActorHotState;
   };
 };

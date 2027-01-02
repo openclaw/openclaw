@@ -46,9 +46,13 @@ export function readRetiredChatFailureTitle(
   failure: RunFailureNotice,
   repeatCount?: number,
   retainedInline?: boolean,
+  presentationForInline?: RunFailurePresentation,
 ) {
   if (retainedInline) {
-    return readCapabilityDependentInlineTitle(failure);
+    return (
+      readCapabilityDependentInlineTitle(failure) ??
+      readChatFailureTitle(failure, presentationForInline ?? failure.presentation)
+    );
   }
   if (usesProviderModelRecovery(failure) || failure.cause?.rateLimitResetAt !== undefined) {
     return undefined;

@@ -3,7 +3,7 @@ import { loadSessionEntryReadOnly } from "../../../config/sessions/session-acces
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { warnPluginSdkDeprecation } from "../../../plugins/sdk-deprecation.js";
 
-/** @deprecated Use resolvePreparedNativeSessionBinding. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolvePreparedNativeSessionBinding. Removal is pending until published plugins have migrated. */
 export async function resolveNativeSessionBinding<TBinding>(
   params: Omit<NativeSessionGenerationParams, "target"> & {
     target?: NativeSessionGenerationTarget;
@@ -50,7 +50,7 @@ export async function resolveNativeSessionBinding<TBinding>(
   return { binding, assertCurrent };
 }
 
-/** @deprecated Use reclaimNativeSessionGenerationWithAuthority. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use reclaimNativeSessionGenerationWithAuthority. Removal is pending until published plugins have migrated. */
 export async function reclaimNativeSessionGeneration(
   params: NativeSessionGenerationParams & {
     generation: NativeSessionGenerationOperations;
@@ -74,7 +74,7 @@ export async function reclaimNativeSessionGeneration(
   return reclaimPreparedGeneration(params, authority);
 }
 
-/** @deprecated Await retainNativeSessionGenerationAuthority. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await retainNativeSessionGenerationAuthority. Removal is pending until published plugins have migrated. */
 export function captureNativeSessionGenerationAuthority(params: NativeSessionGenerationParams) {
   warnPluginSdkDeprecation({
     family: "native-session-binding",
@@ -140,7 +140,7 @@ export type NativeSessionGenerationReclaimPlan =
 
 export type NativeSessionGenerationAdoptionResult = "absent" | "current" | "adopted" | "conflict";
 
-/** @deprecated Use NativeSessionGenerationOperationsV2. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use NativeSessionGenerationOperationsV2. Removal is pending until published plugins have migrated. */
 export type NativeSessionGenerationOperations = {
   prepareReclaim: () => Promise<NativeSessionGenerationReclaimPlan>;
   adopt: (

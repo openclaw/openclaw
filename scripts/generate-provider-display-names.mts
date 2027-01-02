@@ -13,12 +13,18 @@ try {
   }
   const repoRoot = fileURLToPath(new URL("../", import.meta.url));
   const names = new Map<string, string>();
+  const discoveryOnly = new Set<string>();
   for (const dir of readdirSync(new URL("../extensions/", import.meta.url)).toSorted()) {
     const manifestUrl = new URL(`../extensions/${dir}/openclaw.plugin.json`, import.meta.url);
     if (!existsSync(manifestUrl)) {
       continue;
     }
     const manifest = JSON.parse(readFileSync(manifestUrl, "utf8"));
+    for (const provider of manifest.providers ?? []) {
+      for (const model of manifest.modelSupport?.discoveryOnlyModelIds ?? []) {
+        discoveryOnly.add(`${provider.trim()}/${model.trim()}`.toLowerCase());
+      }
+    }
     const declared = new Set(
       [
         ...(manifest.providers ?? []),
@@ -39,7 +45,7 @@ try {
   const sorted = Object.fromEntries(
     [...names].toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
   );
-  const source = `// Generated from plugin manifests by scripts/generate-provider-display-names.mts.\nexport default ${JSON.stringify(sorted, null, 2)};\n`;
+  const source = `// Generated from plugin manifests by scripts/generate-provider-display-names.mts.\nexport default ${JSON.stringify(sorted, null, 2)};\nexport const discoveryOnlyModelRefs: readonly string[] = ${JSON.stringify([...discoveryOnly].toSorted())};\n`;
   const formatted = await format(outputPath, source);
   if (formatted.errors.length > 0) {
     throw new Error(`Cannot format ${outputPath}: ${JSON.stringify(formatted.errors)}`);

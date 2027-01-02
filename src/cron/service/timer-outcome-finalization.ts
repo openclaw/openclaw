@@ -12,8 +12,11 @@ import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
 import { CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS } from "./active-run-cancellation.js";
+import { isDeferredCronAdmission } from "./admission-deferred.js";
+import { decideFailureAlertTargets } from "./failure-alerts.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
+import { createRenewalNoticeMissHandler } from "./notification-dispatch.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
 import {
@@ -29,6 +32,7 @@ import {
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
 import { settledRestartSessionId } from "./timer-job-runner.interruption.js";
+import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
@@ -134,11 +138,17 @@ export async function finalizeCompletedCronRunOutcomes(
             waitForAbortSignal(shutdown, decision).then(() => "stopped" as const),
           ])
         : await decision;
+      const notSent =
+        typeof settled === "object" &&
+        settled.deliveryNotStarted === true &&
+        result.deliveryAttempted === undefined;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
-            ...result,
+            ...(notSent && result.deliveryState?.status === "unknown"
+              ? authorCronRunCompletion(result.job, { ...result, deliveryState: undefined }, true)
+              : result),
             runReceiptContext: result.runReceiptContext ?? context,
             ...(settled === "effect" || settled === "stopped"
               ? {
@@ -192,13 +202,24 @@ export async function finalizeCompletedCronRunOutcomes(
         await ensureLoaded(state);
       }
       const observedRevision = getCronJobsStoreRevision(storeKey);
+      const defaultAgentId = state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId;
       const input = {
         storeKey,
         snapshot: {
           nowMs: state.deps.nowMs(),
-          defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+          defaultAgentId,
           cronConfig: state.deps.cronConfig,
           userTimezone: state.deps.resolveUserTimezone?.(),
+          failureAlertTargetMatches: decideFailureAlertTargets(
+            { cronConfig: state.deps.cronConfig, defaultAgentId },
+            outcomes.flatMap((outcome) => {
+              if (isDeferredCronAdmission(outcome.job, outcome)) {
+                return [];
+              }
+              const current = state.store?.jobs.find((job) => job.id === outcome.jobId);
+              return current && current !== outcome.job ? [outcome.job, current] : [outcome.job];
+            }),
+          ),
           outcomes: outcomes.map(
             ({
               activeJobMarker,
@@ -230,6 +251,7 @@ export async function finalizeCompletedCronRunOutcomes(
                 preserveCadence: request.preserveCadence,
                 onExitWatcherCompletion: request.onExitWatcherCompletion,
                 scheduleOwnershipAtMs: request.scheduleOwnershipAtMs,
+                releasedRetryAtMs: request.releasedRetryAtMs,
                 runId: request.runId,
               },
             }),
@@ -383,6 +405,16 @@ export async function finalizeCompletedCronRunOutcomes(
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
+          if (plan.renewalOutcomeId) {
+            eventContext = {
+              ...eventContext,
+              onRenewalNoticeMissed: createRenewalNoticeMissHandler(
+                state,
+                plan.job,
+                plan.renewalOutcomeId,
+              ),
+            };
+          }
           if (quietTrigger) {
             eventContext = { ...eventContext, quietTrigger: true };
           }

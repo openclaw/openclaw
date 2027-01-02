@@ -371,6 +371,17 @@ async function readLiveGatewayRegistryOwner() {
 }
 
 const suiteRegistryOwners = new WeakMap<TestContext["task"], PluginRegistryGatewayOwner>();
+let activeSuiteTask: TestContext["task"] | undefined;
+
+export async function adoptSuiteGatewayRegistryOwnerForTest(): Promise<void> {
+  if (!activeSuiteTask || !suiteRegistryOwners.has(activeSuiteTask)) {
+    return;
+  }
+  const owner = await readLiveGatewayRegistryOwner();
+  if (owner) {
+    suiteRegistryOwners.set(activeSuiteTask, owner);
+  }
+}
 
 async function installDefaultPluginRegistry(): Promise<void> {
   const { clearActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
@@ -389,6 +400,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async ({ task }) => {
+  activeSuiteTask = task;
   const owner = await readLiveGatewayRegistryOwner();
   if (owner) {
     suiteRegistryOwners.set(task, owner);
@@ -396,6 +408,9 @@ beforeEach(async ({ task }) => {
 });
 
 afterEach(async ({ task }) => {
+  if (activeSuiteTask === task) {
+    activeSuiteTask = undefined;
+  }
   const suiteOwner = suiteRegistryOwners.get(task);
   suiteRegistryOwners.delete(task);
   const {

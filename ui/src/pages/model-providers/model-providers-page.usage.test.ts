@@ -664,10 +664,17 @@ describe("ModelProvidersPage usage convergence", () => {
         if (accountRequests.length === 4) {
           await slow.promise;
         }
+        const hour = 3_600_000;
+        const window = {
+          label: "5h",
+          usedPercent,
+          resetAt: Date.now() + 2 * hour,
+          durationMs: 5 * hour,
+        };
         return {
-          updatedAt: 1,
+          updatedAt: Date.now(),
           providers: [
-            { provider: "openai", displayName: "OpenAI", windows: [{ label: "5h", usedPercent }] },
+            { provider: "openai", displayName: "OpenAI", windows: [window], updatedAt: Date.now() },
           ],
         };
       }
@@ -706,6 +713,7 @@ describe("ModelProvidersPage usage convergence", () => {
     await vi.waitFor(() => expect(segments().map((el) => el.textContent)).toEqual(["90%", "—"]));
     slow.resolve();
     await vi.waitFor(() => expectLimits(90));
+    expect(segments()[0]!.ariaLabel).not.toContain("Runs out");
     expect(bars.textContent).not.toContain("Refresh to try again");
     expect(expanded()).not.toBeNull();
     expect(expanded()!.textContent).not.toMatch(/Timed out|Loading|90%/u);
@@ -726,6 +734,9 @@ describe("ModelProvidersPage usage convergence", () => {
     usedPercent = 90;
     refresh();
     await vi.waitFor(() => expectLimits(10));
+    expect(segments()[0]!.ariaLabel).toMatch(
+      /· 10% left · Runs out around .+ at this pace · Resets /u,
+    );
     expect(accountRequests).toHaveLength(6);
     segments()[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     await vi.waitFor(() =>

@@ -43,6 +43,7 @@ const catalog = {
       snoozeAgain: "Ask OpenClaw to try again.",
       checkSnooze:
         "OpenClaw couldn’t confirm the snooze. Check whether this session is snoozed before asking for a new time.",
+      archive: "OpenClaw couldn’t archive this session",
       checkArchive:
         "OpenClaw couldn’t confirm the archive. Check whether this session is archived before trying again.",
       files: "Some files were too large to save",
@@ -54,7 +55,6 @@ const catalog = {
       resendImages: "Send the missing images again.",
       helperResult: "A helper’s result couldn’t reach this chat",
       openHelper: "Open the helper’s chat in Codex to see the result.",
-      taskSaved: "Task update saved.",
       viewTaskUpdate: "View update",
       backgroundResult: "OpenClaw couldn’t deliver a background task’s result",
       restoreAccess:

@@ -4,6 +4,7 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
 import { exitAfterSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { isVerbose } from "../global-state.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { readLoggingConfig } from "./config.js";
 import { resolveEnvLogLevelOverride } from "./env-log-level.js";
@@ -247,7 +248,8 @@ export function writeRootConsoleLine(method: "log" | "error", line: string): boo
   return true;
 }
 
-export function enableConsoleCapture(): void {
+/** `surviveFullDisk` loses log lines instead of stopping the process while their disk is full. */
+export function enableConsoleCapture(options?: { surviveFullDisk?: boolean }): void {
   if (loggingState.consolePatched) {
     return;
   }
@@ -257,6 +259,12 @@ export function enableConsoleCapture(): void {
     loggingState.streamErrorHandlersInstalled = true;
     for (const stream of [process.stdout, process.stderr]) {
       stream.on("error", (err) => {
+        if (
+          options?.surviveFullDisk &&
+          (hasErrnoCode(err, "ENOSPC") || hasErrnoCode(err, "EDQUOT"))
+        ) {
+          return;
+        }
         const reason = brokenOutputReason(err);
         if (reason) {
           exitAfterSignalExitBarriers(process.exitCode ?? 0, reason);

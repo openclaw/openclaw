@@ -41,7 +41,9 @@ function createStatsCollection(
       stores: [{ agentId, storePath, database: targetDatabase }],
       archiveStorePaths: [storePath],
       location: { agentId, databasePath: storePath, storePath, env: process.env },
-      operation: { kind: "refresh", pricingFingerprint: "test" },
+      operation: hooks.readCheckpoints
+        ? { kind: "refresh", pricingFingerprint: "test" }
+        : { kind: "inventory" },
     },
     target: () => targetDatabase,
     readStore: async (_agentId, _storePath, read) => readOnlyScope.run(targetDatabase, read),
@@ -334,7 +336,7 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
           | undefined = {
           eventCount: 301,
           maxSeq: 300,
-          size: first[0]!.sizeBytes,
+          size: first[0]!.sizeBytes!,
           mtimeMs: 1_000,
           generation: initialGeneration,
         };
@@ -363,12 +365,15 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         const uncheckpointedAfterRewrite = await checkpointCollection.access.readSqliteStats([
           marker,
         ]);
-        expect(rangeCalls).toEqual([
-          { afterSeq: -1, maxSeq: 300 },
-          { afterSeq: 127, maxSeq: 300 },
-          { afterSeq: 255, maxSeq: 300 },
-        ]);
-        expect(uncheckpointedAfterRewrite[0]?.sizeBytes).toBe(expectedBytes());
+        expect(rangeCalls).toEqual([]);
+        expect(uncheckpointedAfterRewrite[0]).toMatchObject({
+          maxSeq: 300,
+          lastMutationAtMs: 2_500,
+          eventCount: undefined,
+          sizeBytes: undefined,
+        });
+        const [exact] = await collection.access.readSqliteStats([marker]);
+        expect(exact).toMatchObject({ eventCount: 301, sizeBytes: expectedBytes() });
 
         // 4. Rewriting/bumping generation invalidates cached prefix and recomputes from scratch.
         mutateTranscript(3_000, (db) => {
@@ -412,7 +417,7 @@ describe("createUsageCostCollectionAccess readSqliteStats", () => {
         const laggingCheckpoint = {
           eventCount: 11,
           maxSeq: 10,
-          size: fourth[0]!.sizeBytes,
+          size: fourth[0]!.sizeBytes!,
           mtimeMs: 3_000,
           generation: "gen-rewrite-1",
           rewriteUpdatedAtMs: 3_000,

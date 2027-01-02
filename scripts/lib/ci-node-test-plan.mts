@@ -430,6 +430,8 @@ const COMPACT_GITHUB_MAX_PREDICTED_SECONDS = 150;
 const COMPACT_GITHUB_CAPACITY_TIME_SCALE_LIMIT = 8;
 const COMPACT_HOSTED_STORAGE_STATE_MAX_FILES = 64;
 const COMPACT_HOSTED_MAIN_MAX_FILES = new Map([
+  ["agentic-cli-process", 14],
+  ["agentic-control-plane-auth-node", 46],
   ["agentic-control-plane-agent-chat", 30],
   ["agentic-gateway-methods", 96],
   ["agentic-agents-support", 64],
@@ -2065,7 +2067,7 @@ function createAgenticGatewayCoreSplitShards(): NodeTestSplitShard[] {
   ];
 }
 
-const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
+export const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
   shardName: "core-runtime-tui-pty",
   configs: ["test/vitest/vitest.tui-pty.config.ts"],
   env: {
@@ -4429,6 +4431,7 @@ export function createSelectedNodeTestShardBundles(
       });
       const projectedGroup = {
         ...group,
+        env: groupEnv,
         configs: selectedConfigs,
         includePatterns,
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
@@ -5314,6 +5317,9 @@ function createCompactNodeTestShardBundles(
       for (const entry of combined) {
         const facts = prepareStripe(entry);
         stripeSeconds += facts.seconds;
+        if (stripeSeconds > maximumInitialBinSeconds) {
+          return false;
+        }
         if (distinctFamilies && facts.family !== undefined) {
           if (families.has(facts.family)) {
             distinctFamilies = false;
@@ -5322,6 +5328,9 @@ function createCompactNodeTestShardBundles(
           }
         }
         sharesSerialCliBudget &&= facts.serialCli && facts.seconds <= COMPACT_EXCLUSIVE_JOB_SECONDS;
+        if (!distinctFamilies && !sharesSerialCliBudget) {
+          return false;
+        }
         sharesHostedBuild &&= facts.hostedBuild;
         allTooling &&= facts.tooling;
         toolingSecondsLimit = Math.min(toolingSecondsLimit, facts.toolingSecondsLimit);
@@ -5344,17 +5353,16 @@ function createCompactNodeTestShardBundles(
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
-      return admitsCompactBin(
-        combined,
-        Math.min(secondsCap, maximumInitialBinSeconds),
-        estimateBinSeconds,
-        {
-          sharedFamily: sharesSerialCliBudget,
-          parallel,
-          distinctFamilies,
-          stripeSeconds,
-        },
-      );
+      const limit = Math.min(secondsCap, maximumInitialBinSeconds);
+      if (stripeSeconds > limit) {
+        return false;
+      }
+      return admitsCompactBin(combined, limit, estimateBinSeconds, {
+        sharedFamily: sharesSerialCliBudget,
+        parallel,
+        distinctFamilies,
+        stripeSeconds,
+      });
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);
     if (options.runnerBackend === "github") {

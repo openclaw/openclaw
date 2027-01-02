@@ -9,6 +9,8 @@ import {
 } from "./session-accessor.sqlite-visible-cursor.js";
 import type { SessionTranscriptContextSelection } from "./session-history-read.types.js";
 
+export const MAX_LOADED_HISTORY_RATIO = 4;
+
 export function normalizeBoundedContextLimits(selection: SessionTranscriptContextSelection) {
   return "compaction" in selection
     ? undefined
@@ -29,7 +31,11 @@ export function normalizeBoundedContextLimits(selection: SessionTranscriptContex
 }
 
 export function selectBoundedContextRows<
-  T extends { serialized_bytes: number; prompt_checkpoint?: unknown },
+  T extends {
+    serialized_bytes: number;
+    omitted_image_bytes?: number;
+    prompt_checkpoint?: unknown;
+  },
 >(
   rows: Iterable<T>,
   headerBytes: number,
@@ -54,6 +60,7 @@ export function selectBoundedContextRows<
   const selectedRows: T[] = [];
   const skippedRows: T[] = [];
   let serializedBytes = headerBytes + (reserved?.serialized_bytes ?? 0);
+  let omittedImageBytes = 0;
   let truncated = false;
   let omittedRow: T | undefined;
   let examinedRows = 0;
@@ -72,7 +79,12 @@ export function selectBoundedContextRows<
       checkpointSelected = true;
     }
     const bytes = reserved?.matches(row) ? 0 : row.serialized_bytes;
-    if (limits && serializedBytes + bytes > limits.maxBytes) {
+    omittedImageBytes += row.omitted_image_bytes ?? 0;
+    if (
+      limits &&
+      (serializedBytes + bytes > limits.maxBytes ||
+        serializedBytes + bytes + omittedImageBytes > limits.maxBytes * MAX_LOADED_HISTORY_RATIO)
+    ) {
       truncated = true;
       omittedRow = row;
       break;

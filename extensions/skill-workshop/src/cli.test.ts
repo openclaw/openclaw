@@ -35,8 +35,10 @@ vi.mock("./library.js", async (importOriginal) => ({
   archiveWorkshopSkill: mocks.archiveWorkshopSkill,
   restoreWorkshopSkill: mocks.restoreWorkshopSkill,
 }));
-async function runCli(args: string | string[]) {
-  const program = new Command().enablePositionalOptions().exitOverride();
+async function runCli(
+  args: string | string[],
+  program = new Command().enablePositionalOptions().exitOverride(),
+) {
   const skills = program
     .command("skills")
     .option("--agent <id>", "Target agent workspace")
@@ -92,5 +94,38 @@ describe("skills workshop cli", () => {
     expect(mocks.routeSkillsCliRequest).not.toHaveBeenCalled();
     expect(mocks.restoreWorkshopSkill).not.toHaveBeenCalled();
     expect(mocks.defaultRuntime.error.mock.calls[0]?.[0]).toContain("--version must not be blank");
+  });
+
+  it.each(["", "help"])("prints help for skills workshop %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .enablePositionalOptions()
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = runCli(
+        subcommand ? ["skills", "workshop", subcommand] : ["skills", "workshop"],
+        program,
+      );
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw skills workshop [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(mocks.routeSkillsCliRequest).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 });

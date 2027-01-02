@@ -3,6 +3,39 @@ import { createRealtimeVoiceAudioPortSender } from "openclaw/plugin-sdk/realtime
 import { assert, expect, it, vi } from "vitest";
 import { createRealtimePlaybackFixture } from "./realtime-playback.integration.test-support.js";
 
+type PlaybackFixture = ReturnType<typeof createRealtimePlaybackFixture>;
+type PlaybackLane = ReturnType<PlaybackFixture["createLane"]>;
+
+function sendCompletedResponse(callbacks: PlaybackLane["callbacks"], bytes: number) {
+  callbacks.onAudio(Buffer.alloc(bytes));
+  callbacks.onResponseDone?.({ status: "completed" });
+}
+
+function playCompletedResponse(playback: PlaybackLane["playback"], bytes: number) {
+  playback.sendOutputAudio(Buffer.alloc(bytes));
+  playback.handleResponseDone({ status: "completed" });
+}
+
+function queueFirstResponse(fixture: PlaybackFixture, queued: PlaybackLane) {
+  sendCompletedResponse(fixture.callbacks, 24_000);
+  queued.callbacks.onEvent?.({
+    direction: "server",
+    type: "response.created",
+    responseId: "first",
+  });
+  queued.callbacks.onAudio(Buffer.alloc(48_000));
+  queued.callbacks.onResponseDone?.({ status: "completed", responseId: "first" });
+}
+
+function startContinuation(queued: PlaybackLane) {
+  queued.callbacks.onEvent?.({
+    direction: "server",
+    type: "response.created",
+    responseId: "continuation",
+  });
+  queued.callbacks.onAudio(Buffer.alloc(9_600));
+}
+
 it("acknowledges scoped marks only when the real resource consumes their PCM", async () => {
   const fixture = createRealtimePlaybackFixture();
   try {
@@ -61,8 +94,7 @@ it.each(["clear", "close"] as const)(
     const fixture = createRealtimePlaybackFixture();
     const queued = fixture.createLane();
     try {
-      fixture.callbacks.onAudio(Buffer.alloc(24_000));
-      fixture.callbacks.onResponseDone?.({ status: "completed" });
+      sendCompletedResponse(fixture.callbacks, 24_000);
       queued.callbacks.onAudio(Buffer.alloc(24_000));
       queued.callbacks.onMark?.("unheard", () => queued.acknowledgeMark("unheard"));
       queued.callbacks.onResponseDone?.({ status: "completed" });
@@ -89,8 +121,7 @@ it("fails only the speaker whose encoder discards unconsumed scoped marks", asyn
     fixture.callbacks.onMark?.("unheard-tail", () => fixture.acknowledgeMark("unheard-tail"));
     fixture.callbacks.onResponseDone?.({ status: "completed" });
     fixture.playback.enqueueExactSpeechMessage("queued answer");
-    next.callbacks.onAudio(Buffer.alloc(24_000));
-    next.callbacks.onResponseDone?.({ status: "completed" });
+    sendCompletedResponse(next.callbacks, 24_000);
     const state = fixture.requireActiveState("expected first speaker resource");
     state.resource.playStream.destroy(new Error("synthetic encoder failure"));
     await vi.waitFor(() => expect(fixture.onTerminalError).toHaveBeenCalledOnce());
@@ -286,8 +317,7 @@ it("plays every frame of a burst through the real Opus encoder before releasing 
     );
     const resource = state.resource;
     const encoderFinished = once(resource.playStream, "finish");
-    queued.playback.sendOutputAudio(Buffer.alloc(9_600));
-    queued.playback.handleResponseDone({ status: "completed" });
+    playCompletedResponse(queued.playback, 9_600);
 
     playback.handleResponseDone({ status: "completed" });
     await encoderFinished;
@@ -339,8 +369,7 @@ it.each(["starvation", "encoder-error"] as const)(
         expect(first.playbackDuration).toBe(500);
       }
       expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"]]);
-      fixture.callbacks.onAudio(Buffer.alloc(9_600));
-      fixture.callbacks.onResponseDone?.({ status: "completed" });
+      sendCompletedResponse(fixture.callbacks, 9_600);
 
       if (ending === "starvation") {
         expect(
@@ -359,8 +388,7 @@ it.each(["starvation", "encoder-error"] as const)(
         ).toHaveBeenCalledOnce();
       }
       expect(fixture.sendUserMessage.mock.calls).toEqual([["first answer"], ["queued answer"]]);
-      fixture.callbacks.onAudio(Buffer.alloc(9_600));
-      fixture.callbacks.onResponseDone?.({ status: "completed" });
+      sendCompletedResponse(fixture.callbacks, 9_600);
       await fixture.waitForIdle();
       expect(play).toHaveBeenCalledTimes(ending === "starvation" ? 3 : 2);
     } finally {
@@ -377,15 +405,12 @@ it.each(["clear", "close"] as const)(
     const queued = fixture.createLane();
     const { playback, player } = fixture;
     try {
-      playback.sendOutputAudio(Buffer.alloc(24_000));
-      playback.handleResponseDone({ status: "completed" });
+      playCompletedResponse(playback, 24_000);
       const state = fixture.requireActiveState("expected current speaker playback");
       const resource = state.resource;
-      queued.playback.sendOutputAudio(Buffer.alloc(24_000));
-      queued.playback.handleResponseDone({ status: "completed" });
+      playCompletedResponse(queued.playback, 24_000);
       queued.playback.beginResponse();
-      queued.playback.sendOutputAudio(Buffer.alloc(24_000));
-      queued.playback.handleResponseDone({ status: "completed" });
+      playCompletedResponse(queued.playback, 24_000);
       if (action === "clear") {
         queued.playback.clearOutputAudio("provider-clear");
       } else {
@@ -410,8 +435,7 @@ it("does not deliver a cancelled lane's Idle or late terminal to its replacement
     first.enqueueExactSpeechMessage("first answer");
     first.sendOutputAudio(Buffer.alloc(24_000));
     next.playback.enqueueExactSpeechMessage("next answer");
-    next.playback.sendOutputAudio(Buffer.alloc(24_000));
-    next.playback.handleResponseDone({ status: "completed" });
+    playCompletedResponse(next.playback, 24_000);
     roomPlayer.handleBargeIn("new speaker");
     expect(fixture.cancel).toHaveBeenCalledOnce();
     expect(next.cancel).not.toHaveBeenCalled();
@@ -436,10 +460,8 @@ it("retires the room queue before stopping its current player", () => {
   const queued = fixture.createLane();
   const play = vi.spyOn(fixture.player, "play");
   try {
-    fixture.playback.sendOutputAudio(Buffer.alloc(24_000));
-    fixture.playback.handleResponseDone({ status: "completed" });
-    queued.playback.sendOutputAudio(Buffer.alloc(24_000));
-    queued.playback.handleResponseDone({ status: "completed" });
+    playCompletedResponse(fixture.playback, 24_000);
+    playCompletedResponse(queued.playback, 24_000);
     fixture.close();
     fixture.playback.handleResponseDone({ status: "cancelled" });
     queued.playback.sendOutputAudio(Buffer.alloc(24_000));
@@ -463,8 +485,7 @@ it("clears every speaker's pending speech before speaking a room control result"
     fixture.playback.sendOutputAudio(Buffer.alloc(24_000));
     queued.playback.enqueueExactSpeechMessage("queued answer");
     queued.playback.enqueueExactSpeechMessage("later answer");
-    queued.playback.sendOutputAudio(Buffer.alloc(24_000));
-    queued.playback.handleResponseDone({ status: "completed" });
+    playCompletedResponse(queued.playback, 24_000);
 
     control.playback.speakControlResult("Stopped.");
     expect(fixture.playback.retainedExactSpeechTexts()).toEqual([]);
@@ -485,8 +506,7 @@ it.each(["pending", "playing"] as const)(
     const active = fixture.createLane();
     try {
       fixture.playback.enqueueExactSpeechMessage("already heard");
-      fixture.callbacks.onAudio(Buffer.alloc(24_000));
-      fixture.callbacks.onResponseDone?.({ status: "completed" });
+      sendCompletedResponse(fixture.callbacks, 24_000);
       await fixture.waitForIdle();
 
       active.playback.enqueueExactSpeechMessage("active answer");
@@ -501,8 +521,7 @@ it.each(["pending", "playing"] as const)(
       expect(active.sendUserMessage.mock.calls).toEqual([["active answer"]]);
       active.callbacks.onResponseDone?.({ status: "completed" });
       expect(active.sendUserMessage.mock.calls).toEqual([["active answer"], ["Stopped."]]);
-      active.callbacks.onAudio(Buffer.alloc(9_600));
-      active.callbacks.onResponseDone?.({ status: "completed" });
+      sendCompletedResponse(active.callbacks, 9_600);
       const state = fixture.requireActiveState("expected the room control confirmation");
       await fixture.waitForIdle();
       expect(state.resource.playbackDuration).toBe(200);
@@ -541,8 +560,7 @@ it("reports player startup failure and lets another speaker play", async () => {
     );
     expect(fixture.onTerminalError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
     expect(fixture.stopTerminally).toHaveBeenCalledOnce();
-    next.playback.sendOutputAudio(Buffer.alloc(24_000));
-    next.playback.handleResponseDone({ status: "completed" });
+    playCompletedResponse(next.playback, 24_000);
     const state = fixture.requireActiveState("failed source retained the room player");
     await fixture.waitForIdle();
     expect(state.resource.playbackDuration).toBe(500);
@@ -566,8 +584,7 @@ it.each(["clear", "unsupported"] as const)(
       expect(play).toHaveBeenCalledOnce();
 
       lane.callbacks.onResponseDone?.({ status: "completed" });
-      lane.callbacks.onAudio(Buffer.alloc(24_000));
-      lane.callbacks.onResponseDone?.({ status: "completed" });
+      sendCompletedResponse(lane.callbacks, 24_000);
       const state = fixture.requireActiveState("interruption suppressed the next response");
       await fixture.waitForIdle();
       expect(state.resource.playbackDuration).toBe(500);
@@ -582,12 +599,10 @@ it.each(["clear", "unsupported"] as const)(
 it("does not let a clear after response completion silence the next response", async () => {
   const fixture = createRealtimePlaybackFixture();
   try {
-    fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    fixture.callbacks.onResponseDone?.({ status: "completed" });
+    sendCompletedResponse(fixture.callbacks, 24_000);
     await fixture.waitForIdle();
     fixture.callbacks.onClearAudio();
-    fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    fixture.callbacks.onResponseDone?.({ status: "completed" });
+    sendCompletedResponse(fixture.callbacks, 24_000);
     const state = fixture.requireActiveState("late clear suppressed the next response");
     await fixture.waitForIdle();
     expect(state.resource.playbackDuration).toBe(500);
@@ -624,8 +639,7 @@ it.each([
 
       fixture.callbacks.onResponseDone?.({ status: "completed" });
       expect(controller.sendUserMessage).toHaveBeenLastCalledWith("Stopped.");
-      controller.callbacks.onAudio(Buffer.alloc(24_000));
-      controller.callbacks.onResponseDone?.({ status: "completed" });
+      sendCompletedResponse(controller.callbacks, 24_000);
       const state = fixture.requireActiveState(
         "expected the control response after the cancelled response ended",
       );
@@ -647,8 +661,7 @@ it("queues exact speech behind a native response that has not produced audio", a
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
     fixture.callbacks.onResponseDone?.({ status: "completed" });
     expect(fixture.sendUserMessage.mock.calls).toEqual([["next answer"]]);
-    fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    fixture.callbacks.onResponseDone?.({ status: "completed" });
+    sendCompletedResponse(fixture.callbacks, 24_000);
     const state = fixture.requireActiveState(
       "expected exact speech after the native response ended",
     );
@@ -669,8 +682,7 @@ it("does not apply a cancelled terminal to replacement audio delivered during th
     );
     fixture.callbacks.onResponseDone?.({ status: "cancelled" });
     const state = fixture.requireActiveState("the old terminal discarded the replacement audio");
-    fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    fixture.callbacks.onResponseDone?.({ status: "completed" });
+    sendCompletedResponse(fixture.callbacks, 24_000);
     await fixture.waitForIdle();
     expect(state.resource.playbackDuration).toBe(1_000);
   } finally {
@@ -685,24 +697,11 @@ it.each(["before grant", "during playback"] as const)(
     const queued = fixture.createLane();
     const play = vi.spyOn(fixture.player, "play");
     try {
-      fixture.callbacks.onAudio(Buffer.alloc(24_000));
-      fixture.callbacks.onResponseDone?.({ status: "completed" });
-      queued.callbacks.onEvent?.({
-        direction: "server",
-        type: "response.created",
-        responseId: "first",
-      });
-      queued.callbacks.onAudio(Buffer.alloc(48_000));
-      queued.callbacks.onResponseDone?.({ status: "completed", responseId: "first" });
+      queueFirstResponse(fixture, queued);
       if (timing === "during playback") {
         await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(2));
       }
-      queued.callbacks.onEvent?.({
-        direction: "server",
-        type: "response.created",
-        responseId: "continuation",
-      });
-      queued.callbacks.onAudio(Buffer.alloc(9_600));
+      startContinuation(queued);
       queued.playback.enqueueExactSpeechMessage("after continuation");
       expect(queued.sendUserMessage).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(2));
@@ -728,8 +727,7 @@ it("does not replay heard exact speech when a later native response has no audio
   const fixture = createRealtimePlaybackFixture();
   try {
     fixture.playback.enqueueExactSpeechMessage("already heard");
-    fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    fixture.callbacks.onResponseDone?.({ status: "completed" });
+    sendCompletedResponse(fixture.callbacks, 24_000);
     fixture.callbacks.onEvent?.({
       direction: "server",
       type: "response.created",
@@ -752,8 +750,7 @@ it.each([
   const fixture = createRealtimePlaybackFixture();
   const queued = fixture.createLane();
   try {
-    fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    fixture.callbacks.onResponseDone?.({ status: "completed" });
+    sendCompletedResponse(fixture.callbacks, 24_000);
     const current = fixture.player.state;
     for (let index = 0; index < responses; index += 1) {
       const responseId = `queued-${index}`;
@@ -778,21 +775,8 @@ it("keeps a native continuation when its completed predecessor fails during play
   const queued = fixture.createLane();
   const play = vi.spyOn(fixture.player, "play");
   try {
-    fixture.callbacks.onAudio(Buffer.alloc(24_000));
-    fixture.callbacks.onResponseDone?.({ status: "completed" });
-    queued.callbacks.onEvent?.({
-      direction: "server",
-      type: "response.created",
-      responseId: "first",
-    });
-    queued.callbacks.onAudio(Buffer.alloc(48_000));
-    queued.callbacks.onResponseDone?.({ status: "completed", responseId: "first" });
-    queued.callbacks.onEvent?.({
-      direction: "server",
-      type: "response.created",
-      responseId: "continuation",
-    });
-    queued.callbacks.onAudio(Buffer.alloc(9_600));
+    queueFirstResponse(fixture, queued);
+    startContinuation(queued);
     await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(2));
     const previous = fixture.requireActiveState("expected predecessor playback");
     previous.resource.playStream.destroy(new Error("synthetic predecessor failure"));
@@ -815,13 +799,11 @@ it("plays overlapping speaker responses in order without replacing another lane'
   const { playback: first, player, voiceSdk } = fixture;
   try {
     first.enqueueExactSpeechMessage("first answer");
-    first.sendOutputAudio(Buffer.alloc(24_000));
-    first.handleResponseDone({ status: "completed" });
+    playCompletedResponse(first, 24_000);
     const firstState = fixture.requireActiveState("expected first speaker playback");
     const firstResource = firstState.resource;
     second.playback.enqueueExactSpeechMessage("second answer");
-    second.playback.sendOutputAudio(Buffer.alloc(24_000));
-    second.playback.handleResponseDone({ status: "completed" });
+    playCompletedResponse(second.playback, 24_000);
 
     const currentState = player.state;
     assert(
