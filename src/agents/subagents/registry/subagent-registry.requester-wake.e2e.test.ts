@@ -1095,7 +1095,7 @@ describe("requester settle wake product flow", () => {
         String(request?.params?.internalEvents?.[0]?.result ?? request?.params?.message);
       const first = findings(getRequesterWakeCalls()[0]);
       expect(first).toContain("done findings");
-      expect(first).toContain("still working: run-slow");
+      expect(first).toContain("pending delivery: run-slow");
       expect(first).toContain("reply with exactly NO_REPLY");
       await waitForDeliveredCleanup(done.runId);
 
@@ -1398,7 +1398,7 @@ describe("requester settle wake product flow", () => {
       const partialWake = getRequesterWakeCalls().find((call) =>
         call.params?.idempotencyKey?.includes(`:${nested.childSessionKey}:`),
       );
-      expect(partialWake?.params?.message).toContain(`still working: ${second.runId}`);
+      expect(partialWake?.params?.message).toContain(`pending delivery: ${second.runId}`);
 
       const adoptedRunId = "run-nested-b-adopted";
       expect(

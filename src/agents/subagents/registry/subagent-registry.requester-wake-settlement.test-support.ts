@@ -647,7 +647,7 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
     expect(stopWake).toMatch(
       /run-stopped\n<\/prompt-data>\nstatus: cancelled[^\n]*\n[^\n]*\n<prompt-data>\n\(no output\)/,
     );
-    expect(stopWake).toContain("still working: run-finished");
+    expect(stopWake).toContain("pending delivery: run-finished");
 
     emitCompleted(finished.runId, finished.childSessionKey, "finished sibling findings");
     await flushOwnedWork();

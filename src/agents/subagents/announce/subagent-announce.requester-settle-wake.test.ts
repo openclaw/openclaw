@@ -358,7 +358,7 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
         requireVisibleReply: false,
         requesterOrigin: { channel: "slack", to: "user:U1" },
       });
-      expect(message).toContain("1 other subagent(s) from this batch are still working: run-slow");
+      expect(message).toContain("1 other subagent(s) from this batch have results pending delivery: run-slow");
       const quietEnding =
         "[Subagent Context] If nothing needs the user's attention before the remaining results arrive, reply with exactly NO_REPLY: this turn ends quietly and each remaining result wakes this session again.";
       if (offersQuietEnding) {
@@ -396,6 +396,8 @@ describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
       expect(await wake({ signal: stop.signal })).toBe(false);
       const first = deliveredCallArg();
       expect(first.triggerMessage).toContain("1 other subagent(s)");
+      expect(first.triggerMessage).toContain("pending delivery");
+      expect(first.triggerMessage).not.toContain("still working");
       expect(child.requesterSettleWake?.status).toBe("dispatching");
 
       sibling.execution = { status: "terminal", endedAt: 4_000, outcome: { status: "ok" } };
