@@ -38,7 +38,7 @@ import { chatOutboxDeliveryTarget } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   chatOutboxRequiresIdle,
-  parkedChatQueueRows,
+  isChatQueueItemPaused,
   resumeParkedChatQueueItem,
 } from "./chat-queue-pause.ts";
 import {
@@ -99,6 +99,7 @@ const resetRetryState = (
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
     ...reviewed,
+    paused: undefined,
     ...(recording ? { sessionId: recording.sessionId, savedRecording: undefined } : {}),
     sendState,
   };
@@ -218,22 +219,22 @@ export async function retryChatDelivery(
     }));
     return;
   }
-  const legacyGuardedReplay =
+  const interruptedOffline =
     userInitiated &&
     item.routingSessionKey === undefined &&
     item.sendState === "held" &&
-    item.offlineTarget === "guarded" &&
+    item.offlineTarget &&
     retriesAttempted &&
     item.sessionId &&
     item.sessionId === host.currentSessionId;
-  const matches = legacyGuardedReplay ? visibleStoredSessionMatches : visibleSessionMatches;
+  const matches = interruptedOffline ? visibleStoredSessionMatches : visibleSessionMatches;
   if (!matches(host, item.routingSessionKey ?? located.scope.sessionKey, located.scope.agentId)) {
     if (userInitiated) {
       setChatError(host, t("chat.sendErrors.activeLeafChanged"));
     }
     return;
   }
-  if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
+  if (!userInitiated && isChatQueueItemPaused(host, located.scope, item)) {
     return;
   }
   if (
@@ -334,7 +335,6 @@ export async function reconcileStoredChatOutboxHead(
   ownerIsCurrent: () => boolean,
   scheduleRetry: (delayMs: number) => void,
   ownsDelivery?: () => boolean,
-  description?: Promise<ChatHistoryResult["sessionInfo"]>,
 ): Promise<StoredChatOutboxReadiness> {
   const storageFailed = (): "stop" => {
     if (ownerIsCurrent()) {
@@ -391,33 +391,17 @@ export async function reconcileStoredChatOutboxHead(
     readRecoveryAgentId() === recoveryAgentId &&
     matches(host, route, outbox.agentId);
   try {
-    const described = description && visible && !runId ? await description : undefined;
-    if (!ownerIsCurrent()) {
-      return "stop";
-    }
-    if (!isCurrent()) {
-      return "blocked";
-    }
-    const verified =
-      described?.sessionId &&
-      keysMatch(described.key, route) &&
-      (!outbox.agentId || !described.agentId || described.agentId === outbox.agentId) &&
-      typeof described.hasActiveRun === "boolean"
-        ? described
-        : undefined;
-    const history: ChatHistoryResult = verified
-      ? { sessionInfo: verified, sessionId: verified.sessionId }
-      : await client.request<ChatHistoryResult>(
-          "chat.history",
-          {
-            sessionKey: route,
-            ...(isUiGlobalSessionKey(outbox.sessionKey) && outbox.agentId
-              ? { agentId: outbox.agentId }
-              : {}),
-            limit: 1,
-          },
-          { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
-        );
+    const history = await client.request<ChatHistoryResult>(
+      "chat.history",
+      {
+        sessionKey: route,
+        ...(isUiGlobalSessionKey(outbox.sessionKey) && outbox.agentId
+          ? { agentId: outbox.agentId }
+          : {}),
+        limit: 1,
+      },
+      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+    );
     if (!ownerIsCurrent()) {
       return "stop";
     }
@@ -472,6 +456,9 @@ export async function reconcileStoredChatOutboxHead(
     const backgroundRetryLeaf = reviewedRetry ? (row?.activeLeafEntryId ?? null) : undefined;
     if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
+    }
+    if (row && !chatOutboxRequiresIdle(item)) {
+      return { status: "send", item: current };
     }
     if (!row || row.hasActiveRun === true || isSessionTurnOpen(row)) {
       return "blocked";
@@ -537,7 +524,6 @@ export async function reconcileStoredChatOutboxHead(
           status: "send",
           item: accepted,
           ...(backgroundRetryLeaf !== undefined ? { backgroundRetryLeaf } : {}),
-          ...(verified ? { admission: "described" } : {}),
         };
   } catch (error) {
     if (!ownerIsCurrent()) {

@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { LruCache } from "../infra/lru-cache.js";
+import { resolveSkillReadEntry } from "../skills/discovery/skill-index.js";
 import { readCodeModeSkill, type CodeModeSkill } from "./code-mode-skills.js";
 import type { SkillInstructionResult } from "./skill-instruction-result.js";
 import { getTextLexicalIndex, prepareTextLexicalDocument } from "./tool-search-index.js";
@@ -343,7 +344,7 @@ export async function readInstalledSkill(
   relativePath?: string,
 ): Promise<SkillInstructionResult> {
   signal?.throwIfAborted();
-  const skill = skills.find((entry) => entry.name === name);
+  const skill = resolveSkillReadEntry(skills, name);
   if (!skill) {
     throw new ToolInputError(
       `Skill ${JSON.stringify(name)} is not available to this agent. Search the available skills instead.`,

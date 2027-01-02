@@ -370,20 +370,21 @@ export async function runSqliteSessionReclamation(
           plan.kind === "maintenance-statistics" ||
           plan.kind === "maintenance-age"
         ) {
-          const admitted = await withSessionEntryWorker(
+          const claim = await withSessionEntryWorker(
             plan.databaseOptions,
             undefined,
             assertRequestCurrent,
-            (owner, source) => owner.runExisting(source, async () => true),
+            (owner, source) =>
+              owner.runExisting(source, async () => owner.captureGenerationClaim()),
             undefined,
             execution,
             signal,
           );
           const identity = execution.fileIdentity;
-          if (!admitted || !identity) {
+          if (!claim || !identity) {
             throw new Error("SQLite session reclamation lost its prepared database");
           }
-          const claim = execution.captureGenerationClaim();
+          claim.assertCurrent();
           return await runWorker(
             claim,
             identity,

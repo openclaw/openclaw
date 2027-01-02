@@ -2748,6 +2748,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             gatewayStableID: prompt.gatewayStableID)
         #expect(appModel._test_pendingExecApprovalState().resolving)
         #expect(appModel._test_pendingExecApprovalState().error == uncertainMessage)
+        #expect(appModel.pendingExecApprovalFailureText == nil)
 
         let restoredModel = makeNodeModelWithMockServices()
         configureMockApprovalRoute(restoredModel, stableID: prompt.gatewayStableID)
@@ -6445,7 +6446,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         await writeGate.resume()
         await firstWrite.value
         #expect(!appModel._test_pendingExecApprovalState().resolving)
-        #expect(appModel._test_pendingExecApprovalState().error == "simulated approval write failure")
+        #expect(appModel.pendingExecApprovalFailureText == "simulated approval write failure")
     }
 
     @Test @MainActor func `phone and watch decisions share one exact owner write lease`() async throws {
