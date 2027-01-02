@@ -40,6 +40,7 @@ export const TUI_PTY_RECONNECT_FIXTURE = {
         ? 0
         : Number(process.env.OPENCLAW_TUI_PTY_DISCONNECT_COUNT ?? 1);
       let reconnectHistoryReady = false;
+      let lateFinalScheduled = false;
       let reconnectRunId = "run-reconnect-fixture";
       let reconnectSessionKey = "agent:main:main";
       let replacementReconnectHistoryLoads = 0;
@@ -112,17 +113,6 @@ export const TUI_PTY_RECONNECT_FIXTURE = {
                 message: { role: "assistant", content: "PTY_RECONNECT_PARTIAL" },
               },
             }));
-            if (reconnectOutcome === "interrupted" || reconnectOutcome === "failed") {
-              setTimeout(() => this.onEvent?.({
-                event: "chat",
-                payload: {
-                  runId,
-                  sessionKey: opts.sessionKey,
-                  state: "final",
-                  message: { role: "assistant", content: "PTY_LATE_RECONNECT_FINAL" },
-                },
-              }), 400);
-            }
             return { runId };
           }
   `,
@@ -136,6 +126,24 @@ export const TUI_PTY_RECONNECT_FIXTURE = {
             };
           }
           if (reconnectHistoryReady && reconnectOutcome) {
+            if (
+              !lateFinalScheduled &&
+              (reconnectOutcome === "interrupted" || reconnectOutcome === "failed")
+            ) {
+              lateFinalScheduled = true;
+              setTimeout(() => {
+                record("lateFinal");
+                this.onEvent?.({
+                  event: "chat",
+                  payload: {
+                    runId: reconnectRunId,
+                    sessionKey: reconnectSessionKey,
+                    state: "final",
+                    message: { role: "assistant", content: "PTY_LATE_RECONNECT_FINAL" },
+                  },
+                });
+              }, 100);
+            }
             if (replacementReconnect) {
               replacementReconnectHistoryLoads += 1;
               record("replacementReconnectHistory", {
