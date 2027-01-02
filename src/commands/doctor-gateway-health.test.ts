@@ -12,6 +12,7 @@ import {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
 import * as restartHealth from "../cli/daemon-cli/restart-health.constants.js";
+import * as cliProfile from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { expectText } from "../test-utils/text-assertions.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
@@ -153,11 +154,14 @@ describe("checkGatewayHealth", () => {
   });
 
   it.each([
-    ["work", "openclaw --profile work"],
-    ["default", "openclaw"],
-    [undefined, "openclaw"],
-  ])("reports the offline service state directory for profile %s", async (profile, command) => {
+    ["inherited work", "work", undefined, "openclaw"],
+    ["explicit work", "work", "work", "openclaw --profile work"],
+    ["inherited default", "default", undefined, "openclaw"],
+    ["explicit default", "default", "default", "openclaw"],
+    ["unscoped", undefined, undefined, "openclaw"],
+  ])("keeps %s recovery hints", async (_selection, profile, selected, command) => {
     vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(selected);
     vi.stubEnv("OPENCLAW_STATE_DIR", "/tmp/doctor-cli-state");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", "/tmp/doctor-cli-state/openclaw.json");
     vi.stubEnv("OPENCLAW_HOME", "/tmp/doctor-cli-home");
