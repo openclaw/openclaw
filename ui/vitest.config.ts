@@ -276,7 +276,7 @@ export function createUiBrowserVitestConfig(
         enabled: true,
         provider,
         commands: { overlayEmulateMedia },
-        importMapMocks: true,
+        importMapMocks: browser === "chromium",
         instances: [
           {
             browser,
