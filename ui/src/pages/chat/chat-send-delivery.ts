@@ -88,6 +88,7 @@ export async function sendQueuedChatMessage(
   const retryOwnerIsCurrent = () => {
     if (
       queued?.admissionPending &&
+      queued.sessionId &&
       onRetryRoute() &&
       host.currentSessionId &&
       queued.sessionId !== host.currentSessionId
