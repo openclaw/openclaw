@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { parseFenceSpans } from "../../packages/markdown-core/src/fences.js";
+import { type FenceScanState, scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
 import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
@@ -15,22 +15,31 @@ export class ConversationScribeScopeError extends Error {
 }
 
 export function readConversationScribeScope(prompt: string) {
-  const text = prompt.replace(/^[ \t]+(?=`{3,}|~{3,})/gm, "");
-  const parts: string[] = [];
-  let offset = 0;
-  for (const fence of parseFenceSpans(text)) {
-    parts.push(text.slice(offset, fence.start));
-    offset = fence.end;
+  const lines: string[] = [];
+  let fence: FenceScanState = {};
+  let base = "";
+  for (const line of prompt.split(/\r?\n/)) {
+    // Strip list indentation relative to the opener. Deeper markers are literal content.
+    if (!fence.open) {
+      const indent = line.slice(0, line.length - line.trimStart().length);
+      base = indent.length > 3 || indent.includes("\t") ? indent : "";
+    }
+    const relative = line.startsWith(base) ? line.slice(base.length) : line;
+    const scan = scanFenceSpans(relative + "\n", fence);
+    if (!fence.open && !scan.state.open) {
+      lines.push(line);
+    }
+    fence = scan.state;
   }
-  parts.push(text.slice(offset));
-  const lines = parts.join("\n").split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === "Settings:");
   const end = lines.findIndex((line, i) => i > start && line.trim() === "Steps:");
   const section = lines.slice(start + 1, end < 0 ? undefined : end);
   function entries(prefix: string) {
     const matches = (line: string) => line.trimStart().startsWith(prefix);
     const local = section.filter(matches);
-    return local.length ? local : lines.filter(matches);
+    const candidates = local.length ? local : lines.filter(matches);
+    const topLevel = candidates.filter((line) => line.startsWith(prefix));
+    return topLevel.length ? topLevel : candidates;
   }
   const scopes = entries("- Conversations:");
   const settings =
