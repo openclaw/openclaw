@@ -282,6 +282,7 @@ it("plans and imports only Claude Code auto-memory into the selected agent", asy
   });
 
   const plan = await provider.plan(context);
+  expect(plan.additionalSources).toBeUndefined();
   expect(plan.items).toHaveLength(2);
   expect(plan.items.every((item) => item.kind === "memory")).toBe(true);
   expect(plan.items.map((item) => item.details?.relativePath)).toEqual([
@@ -297,6 +298,15 @@ it("plans and imports only Claude Code auto-memory into the selected agent", asy
   expect(imported?.target).toContain(path.join("memory", "imports", "claude-code"));
   await expect(fs.readFile(imported?.target ?? "", "utf8")).resolves.toBe("# API facts\n");
   await expect(fs.access(path.join(targetWorkspace, "USER.md"))).rejects.toThrow();
+});
+
+it("tracks only the missing project MCP file without mistaking an empty project for Claude state", async () => {
+  await fs.mkdir(projectDir);
+  await expect(provider.plan(contextFor(projectDir))).rejects.toThrow("Claude state was not found");
+  await writeFile(path.join(projectDir, "CLAUDE.md"), "# Instructions\n");
+  const plan = await provider.plan(contextFor(projectDir));
+  expect(plan.additionalSources).toEqual([path.join(projectDir, ".mcp.json")]);
+  expect(plan.items.some((item) => item.kind === "config")).toBe(false);
 });
 
 it.each([true, false])(
@@ -322,6 +332,13 @@ it.each([true, false])(
         .filter((item) => item.id.startsWith("config:mcp-server:"))
         .map((item) => item.source),
     ).toEqual(sourceConfigPresent ? [path.join(sourceHome, ".claude.json")] : []);
+    const desktop = path.join(
+      currentHome,
+      "Library/Application Support/Claude/claude_desktop_config.json",
+    );
+    expect(plan.additionalSources).toEqual(
+      sourceConfigPresent ? [desktop] : [path.join(sourceHome, ".claude.json"), desktop],
+    );
     if (sourceConfigPresent) {
       expect(
         planItemById(plan.items, "config:mcp-server:user-claude-json:selected").message,
@@ -491,6 +508,365 @@ it("plans and applies project imports with manual review", async () => {
   await fs.access(path.join(workspaceDir, "skills", "review", "SKILL.md"));
   await fs.access(path.join(reportDir, "summary.md"));
 });
+
+async function sharedMcp(codeServer: object, desktopServer: object) {
+  const source = path.join(root, ".claude");
+  const desktop = path.join(root, "Library/Application Support/Claude/claude_desktop_config.json");
+  vi.spyOn(os, "homedir").mockReturnValue(root);
+  await writeFile(path.join(source, "CLAUDE.md"), "# Instructions\n");
+  await writeJson(path.join(root, ".claude.json"), {
+    mcpServers: { filesystem: codeServer, time: { command: "uvx", args: ["mcp-server-time"] } },
+  });
+  await writeJson(desktop, { mcpServers: { filesystem: desktopServer } });
+  return { context: configContext(source), desktop };
+}
+
+const commandServer = { command: "npx" };
+const stdio = { type: "stdio", ...commandServer, args: [], env: {} };
+const ordered = { command: "npx", args: ["a", "b"], env: { A: "1", B: "2" } };
+const remote = { url: "https://example.com/mcp", type: "HTTP" };
+it.each([
+  {
+    settings: "default",
+    codeServer: stdio,
+    desktopServer: { command: "npx" },
+    expected: { command: "npx", args: [], env: {} },
+  },
+  {
+    settings: "working directory",
+    codeServer: { command: "npx", workingDirectory: "project" },
+    desktopServer: { command: "npx", cwd: "project" },
+    expected: { command: "npx", cwd: "project" },
+  },
+  {
+    settings: "reordered environment",
+    codeServer: ordered,
+    desktopServer: { ...ordered, env: { B: "2", A: "1" } },
+    expected: ordered,
+  },
+  {
+    settings: "HTTP",
+    codeServer: remote,
+    desktopServer: { url: remote.url, transport: "streamable-http", headers: {} },
+    expected: { url: remote.url, transport: "streamable-http" },
+  },
+  {
+    settings: "implicit SSE in Code",
+    codeServer: { url: remote.url },
+    desktopServer: { url: remote.url, type: "sse" },
+    expected: { url: remote.url },
+  },
+  {
+    settings: "implicit SSE in Desktop",
+    codeServer: { url: remote.url, transport: "sse" },
+    desktopServer: { url: remote.url },
+    expected: { url: remote.url, transport: "sse" },
+  },
+  {
+    settings: "implicit SSE versus HTTP",
+    codeServer: { url: remote.url },
+    desktopServer: remote,
+  },
+  {
+    settings: "different headers",
+    codeServer: { url: remote.url, headers: { Region: "east" } },
+    desktopServer: { url: remote.url, headers: { Region: "west" } },
+  },
+  {
+    settings: "empty Code",
+    codeServer: {},
+    desktopServer: commandServer,
+    expected: commandServer,
+    fromDesktop: true,
+  },
+  {
+    settings: "empty Desktop",
+    codeServer: commandServer,
+    desktopServer: {},
+    expected: commandServer,
+  },
+  {
+    settings: "unsupported-only Code",
+    codeServer: { alwaysLoad: false },
+    desktopServer: commandServer,
+    expected: commandServer,
+    fromDesktop: true,
+  },
+  {
+    settings: "unsupported-only Desktop",
+    codeServer: commandServer,
+    desktopServer: { alwaysLoad: false },
+    expected: commandServer,
+  },
+  { settings: "different command", codeServer: stdio, desktopServer: { command: "bunx" } },
+  {
+    settings: "different working directories",
+    codeServer: { ...stdio, cwd: "project" },
+    desktopServer: { ...stdio, workingDirectory: "elsewhere" },
+  },
+  {
+    settings: "different arguments",
+    codeServer: ordered,
+    desktopServer: { ...ordered, args: ["b", "a"] },
+  },
+  {
+    settings: "different timeout",
+    codeServer: { ...stdio, timeout: 1000 },
+    desktopServer: { ...stdio, timeout: 2000 },
+  },
+  {
+    settings: "explicit tool deferral",
+    codeServer: stdio,
+    desktopServer: { ...stdio, alwaysLoad: false },
+  },
+  {
+    settings: "different load policy",
+    codeServer: stdio,
+    desktopServer: { ...stdio, alwaysLoad: true },
+  },
+  {
+    settings: "different transport",
+    codeServer: remote,
+    desktopServer: { ...remote, type: "sse" },
+  },
+])(
+  "imports the rest when Claude Code and Claude Desktop share a server name with $settings settings",
+  async ({ codeServer, desktopServer, expected, fromDesktop }) => {
+    const { context, desktop } = await sharedMcp(codeServer, desktopServer);
+    const plan = await provider.plan(context);
+    expect(plan.summary.conflicts).toBe(0);
+    expect(plan.additionalSources ?? []).toEqual(fromDesktop ? [] : [desktop]);
+    const shared = expected
+      ? plan.items.find((item) => item.target === "mcp.servers.filesystem")
+      : planItemById(plan.items, "manual:mcp-server:filesystem");
+    expect(shared?.source).toBe(fromDesktop ? desktop : path.join(root, ".claude.json"));
+    const result = await provider.apply(context, plan);
+
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers).toEqual({
+      ...(expected ? { filesystem: expected } : {}),
+      time: { command: "uvx", args: ["mcp-server-time"] },
+    });
+    const manual = result.items.filter((item) => item.kind === "manual");
+    const recovery = expect.stringContaining("openclaw mcp set");
+    expect(manual).toMatchObject(expected ? [] : [{ reason: recovery, message: recovery }]);
+  },
+);
+
+it.each([undefined, {}, { mcpServers: {} }])(
+  "tracks a consulted Desktop file with no MCP definitions for confirmation: %j",
+  async (contents) => {
+    const { context, desktop } = await sharedMcp(commandServer, commandServer);
+    if (contents === undefined) {
+      await fs.unlink(desktop);
+    } else {
+      await writeJson(desktop, contents);
+    }
+    const plan = await provider.plan(context);
+    expect(plan.additionalSources).toEqual([desktop]);
+    expect(plan.items.some((item) => item.source === desktop)).toBe(false);
+    const result = await provider.apply(context, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers).toEqual({
+      filesystem: commandServer,
+      time: { command: "uvx", args: ["mcp-server-time"] },
+    });
+    expect(await readText(workspaceDir, "USER.md")).toContain("# Instructions");
+  },
+);
+
+it("does not include a directory in place of a Desktop file in the source snapshot", async () => {
+  const { context, desktop } = await sharedMcp(commandServer, commandServer);
+  await fs.rename(desktop, desktop + ".bak");
+  await fs.mkdir(desktop);
+  const plan = await provider.plan(context);
+  expect(plan.additionalSources ?? []).toEqual([]);
+  expect(plan.items.some((item) => item.source === desktop)).toBe(false);
+});
+
+it.each([false, true])(
+  "skips unsupported names without failing the import (overwrite=%s)",
+  async (overwrite) => {
+    const { context, desktop } = await sharedMcp(commandServer, commandServer);
+    const names = ["constructor", "prototype", "__proto__"];
+    await writeJson(desktop, {
+      mcpServers: Object.fromEntries([...names, "toString"].map((name) => [name, commandServer])),
+    });
+    const ctx = { ...context, overwrite };
+    const plan = await provider.plan(ctx);
+    const manual = plan.items.filter((item) => item.kind === "manual");
+    expect(manual).toHaveLength(names.length);
+    for (const name of names) {
+      const recovery = expect.stringContaining(`"${name}". Rename it in Claude and retry.`);
+      expect(manual).toContainEqual(
+        expect.objectContaining({ status: "skipped", message: recovery, reason: recovery }),
+      );
+    }
+    const result = await provider.apply(ctx, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers).toEqual({
+      filesystem: commandServer,
+      time: { command: "uvx", args: ["mcp-server-time"] },
+      toString: commandServer,
+    });
+    expect(await readText(workspaceDir, "USER.md")).toContain("# Instructions");
+  },
+);
+
+const redactedStdio = {
+  command: "npx",
+  args: ["example-argument"],
+  env: { REGION: "example-region" },
+};
+it.each([
+  {
+    settings: { ...redactedStdio, timeout: 5000, alwaysLoad: false },
+    expected: redactedStdio,
+    skipped: "timeout, alwaysLoad",
+  },
+  {
+    settings: {
+      ...remote,
+      oauth: { clientId: "example-client", callbackPort: 8080 },
+      headersHelper: "example-helper",
+    },
+    expected: { url: remote.url, transport: "streamable-http" },
+    skipped: "oauth, headersHelper",
+  },
+])(
+  "reports skipped $skipped without exposing the shared server configuration",
+  async ({ settings, expected, skipped }) => {
+    const { context } = await sharedMcp(settings, settings);
+    const plan = await provider.plan(context);
+    expect(plan.warnings).toContainEqual(expect.stringContaining(`OpenClaw skips ${skipped}`));
+    expect(plan.summary.sensitive).toBe(0);
+    const preview = JSON.stringify(redactMigrationPlan(plan));
+    const result = await provider.apply(context, plan);
+    expect(context.config.mcp?.servers?.filesystem).toEqual(expected);
+    expect(result.summary.errors).toBe(0);
+    for (const json of [preview, await readText(reportDir, "report.json")]) {
+      expect(json).toContain("mcp.servers.filesystem");
+      expect(json).not.toContain(remote.url);
+      expect(json).not.toMatch(/example-argument|example-region|example-client|example-helper/);
+    }
+  },
+);
+
+const remoteWithHeaders = { url: remote.url, headers: { Region: "east" } };
+it.each([
+  { saved: commandServer, incoming: remoteWithHeaders },
+  { saved: remoteWithHeaders, incoming: commandServer },
+])(
+  "leaves a single-source transport switch from $saved for manual review",
+  async ({ saved, incoming }) => {
+    const { context } = await sharedMcp(incoming, {});
+    context.config.mcp = { servers: { filesystem: { ...saved } } };
+    const ctx = { ...context, overwrite: true };
+    const plan = await provider.plan(ctx);
+    expect(planItemById(plan.items, "manual:mcp-server:filesystem")).toMatchObject({
+      message: expect.stringContaining("openclaw mcp set"),
+    });
+    const result = await provider.apply(ctx, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(await readText(workspaceDir, "USER.md")).toContain("# Instructions");
+    expect(context.config.mcp?.servers).toEqual({
+      filesystem: saved,
+      time: { command: "uvx", args: ["mcp-server-time"] },
+    });
+  },
+);
+
+it.each([
+  { sibling: undefined, replace: false },
+  { sibling: {}, replace: false },
+  { sibling: { type: "stdio" }, replace: false },
+  { sibling: { alwaysLoad: false }, replace: false },
+  { sibling: remoteWithHeaders, replace: true },
+])(
+  "overwrites settings for Desktop $sibling (whole entry: $replace)",
+  async ({ sibling, replace }) => {
+    const { context, desktop } = await sharedMcp(remoteWithHeaders, sibling ?? {});
+    if (!sibling) {
+      await fs.unlink(desktop);
+    }
+    const existing = {
+      url: remote.url,
+      auth: "oauth" as const,
+      oauth: { authProfileId: "existing-profile" },
+      enabled: false,
+      toolFilter: { include: ["lookup"] },
+      requestTimeoutMs: 5000,
+    };
+    context.config.mcp = { servers: { filesystem: existing } };
+    const ctx = { ...context, overwrite: true };
+    const plan = await provider.plan(ctx);
+    const result = await provider.apply(ctx, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp?.servers?.filesystem).toEqual(
+      replace ? remoteWithHeaders : { ...existing, ...remoteWithHeaders },
+    );
+    const item = plan.items.find((entry) => entry.target === "mcp.servers.filesystem");
+    expect(item?.message).toContain(replace ? "Replace saved MCP server" : "Merge Claude settings");
+    expect(item?.message).toContain(
+      replace ? "including saved OAuth settings" : "Keep other settings",
+    );
+    expect(item?.message).not.toContain("existing-profile");
+    expect(item?.message).not.toContain(remote.url);
+    expect(item?.details?.redactValue).toBe(true);
+  },
+);
+
+it.each([
+  { existing: { url: remote.url }, overwrite: false, match: true },
+  { existing: { url: remote.url }, overwrite: true, match: true },
+  { existing: { command: "old", env: { STALE: "old" } }, overwrite: true, match: true },
+  { existing: { command: "old" }, overwrite: true, match: false },
+])(
+  "respects the destination for $existing with overwrite=$overwrite and match=$match",
+  async ({ existing, overwrite, match }) => {
+    const desired = { command: "npx" };
+    const { context } = await sharedMcp(desired, match ? desired : { command: "bunx" });
+    const peer = { command: "peer" };
+    context.config.mcp = { sessionIdleTtlMs: 60000, servers: { filesystem: existing, peer } };
+    const ctx = { ...context, overwrite };
+    const plan = await provider.plan(ctx);
+    expect(plan.summary.conflicts).toBe(overwrite ? 0 : 1);
+    const result = await provider.apply(ctx, plan);
+    expect(result.summary.errors).toBe(0);
+    expect(context.config.mcp).toEqual({
+      sessionIdleTtlMs: 60000,
+      servers: {
+        filesystem: overwrite && match ? desired : existing,
+        peer,
+        time: { command: "uvx", args: ["mcp-server-time"] },
+      },
+    });
+  },
+);
+
+it.each(["current", "draft"])(
+  "preserves a server added to the %s config after planning",
+  async (stage) => {
+    const desired = { command: "npx" };
+    const { context } = await sharedMcp(desired, desired);
+    const plan = await provider.plan(context);
+    const items = plan.items.filter((item) => item.target === "mcp.servers.filesystem");
+    expect(items.map((item) => item.status)).toEqual(["planned"]);
+    const written = vi.fn();
+    const existing = { url: remote.url };
+    const config = { mcp: { servers: { filesystem: existing } } };
+    const runtime = makeConfigRuntime(config, written).config;
+    const configRuntime = {
+      ...runtime,
+      current:
+        stage === "current" ? runtime.current : makeConfigRuntime(context.config).config.current,
+    };
+    const result = await provider.apply({ ...context, configRuntime }, { ...plan, items });
+    expect(result.items.map((item) => item.status)).toEqual(["conflict"]);
+    expect(written).not.toHaveBeenCalled();
+    expect(config.mcp.servers.filesystem).toEqual({ url: remote.url });
+  },
+);
 
 it("backs up the whole generated skill directory before overwriting it", async () => {
   const { targetDir, targetFile } = await commandFixture();

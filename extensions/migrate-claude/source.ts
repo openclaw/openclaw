@@ -190,17 +190,17 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
     archivePaths,
     ...(homeDir && (await isDirectory(homeDir)) ? { homeDir } : {}),
     ...(homeProjectsDir && (await isDirectory(homeProjectsDir)) ? { homeProjectsDir } : {}),
-    ...(projectDir ? { projectDir } : {}),
+    ...(userClaudeJsonPath ? { userClaudeJsonPath } : {}),
+    ...(desktopConfigPath ? { desktopConfigPath } : {}),
+    ...(projectDir ? { projectDir, projectMcpPath: path.join(projectDir, ".mcp.json") } : {}),
   };
   for (const [key, candidate, probe] of [
     ["userSettingsPath", userSettingsPath, exists],
     ["userLocalSettingsPath", userLocalSettingsPath, exists],
-    ["userClaudeJsonPath", userClaudeJsonPath, exists],
     ["userMemoryPath", userMemoryPath, exists],
     ["userSkillsDir", userSkillsDir, isDirectory],
     ["userCommandsDir", userCommandsDir, isDirectory],
     ["userAgentsDir", userAgentsDir, isDirectory],
-    ["desktopConfigPath", desktopConfigPath, exists],
   ] as const) {
     if (candidate && (await probe(candidate))) {
       source[key] = candidate;
@@ -211,7 +211,6 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
     for (const [key, candidate, probe] of [
       ["projectSettingsPath", path.join(projectDir, ".claude", "settings.json"), exists],
       ["projectLocalSettingsPath", path.join(projectDir, ".claude", "settings.local.json"), exists],
-      ["projectMcpPath", path.join(projectDir, ".mcp.json"), exists],
       ["projectMemoryPath", path.join(projectDir, "CLAUDE.md"), exists],
       ["projectDotClaudeMemoryPath", path.join(projectDir, ".claude", "CLAUDE.md"), exists],
       ["projectLocalMemoryPath", path.join(projectDir, "CLAUDE.local.md"), exists],
@@ -305,7 +304,7 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
     source.userSettingsPath ||
     source.userMemoryPath ||
     source.projectSettingsPath ||
-    source.projectMcpPath ||
+    (source.projectMcpPath && (await exists(source.projectMcpPath))) ||
     source.projectMemoryPath ||
     source.projectDotClaudeMemoryPath ||
     hasClaudeJsonState ||

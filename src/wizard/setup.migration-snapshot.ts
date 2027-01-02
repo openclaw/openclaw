@@ -118,7 +118,7 @@ async function hashSnapshotPath(
   hash: crypto.Hash,
   candidate: string,
   snapshotPath: string,
-  symlinks: "record" | "follow",
+  symlinks: "record" | "follow" | "follow-file",
   followedRealPaths = new Set<string>(),
 ): Promise<void> {
   let stat: import("node:fs").Stats;
@@ -154,6 +154,9 @@ async function hashSnapshotPath(
   }
   if (stat.isDirectory()) {
     hash.update(`directory:${snapshotPath}\0`);
+    if (symlinks === "follow-file") {
+      return;
+    }
     for (const entry of (await fs.readdir(candidate)).toSorted()) {
       await hashSnapshotPath(
         hash,
@@ -193,22 +196,25 @@ export async function buildSetupMigrationTargetSnapshot(params: {
 
 export async function buildSetupMigrationPlanSourceSnapshot(plan: MigrationPlan): Promise<string> {
   const hash = crypto.createHash("sha256");
-  const sources = [
-    ...new Set(
-      plan.items.flatMap((item) => {
-        const input = item.source?.trim();
-        if (!input) {
-          return [];
-        }
-        const source = path.resolve(resolveUserPath(input));
-        return path.extname(source) === ".db"
-          ? [source, `${source}-wal`, `${source}-shm`, `${source}-journal`]
-          : [source];
-      }),
-    ),
-  ].toSorted();
-  for (const [index, source] of sources.entries()) {
-    await hashSnapshotPath(hash, source, `source/${index}`, "follow");
+  function sourcePaths(candidate: string | undefined) {
+    const input = candidate?.trim();
+    if (!input) {
+      return [];
+    }
+    const source = path.resolve(resolveUserPath(input));
+    return path.extname(source) === ".db"
+      ? [source, `${source}-wal`, `${source}-shm`, `${source}-journal`]
+      : [source];
+  }
+  const items = new Set(plan.items.flatMap((item) => sourcePaths(item.source)));
+  const sources = new Set([...items, ...(plan.additionalSources ?? []).flatMap(sourcePaths)]);
+  for (const [index, source] of [...sources].toSorted().entries()) {
+    await hashSnapshotPath(
+      hash,
+      source,
+      `source/${index}`,
+      items.has(source) ? "follow" : "follow-file",
+    );
   }
   return hash.digest("hex");
 }

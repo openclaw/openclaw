@@ -6,7 +6,7 @@ import {
   markMigrationItemSkipped,
   MIGRATION_REASON_MISSING_SOURCE_OR_TARGET,
 } from "openclaw/plugin-sdk/migration";
-import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
+import { isNotFoundPathError, safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import {
@@ -40,16 +40,24 @@ export function sanitizeName(name: string): string {
 
 export async function readJsonObject(
   filePath: string | undefined,
+  consulted?: Set<string>,
 ): Promise<Record<string, unknown>> {
-  const opened = filePath
-    ? await fs
-        .realpath(filePath)
-        .then((resolvedPath) => readRegularFile({ filePath: resolvedPath }))
-        .catch(() => undefined)
-    : undefined;
+  if (!filePath) {
+    return {};
+  }
+  const opened = await fs
+    .realpath(filePath)
+    .then((resolvedPath) => readRegularFile({ filePath: resolvedPath }))
+    .catch((error: unknown) => {
+      if (isNotFoundPathError(error)) {
+        consulted?.add(filePath);
+      }
+      return undefined;
+    });
   if (!opened) {
     return {};
   }
+  consulted?.add(filePath);
   const content = decodeUtf8Input(
     opened.buffer,
     `Claude configuration file ${filePath} (re-save or re-encode it as UTF-8, then rerun the migration)`,

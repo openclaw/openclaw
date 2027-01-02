@@ -31,6 +31,7 @@ import type {
   MigrationProviderContext,
 } from "./plugin-entry.js";
 
+export { canonicalizeConfiguredMcpServer } from "../config/mcp-config-normalize.js";
 export type { MigrationApplyResult, MigrationItem } from "./plugin-entry.js";
 
 export type PlannedMigrationTargets = {

@@ -1,77 +1,99 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   createMigrationItem,
   summarizeMigrationItems,
   createMigrationConfigPatchItem,
   createMigrationManualItem,
   hasMigrationConfigPatchConflict,
-  MIGRATION_REASON_TARGET_EXISTS,
+  isSafeMigrationConfigPath,
 } from "openclaw/plugin-sdk/migration";
-import { resolvePlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  canonicalizeConfiguredMcpServer,
+  resolvePlannedMigrationTargets,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type {
   MigrationItem,
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asNonArrayRecord,
+  isRecord,
+  readNonBlankString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
 import { buildSkillItems } from "./skills.js";
 import { discoverClaudeSource, hasClaudeSource, type ClaudeSource } from "./source.js";
 
-type MappedMcpSource = {
+type McpServer = Record<string, unknown>;
+
+type McpDefinition = {
   sourceId: string;
   sourceLabel: string;
   sourcePath: string;
-  servers: Record<string, unknown>;
+  value: McpServer;
+  unsupported: McpServer;
 };
 
-function mapMcpServers(raw: unknown): Record<string, unknown> | undefined {
-  if (!isRecord(raw)) {
-    return undefined;
+const mcpFields = new Set([
+  "command",
+  "args",
+  "env",
+  "cwd",
+  "workingDirectory",
+  "url",
+  "type",
+  "transport",
+  "headers",
+  "connectionTimeoutMs",
+]);
+
+function withMcpDefaults(server: McpServer): McpServer {
+  if (typeof server.command === "string" && server.url === undefined) {
+    return { transport: "stdio", args: [], env: {}, ...server };
   }
-  const mapped: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(raw)) {
-    if (!name.trim() || !isRecord(value)) {
-      continue;
-    }
-    const next: Record<string, unknown> = {};
-    for (const key of [
-      "command",
-      "args",
-      "env",
-      "cwd",
-      "workingDirectory",
-      "url",
-      "type",
-      "transport",
-      "headers",
-      "connectionTimeoutMs",
-    ]) {
-      if (value[key] !== undefined) {
-        next[key] = value[key];
-      }
-    }
-    if (Object.keys(next).length > 0) {
-      mapped[name] = next;
-    }
-  }
-  return Object.keys(mapped).length > 0 ? mapped : undefined;
+  return typeof server.url === "string" ? { transport: "sse", headers: {}, ...server } : server;
 }
 
-async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[]> {
-  const sources: MappedMcpSource[] = [];
+function comparableMcpSettings({ value, unsupported }: McpDefinition) {
+  return { settings: withMcpDefaults(value), unsupported };
+}
+
+async function collectMcpSources(source: ClaudeSource, additionalSources: Set<string>) {
+  const sources = new Map<string, McpDefinition[]>();
   const add = (
     sourceId: string,
     sourceLabel: string,
     sourcePath: string | undefined,
     raw: unknown,
   ) => {
-    const servers = mapMcpServers(raw);
-    if (servers && sourcePath) {
-      sources.push({ sourceId, sourceLabel, sourcePath, servers });
+    if (!sourcePath || !isRecord(raw)) {
+      return;
+    }
+    for (const [name, settings] of Object.entries(raw)) {
+      if (!name.trim() || !isRecord(settings)) {
+        continue;
+      }
+      const fields = Object.entries(settings);
+      const entry = {
+        sourceId,
+        sourceLabel,
+        sourcePath,
+        value: canonicalizeConfiguredMcpServer(
+          Object.fromEntries(fields.filter(([key]) => mcpFields.has(key))),
+        ),
+        unsupported: Object.fromEntries(fields.filter(([key]) => !mcpFields.has(key))),
+      };
+      const group = sources.get(name);
+      if (group) {
+        group.push(entry);
+      } else {
+        sources.set(name, [entry]);
+      }
     }
   };
-  const projectMcp = await readJsonObject(source.projectMcpPath);
+  const projectMcp = await readJsonObject(source.projectMcpPath, additionalSources);
   add(
     "project-mcp",
     "project .mcp.json",
@@ -79,7 +101,7 @@ async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[
     projectMcp.mcpServers ?? projectMcp,
   );
 
-  const claudeJson = await readJsonObject(source.userClaudeJsonPath);
+  const claudeJson = await readJsonObject(source.userClaudeJsonPath, additionalSources);
   add(
     "user-claude-json",
     `user ${source.userClaudeJsonPath}`,
@@ -99,7 +121,7 @@ async function collectMcpSources(source: ClaudeSource): Promise<MappedMcpSource[
     );
   }
 
-  const desktopConfig = await readJsonObject(source.desktopConfigPath);
+  const desktopConfig = await readJsonObject(source.desktopConfigPath, additionalSources);
   add("desktop", "Claude Desktop config", source.desktopConfigPath, desktopConfig.mcpServers);
   return sources;
 }
@@ -134,7 +156,8 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
   const targets = resolvePlannedMigrationTargets(ctx);
   const items: MigrationItem[] = [];
-  const skillWarnings: string[] = [];
+  const sourceWarnings: string[] = [];
+  const additionalSources = new Set<string>();
   const memoryOnly =
     ctx.itemKinds !== undefined &&
     ctx.itemKinds.length > 0 &&
@@ -148,37 +171,83 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     })),
   );
   if (!memoryOnly) {
-    const mcpSources = await collectMcpSources(source);
-    const counts = new Map<string, number>();
-    for (const mcpSource of mcpSources) {
-      for (const name of Object.keys(mcpSource.servers)) {
-        counts.set(name, (counts.get(name) ?? 0) + 1);
-      }
-    }
-    for (const mcpSource of mcpSources) {
-      for (const [name, value] of Object.entries(mcpSource.servers)) {
-        const patch = { [name]: value };
-        const duplicate = (counts.get(name) ?? 0) > 1;
-        const conflict =
-          duplicate ||
-          (!ctx.overwrite &&
-            hasMigrationConfigPatchConflict(ctx.config, ["mcp", "servers"], patch));
-        items.push(
-          createMigrationConfigPatchItem({
-            id: `config:mcp-server:${sanitizeName(mcpSource.sourceId)}:${sanitizeName(name)}`,
-            source: mcpSource.sourcePath,
-            target: `mcp.servers.${name}`,
-            path: ["mcp", "servers"],
-            value: patch,
-            message: `Import Claude MCP server "${name}" from ${mcpSource.sourceLabel}.`,
-            conflict,
-            reason: duplicate
-              ? `multiple Claude MCP sources define "${name}"`
-              : MIGRATION_REASON_TARGET_EXISTS,
-            details: { sourceLabel: mcpSource.sourceLabel },
-          }),
+    for (const [name, definitions] of await collectMcpSources(source, additionalSources)) {
+      const [first, ...others] = definitions.filter(({ value }) => Object.keys(value).length > 0);
+      const omitted = new Set(definitions.flatMap(({ unsupported }) => Object.keys(unsupported)));
+      if (omitted.size) {
+        const labels = ["timeout", "alwaysLoad", "oauth", "headersHelper"].filter((key) =>
+          omitted.has(key),
+        );
+        if (labels.length < omitted.size) {
+          labels.push("other unsupported fields");
+        }
+        sourceWarnings.push(
+          `Review "${name}" in Claude. OpenClaw skips ${labels.join(", ")} for this MCP server.`,
         );
       }
+      if (!first) {
+        continue;
+      }
+      additionalSources.delete(first.sourcePath);
+      const path = ["mcp", "servers"];
+      const supported = isSafeMigrationConfigPath([...path, name]);
+      const settings = comparableMcpSettings(first);
+      const saved =
+        supported && ctx.overwrite && others.length === 0
+          ? ctx.config.mcp?.servers?.[name]
+          : undefined;
+      let reason: string | undefined;
+      let recommendation: string | undefined;
+      if (!supported) {
+        reason = `OpenClaw migration cannot import an MCP server named "${name}". Rename it in Claude and retry.`;
+      } else if (
+        others.some((other) => !isDeepStrictEqual(comparableMcpSettings(other), settings))
+      ) {
+        const recovery = "Add the one you want with openclaw mcp set.";
+        recommendation = `The settings for "${name}" differ. ${recovery}`;
+        reason = `Claude MCP server "${name}" was not imported because its settings differ between ${[first, ...others].map(({ sourceLabel }) => sourceLabel).join(" and ")}. ${recovery}`;
+      } else if (
+        (readNonBlankString(saved?.url) && readNonBlankString(first.value.command)) ||
+        (readNonBlankString(saved?.command) && readNonBlankString(first.value.url))
+      ) {
+        reason = `Importing "${name}" would combine a local command and a remote URL. Use openclaw mcp set to replace the saved server.`;
+      }
+      if (reason) {
+        items.push(
+          createMigrationManualItem({
+            id: `manual:mcp-server:${sanitizeName(name)}`,
+            source: first.sourcePath,
+            message: reason,
+            recommendation: recommendation ?? reason,
+          }),
+        );
+        continue;
+      }
+      const patch = { [name]: first.value };
+      const exists = hasMigrationConfigPatchConflict(ctx.config, path, patch);
+      const matchedMultipleSources = others.length > 0;
+      let message = `Import Claude MCP server "${name}" from ${first.sourceLabel}.`;
+      if (ctx.overwrite && exists) {
+        message = matchedMultipleSources
+          ? `Replace saved MCP server "${name}" in full. This removes settings missing from Claude, including saved OAuth settings.`
+          : `Merge Claude settings into saved MCP server "${name}". Keep other settings.`;
+      }
+      items.push(
+        createMigrationConfigPatchItem({
+          id: `config:mcp-server:${sanitizeName(first.sourceId)}:${sanitizeName(name)}`,
+          source: first.sourcePath,
+          target: `mcp.servers.${name}`,
+          path,
+          value: patch,
+          message,
+          conflict: !ctx.overwrite && exists,
+          details: {
+            sourceLabel: first.sourceLabel,
+            redactValue: true,
+            ...(matchedMultipleSources ? { matchedMultipleSources } : {}),
+          },
+        }),
+      );
     }
 
     for (const settingsPath of [
@@ -223,7 +292,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
         source,
         targets,
         overwrite: ctx.overwrite,
-        warnings: skillWarnings,
+        warnings: sourceWarnings,
       })),
     );
     for (const archivePath of source.archivePaths) {
@@ -258,7 +327,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
 
   const warnings = [
-    ...skillWarnings,
+    ...sourceWarnings,
     ...(items.some((item) => item.status === "conflict")
       ? [
           "Conflicts were found. Re-run with --overwrite to replace conflicting targets after item-level backups.",
@@ -277,6 +346,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
     providerId: "claude",
     source: source.root,
     target: targets.workspaceDir,
+    ...(additionalSources.size ? { additionalSources: [...additionalSources] } : {}),
     summary: summarizeMigrationItems(items),
     items,
     warnings,

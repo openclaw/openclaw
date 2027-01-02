@@ -97,7 +97,7 @@ class MigrationConfigPatchConflictError extends Error {
 
 const MIGRATION_REASON_UNSAFE_CONFIG_PATCH_PATH = "unsafe config patch path";
 
-function isSafeMigrationConfigPath(path: readonly string[]): boolean {
+export function isSafeMigrationConfigPath(path: readonly string[]): boolean {
   return (
     path.length > 0 && path.every((segment) => segment.length > 0 && !isBlockedObjectKey(segment))
   );
@@ -254,6 +254,7 @@ export function resolveMigrationConfigRuntime(ctx: MigrationProviderContext) {
 export async function applyMigrationConfigPatchItem(
   ctx: MigrationProviderContext,
   item: MigrationItem,
+  options?: { onOverwrite: "replace-entries" },
 ): Promise<MigrationItem> {
   if (item.status !== "planned") {
     return item;
@@ -262,7 +263,14 @@ export async function applyMigrationConfigPatchItem(
   if (!details) {
     return markMigrationItemError(item, "missing config patch");
   }
-  if (!isSafeMigrationConfigPath(details.path)) {
+  const entries =
+    options?.onOverwrite === "replace-entries" && isRecord(details.value)
+      ? details.value
+      : undefined;
+  if (
+    !isSafeMigrationConfigPath(details.path) ||
+    (entries && Object.keys(entries).some(isBlockedObjectKey))
+  ) {
     return markMigrationItemError(item, MIGRATION_REASON_UNSAFE_CONFIG_PATCH_PATH);
   }
   const configApi = resolveMigrationConfigRuntime(ctx);
@@ -284,7 +292,15 @@ export async function applyMigrationConfigPatchItem(
         if (!ctx.overwrite && hasMigrationConfigPatchConflict(draft, details.path, details.value)) {
           throw new MigrationConfigPatchConflictError(MIGRATION_REASON_TARGET_EXISTS);
         }
-        writeMigrationConfigPath(draft as Record<string, unknown>, details.path, details.value);
+        const root = draft as Record<string, unknown>;
+        if (ctx.overwrite && entries) {
+          const current = readMigrationConfigPath(root, details.path);
+          if (isRecord(current)) {
+            Object.assign(current, cloneMigrationConfigValue(entries));
+            return;
+          }
+        }
+        writeMigrationConfigPath(root, details.path, details.value);
       },
     });
     return { ...item, status: "migrated" };
@@ -340,7 +356,9 @@ function redactMigrationValueInternal(value: unknown, seen: WeakSet<object>): un
   const record = value as Record<string, unknown>;
   const next: Record<string, unknown> = {};
   const redactSensitiveDetailsValue =
-    record.sensitive === true && isRecord(record.details) && Object.hasOwn(record.details, "value");
+    isRecord(record.details) &&
+    (record.sensitive === true || record.details.redactValue === true) &&
+    Object.hasOwn(record.details, "value");
   for (const [key, entry] of Object.entries(record)) {
     if (key === "details" && redactSensitiveDetailsValue && isRecord(entry)) {
       const details = redactMigrationValueInternal(entry, seen);
