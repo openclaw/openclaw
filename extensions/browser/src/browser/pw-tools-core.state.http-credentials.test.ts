@@ -1,225 +1,99 @@
 import type { Browser, BrowserContext } from "playwright-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  getFenceHttpCredentials,
-  hasFenceHttpCredentials,
-  markRelayBrowser,
-  onChange,
-} from "./pw-session-http-auth.js";
-
-const stateMocks = vi.hoisted(() => ({
-  ensurePageState: vi.fn<() => Record<string, unknown>>(),
-  getPageForTargetId: vi.fn<() => Promise<unknown>>(),
-}));
-
-vi.mock("./pw-session.js", () => ({
-  ensurePageState: stateMocks.ensurePageState,
-  getPageForTargetId: stateMocks.getPageForTargetId,
-}));
-
+import { describe, expect, it, vi } from "vitest";
+import * as httpAuth from "./pw-session-http-auth.js";
 import { setHttpCredentialsViaPlaywright } from "./pw-tools-core.state.js";
 
-const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9222", targetId: "tab-1" };
+const getPageForTargetId = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
+vi.mock("./pw-session.js", () => ({ ensurePageState: vi.fn(), getPageForTargetId }));
 
-function createContextFixture(options: { relay?: boolean; includeBrowserMethod?: boolean } = {}) {
-  const browser = {} as Browser;
-  if (options.relay) {
-    markRelayBrowser(browser);
-  }
-  const setHTTPCredentials = vi.fn<
-    (credentials: { username: string; password: string } | null) => Promise<void>
-  >(async () => {});
-  const context = {
-    setHTTPCredentials,
-    ...(options.includeBrowserMethod === false ? {} : { browser: () => browser }),
+type Cred = httpAuth.FenceHttpCredentials;
+const c = (username: string, password: string) => ({ username, password });
+const [a1, p0, n1, b2] = [c("a", "1"), c("p", "0"), c("n", "1"), c("b", "2")];
+const run = (opts: { username?: string; password?: string; clear?: boolean }) =>
+  setHttpCredentialsViaPlaywright({ cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9222", ...opts });
+const failOnce = (m: string) => vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error(m));
+function pauseWhen(cond: (v?: Cred | null) => boolean) {
+  const [gate, hit] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const hook = async (v?: Cred | null) => {
+    if (cond(v)) {
+      hit.resolve();
+      await gate.promise;
+    }
   };
-  const page = { context: () => context };
-  stateMocks.getPageForTargetId.mockResolvedValue(page);
-  return {
-    browser,
-    context: context as unknown as BrowserContext,
-    setHTTPCredentials,
-  };
+  return { hit: hit.promise, release: gate.resolve, hook };
 }
+function setup(opts: { relay?: boolean; noBrowser?: boolean } = {}) {
+  const browser = {} as Browser;
+  if (opts.relay) {
+    httpAuth.markRelayBrowser(browser);
+  }
+  const setPw = vi.fn<(v: Cred | null) => Promise<void>>().mockResolvedValue(undefined);
+  const ctx = { setHTTPCredentials: setPw, ...(opts.noBrowser ? {} : { browser: () => browser }) };
+  getPageForTargetId.mockResolvedValue({ context: () => ctx });
+  return { ctx: ctx as unknown as BrowserContext, setPw };
+}
+const withHook = (ctx: BrowserContext, fn: () => Promise<void>, body: () => Promise<unknown>) => {
+  const stop = httpAuth.onChange(ctx, fn);
+  return body().finally(stop);
+};
+const failHook = (ctx: BrowserContext, m: string, o: Parameters<typeof run>[0]) =>
+  withHook(ctx, failOnce(m), () => expect(run(o)).rejects.toThrow(m));
 
 describe("setHttpCredentialsViaPlaywright", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    stateMocks.ensurePageState.mockReturnValue({});
+  it.each([
+    { label: "direct CDP", opts: {}, calls: [[a1], [null]] },
+    { label: "contexts without browser()", opts: { noBrowser: true }, calls: [[a1], [null]] },
+    { label: "extension relay", opts: { relay: true }, calls: [] },
+  ])("syncs credentials for $label", async ({ opts, calls }) => {
+    const { ctx, setPw } = setup(opts);
+    await run(a1);
+    expect(httpAuth.getFenceHttpCredentials(ctx)).toStrictEqual(a1);
+    await run({ clear: true });
+    expect(httpAuth.hasFenceHttpCredentials(ctx)).toBe(false);
+    expect(setPw.mock.calls).toStrictEqual(calls);
   });
 
-  it("updates both Playwright and fence credentials on direct CDP connections", async () => {
-    const fixture = createContextFixture();
-
-    await setHttpCredentialsViaPlaywright({
-      ...target,
-      username: "alice",
-      password: "secret",
-    });
-    expect(fixture.setHTTPCredentials).toHaveBeenCalledOnce();
-    expect(fixture.setHTTPCredentials).toHaveBeenCalledWith({
-      username: "alice",
-      password: "secret",
-    });
-    expect(getFenceHttpCredentials(fixture.context)).toStrictEqual({
-      username: "alice",
-      password: "secret",
-    });
-
-    await setHttpCredentialsViaPlaywright({ ...target, clear: true });
-    expect(fixture.setHTTPCredentials).toHaveBeenCalledTimes(2);
-    expect(fixture.setHTTPCredentials).toHaveBeenLastCalledWith(null);
-    expect(hasFenceHttpCredentials(fixture.context)).toBe(false);
+  it("validates username, errors, and rolls back on fence sync failure", async () => {
+    const { ctx, setPw } = setup();
+    await expect(run({ password: "x" })).rejects.toThrow("username is required");
+    expect(setPw).not.toHaveBeenCalled();
+    setPw.mockRejectedValueOnce(new Error("pw fail"));
+    await expect(run(a1)).rejects.toThrow("pw fail");
+    await failHook(ctx, "sync fail", a1);
+    await run(p0);
+    await failHook(ctx, "sync fail", n1);
+    expect(httpAuth.getFenceHttpCredentials(ctx)).toStrictEqual(p0);
+    await failHook(ctx, "clear fail", { clear: true });
+    expect(setPw.mock.calls).toStrictEqual([[a1], [a1], [null], [p0], [n1], [p0], [null]]);
+    expect(httpAuth.hasFenceHttpCredentials(ctx)).toBe(false);
   });
 
-  it("updates only fence credentials on extension relay browsers", async () => {
-    const fixture = createContextFixture({ relay: true });
-
-    await setHttpCredentialsViaPlaywright({
-      ...target,
-      username: "relay-user",
-      password: "relay-password",
+  it("serializes overlapping direct-CDP clear/set and rollback/set transactions", async () => {
+    const { ctx, setPw } = setup();
+    await run(p0);
+    const b1 = pauseWhen(() => !httpAuth.hasFenceHttpCredentials(ctx));
+    await withHook(ctx, b1.hook, async () => {
+      const pClear = run({ clear: true });
+      await b1.hit;
+      const pSet = run(n1);
+      await Promise.resolve();
+      expect(setPw.mock.calls).toStrictEqual([[p0]]);
+      b1.release();
+      await Promise.all([pClear, pSet]);
     });
-    expect(fixture.setHTTPCredentials).not.toHaveBeenCalled();
-    expect(getFenceHttpCredentials(fixture.context)).toStrictEqual({
-      username: "relay-user",
-      password: "relay-password",
+    const rb = pauseWhen((v) => setPw.mock.calls.length === 5 && v?.username === "n");
+    setPw.mockImplementation(rb.hook);
+    await withHook(ctx, failOnce("set A fail"), async () => {
+      const pA = run(a1);
+      await rb.hit;
+      const pB = run(b2);
+      await Promise.resolve();
+      expect(setPw.mock.calls).toHaveLength(5);
+      rb.release();
+      await expect(pA).rejects.toThrow("set A fail");
+      await expect(pB).resolves.toBeUndefined();
     });
-
-    await setHttpCredentialsViaPlaywright({ ...target, clear: true });
-    expect(fixture.setHTTPCredentials).not.toHaveBeenCalled();
-    expect(hasFenceHttpCredentials(fixture.context)).toBe(false);
-  });
-
-  it("validates username before mutating Playwright or fence credentials", async () => {
-    const fixture = createContextFixture();
-
-    await expect(
-      setHttpCredentialsViaPlaywright({ ...target, password: "only-password" }),
-    ).rejects.toThrow("username is required (or set clear=true)");
-    expect(fixture.setHTTPCredentials).not.toHaveBeenCalled();
-    expect(hasFenceHttpCredentials(fixture.context)).toBe(false);
-  });
-
-  it("rolls back Playwright and fence credentials when fence sync fails on set", async () => {
-    const fixture = createContextFixture();
-    await setHttpCredentialsViaPlaywright({
-      ...target,
-      username: "initial",
-      password: "old",
-    });
-
-    const listener = vi
-      .fn<() => Promise<void>>()
-      .mockRejectedValueOnce(new Error("fence update failed"))
-      .mockResolvedValue(undefined);
-    const stop = onChange(fixture.context, listener);
-    try {
-      await expect(
-        setHttpCredentialsViaPlaywright({
-          ...target,
-          username: "replacement",
-          password: "new",
-        }),
-      ).rejects.toThrow("fence update failed");
-    } finally {
-      stop();
-    }
-
-    expect(fixture.setHTTPCredentials.mock.calls).toStrictEqual([
-      [{ username: "initial", password: "old" }],
-      [{ username: "replacement", password: "new" }],
-      [{ username: "initial", password: "old" }],
-    ]);
-    expect(getFenceHttpCredentials(fixture.context)).toStrictEqual({
-      username: "initial",
-      password: "old",
-    });
-  });
-
-  it("rolls back Playwright credentials to null when initial set fails in fence sync", async () => {
-    const fixture = createContextFixture();
-    const listener = vi
-      .fn<() => Promise<void>>()
-      .mockRejectedValueOnce(new Error("initial fence failure"))
-      .mockResolvedValue(undefined);
-    const stop = onChange(fixture.context, listener);
-    try {
-      await expect(
-        setHttpCredentialsViaPlaywright({
-          ...target,
-          username: "alice",
-          password: "secret",
-        }),
-      ).rejects.toThrow("initial fence failure");
-    } finally {
-      stop();
-    }
-
-    expect(fixture.setHTTPCredentials.mock.calls).toStrictEqual([
-      [{ username: "alice", password: "secret" }],
-      [null],
-    ]);
-    expect(hasFenceHttpCredentials(fixture.context)).toBe(false);
-  });
-
-  it("clears Playwright credentials and keeps fence cleared on clear failure", async () => {
-    const fixture = createContextFixture();
-    await setHttpCredentialsViaPlaywright({
-      ...target,
-      username: "alice",
-      password: "secret",
-    });
-
-    const stop = onChange(
-      fixture.context,
-      vi.fn<() => Promise<void>>().mockRejectedValue(new Error("clear sync failed")),
-    );
-    try {
-      await expect(setHttpCredentialsViaPlaywright({ ...target, clear: true })).rejects.toThrow(
-        "clear sync failed",
-      );
-    } finally {
-      stop();
-    }
-
-    expect(fixture.setHTTPCredentials).toHaveBeenLastCalledWith(null);
-    expect(hasFenceHttpCredentials(fixture.context)).toBe(false);
-  });
-
-  it("does not mutate fence credentials when context.setHTTPCredentials fails", async () => {
-    const fixture = createContextFixture();
-    fixture.setHTTPCredentials.mockRejectedValueOnce(new Error("playwright auth failed"));
-
-    await expect(
-      setHttpCredentialsViaPlaywright({
-        ...target,
-        username: "alice",
-        password: "secret",
-      }),
-    ).rejects.toThrow("playwright auth failed");
-    expect(hasFenceHttpCredentials(fixture.context)).toBe(false);
-  });
-
-  it("handles mock contexts that do not implement browser()", async () => {
-    const fixture = createContextFixture({ includeBrowserMethod: false });
-
-    await setHttpCredentialsViaPlaywright({
-      ...target,
-      username: "mock-user",
-      password: "mock-password",
-    });
-    expect(fixture.setHTTPCredentials).toHaveBeenCalledWith({
-      username: "mock-user",
-      password: "mock-password",
-    });
-    expect(getFenceHttpCredentials(fixture.context)).toStrictEqual({
-      username: "mock-user",
-      password: "mock-password",
-    });
-
-    await setHttpCredentialsViaPlaywright({ ...target, clear: true });
-    expect(fixture.setHTTPCredentials).toHaveBeenLastCalledWith(null);
-    expect(hasFenceHttpCredentials(fixture.context)).toBe(false);
+    expect(setPw.mock.calls).toStrictEqual([[p0], [null], [n1], [a1], [n1], [b2]]);
+    expect(httpAuth.getFenceHttpCredentials(ctx)).toStrictEqual(b2);
   });
 });

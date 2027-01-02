@@ -1037,61 +1037,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
     60_000,
   );
 
-  async function startBasicAuthServer(
-    expectedUser: string | null,
-    expectedPass: string | null,
-    label: string,
-  ) {
-    const expectedAuth =
-      expectedUser !== null && expectedPass !== null
-        ? `Basic ${Buffer.from(`${expectedUser}:${expectedPass}`).toString("base64")}`
-        : null;
-    let requests = 0;
-    let withAuth = 0;
-    let authorized = 0;
-    const server = http.createServer((req, res) => {
-      if (req.url === "/favicon.ico") {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      requests += 1;
-      if (req.headers.authorization) {
-        withAuth += 1;
-      }
-      if (expectedAuth === null || req.headers.authorization === expectedAuth) {
-        if (expectedAuth !== null) {
-          authorized += 1;
-        }
-        res.writeHead(200, { "content-type": "text/html" });
-        res.end(`<title>${label}</title><main id="status">ok:${label}</main>`);
-        return;
-      }
-      res.writeHead(401, {
-        "www-authenticate": `Basic realm="${label}"`,
-        "content-type": "text/html",
-      });
-      res.end(`<title>denied:${label}</title><main id="status">denied:${label}</main>`);
-    });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error(`Basic auth server did not bind a TCP port for ${label}`);
-    }
-    return {
-      url: `http://127.0.0.1:${address.port}/`,
-      stats: () => ({ requests, withAuth, authorized }),
-      close: async () => {
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        });
-      },
-    };
-  }
-
   it.each(["owned", "borrowed"] as const)(
     "clicks in a background tab through the %s relay",
     async (topology) => {
@@ -1106,70 +1051,62 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   it.each(["owned", "borrowed"] as const)(
     "authenticates HTTP Basic auth pages through the %s relay",
     async (topology) => {
-      const beforeFence = await startBasicAuthServer("alice", "before-secret", "before-fence");
-      const afterFence = await startBasicAuthServer("bob", "after-secret", "after-fence");
-      const plain = await startBasicAuthServer(null, null, "plain");
-      const reEnabled = await startBasicAuthServer("carol", "re-enabled-secret", "re-enabled");
-      const afterClear = await startBasicAuthServer("carol", "re-enabled-secret", "after-clear");
-      const wrongPassword = await startBasicAuthServer("bob", "expected-secret", "wrong-pass");
-      const expectAuthRejected = (response: BrowserDispatchResponse) => {
-        expect(response.status, JSON.stringify(response.body)).toBe(500);
-        const error = (response.body as { error?: string }).error ?? "";
-        expect(error).not.toContain("Fetch interception is owned by another session");
-      };
-      try {
-        await withRelayProbe(topology, async ({ evaluate, dispatch }) => {
-          const readStatus = () => evaluate("document.querySelector('#status')?.textContent");
-
-          expectSuccess(
-            await dispatch("/set/credentials", { username: "alice", password: "before-secret" }),
-          );
-          expectSuccess(await dispatch("/navigate", { url: beforeFence.url }));
-          expect(await readStatus()).toBe("ok:before-fence");
-          expect(beforeFence.stats().authorized).toBe(1);
-
-          expectSuccess(
-            await dispatch("/set/credentials", { username: "bob", password: "after-secret" }),
-          );
-          expectSuccess(await dispatch("/navigate", { url: afterFence.url }));
-          expect(await readStatus()).toBe("ok:after-fence");
-          expect(afterFence.stats().authorized).toBe(1);
-
-          expectSuccess(await dispatch("/set/credentials", { clear: true }));
-          expectSuccess(await dispatch("/navigate", { url: plain.url }));
-          expect(await readStatus()).toBe("ok:plain");
-
-          expectSuccess(
-            await dispatch("/set/credentials", {
-              username: "carol",
-              password: "re-enabled-secret",
-            }),
-          );
-          expectSuccess(await dispatch("/navigate", { url: reEnabled.url }));
-          expect(await readStatus()).toBe("ok:re-enabled");
-          expect(reEnabled.stats().authorized).toBe(1);
-
-          expectSuccess(
-            await dispatch("/set/credentials", { username: "bob", password: "wrong-secret" }),
-          );
-          expectSuccess(await dispatch("/navigate", { url: wrongPassword.url }));
-          expect(await readStatus()).toBe("denied:wrong-pass");
-          expect(wrongPassword.stats()).toEqual({ requests: 2, withAuth: 1, authorized: 0 });
-
-          expectSuccess(await dispatch("/set/credentials", { clear: true }));
-          expectAuthRejected(await dispatch("/navigate", { url: afterClear.url }));
-          expect(afterClear.stats()).toEqual({ requests: 1, withAuth: 0, authorized: 0 });
+      const startServer = async (expected: readonly [string, string] | null, label: string) => {
+        const auth = expected && `Basic ${Buffer.from(expected.join(":")).toString("base64")}`;
+        const stats = { requests: 0, withAuth: 0, authorized: 0 };
+        const server = http.createServer((req, res) => {
+          if (req.url === "/favicon.ico") {
+            res.writeHead(404).end();
+            return;
+          }
+          const ok = !auth || req.headers.authorization === auth;
+          stats.requests += 1;
+          stats.withAuth += Number(Boolean(req.headers.authorization));
+          stats.authorized += Number(ok && Boolean(auth));
+          const body = `${ok ? "ok" : "denied"}:${label}`;
+          res.writeHead(ok ? 200 : 401, {
+            "content-type": "text/html",
+            ...(ok ? {} : { "www-authenticate": `Basic realm="${label}"` }),
+          });
+          res.end(`<title>${body}</title><main id="status">${body}</main>`);
         });
-      } finally {
-        await Promise.all([
-          beforeFence.close(),
-          afterFence.close(),
-          plain.close(),
-          reEnabled.close(),
-          afterClear.close(),
-          wrongPassword.close(),
-        ]);
-      }
+        await new Promise<void>((r) => {
+          server.listen(0, "127.0.0.1", r);
+        });
+        onTestFinished(() => {
+          server.closeAllConnections();
+          return new Promise<void>((r) => {
+            server.close(() => r());
+          });
+        });
+        return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, stats };
+      };
+      await withRelayProbe(topology, async ({ evaluate, dispatch }) => {
+        const readStatus = () => evaluate("document.querySelector('#status')?.textContent");
+        const badStats = { requests: 2, withAuth: 1, authorized: 0 };
+        for (const [srvCreds, send, label, ok, expected] of [
+          [["alice", "s1"], ["alice", "s1"], "before-fence", true, { authorized: 1 }],
+          [["bob", "s2"], ["bob", "s2"], "after-fence", true, { authorized: 1 }],
+          [null, null, "plain", true, { authorized: 0 }],
+          [["carol", "s3"], ["carol", "s3"], "re-enabled", true, { authorized: 1 }],
+          [["bob", "expected"], ["bob", "wrong"], "wrong-pass", false, badStats],
+        ] as const) {
+          const srv = await startServer(srvCreds, label);
+          const body = send ? { username: send[0], password: send[1] } : { clear: true };
+          expectSuccess(await dispatch("/set/credentials", body));
+          expectSuccess(await dispatch("/navigate", { url: srv.url }));
+          expect(await readStatus()).toBe(`${ok ? "ok" : "denied"}:${label}`);
+          expect(srv.stats).toMatchObject(expected);
+        }
+        const afterClear = await startServer(["carol", "s3"], "after-clear");
+        expectSuccess(await dispatch("/set/credentials", { clear: true }));
+        const rejected = await dispatch("/navigate", { url: afterClear.url });
+        expect(rejected.status, JSON.stringify(rejected.body)).toBe(500);
+        expect((rejected.body as { error?: string }).error ?? "").not.toContain(
+          "Fetch interception is owned by another session",
+        );
+        expect(afterClear.stats).toStrictEqual({ requests: 1, withAuth: 0, authorized: 0 });
+      });
     },
     60_000,
   );

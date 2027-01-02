@@ -16,7 +16,7 @@ import { isLoopbackHost, isWebSocketUrl, openCdpWebSocket } from "./cdp.helpers.
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
-import { markRelayBrowser } from "./pw-session-http-auth.js";
+import { createCdpContextGuard, markRelayBrowser } from "./pw-session-http-auth.js";
 type CdpSocketLookup = typeof dnsLookupCb;
 const FIRST_INTERNAL_COMMAND_ID = -10_000;
 const MAX_DIAGNOSTIC_TARGETS = 3;
@@ -144,6 +144,7 @@ export async function connectOverCdpTransport(
   let versionCommandId: number | undefined;
   let windowsBrowser = false;
   let isExtensionRelay = false;
+  const cdpAuth = createCdpContextGuard();
   const pageTargetIdsBySession = new Map<string, string>();
   const pendingTargetCommands = new Map<number, string>();
   let trackInitializationCommands = true;
@@ -166,6 +167,7 @@ export async function connectOverCdpTransport(
       networkLog.clear();
       observationSources.clear();
       normalizer?.clear();
+      cdpAuth.clear();
       if (onClose) {
         onClose(reason);
         return;
@@ -240,6 +242,9 @@ export async function connectOverCdpTransport(
           versionCommandId = id;
         }
         let outgoing = message;
+        if (command && !(isExtensionRelay || opts.noDefaults)) {
+          outgoing = cdpAuth.guardSend(command, sessionId, outgoing);
+        }
         if (opts.downloadDir && method === "Browser.setDownloadBehavior") {
           const params = { ...asOptionalRecord(command?.params), downloadPath: opts.downloadDir };
           outgoing = { ...command, params };
@@ -338,6 +343,7 @@ export async function connectOverCdpTransport(
             }
             const method = readStringField(parsed, "method");
             const params = asOptionalRecord(parsed.params);
+            cdpAuth.observe(method, params);
             if (trackInitializationCommands && method === "Target.attachedToTarget") {
               const sessionId = readStringField(params, "sessionId");
               const targetInfo = asOptionalRecord(params?.targetInfo);
@@ -383,6 +389,8 @@ export async function connectOverCdpTransport(
     });
     if (isExtensionRelay || opts.noDefaults) {
       markRelayBrowser(browser);
+    } else {
+      cdpAuth.bind(browser);
     }
     cdpNetworkLogs.set(browser, networkLog);
     if (opts.downloadDir) {

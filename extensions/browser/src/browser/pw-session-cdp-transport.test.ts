@@ -5,7 +5,7 @@ import { chromium, type BrowserContext, type ConnectOverCDPTransport } from "pla
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openCdpWebSocket } from "./cdp.helpers.js";
 import { connectOverCdpTransport } from "./pw-session-cdp-transport.js";
-import { usesExtensionRelay } from "./pw-session-http-auth.js";
+import { setFenceHttpCredentials, usesExtensionRelay } from "./pw-session-http-auth.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/runtime-env", { spy: true });
@@ -141,47 +141,43 @@ it("gives Windows Chrome a Windows download path from WSL2", async () => {
 });
 
 it.each([
-  {
-    label: "marks extension relay browsers identified by Browser.getVersion revision",
-    revision: "openclaw-extension-relay",
-    noDefaults: false,
-    expectedRelay: true,
-  },
-  {
-    label: "marks noDefaults connections as extension relay browsers",
-    revision: "chromium-123",
-    noDefaults: true,
-    expectedRelay: true,
-  },
-  {
-    label: "leaves direct CDP browsers unmarked",
-    revision: "chromium-123",
-    noDefaults: false,
-    expectedRelay: false,
-  },
-])("$label", async ({ revision, noDefaults, expectedRelay }) => {
+  { label: "relay revision", revision: "openclaw-extension-relay", noDefaults: false, relay: true },
+  { label: "noDefaults", revision: "chromium-123", noDefaults: true, relay: true },
+  { label: "direct CDP", revision: "chromium-123", noDefaults: false, relay: false },
+])("classifies $label and isolates native CDP auth", async ({ revision, noDefaults, relay }) => {
+  const sent: Array<{ params?: { authChallengeResponse?: unknown } }> = [];
+  let cdp: ConnectOverCDPTransport | undefined;
   const wire: ConnectOverCDPTransport = {
-    send: (message) => {
-      const { id, method } = message as { id: number; method: string };
-      const result = method === "Browser.getVersion" ? { revision } : {};
-      wire.onmessage?.({ id, result });
+    send: (msg) => {
+      sent.push(msg as { params?: { authChallengeResponse?: unknown } });
+      const { id, method } = msg as { id?: number; method?: string };
+      if (id !== undefined && method === "Browser.getVersion") {
+        wire.onmessage?.({ id, result: { revision } });
+      }
     },
-    close: vi.fn(),
+    close: vi.fn<() => void>(),
   };
-  connectOverCdpSpy.mockImplementationOnce((async (transport: ConnectOverCDPTransport) => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    Object.assign(transport, { onmessage: () => resolve() });
-    transport.send({ id: 1, method: "Browser.getVersion" });
-    await promise;
+  connectOverCdpSpy.mockImplementationOnce((async (t: ConnectOverCDPTransport) => {
+    cdp = t;
+    t.send({ id: 1, method: "Browser.getVersion" });
     return {};
   }) as never);
-
-  const browser = await connectOverCdpTransport("http://127.0.0.1:18799", {
-    timeout: 1000,
-    headers: {},
-    preparedTransport: wire,
-    noDefaults,
-  });
-  const context = { browser: () => browser } as unknown as BrowserContext;
-  expect(usesExtensionRelay(context)).toBe(expectedRelay);
+  const opts = { timeout: 1000, headers: {}, preparedTransport: wire, noDefaults };
+  const browser = await connectOverCdpTransport("http://127.0.0.1:18799", opts);
+  const ctx = { browser: () => browser } as unknown as BrowserContext;
+  expect(usesExtensionRelay(ctx)).toBe(relay);
+  if (!relay) {
+    for (const [sessionId, browserContextId] of Object.entries({ sel: "BC1", oth: "BC2" })) {
+      const targetInfo = { targetId: `t-${sessionId}`, browserContextId };
+      wire.onmessage?.({ method: "Target.attachedToTarget", params: { sessionId, targetInfo } });
+    }
+    await setFenceHttpCredentials(ctx, { username: "u", password: "p" }, "BC1");
+    const reply = { response: "ProvideCredentials", username: "u", password: "p" };
+    for (const [i, sessionId] of ["sel", "oth"].entries()) {
+      const params = { requestId: `r${i}`, authChallengeResponse: reply };
+      cdp?.send({ id: i + 2, sessionId, method: "Fetch.continueWithAuth", params });
+    }
+    const got = sent.slice(-2).map((m) => m.params?.authChallengeResponse);
+    expect(got).toStrictEqual([reply, { response: "Default" }]);
+  }
 });
