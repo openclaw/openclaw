@@ -41,6 +41,10 @@ const resumed = {
   provenance: { kind: "internal_system", sourceTool: "restart", runId: "run-1" },
   content: "resume",
 };
+const resumedFrom = (runId: string) => ({
+  ...resumed,
+  provenance: { ...resumed.provenance, runId },
+});
 const answer = (text: string, runId?: string, stopReason = "stop") => ({
   role: "assistant",
   stopReason,
@@ -60,6 +64,27 @@ it.each([
   [
     "its own turn when the chat went on",
     [sent, answer("mine", "run-1"), { role: "user", content: "next" }, answer("other", "run-3")],
+    ["mine"],
+  ],
+  [
+    "a turn resumed after several restarts",
+    [sent, resumed, resumedFrom("run-2"), resumedFrom("run-3"), answer("mine", "run-4")],
+    ["mine"],
+  ],
+  [
+    "a turn cut again after it was resumed",
+    [
+      sent,
+      resumed,
+      answer("cut", "run-2", "aborted"),
+      resumedFrom("run-2"),
+      answer("mine", "run-3"),
+    ],
+    ["mine"],
+  ],
+  [
+    "a resumed turn when another one was resumed later",
+    [sent, resumed, answer("mine", "run-2"), resumedFrom("run-8"), answer("other", "run-9")],
     ["mine"],
   ],
   ["a silent turn", [sent, answer("NO_REPLY", "run-1")], []],
@@ -106,6 +131,15 @@ it.each([
 it.each([
   ["nothing", [sent]],
   ["only another message", [sent, answer("injected")]],
+  ["only the reply of another resumed turn", [sent, resumedFrom("run-8"), answer("x", "run-9")]],
+  [
+    "only the reply of a later message's resumed turn",
+    [sent, resumed, { role: "user", content: "next" }, resumedFrom("run-8"), answer("x", "run-9")],
+  ],
+  [
+    "only the reply of a turn that resumed another run",
+    [sent, resumed, answer("cut", "run-2", "aborted"), resumedFrom("run-8"), answer("x", "run-9")],
+  ],
   ["only an aborted reply", [sent, answer("cut", "run-1", "aborted")]],
   [
     "only the text streamed before a stop",
