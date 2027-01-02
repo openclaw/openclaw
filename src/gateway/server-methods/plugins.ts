@@ -384,6 +384,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const catalogOptions = {
         local,
         registry,
+        useInstalledInventoryId: true,
         includeBundledOnly,
         capabilityFilter: metadata
           ? { slugs: capabilities, manifests: metadata.byPluginId }

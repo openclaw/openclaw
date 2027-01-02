@@ -62,6 +62,7 @@ describe("plugin discovery identity and local join", () => {
       const items = joinClawHubPluginCatalog({
         remote: [retired, remote],
         local,
+        useInstalledInventoryId: true,
         intent: "all",
       });
 

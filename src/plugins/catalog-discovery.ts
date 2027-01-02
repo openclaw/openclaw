@@ -139,6 +139,7 @@ export function joinClawHubPluginCatalog(params: {
   local: PluginsListResult;
   registry?: string;
   allowRetiredReplacement?: boolean;
+  useInstalledInventoryId?: boolean;
   includeBundledOnly?: boolean;
   intent?: "all" | "bundled" | "trending" | "official" | "updated" | "featured";
   category?: string;
@@ -169,7 +170,13 @@ export function joinClawHubPluginCatalog(params: {
         : resolveRetiredClawHubReplacement(plugin, params.local);
     if (replacement) {
       replacementIds.add(replacement.id);
-      return projectRetiredClawHubReplacement(plugin, replacement, params.local, params.categories);
+      return projectRetiredClawHubReplacement(
+        plugin,
+        replacement,
+        params.local,
+        params.useInstalledInventoryId === true,
+        params.categories,
+      );
     }
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
@@ -306,6 +313,7 @@ function projectRetiredClawHubReplacement(
   remote: ClawHubPluginCatalogEntry,
   replacement: PluginCatalogEntry,
   local: PluginsListResult,
+  useInstalledInventoryId: boolean,
   categories?: readonly PluginDiscoveryCategory[],
 ): PluginDiscoveryEntry {
   const projected = projectLocalDiscoveryEntry(
@@ -319,9 +327,10 @@ function projectRetiredClawHubReplacement(
   );
   return {
     ...projected,
-    id: replacement.installed
-      ? pluginCatalogId(replacement)
-      : encodePluginDiscoveryId(remote.packageName),
+    id:
+      useInstalledInventoryId && replacement.installed
+        ? pluginCatalogId(replacement)
+        : encodePluginDiscoveryId(remote.packageName),
     catalog: { ...projected.catalog, official: true },
   };
 }
@@ -449,7 +458,7 @@ export function joinClawHubPluginDetail(params: {
   if (replacement) {
     return {
       ...joinLocalPluginDetail({ plugin: replacement, local }),
-      plugin: projectRetiredClawHubReplacement(remote, replacement, local),
+      plugin: projectRetiredClawHubReplacement(remote, replacement, local, true),
     };
   }
   const [plugin] = joinClawHubPluginCatalog({
