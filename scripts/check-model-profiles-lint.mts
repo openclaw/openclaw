@@ -280,7 +280,22 @@ function mirrorTests(file: string, source: string) {
         );
       });
     }
-    return !usesProfile(value, scope, "input", assertion);
+    if (origin.type === "ArrayExpression") {
+      return origin.elements.some(
+        (item) => item && hasIndependentInput(item, scope, assertion, seen),
+      );
+    }
+    if (origin.type === "SpreadElement") {
+      return hasIndependentInput(origin.argument, scope, assertion, seen);
+    }
+    if (!usesProfile(value, scope, "input", assertion)) {
+      return true;
+    }
+    return (
+      (origin.type === "CallExpression" || origin.type === "OptionalCallExpression") &&
+      !parsesProfile(text(origin.callee), origin) &&
+      origin.arguments.some((arg) => hasIndependentInput(arg, scope, assertion, seen))
+    );
   }
   function usesProfile(
     value: Node,
@@ -581,6 +596,29 @@ function hasChatScope(profile: Profile, registry: Map<string, Profile>) {
   return intersectProfileScopes(scopes)?.includes("chat") ?? false;
 }
 
+function selfCommitReferences(citations: unknown): number {
+  if (!Array.isArray(citations)) {
+    return 0;
+  }
+  let count = 0;
+  for (const entry of citations) {
+    if (!record(entry)) {
+      continue;
+    }
+    if (typeof entry.revision === "string" && /^[\da-f]{40}$/iu.test(entry.revision)) {
+      count += 1;
+    }
+    const url = typeof entry.uri === "string" ? URL.parse(entry.uri) : null;
+    if (
+      url?.hostname === "github.com" &&
+      /^\/openclaw\/openclaw\/commit\/[^/]+/iu.test(url.pathname)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function collect(sources: Map<string, string>) {
   const profiles = new Map<string, Profile>();
   const registry = new Map<string, Profile>();
@@ -622,15 +660,7 @@ function collect(sources: Map<string, string>) {
       throw new Error(`${file}: missing profile`);
     }
     const citations = record(profile.metadata) ? profile.metadata.sources : undefined;
-    const revisions = Array.isArray(citations)
-      ? citations.filter(
-          (entry: unknown) =>
-            record(entry) &&
-            typeof entry.revision === "string" &&
-            /^[\da-f]{40}$/iu.test(entry.revision),
-        ).length
-      : 0;
-    add("no-self-blob-url", blobs + revisions);
+    add("no-self-blob-url", blobs + selfCommitReferences(citations));
     const size = fields(profile.spec);
     if (!size) {
       add("no-empty-profile-spec");

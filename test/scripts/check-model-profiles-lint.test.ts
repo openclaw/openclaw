@@ -112,6 +112,19 @@ it("rejects commit revisions, inheritance-only specs, plugin constants and both 
   expect(output).toContain("other.generated.ts: 1 > 0");
 });
 
+it("rejects structured self-commit citations without a revision, not external commits", () => {
+  const { write, check } = repo();
+  const cite = (uri: string) =>
+    write(family, `metadata: { sources: [{ uri: '${uri}' }] }\n${behavior}`);
+  const sha = "a".repeat(40);
+  cite(`https://github.com/other/openclaw/commit/${sha}`);
+  check(0);
+  cite(`https://github.com/openclaw/openclaw/commit/${sha}#diff-file`);
+  expect(check(1)).toContain("[no-self-blob-url]");
+  cite("https://GitHub.com/OpenClaw/OpenClaw/commit/abcdef0?diff=split");
+  expect(check(1)).toContain("[no-self-blob-url]");
+});
+
 it("ignores citation-shaped transcription prompt literals in generated defaults", () => {
   const { write, check } = repo();
   write(
@@ -267,6 +280,26 @@ it("distinguishes a YAML-fed selector with independent inputs from a fixture-onl
     });`,
   );
   expect(check(1)).toContain("fallback-model-profile.test.ts: 1 > 0");
+});
+
+it("distinguishes composed selector inputs from copies of authored fields", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/composed-model-profile.test.ts";
+  function fixture(options: string) {
+    write(
+      file,
+      `import { resolveThinkingSelectionForModel } from './thinking.js';
+      it('checks the fallback', () => {
+        const authored = parseYaml(input).spec.level;
+        const options = ${options};
+        expect(resolveThinkingSelectionForModel(options).level).toBe('off');
+      });`,
+    );
+  }
+  fixture("Object.assign({}, params, { level: authored })");
+  check(0);
+  fixture("Object.assign({}, { level: authored })");
+  expect(check(1)).toContain("composed-model-profile.test.ts: 1 > 0");
 });
 
 it("follows namespace imports through a local profile selector", () => {
