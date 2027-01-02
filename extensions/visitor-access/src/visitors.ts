@@ -9,7 +9,12 @@ import type {
 import type { ReadVisitorGatewayAccess } from "./access.js";
 import { visitorTargetKey, type VisitorTarget, type VisitorPolicyClient } from "./cloudflare.js";
 import type { VisitorAccessConfig } from "./config.js";
-import { VisitorAccessError } from "./errors.js";
+import {
+  VisitorAccessError,
+  VisitorAmbiguousGrantError,
+  VisitorMutationRejected,
+  VisitorStaleGrantError,
+} from "./errors.js";
 import {
   compareAndSetGrantOnboarding,
   invitationMetadata,
@@ -22,16 +27,36 @@ import {
   type VisitorOnboardingUpdate,
 } from "./grant-record.js";
 import { visitorInviteResult } from "./invite-result.js";
-import type {
-  VisitorInviteDetails,
-  VisitorListDetails,
-  VisitorRevokeDetails,
-} from "./tool-results.js";
-import { grantIdSchema, inviteSchema, parseVisitorInput, revokeSchema } from "./visitor-input.js";
+import type { VisitorInviteDetails, VisitorRevokeDetails } from "./tool-results.js";
+import {
+  grantIdSchema,
+  inviteSchema,
+  parseVisitorInput,
+  renewalSchema,
+  revokeSchema,
+  type VisitorRenewalInput,
+  type VisitorRecipient,
+} from "./visitor-input.js";
 import { listVisitors } from "./visitor-list.js";
 
 const DAY_MS = 86_400_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+export function visitorStopRecovery(stop: VisitorRevokeDetails["stop"]) {
+  if (stop.status === "stopped") {
+    return "";
+  }
+  const worker = stop.workerIds?.length ? " on worker " + stop.workerIds.join(", ") : "";
+  return (
+    " Background-command termination" +
+    worker +
+    " is unconfirmed. Inspect the affected session's worker placement and use placement Stop or reclaim to end any remaining commands. Access remains revoked."
+  );
+}
+
+function recipientTarget(recipient: VisitorRecipient): VisitorTarget {
+  return "email" in recipient ? recipient.email : recipient.githubAccountId;
+}
 
 type LiveVisitorGrant = {
   grant: VisitorGrant;
@@ -374,249 +399,390 @@ export class VisitorAccessService {
   invite(
     raw: unknown,
     { invitedVia, invitedBy, signInUrl, assertCurrent }: VisitorInvitationContext,
+    operation: "invite" | "renew" = "invite",
+    { forControlUi = false } = {},
   ): Promise<{ text: string; details: VisitorInviteDetails }> {
     return this.serialize(async () => {
-      const store = this.actionStore(assertCurrent);
-      const input = parseVisitorInput(inviteSchema, raw);
-      if (input.forever && input.days !== undefined) {
-        throw new VisitorAccessError("Choose days or forever: true, not both.");
-      }
-      const days = input.days ?? this.readLimits().defaultTtlDays;
-      let expiresAt: number | null = null;
-      if (!input.forever) {
-        if (!days) {
-          throw new VisitorAccessError(
-            "No default duration is configured. Pass days or explicitly pass forever: true.",
-          );
-        }
-        expiresAt = Date.now() + days * DAY_MS;
-      }
-      const { target, githubLogin: resolvedLogin } = await this.resolveTarget(input);
-      if (typeof target === "number") {
-        this.policy.assertGithubConfigured();
-      }
-      const key = visitorTargetKey(target);
-      const previous = await store.lookup(key);
-      const now = Date.now();
-      const githubLogin = resolvedLogin ?? previous?.githubLogin;
-      const provenance = invitedVia?.slice(0, 256) ?? previous?.invitedVia;
-      const grant: VisitorGrant = {
-        ...(typeof target === "string" ? { email: target } : { githubAccountId: target }),
-        ...(githubLogin ? { githubLogin } : {}),
-        ...(provenance ? { invitedVia: provenance } : {}),
-        ...invitationMetadata(previous, { invitedBy, note: input.note }, now),
-        createdAt: previous?.createdAt ?? now,
-        expiresAt,
-      };
-      const accountSeats = await this.policy.readAccountSeats(assertCurrent);
-      let gatewayAccess = "";
-      await this.policy.update(async (targets) => {
-        const entries = await store.entries();
-        const known = new Set([
-          ...targets.map(visitorTargetKey),
-          ...entries.map((entry) => entry.key),
-        ]);
-        const { maxVisitors } = this.readLimits();
-        if (!known.has(key) && known.size >= maxVisitors) {
-          throw new VisitorAccessError(
-            `Visitor limit (${maxVisitors}) reached. Revoke an existing visitor before inviting another.`,
-          );
-        }
-        const access = await this.readAccess(typeof target === "number" ? [target] : []);
-        access.assertInvitable(target);
-        gatewayAccess = access.describe(target);
-        if (!previous) {
-          await this.registerGrant({ ...grant, expiresAt: now }, store);
-        }
-        return [...new Set([...targets, target])];
-      }, assertCurrent);
-      const continuous =
-        previous &&
-        grantIdSchema.safeParse(previous.grantId).success &&
-        (previous.expiresAt === null || previous.expiresAt > Date.now());
-      const grantId = continuous ? grantIdSchema.parse(previous.grantId) : randomUUID();
-      grant.grantId = grantId;
-      if (!continuous) {
-        grant.onboarding = { state: "pending", updatedAt: now };
-      }
-      await this.registerGrant(
-        grant,
-        continuous
-          ? this.actionStore(() => {
-              assertCurrent();
-              if (previous.expiresAt !== null && previous.expiresAt <= Date.now()) {
-                throw new VisitorAccessError(
-                  "The previous visitor grant expired before renewal was recorded. Check the grant and invite again.",
-                );
+      let mutationStarted = false;
+      try {
+        const store = this.actionStore(assertCurrent);
+        const parsed =
+          operation === "renew"
+            ? {
+                kind: "renew" as const,
+                input: parseVisitorInput<VisitorRenewalInput>(renewalSchema, raw),
               }
-            })
-          : store,
-      );
-      return visitorInviteResult({
-        accountSeats,
-        renewed: previous !== undefined,
-        target,
-        grant: { ...grant, grantId },
-        gatewayAccess,
-        signInUrl,
-        noteSupplied: input.note !== undefined,
-      });
+            : { kind: "invite" as const, input: parseVisitorInput(inviteSchema, raw) };
+        const input = parsed.input;
+        if (input.forever && input.days !== undefined) {
+          throw new VisitorAccessError("Choose days or forever: true, not both.");
+        }
+        const days = input.days ?? this.readLimits().defaultTtlDays;
+        let expiresAt: number | null = null;
+        if (!input.forever) {
+          if (!days) {
+            throw new VisitorAccessError(
+              "No default duration is configured. Pass days or explicitly pass forever: true.",
+            );
+          }
+          expiresAt = Date.now() + days * DAY_MS;
+        }
+        const renewal = parsed.kind === "renew" ? parsed.input : undefined;
+        const recovery =
+          renewal && (renewal.email !== undefined || renewal.github !== undefined)
+            ? renewal
+            : undefined;
+        const selectedTarget = renewal ? recipientTarget(renewal.selectedRecipient) : undefined;
+        const mismatch = () =>
+          new VisitorAccessError(
+            "The entered recipient does not match the selected invitation. No changes were made. Enter the selected email or a current GitHub login for the selected account.",
+          );
+        if (recovery && (typeof selectedTarget === "string") !== (recovery.email !== undefined)) {
+          throw mismatch();
+        }
+        const { target, githubLogin: resolvedLogin } = recovery
+          ? await this.resolveTarget(recovery)
+          : parsed.kind === "renew"
+            ? await this.renewalTarget(store, parsed.input.grantId, selectedTarget)
+            : await this.resolveTarget(parsed.input);
+        if (recovery && target !== selectedTarget) {
+          throw mismatch();
+        }
+        if (typeof target === "number") {
+          this.policy.assertGithubConfigured();
+        }
+        const key = visitorTargetKey(target);
+        const previous = await store.lookup(key);
+        const assertSelectionCurrent = () => {
+          assertCurrent();
+          if (!renewal) {
+            return;
+          }
+          if (!previous || previous.grantId !== renewal.grantId) {
+            throw new VisitorStaleGrantError(
+              "The selected invitation no longer matches this recipient. Review the visitor list before trying again.",
+            );
+          }
+          if (previous.expiresAt !== null && previous.expiresAt <= Date.now()) {
+            throw new VisitorStaleGrantError(
+              "This invitation has expired. Review the visitor list and use Invite visitor for a new invitation.",
+            );
+          }
+        };
+        assertSelectionCurrent();
+        const now = Date.now();
+        const githubLogin =
+          operation === "renew" ? previous?.githubLogin : (resolvedLogin ?? previous?.githubLogin);
+        const provenance = invitedVia?.slice(0, 256) ?? previous?.invitedVia;
+        const createGrant = (retained: VisitorGrant | undefined): VisitorGrant => ({
+          ...(typeof target === "string" ? { email: target } : { githubAccountId: target }),
+          ...(githubLogin ? { githubLogin } : {}),
+          ...(provenance ? { invitedVia: provenance } : {}),
+          ...invitationMetadata(
+            retained,
+            {
+              invitedBy:
+                forControlUi && retained
+                  ? input.note === undefined
+                    ? undefined
+                    : (invitedBy ?? null)
+                  : invitedBy,
+              note: input.note,
+            },
+            now,
+          ),
+          createdAt: retained?.createdAt ?? now,
+          expiresAt,
+        });
+        const accountSeats = await this.policy.readAccountSeats(assertSelectionCurrent);
+        let gatewayAccess = "";
+        let invitationLogin = resolvedLogin;
+        await this.policy.update(
+          async (targets) => {
+            const entries = await store.entries();
+            const known = new Set([
+              ...targets.map(visitorTargetKey),
+              ...entries.map((entry) => entry.key),
+            ]);
+            const { maxVisitors } = this.readLimits();
+            if (!known.has(key) && known.size >= maxVisitors) {
+              throw new VisitorAccessError(
+                `Visitor limit (${maxVisitors}) reached. Revoke an existing visitor before inviting another.`,
+              );
+            }
+            const access = await this.readAccess(typeof target === "number" ? [target] : []);
+            access.assertInvitable(target);
+            gatewayAccess = access.describe(target, { includeSignInStatus: !forControlUi });
+            if (operation === "renew" && typeof target === "number") {
+              invitationLogin = resolvedLogin ?? access.githubLogin(target);
+            }
+            assertSelectionCurrent();
+            if (!renewal) {
+              mutationStarted = true;
+            }
+            if (!previous) {
+              await this.registerGrant({ ...createGrant(undefined), expiresAt: now }, store);
+            }
+            return [...new Set([...targets, target])];
+          },
+          assertSelectionCurrent,
+          () => {
+            mutationStarted = true;
+          },
+        );
+        assertSelectionCurrent();
+        const continuous =
+          previous &&
+          grantIdSchema.safeParse(previous.grantId).success &&
+          (renewal !== undefined || previous.expiresAt === null || previous.expiresAt > Date.now());
+        const grantId =
+          renewal?.grantId ?? (continuous ? grantIdSchema.parse(previous.grantId) : randomUUID());
+        const grant = {
+          ...createGrant(forControlUi && !continuous ? undefined : previous),
+          grantId,
+        };
+        if (!renewal && !continuous) {
+          grant.onboarding = { state: "pending", updatedAt: now };
+        }
+        const writeStore = renewal
+          ? this.actionStore(assertSelectionCurrent)
+          : continuous
+            ? this.actionStore(() => {
+                assertCurrent();
+                if (previous.expiresAt !== null && previous.expiresAt <= Date.now()) {
+                  throw new VisitorAccessError(
+                    "The previous visitor grant expired before renewal was recorded. Check the grant and invite again.",
+                  );
+                }
+              })
+            : store;
+        mutationStarted = true;
+        await this.registerGrant(grant, writeStore);
+        return visitorInviteResult({
+          accountSeats,
+          renewed: forControlUi ? Boolean(continuous) : previous !== undefined,
+          target,
+          grant:
+            forControlUi && renewal && typeof target === "number"
+              ? { ...grant, githubLogin: invitationLogin }
+              : grant,
+          gatewayAccess,
+          signInUrl,
+          noteSupplied: input.note !== undefined,
+        });
+      } catch (error) {
+        if (!mutationStarted) {
+          throw new VisitorMutationRejected(error);
+        }
+        throw error;
+      }
     }, assertCurrent);
+  }
+
+  private async renewalTarget(
+    store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">,
+    grantId: string,
+    selectedTarget?: VisitorTarget,
+  ) {
+    const grant = this.selectInvitation(await store.entries(), grantId, "renew", selectedTarget)[0]
+      ?.value;
+    if (!grant) {
+      throw new VisitorAccessError("This invitation no longer exists. Refresh the visitor list.");
+    }
+    return { target: visitorGrantTarget(grant), githubLogin: undefined };
+  }
+
+  private selectInvitation(
+    entries: Awaited<ReturnType<PluginStateKeyedStore<VisitorGrant>["entries"]>>,
+    grantId: string,
+    action: "renew" | "cancel",
+    selectedTarget?: VisitorTarget,
+  ) {
+    const selected = entries.filter(({ value }) => value.grantId === grantId);
+    if (selected.length > 1) {
+      throw new VisitorAmbiguousGrantError(
+        `Multiple invitations have that grantId. List visitors and ${action} by an exact target.`,
+      );
+    }
+    if (
+      selectedTarget !== undefined &&
+      (selected.length !== 1 || visitorGrantTarget(selected[0]!.value) !== selectedTarget)
+    ) {
+      throw new VisitorStaleGrantError(
+        "The selected invitation no longer matches this recipient. Review the visitor list before trying again.",
+      );
+    }
+    return selected;
   }
 
   revoke(
     raw: unknown,
     assertCurrent: () => void,
+    selectedRecipient?: VisitorRecipient,
   ): Promise<{ text: string; details: VisitorRevokeDetails }> {
     return this.serialize(async () => {
-      const store = this.actionStore(assertCurrent);
-      const input = parseVisitorInput(revokeSchema, raw);
-      if (
-        (input.profileId || input.grantId) &&
-        Object.values(input).filter((value) => value !== undefined).length !== 1
-      ) {
-        throw new VisitorAccessError(
-          "Choose profileId, grantId, or email/GitHub; do not combine selectors.",
-        );
-      }
-      if (!input.email && !input.github && !input.profileId && !input.grantId) {
-        throw new VisitorAccessError("Provide a profileId, grantId, email, or GitHub login.");
-      }
-      const entries = await store.entries();
-      const directTarget =
-        input.email ?? (input.github ? (await this.resolveTarget(input)).target : undefined);
-      const recordedAccountIds = entries.flatMap(({ value }) =>
-        "githubAccountId" in value ? [value.githubAccountId] : [],
-      );
-      const selection = input.profileId
-        ? await this.readAccess(recordedAccountIds)
-        : typeof directTarget === "number"
-          ? await this.readAccess([directTarget])
-          : undefined;
-      const profileId =
-        input.profileId ??
-        (directTarget === undefined ? undefined : selection?.profileId(directTarget));
-      const profile = profileId ? selection?.resolveProfile(profileId) : undefined;
-      if (!input.email && input.github && typeof directTarget === "number") {
-        selection?.assertGithubSelection(input.github, directTarget);
-      }
-      if (input.profileId && !profile) {
-        throw new VisitorAccessError(
-          "Profile not found. Use the current profileId from visitor_list.",
-        );
-      }
-      const access =
-        profile && !input.profileId ? await this.readAccess(recordedAccountIds) : selection;
-      assertCurrent();
-      const selected = profile
-        ? entries.filter(({ value }) => access?.profileId(visitorGrantTarget(value)) === profile.id)
-        : input.grantId
-          ? entries.filter(({ value }) => value.grantId === input.grantId)
-          : entries.filter(
-              ({ key }) => directTarget !== undefined && key === visitorTargetKey(directTarget),
-            );
-      if (input.grantId && selected.length > 1) {
-        throw new VisitorAccessError(
-          "Multiple invitations have that grantId. List visitors and cancel by an exact target.",
-        );
-      }
-      const targets = new Map(selected.map(({ key, value }) => [key, visitorGrantTarget(value)]));
-      if (directTarget !== undefined) {
-        targets.set(visitorTargetKey(directTarget), directTarget);
-      }
-      const revokeSelected = async (
-        assertProfileCurrent?: () => void,
-      ): Promise<{ text: string; details: VisitorRevokeDetails }> => {
-        const assertRevocationCurrent = () => {
-          assertCurrent();
-          assertProfileCurrent?.();
-        };
-        const currentStore = this.actionStore(assertRevocationCurrent);
-        const now = Date.now();
-        for (const { value } of selected) {
-          if (value.expiresAt === null || value.expiresAt > now) {
-            await this.registerGrant({ ...value, expiresAt: now }, currentStore);
-          }
+      let mutationStarted = false;
+      try {
+        const store = this.actionStore(assertCurrent);
+        const input = parseVisitorInput(revokeSchema, raw);
+        if (selectedRecipient && !input.grantId) {
+          throw new VisitorAccessError("Select one invitation to revoke.");
         }
-        const outcomes = await Promise.all(
-          selected.map(async ({ key }) => {
-            const state = this.grants.get(key);
-            return state
-              ? await this.endGrant(state, "Visitor access ended.")
-              : { status: "stopped" as const };
-          }),
-        );
-        const workerIds = [
-          ...new Set(
-            outcomes.flatMap((outcome) =>
-              outcome.status === "unconfirmed" ? (outcome.workerIds ?? []) : [],
-            ),
-          ),
-        ];
-        const stop: VisitorRevokeDetails["stop"] = outcomes.some(
-          (outcome) => outcome.status === "unconfirmed",
-        )
-          ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
-          : { status: "stopped" };
-        let removed = false;
-        await this.policy.update((policyTargets) => {
-          assertRevocationCurrent();
-          removed =
-            selected.length > 0 ||
-            policyTargets.some((target) => targets.has(visitorTargetKey(target)));
-          return policyTargets.filter((target) => !targets.has(visitorTargetKey(target)));
-        }, assertRevocationCurrent);
-        for (const key of targets.keys()) {
-          await this.deleteGrant(key, currentStore);
+        if (
+          (input.profileId || input.grantId) &&
+          Object.values(input).filter((value) => value !== undefined).length !== 1
+        ) {
+          throw new VisitorAccessError(
+            "Choose profileId, grantId, or email/GitHub; do not combine selectors.",
+          );
         }
-        const who = input.profileId
-          ? `profile ${input.profileId}`
-          : input.grantId
-            ? `invitation ${input.grantId}`
-            : !input.email && input.github
-              ? `@${input.github} (GitHub account ${directTarget})`
-              : [...targets.keys()].join(", ");
-        const githubAccountIds = [...targets.values()]
-          .filter((target) => typeof target === "number")
-          .toSorted((left, right) => left - right);
-        return {
-          text: removed
-            ? `Revoked visitor access for ${who}.${stop.status === "unconfirmed" ? `${workerIds.length ? ` Background-command termination on worker ${workerIds.join(", ")} is unconfirmed.` : " Background-command termination is unconfirmed."} Inspect the affected session's worker placement and use placement Stop or reclaim to end any remaining commands. Access remains revoked.` : ""}`
-            : `No visitor grant found for ${who}; nothing to revoke.`,
-          details: {
-            outcome: removed ? "revoked" : "not_found",
-            stop,
-            emails: [...targets.values()].filter((target) => typeof target === "string").toSorted(),
-            ...(githubAccountIds.length ? { githubAccountIds } : {}),
-            ...(!input.email && input.github ? { githubLogin: input.github } : {}),
-          },
-        };
-      };
-      const withRecordedTargets = (assertSelectionCurrent?: () => void) =>
-        profile && access
-          ? access.withProfile(
-              profile.id,
-              selected.map(({ value }) => visitorGrantTarget(value)),
-              (assertTargetsCurrent) =>
-                revokeSelected(() => {
-                  assertSelectionCurrent?.();
-                  assertTargetsCurrent();
-                }),
+        if (!input.email && !input.github && !input.profileId && !input.grantId) {
+          throw new VisitorAccessError("Provide a profileId, grantId, email, or GitHub login.");
+        }
+        const entries = await store.entries();
+        const directTarget =
+          input.email ?? (input.github ? (await this.resolveTarget(input)).target : undefined);
+        const recordedAccountIds = entries.flatMap(({ value }) =>
+          "githubAccountId" in value ? [value.githubAccountId] : [],
+        );
+        const selection = input.profileId
+          ? await this.readAccess(recordedAccountIds)
+          : typeof directTarget === "number"
+            ? await this.readAccess([directTarget])
+            : undefined;
+        const profileId =
+          input.profileId ??
+          (directTarget === undefined ? undefined : selection?.profileId(directTarget));
+        const profile = profileId ? selection?.resolveProfile(profileId) : undefined;
+        if (!input.email && input.github && typeof directTarget === "number") {
+          selection?.assertGithubSelection(input.github, directTarget);
+        }
+        if (input.profileId && !profile) {
+          throw new VisitorAccessError(
+            "Profile not found. Use the current profileId from visitor_list.",
+          );
+        }
+        const access =
+          profile && !input.profileId ? await this.readAccess(recordedAccountIds) : selection;
+        assertCurrent();
+        const selected = profile
+          ? entries.filter(
+              ({ value }) => access?.profileId(visitorGrantTarget(value)) === profile.id,
             )
-          : revokeSelected(assertSelectionCurrent);
-      return profile && selection && typeof directTarget === "number"
-        ? await selection.withProfile(profile.id, [directTarget], withRecordedTargets)
-        : await withRecordedTargets();
+          : input.grantId
+            ? this.selectInvitation(
+                entries,
+                input.grantId,
+                "cancel",
+                selectedRecipient ? recipientTarget(selectedRecipient) : undefined,
+              )
+            : entries.filter(
+                ({ key }) => directTarget !== undefined && key === visitorTargetKey(directTarget),
+              );
+        const targets = new Map(selected.map(({ key, value }) => [key, visitorGrantTarget(value)]));
+        if (directTarget !== undefined) {
+          targets.set(visitorTargetKey(directTarget), directTarget);
+        }
+        const revokeSelected = async (
+          assertProfileCurrent?: () => void,
+        ): Promise<{ text: string; details: VisitorRevokeDetails }> => {
+          const assertRevocationCurrent = () => {
+            assertCurrent();
+            assertProfileCurrent?.();
+          };
+          const currentStore = this.actionStore(assertRevocationCurrent);
+          const now = Date.now();
+          mutationStarted = true;
+          for (const { value } of selected) {
+            if (value.expiresAt === null || value.expiresAt > now) {
+              await this.registerGrant({ ...value, expiresAt: now }, currentStore);
+            }
+          }
+          const outcomes = await Promise.all(
+            selected.map(async ({ key }) => {
+              const state = this.grants.get(key);
+              return state
+                ? await this.endGrant(state, "Visitor access ended.")
+                : { status: "stopped" as const };
+            }),
+          );
+          const workerIds = [
+            ...new Set(
+              outcomes.flatMap((outcome) =>
+                outcome.status === "unconfirmed" ? (outcome.workerIds ?? []) : [],
+              ),
+            ),
+          ];
+          const stop: VisitorRevokeDetails["stop"] = outcomes.some(
+            (outcome) => outcome.status === "unconfirmed",
+          )
+            ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
+            : { status: "stopped" };
+          let removed = false;
+          await this.policy.update((policyTargets) => {
+            assertRevocationCurrent();
+            removed =
+              selected.length > 0 ||
+              policyTargets.some((target) => targets.has(visitorTargetKey(target)));
+            return policyTargets.filter((target) => !targets.has(visitorTargetKey(target)));
+          }, assertRevocationCurrent);
+          for (const key of targets.keys()) {
+            await this.deleteGrant(key, currentStore);
+          }
+          const who = input.profileId
+            ? `profile ${input.profileId}`
+            : input.grantId
+              ? `invitation ${input.grantId}`
+              : !input.email && input.github
+                ? `@${input.github} (GitHub account ${directTarget})`
+                : [...targets.keys()].join(", ");
+          const githubAccountIds = [...targets.values()]
+            .filter((target) => typeof target === "number")
+            .toSorted((left, right) => left - right);
+          return {
+            text: removed
+              ? `Revoked visitor access for ${who}.${visitorStopRecovery(stop)}`
+              : `No visitor grant found for ${who}; nothing to revoke.`,
+            details: {
+              outcome: removed ? "revoked" : "not_found",
+              stop,
+              emails: [...targets.values()]
+                .filter((target) => typeof target === "string")
+                .toSorted(),
+              ...(githubAccountIds.length ? { githubAccountIds } : {}),
+              ...(!input.email && input.github ? { githubLogin: input.github } : {}),
+            },
+          };
+        };
+        const withRecordedTargets = (assertSelectionCurrent?: () => void) =>
+          profile && access
+            ? access.withProfile(
+                profile.id,
+                selected.map(({ value }) => visitorGrantTarget(value)),
+                (assertTargetsCurrent) =>
+                  revokeSelected(() => {
+                    assertSelectionCurrent?.();
+                    assertTargetsCurrent();
+                  }),
+              )
+            : revokeSelected(assertSelectionCurrent);
+        return profile && selection && typeof directTarget === "number"
+          ? await selection.withProfile(profile.id, [directTarget], withRecordedTargets)
+          : await withRecordedTargets();
+      } catch (error) {
+        if (!mutationStarted) {
+          throw new VisitorMutationRejected(error);
+        }
+        throw error;
+      }
     }, assertCurrent);
   }
 
-  list(
-    assertCurrent: () => void,
-    raw: unknown = {},
-  ): Promise<{ text: string; details: VisitorListDetails }> {
+  list(assertCurrent: () => void, raw: unknown = {}, { forControlUi = false } = {}) {
     return this.serialize(
       () =>
         listVisitors(raw, {
+          forControlUi,
           store: this.store,
           policy: this.policy,
           readAccess: this.readAccess,

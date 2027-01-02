@@ -66,16 +66,17 @@ export function visitorGrantTarget(grant: VisitorGrant): VisitorTarget {
 
 export function invitationMetadata(
   previous: VisitorGrant | undefined,
-  supplied: { invitedBy?: VisitorInviter; note?: string },
+  supplied: { invitedBy?: VisitorInviter | null; note?: string },
   now: number,
 ): Pick<VisitorGrant, "invitedBy" | "note" | "onboarding"> {
   const { invitedBy } = supplied;
-  const inviter = invitedBy
-    ? {
-        profileId: invitedBy.profileId,
-        ...(invitedBy.label ? { label: invitedBy.label.slice(0, INVITER_LABEL_MAX_CHARS) } : {}),
-      }
-    : previous?.invitedBy;
+  const inviter =
+    invitedBy === undefined
+      ? previous?.invitedBy
+      : invitedBy && {
+          profileId: invitedBy.profileId,
+          ...(invitedBy.label ? { label: invitedBy.label.slice(0, INVITER_LABEL_MAX_CHARS) } : {}),
+        };
   const note = supplied.note ?? previous?.note;
   const onboarding = previous ? previous.onboarding : { state: "pending" as const, updatedAt: now };
   return {

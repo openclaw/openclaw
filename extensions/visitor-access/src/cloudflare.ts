@@ -103,6 +103,7 @@ export class VisitorPolicyClient {
   async update(
     change: (targets: readonly VisitorTarget[]) => VisitorTarget[] | Promise<VisitorTarget[]>,
     assertCurrent?: () => void,
+    beforeWrite?: () => void,
   ): Promise<VisitorTarget[]> {
     const policy = await this.readPolicy(assertCurrent);
     const configured = this.readGithubProvider?.();
@@ -139,6 +140,7 @@ export class VisitorPolicyClient {
         "DELETE",
         undefined,
         assertPolicyCurrent,
+        { beforeWrite },
       );
       assertPolicyCurrent();
       return targets;
@@ -164,7 +166,7 @@ export class VisitorPolicyClient {
       };
     });
     const url = policy ? `${this.policiesUrl}/${encodeURIComponent(policy.id)}` : this.policiesUrl;
-    await this.request(url, policy ? "PUT" : "POST", payload, assertPolicyCurrent);
+    await this.request(url, policy ? "PUT" : "POST", payload, assertPolicyCurrent, { beforeWrite });
     assertPolicyCurrent();
     return targets;
   }
@@ -353,10 +355,11 @@ export class VisitorPolicyClient {
     method: "GET" | "POST" | "PUT" | "DELETE",
     body?: unknown,
     assertCurrent?: () => void,
-    options: { permission?: string; signal?: AbortSignal } = {},
+    options: { permission?: string; signal?: AbortSignal; beforeWrite?: () => void } = {},
   ) {
     let response: Response;
     assertCurrent?.();
+    options.beforeWrite?.();
     try {
       response = await this.fetcher(url, {
         method,

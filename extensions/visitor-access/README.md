@@ -107,6 +107,81 @@ grant lifetime. Keep the binding and restricted Guest role intact when recoverin
 access. Restoring older code or a stopped database backup does not establish safe
 Guest admission or restore authority for unfinished work.
 
+## Manage visitors in the Control UI
+
+When Visitor Access is configured and enabled, Gateway administrators can open
+**Pages → Visitors**. Choose **Invite visitor**, enter the verified sign-in
+email or GitHub login, and choose a duration or **Never**. Add an optional note,
+then copy the invitation and send it yourself. No email is sent automatically.
+
+Check profile linkage, sign-in activity, welcome progress, policy membership,
+and shared account seats separately. Sign-in activity is **unknown** until this
+invitation has a recorded welcome session. A linked profile or pending welcome
+alone does not prove this invitation was used; no first-sign-in time is recorded.
+Expiry and missing-policy drift are shown together; drift never makes an expired
+invitation renewable.
+**Renew** extends the selected active lifetime from now. It cannot restart an
+expired invitation, even while its record remains before the hourly sweep.
+After expiry, use **Invite visitor** explicitly to start a new lifetime and
+welcome setup, using the current inviter and only a newly supplied note; an old
+note and its author do not carry into the new lifetime. On an active invitation,
+leaving the note blank retains both the note and its recorded inviter, including
+in copied invitations and the pending welcome.
+Entering a replacement note attributes it to the current verified administrator,
+or uses neutral wording when no author profile is available; it never credits
+the previous inviter for replacement text.
+**Revoke** ends just the selected invitation, not other grants or staff access.
+Both actions require confirmation and bind the original grant ID to the selected
+canonical email or stable GitHub account ID. The service checks that pair when
+the serialized action runs, before any changes. If the selected invitation has
+expired, disappeared, or been replaced, choose **Review visitor list** for a
+fresh inventory; a remaining
+invitation with the same ID is not a substitute. This preserves the exact
+invitation and independent-access intent of [#162207](https://github.com/openclaw/openclaw/pull/162207).
+A stale confirmation cannot be submitted again. Closing it, including with
+Escape, refreshes the list; a failed refresh keeps the stale rows unavailable
+until a fresh read succeeds. Correctable input errors keep their editable drafts,
+and uncertain writes retain their separate recovery flow. Existing agent-tool
+selectors and explicit invitations keep their documented scope.
+
+If stored invitations share a grant ID, renewal
+and revocation refuse that ambiguous selection before changing anything. The page
+reports that no changes were made instead of treating the refusal as an uncertain
+write. For renewal, choose **Invite visitor** in the refusal to open
+**Renew selected invitation**. It keeps the duration, note, original grant ID,
+and selected recipient. Enter the selected email or a current GitHub login for
+that same account, then explicitly confirm the renewal. The service verifies the
+canonical email or stable GitHub account ID before any write and rejects a
+changed recipient, recipient kind, or replaced invitation. Recovery never falls
+back to an ordinary invite; cancel it and start **Invite visitor** separately
+when you intend to invite someone else. Leaving a refusal dialog discards its
+dialog-only instructions. The visitor list reports only that no changes were
+made and asks you to select an invitation again; it does not direct you to an
+unbound invitation as a renewal retry. Pending or uncertain writes remain with
+the active account until their outcomes can be inspected.
+
+For cancellation, use a unique `grantId` to select one invitation. For an email
+target, `visitor_revoke` with an explicit `email` selects that email without
+expanding to its profile. Revocation by a linked GitHub login is person-wide:
+it can also revoke separate email invitations and stop work under those grants.
+Do not treat a GitHub login as an exact replacement for an ambiguous grant ID.
+The tools do not guarantee single-invitation cancellation by GitHub login in that
+case; resolve the ambiguity before retrying that cancellation. The refusal offers
+**Review visitor list**, not another cancellation of the same ambiguous ID.
+
+Pending changes and unresolved outcomes stay
+with the active account while you leave Visitors and reopen it through **Pages**,
+even if the reply arrives while the page is closed. They also survive reconnect
+and refresh, but are not persisted across a full reload or shared with another
+account. Choose **Review visitor list**, inspect the
+current grant, and only then open a new action if needed. If it is on a later
+page, continue with **Show more** until that grant is visible or the inventory
+is complete. Failed reads keep the unresolved recovery state; successful later
+pages do not lock an already recovered grant again. Other confirmed pre-write
+input rejections, such as a missing GitHub login, keep the invitation form editable
+with its chosen duration and note. The administrator page does not change designated-owner
+tool access.
+
 ## Invite, inspect, and revoke visitors
 
 | Tool             | Input                                                                        | Result                                                                                                                |

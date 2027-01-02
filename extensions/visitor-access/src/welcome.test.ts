@@ -120,6 +120,129 @@ describe("visitor-access.welcome.ensure", () => {
     expect(respond).toHaveBeenCalledWith(true, { status: "not_applicable" });
   });
 
+  it.each([
+    {
+      caller: "named administrator, retained note",
+      actor: { profileId: "morgan", label: "Morgan" },
+      note: undefined,
+      invitedBy: { profileId: "alex", label: "Alex" },
+      author: "Alex",
+      text: "Alex's note",
+    },
+    {
+      caller: "Gateway owner, retained note",
+      actor: undefined,
+      note: undefined,
+      invitedBy: { profileId: "alex", label: "Alex" },
+      author: "Alex",
+      text: "Alex's note",
+    },
+    {
+      caller: "named administrator, replacement note",
+      actor: { profileId: "morgan", label: "Morgan" },
+      note: "Replacement note",
+      invitedBy: { profileId: "morgan", label: "Morgan" },
+      author: "Morgan",
+      text: "Replacement note",
+    },
+    {
+      caller: "unnamed profile, replacement note",
+      actor: { profileId: "morgan" },
+      note: "Replacement note",
+      invitedBy: { profileId: "morgan" },
+      author: "your inviter",
+      text: "Replacement note",
+    },
+    {
+      caller: "Gateway owner, replacement note",
+      actor: undefined,
+      note: "Replacement note",
+      invitedBy: undefined,
+      author: "your inviter",
+      text: "Replacement note",
+    },
+  ])(
+    "keeps the correct author in a pending welcome: $caller",
+    async ({ actor, note, invitedBy, author, text }) => {
+      const grant = visitorGrant(EMAIL, {
+        invitedBy: { profileId: "alex", label: "Alex" },
+        note: "Alex's note",
+        onboarding: { state: "pending", updatedAt: NOW },
+      });
+      const h = await welcomeHarness([grant]);
+      const renewal = await h.fixture.service.invite(
+        {
+          grantId: grant.grantId,
+          selectedRecipient: { email: EMAIL },
+          days: 21,
+          ...(note === undefined ? {} : { note }),
+        },
+        { ...h.fixture.authority, invitedBy: actor },
+        "renew",
+        { forControlUi: true },
+      );
+      expect(renewal.details.invitationText).toContain("Note from " + author + ":\n" + text);
+      expect(h.fixture.grants.get(EMAIL)?.invitedBy).toEqual(invitedBy);
+      expect(h.fixture.grants.get(EMAIL)).toMatchObject({
+        note: text,
+        onboarding: grant.onboarding,
+      });
+      await h.ensure();
+      const message = h.gateway.appendAgentMessage.mock.calls[0]![0];
+      expect(message.text).toContain("Note from " + author + ":\n" + text);
+      if (invitedBy) {
+        expect(message.mentions).toMatchObject([{ profileId: invitedBy.profileId }]);
+        expect(message.text).toContain("@" + (invitedBy.label ?? "inviter") + " invited you.");
+      } else {
+        expect(message.mentions).toBeUndefined();
+        expect(message.text).not.toContain("Alex");
+        expect(message.text).not.toContain("@inviter");
+      }
+    },
+  );
+
+  it.each([
+    { caller: "Morgan", actor: { profileId: "morgan", label: "Morgan" } },
+    { caller: "Gateway owner", actor: undefined },
+  ])("starts a fresh welcome after expiry for $caller", async ({ actor }) => {
+    const old = visitorGrant(EMAIL, {
+      invitedBy: { profileId: "alex", label: "Alex" },
+      note: "Alex's old note",
+      onboarding: {
+        state: "ready",
+        welcomeSessionKey: "agent:main:old-welcome",
+        updatedAt: NOW,
+      },
+    });
+    const h = await welcomeHarness([old]);
+    vi.setSystemTime(NOW + DAY_MS);
+    const result = await h.fixture.service.invite(
+      { email: EMAIL, days: 7 },
+      { ...h.fixture.authority, invitedBy: actor },
+      "invite",
+      { forControlUi: true },
+    );
+    const fresh = h.fixture.grants.get(EMAIL)!;
+    expect(result.details.outcome).toBe("invited");
+    expect(fresh.grantId).not.toBe(old.grantId);
+    expect(fresh.invitedBy).toEqual(actor);
+    expect(fresh.note).toBeUndefined();
+    expect(fresh.onboarding).toEqual({ state: "pending", updatedAt: NOW + DAY_MS });
+    expect(result.details.invitationText).not.toContain("Alex");
+    await h.ensure(fresh);
+    const message = h.gateway.appendAgentMessage.mock.calls[0]![0];
+    expect(message.text).not.toContain("Alex");
+    expect(message.sessionKey).not.toBe(old.onboarding?.welcomeSessionKey);
+    if (actor) {
+      expect(result.details.invitationText).toContain("Morgan invited you");
+      expect(message.text).toContain("@Morgan invited you.");
+      expect(message.mentions).toMatchObject([{ profileId: "morgan" }]);
+    } else {
+      expect(result.details.invitationText).toContain("You're invited");
+      expect(message.mentions).toBeUndefined();
+    }
+  });
+
   it("creates one guest-owned welcome session with an agent message naming the inviter", async () => {
     const grant = visitorGrant(EMAIL, {
       invitedBy: JOSH,

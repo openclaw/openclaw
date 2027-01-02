@@ -1,5 +1,6 @@
 import { definePluginEntry, type OpenClawPluginApi, type VisitorGrantLifetime } from "./api.js";
 import { createVisitorAccessReader } from "./src/access.js";
+import { registerVisitorAdmin } from "./src/admin.js";
 import { VisitorPolicyClient } from "./src/cloudflare.js";
 import { visitorConfigSchema, visitorLimitsSchema, visitorPluginSchema } from "./src/config.js";
 import { visitorErrorText } from "./src/errors.js";
@@ -35,9 +36,10 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
     maxEntries: 500,
     overflowPolicy: "reject-new",
   });
+  const readLimits = () =>
+    visitorLimitsSchema.parse(api.runtime.config.current().plugins?.entries?.[api.id]?.config);
   const service = new VisitorAccessService(
-    () =>
-      visitorLimitsSchema.parse(api.runtime.config.current().plugins?.entries?.[api.id]?.config),
+    readLimits,
     store,
     new VisitorPolicyClient(
       config,
@@ -85,6 +87,8 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
     },
     { scope: "operator.sessions.write", profileAccess: "required" },
   );
+
+  registerVisitorAdmin(api, runtime, readLimits);
 
   api.registerGatewayAccessPolicy({
     version: 2,
