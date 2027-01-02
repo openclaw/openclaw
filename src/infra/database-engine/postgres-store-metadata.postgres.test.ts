@@ -6,39 +6,38 @@ import { withPostgresConnection } from "./postgres-store-metadata.js";
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
 
-it.skipIf(!connection)(
-  "names both maintenance sessions unless the caller supplies a name",
-  async () => {
+it.skipIf(!connection).each([false, true])(
+  "names only unnamed maintenance sessions (control=%s)",
+  async (withControl) => {
     const dsn = new URL(connection!);
     dsn.searchParams.delete("application_name");
     dsn.searchParams.delete("fallback_application_name");
+    const options = dsn.searchParams.get("options") ?? "";
+    const checkName = async (expected: string) => {
+      using connect = vi.spyOn(Client.prototype, "connect");
+      await withPostgresConnection(
+        { connection: dsn.href, schemaPrefix: "fixture" },
+        async () => {
+          expect(connect).toHaveBeenCalledTimes(withControl ? 2 : 1);
+          for (const client of connect.mock.contexts) {
+            assert(client instanceof Client);
+            const result = await client.query("SHOW application_name");
+            expect.soft(result.rows).toEqual([{ application_name: expected }]);
+          }
+        },
+        withControl ? { signal: new AbortController().signal } : undefined,
+      );
+    };
     vi.stubEnv("PGAPPNAME", undefined);
     try {
-      const names = async () => {
-        using connect = vi.spyOn(Client.prototype, "connect");
-        return await withPostgresConnection(
-          { connection: dsn.href, schemaPrefix: "fixture" },
-          async (client) => {
-            const control = connect.mock.contexts[1];
-            assert(control instanceof Client);
-            return Promise.all(
-              [client, control].map(async (session) => {
-                const result = await session.query<{ application_name: string }>(
-                  "SHOW application_name",
-                );
-                return result.rows[0]!.application_name;
-              }),
-            );
-          },
-          { signal: new AbortController().signal },
-        );
-      };
-      const defaults = await names();
+      dsn.searchParams.set("options", `${options} -c application_name=`);
+      await checkName(`openclaw:cli:${process.pid}`);
+      dsn.searchParams.set("options", `${options} -c application_name=ops-maint`);
+      await checkName("ops-maint");
       vi.stubEnv("PGAPPNAME", "inherited");
-      expect(await names()).toEqual(["inherited", "inherited"]);
+      await checkName("inherited");
       dsn.searchParams.set("application_name", "configured");
-      expect(await names()).toEqual(["configured", "configured"]);
-      expect(defaults).toEqual([`openclaw:cli:${process.pid}`, `openclaw:cli:${process.pid}`]);
+      await checkName("configured");
     } finally {
       vi.unstubAllEnvs();
     }
