@@ -16,7 +16,7 @@ import {
   makeChatHost,
   makeRequestMock,
 } from "./chat-host.test-support.ts";
-import { row } from "./chat-outbox-recovery.test-support.ts";
+import { idleChatHistory, row } from "./chat-outbox-recovery.test-support.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
@@ -219,6 +219,50 @@ it.each([
     );
   },
 );
+
+it.each([false, true])("consumes only the delivered reset paste (queued: %s)", async (queued) => {
+  const text = "/reset \r:soft Review this\n\n" + "Meeting notes.\n".repeat(80);
+  const card = registeredPasteCard(text);
+  const file = createStagedAttachment("reset-sibling");
+  const newerCard = pasteCard("Next note.\n".repeat(80));
+  const delivery = createDeferred<{ status: string }>();
+  const send = vi.fn(() => delivery.promise);
+  const confirmConversationReset = vi.fn(async () => true);
+  const host = makeChatHost({
+    chatMessage: "",
+    chatAttachments: [card, file],
+    chatRunId: queued ? "earlier-run" : null,
+    confirmConversationReset,
+    requestHandlers: { "chat.send": send, "chat.history": idleChatHistory() },
+  });
+  const submission = handleSendChat(host);
+  let draining: Promise<unknown> | undefined;
+  try {
+    if (queued) {
+      await submission;
+      expect(send).not.toHaveBeenCalled();
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]?.text).toBe(text.trimEnd());
+      host.chatRunId = null;
+      draining = resumeStoredChatOutboxes(host);
+    }
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(confirmConversationReset).toHaveBeenCalledOnce();
+    expect(findChatSendPayload(host).message).toBe(text.trimEnd());
+    expect(host.chatAttachments.map(({ id }) => id)).toEqual([card.id, file.id]);
+    host.chatMessage = "Next draft";
+    host.chatAttachments = [...host.chatAttachments, newerCard];
+  } finally {
+    delivery.resolve({ status: "started" });
+    await submission;
+    await draining;
+  }
+  expect(host.chatMessage).toBe("Next draft");
+  expect(host.chatAttachments.map(({ id }) => id)).toEqual([file.id, newerCard.id]);
+  expect(getChatAttachmentDataUrl(card)).toBeNull();
+  expect(getChatAttachmentDataUrl(file)).not.toBeNull();
+  expect(getChatAttachmentDataUrl(newerCard)).toBe(newerCard.dataUrl);
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+});
 
 it("sends a pasted-text card as the /reset soft message", async () => {
   const pasted = "Carry this note.\n".repeat(80);

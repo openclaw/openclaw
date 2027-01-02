@@ -17,6 +17,7 @@ import {
   resolveUiSelectedGlobalAgentId,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
@@ -377,6 +378,7 @@ export async function executeQueuedChatCommand(
     if (isChatResetCommand(item.text) === false) {
       return sendAsChatMessage(resetTarget);
     }
+    const composerOwner = host.captureComposerRecoveryOwner?.();
     const confirmation = await confirmConversationResetForCurrentSession(host, {
       sessionKey: route,
       ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
@@ -395,6 +397,29 @@ export async function executeQueuedChatCommand(
       return "continue";
     }
     const result = await sendAsChatMessage(resetTarget);
+    if (result === "continue" && item.submittedPastedTextIds?.length) {
+      const composer = composerOwner
+        ? composerOwner.resolveOwner()
+        : isChatCommandTargetCurrent(host, resetTarget)
+          ? host
+          : undefined;
+      if (composer) {
+        const submittedIds = new Set(item.submittedPastedTextIds);
+        const consumed = composer.chatAttachments.filter((attachment) =>
+          submittedIds.has(attachment.id),
+        );
+        if (consumed.length) {
+          composer.chatAttachments = composer.chatAttachments.filter(
+            (attachment) => !submittedIds.has(attachment.id),
+          );
+          const retainedIds = composerOwner?.retainedAttachmentIds(consumed);
+          releaseChatAttachmentPayloads(
+            consumed.filter((attachment) => !retainedIds?.has(attachment.id)),
+          );
+          composer.composerDraftChanged?.();
+        }
+      }
+    }
     if (result === "continue" && isChatResetCommand(item.text)) {
       releaseLaterPositions();
     }

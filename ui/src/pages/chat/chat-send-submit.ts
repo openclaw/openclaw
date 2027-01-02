@@ -580,6 +580,18 @@ async function submitChat(
           if (!queued) {
             return;
           }
+          if (fromComposer && key === "reset" && resetMode !== false && !keepsDraftInput) {
+            const submittedPastedTextIds = (draftPolicy?.foldedAttachments ?? attachmentsToSend)
+              .filter(
+                (attachment) =>
+                  isPastedTextAttachment(attachment) &&
+                  !draft.attachments.some((remaining) => remaining.id === attachment.id),
+              )
+              .map((attachment) => attachment.id);
+            if (submittedPastedTextIds.length) {
+              queued.submittedPastedTextIds = submittedPastedTextIds;
+            }
+          }
           queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);
           const result = chatOutboxOwner(host).admit(host, admission, queued);

@@ -222,6 +222,7 @@ export type ChatQueueItem = {
   replyToId?: string;
   localCommandArgs?: string;
   localCommandName?: string;
+  submittedPastedTextIds?: string[];
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured";
