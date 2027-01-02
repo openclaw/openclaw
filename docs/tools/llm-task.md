@@ -53,7 +53,6 @@ agent to the tools you list.
         "config": {
           "defaultProvider": "openai",
           "defaultModel": "gpt-5.6-sol",
-          "defaultAuthProfileId": "main",
           "maxTokens": 800,
           "timeoutMs": 30000
         }
