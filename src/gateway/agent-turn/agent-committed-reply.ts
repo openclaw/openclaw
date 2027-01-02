@@ -35,7 +35,7 @@ export async function readCommittedAgentReply(
       const message = asOptionalRecord(value);
       const steered = asOptionalRecord(message?.["__openclaw"])?.steerTargetRunId != null;
       if (message?.role === "user" && !steered) {
-        turn = matchRunInput(message, runId);
+        turn = matchRunInput(message, runId, hasReply() ? undefined : turn);
       } else if (turn && message?.role === "assistant") {
         turn.replyRunId ??= readSessionTranscriptRunId(message);
         const silent = reply?.stopReason === "stop" && isSilentAssistantTranscriptMessage(message);
