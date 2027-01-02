@@ -201,10 +201,7 @@ export function ExecApprovals(props: ExecApprovalsState) {
           ) : props.error ? (
             <LoadFailure {...props} />
           ) : props.loading ? (
-            <div
-              class="device-policy__pending"
-              style={{ "--policy-scopes": props.agents.length + 1 }}
-            >
+            <div class="device-policy__pending">
               <SettingsLoadingSkeleton rows={1} />
             </div>
           ) : targetReady() ? (

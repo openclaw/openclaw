@@ -235,7 +235,7 @@
 }
 
 .device-policy__pending {
-  min-height: calc(var(--policy-scopes) * 60px);
+  min-height: 120px;
 }
 
 .device-policy__error {

@@ -57,11 +57,20 @@ describe("DevicesPage gateway lifecycle", () => {
   });
 
   it("keeps the initial loading state when the route arrives before the connection", async () => {
-    const snapshot = gatewaySnapshot(clientFor().client);
+    const inventory = createDeferred<unknown>();
+    const { client } = clientFor(
+      vi.fn(async (method: string) =>
+        method === "node.list" ? inventory.promise : responseFor(method),
+      ),
+    );
+    const snapshot = gatewaySnapshot(client);
     const fixture = gatewayFixture({ ...snapshot, phase: "connecting", hello: null });
     const page = mountPage(fixture);
     expect(page.container.textContent).not.toContain(t("devices.binding.execNodeBinding"));
     fixture.emitSnapshot(snapshot);
+    flush();
+    expect(page.container.textContent).not.toContain(t("devices.binding.execNodeBinding"));
+    inventory.resolve({ nodes: [] });
     await waitForSolid(() =>
       expect(page.container.textContent).toContain(t("devices.binding.execNodeBinding")),
     );

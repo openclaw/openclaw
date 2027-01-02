@@ -439,6 +439,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       void presenceTask.run();
       return;
     }
+    inventoryPresented ||= data.devices.connected && data.devices.client !== null;
     policyActions.retire();
     dataState = {
       ...data.devices,
