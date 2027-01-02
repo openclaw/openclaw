@@ -1,4 +1,3 @@
-import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatReasoningMessage } from "../agents/embedded-agent-utils.js";
 import { compactProgressText } from "../shared/text-truncate.js";
 import { type CodeRegion, findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
@@ -14,15 +13,18 @@ const REASONING_PROGRESS_TAG_PREFIXES = THINKING_TAG_NAMES.flatMap((name) => [
   `</${name}`,
 ]);
 
+function collapseReasoningWhitespace(text: string): string {
+  return text.replace(/\s{2,}|[^\S ]/g, " ").trim();
+}
+
 function normalizeReasoningProgressLine(text: string): string {
   const reasoningText = readReasoningProgressTextOutsideCode(text);
   if (reasoningText === undefined) {
     return "";
   }
-  return stripReasoningProgressTagsOutsideCode(reasoningText)
-    .replace(REASONING_PROGRESS_HEADING_RE, "")
-    .replace(/\s{2,}|[^\S ]/g, " ")
-    .trim();
+  return collapseReasoningWhitespace(
+    stripReasoningProgressTagsOutsideCode(reasoningText).replace(REASONING_PROGRESS_HEADING_RE, ""),
+  );
 }
 
 function readReasoningProgressTextOutsideCode(text: string): string | undefined {
@@ -80,21 +82,20 @@ function normalizeReasoningProgressInput(text: string): string {
 }
 
 export function formatReasoningProgressDisplayLine(text: string, maxChars: number): string {
-  const normalizedText = normalizeReasoningProgressInput(text);
-  const formatted = normalizeReasoningProgressLine(formatReasoningMessage(normalizedText));
-  if (!formatted) {
-    return "";
+  const normalized = normalizeReasoningProgressInput(text);
+  if (normalized.includes("<")) {
+    const formatted = normalizeReasoningProgressLine(formatReasoningMessage(normalized));
+    const italic = formatted.match(/^_(.*)_$/u);
+    if (!italic) {
+      return compactProgressText(formatted, maxChars);
+    }
+    return formatPreparedReasoningLine((italic[1] ?? "").trim(), maxChars);
   }
-  if (
-    Array.from(sliceUtf16Safe(formatted, 0, (Math.max(0, maxChars) + 1) * 2)).length <= maxChars
-  ) {
-    return formatted;
-  }
-  const italic = formatted.match(/^_(.*)_$/u);
-  if (!italic) {
-    return compactProgressText(formatted, maxChars);
-  }
-  const body = compactProgressText((italic[1] ?? "").trim(), Math.max(1, maxChars - 2));
+  return formatPreparedReasoningLine(normalized, maxChars);
+}
+
+function formatPreparedReasoningLine(text: string, maxChars: number): string {
+  const body = compactProgressText(text, Math.max(1, maxChars - 2));
   return body ? `_${body}_` : "";
 }
 
@@ -183,18 +184,83 @@ export function resolveCommentaryLineId(commentary: {
   return `commentary:${commentary.normalized}`;
 }
 
+function reusableReasoningEnd(raw: string, normalized: string): string | undefined {
+  if (normalized.length <= "> Thinking...".length) {
+    return undefined;
+  }
+  if (raw.includes("<")) {
+    const name = THINKING_TAG_NAMES.find((tag) => raw.startsWith(`<${tag}>`));
+    if (!name || normalized.startsWith("_")) {
+      return undefined;
+    }
+    const next = raw.indexOf("<", 1);
+    if (next === -1) {
+      return "";
+    }
+    const end = `</${name}>`;
+    return next === raw.length - end.length && raw.endsWith(end) && !/[`~\r\n\t]/u.test(raw)
+      ? end
+      : undefined;
+  }
+  if (normalized.startsWith("_") && normalized.endsWith("_")) {
+    return raw.endsWith("_") && !/\s_$/u.test(raw) ? "_" : undefined;
+  }
+  return "";
+}
+
 export function createReasoningProgressAccumulator() {
   let rawText = "";
+  let normalized = "";
+  let end: string | undefined;
   return {
     reset() {
       rawText = "";
+      normalized = "";
+      end = undefined;
+    },
+    format(text: string, maxChars: number): string {
+      if (end !== undefined && text === normalized) {
+        const body = end === "_" ? text.slice(1, -1).trim() : text;
+        return formatPreparedReasoningLine(body, maxChars);
+      }
+      return formatReasoningProgressDisplayLine(text, maxChars);
     },
     merge(this: void, text?: string, options?: { snapshot?: boolean }): string {
       if (!text) {
         return "";
       }
+      if (end !== undefined) {
+        const prefix = end ? rawText.slice(0, -end.length) : rawText;
+        const cumulative =
+          text.length >= rawText.length && text.endsWith(end) && text.startsWith(prefix);
+        const suffix = cumulative ? text.slice(prefix.length, text.length - end.length) : text;
+        const shortDelta =
+          !end &&
+          !options?.snapshot &&
+          text.length < normalized.length &&
+          !text.trimStart().startsWith("_") &&
+          !REASONING_PROGRESS_HEADING_RE.test(text);
+        if (
+          (cumulative || shortDelta) &&
+          !suffix.includes("<") &&
+          !(end && end !== "_" && /[`~\r\n\t]/u.test(suffix)) &&
+          !(end === "_" && /\s$/u.test(suffix)) &&
+          !(!end && normalized.startsWith("_") && suffix.trimEnd().endsWith("_"))
+        ) {
+          const trimmed = collapseReasoningWhitespace(suffix);
+          if (trimmed) {
+            const separator = /\s$/u.test(prefix) || /^\s/u.test(suffix) ? " " : "";
+            const next = separator + trimmed;
+            normalized = end === "_" ? normalized.slice(0, -1) + next + "_" : normalized + next;
+            rawText = cumulative ? text : rawText + text;
+          }
+          return normalized;
+        }
+      }
       rawText = mergeReasoningProgressText(rawText, text, options);
-      return normalizeReasoningProgressLine(rawText);
+      normalized = normalizeReasoningProgressLine(rawText);
+      end = reusableReasoningEnd(rawText, normalized);
+      return normalized;
     },
   };
 }

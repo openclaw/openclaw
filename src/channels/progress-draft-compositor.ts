@@ -19,7 +19,6 @@ import {
   snapshotProgressDraftState,
 } from "./progress-draft-snapshot.js";
 import {
-  formatReasoningProgressDisplayLine,
   createReasoningProgressAccumulator,
   normalizeCommentaryProgressText,
   resolveCommentaryLineId,
@@ -661,7 +660,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       if (!normalized) {
         return false;
       }
-      const compactLine = formatReasoningProgressDisplayLine(
+      const compactLine = reasoningProgress.format(
         normalized,
         resolveChannelProgressDraftMaxLineChars(params.entry),
       );

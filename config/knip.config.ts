@@ -59,6 +59,7 @@ const repositoryScriptEntries = [
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
+  "scripts/bench-reasoning-progress.ts!",
   "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
