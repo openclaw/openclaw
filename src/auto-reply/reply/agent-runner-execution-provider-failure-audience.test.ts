@@ -42,13 +42,18 @@ const room = {
 };
 const member = { ...room, SenderId: memberId };
 const owner = { ...room, SenderId: ownerId };
-const dm: TemplateContext = {
+const dmMember: TemplateContext = {
   Provider: "discord",
   Surface: "discord",
   ChatType: "direct",
   From: `discord:user:${memberId}`,
   SenderId: memberId,
   MessageSid: "msg",
+};
+const dmOwner: TemplateContext = {
+  ...dmMember,
+  From: `discord:user:${ownerId}`,
+  SenderId: ownerId,
 };
 const resetAt = Date.UTC(2099, 0, 1, 15, 0);
 const profileId = "openai:private-account@example.test";
@@ -111,14 +116,14 @@ function expectMemberNotice(text: string | undefined) {
   expect(text).not.toMatch(readerRepair);
 }
 
-describe("provider failures in configured shared rooms", () => {
+describe("provider failures in rooms and direct chats", () => {
   const title =
     "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.";
   const instructions =
     "Until then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect";
   const fullNotice = [title, instructions].join("\n");
 
-  it.each([member, owner, dm])(
+  it.each([member, dmMember, owner, dmOwner])(
     "keeps the public allowance notice in $ChatType for $SenderId",
     async (sessionCtx) => {
       const raw = "429 Monthly usage limit reached for private-account";
@@ -151,7 +156,7 @@ describe("provider failures in configured shared rooms", () => {
       }
       const preview = prepareProviderFailurePayload(returned[0], { preview: true });
       expect(preview.text).toBe(title);
-      const authorized = sessionCtx.ChatType === "direct";
+      const authorized = sessionCtx === dmOwner;
       const notice = prepareProviderFailurePayload(preview, {
         channel: sessionCtx.Provider,
         cfg: { gateway: { publicOrigin: "https://gateway.example" } },
@@ -174,7 +179,11 @@ describe("provider failures in configured shared rooms", () => {
     },
   );
 
-  it.each([member, dm])("limits thrown allowance advice in $ChatType", async (sessionCtx) => {
+  it.each([
+    ["room member", member, title],
+    ["direct-chat non-owner", dmMember, title],
+    ["direct-chat owner", dmOwner, fullNotice],
+  ] as const)("limits thrown allowance advice for %s", async (_label, sessionCtx, expected) => {
     const err = new FailoverError("429 Monthly usage limit reached", {
       provider: "google",
       model: "requested-model",
@@ -183,9 +192,7 @@ describe("provider failures in configured shared rooms", () => {
       userMessage: fullNotice,
       providerAuthoredUserMessage: true,
     });
-    expect((await replyTo(err, sessionCtx))?.text).toBe(
-      sessionCtx.ChatType === "direct" ? fullNotice : title,
-    );
+    expect((await replyTo(err, sessionCtx))?.text).toBe(expected);
   });
 
   it.each([
@@ -246,16 +253,39 @@ describe("provider failures in configured shared rooms", () => {
     );
   });
 
+  it.each(["billing", "rate_limit"] as const)(
+    "only offers model recovery to authorized direct-chat members after %s",
+    async (reason) => {
+      const payload = await replyTo(
+        new FailoverError(reason === "billing" ? "402 insufficient credits" : "429 rate limit", {
+          provider: "openai",
+          model: "gpt-5.5",
+          reason,
+          status: reason === "billing" ? 402 : 429,
+        }),
+        dmMember,
+      );
+      const preview = prepareProviderFailurePayload(payload, { preview: true });
+      expectMemberNotice(preview.text);
+      expect(preview.text).toMatch(reason === "billing" ? billing : /rate limit/iu);
+      expect(prepareProviderFailurePayload(preview).text).not.toContain("/model");
+      const allowed = prepareProviderFailurePayload(preview, { allowedRecovery: ["switch_model"] });
+      expect(allowed.text).toBe(`${preview.text} Send /model to choose another model.`);
+    },
+  );
+
   it.each([
-    ["member outage", member, "server_error"],
-    ["owner outage", owner, "server_error"],
-    ["member overload", member, "overloaded"],
-    ["owner overload", owner, "overloaded"],
-    ["unidentified room sender", room, "server_error"],
-    ["private direct chat", dm, "server_error"],
+    ["member outage", member, "server_error", undefined],
+    ["direct-chat non-owner outage", dmMember, "server_error", undefined],
+    ["direct-chat non-owner outage without details", dmMember, "server_error", false],
+    ["owner outage", owner, "server_error", undefined],
+    ["member overload", member, "overloaded", undefined],
+    ["owner overload", owner, "overloaded", undefined],
+    ["unidentified room sender", room, "server_error", undefined],
+    ["owner direct chat", dmOwner, "server_error", undefined],
   ] as const)(
     "preserves a replay-unsafe returned failure and its siblings: %s",
-    async (_label, ctx, reason) => {
+    async (_label, ctx, reason, directDetails) => {
       const overloaded = reason === "overloaded";
       const rawError = overloaded
         ? "503 Service Unavailable"
@@ -282,6 +312,12 @@ describe("provider failures in configured shared rooms", () => {
       );
       const siblings = overloaded ? [warning] : [{ text: "Earlier answer" }, warning];
       const followupRun = await admit(ctx);
+      if (directDetails !== undefined) {
+        followupRun.run.config = {
+          ...followupRun.run.config,
+          messages: { providerErrorDetails: { direct: directDetails } },
+        };
+      }
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
         return {
@@ -308,9 +344,9 @@ describe("provider failures in configured shared rooms", () => {
       const notice = returned?.at(-1);
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
-      if (ctx === room || ctx === dm) {
+      if (ctx === room || ctx === dmOwner) {
         expect(notice?.text).toBe(
-          ctx === dm ? originalText : originalText?.split("\n\nError details: ")[0],
+          ctx === dmOwner ? originalText : originalText?.split("\n\nError details: ")[0],
         );
         return;
       }
@@ -320,7 +356,11 @@ describe("provider failures in configured shared rooms", () => {
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
       const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
       expect(copy).not.toMatch(privateLabels);
-      expect(detail).toBeUndefined();
+      if (ctx === dmMember && directDetails !== false) {
+        expect(detail).toBe("private-account upstream failure");
+      } else {
+        expect(detail).toBeUndefined();
+      }
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {
@@ -335,8 +375,9 @@ describe("provider failures in configured shared rooms", () => {
 
   it.each([
     ["member", member],
+    ["direct-chat member", dmMember],
     ["owner", owner],
-    ["private direct chat", dm],
+    ["private direct chat", dmOwner],
   ] as const)("fits a failed summary login to the reader: %s", async (_label, ctx) => {
     const text = "Couldn't sign in to openai. Open Models in the OpenClaw app to sign in again.";
     const followupRun = await admit(ctx);
@@ -355,7 +396,7 @@ describe("provider failures in configured shared rooms", () => {
     const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx: ctx }));
     const notice =
       result.kind === "success" ? result.runResult.payloads?.[0]?.text : result.payload?.text;
-    if (ctx === dm) {
+    if (ctx === dmOwner) {
       expect(notice).toBe(text);
       return;
     }
@@ -370,8 +411,10 @@ describe("provider failures in configured shared rooms", () => {
 
   it.each([
     ["gateway_credential_missing", "member", member, /couldn’t sign in/iu],
+    ["gateway_credential_missing", "direct-chat member", dmMember, /couldn’t sign in/iu],
     ["gateway_credential_missing", "owner", owner, /credential gateway or vault/iu],
     ["api_key_expired", "member", member, /key .* has expired/iu],
+    ["api_key_expired", "direct-chat member", dmMember, /key .* has expired/iu],
     ["api_key_expired", "owner", owner, /replace the expired key/iu],
   ] as const)("explains %s in a failed summary to the %s", async (code, _label, ctx, expected) => {
     const followupRun = await admit(ctx);
@@ -393,16 +436,17 @@ describe("provider failures in configured shared rooms", () => {
     expect(notice).toMatch(expected);
     expect(notice).not.toMatch(privateLabels);
     expect(notice).not.toContain("Models");
-    if (ctx === member) {
+    if (ctx === member || ctx === dmMember) {
       expectMemberNotice(notice);
     }
   });
 
   it.each([
     ["a member", member, ownerAllowFrom, false],
+    ["a direct-chat member", dmMember, ownerAllowFrom, false],
     ["the owner", owner, ownerAllowFrom, false],
     ["a group without configured owners", member, [], false],
-    ["a private chat", dm, ownerAllowFrom, true],
+    ["a private chat", dmOwner, ownerAllowFrom, true],
   ] as const)("names the provider of an expired key only in private: %s", async (...row) => {
     const [, ctx, owners, named] = row;
     const error = new FailoverError("401 status code", {
@@ -421,7 +465,7 @@ describe("provider failures in configured shared rooms", () => {
     ["agent:main:discord:channel:123", false],
     ["agent:main:main", true],
   ] as const)("fits an expired key to an app message in %s", async (sessionKey, named) => {
-    const followupRun = await admit(dm);
+    const followupRun = await admit(dmOwner);
     state.runEmbeddedAgentMock.mockRejectedValueOnce(
       new FailoverError("401 status code", {
         reason: "auth",
@@ -433,7 +477,7 @@ describe("provider failures in configured shared rooms", () => {
     );
     const execute = await getExecuteAgentTurnForTest();
     const result = await execute({
-      ...createMinimalRunAgentTurnParams({ followupRun, sessionCtx: dm }),
+      ...createMinimalRunAgentTurnParams({ followupRun, sessionCtx: dmOwner }),
       sessionKey,
     });
     assert(result.kind === "final");
@@ -471,12 +515,13 @@ describe("provider failures in configured shared rooms", () => {
 
     it.each([
       ["member", member, cause],
+      ["direct-chat non-owner", dmMember, cause],
       [
         "owner",
         owner,
         `${cause} The Gateway owner can add or reconnect the provider in the credential gateway or vault.`,
       ],
-    ] as const)("keeps room guidance scoped to the %s audience", async (_label, ctx, expected) => {
+    ] as const)("scopes guidance to the %s audience", async (_label, ctx, expected) => {
       expect((await replyTo(exhausted(), ctx)).text).toBe(expected);
       const { run, providerFailureAudience } = await admit(ctx);
       const outer = await handleReplyAgentRunError(exhausted(), {
@@ -507,9 +552,9 @@ describe("provider failures in configured shared rooms", () => {
     });
 
     it.each([undefined, "oauth"])(
-      "offers no sign-in in a direct chat (auth mode: %s)",
+      "offers no sign-in in an owner direct chat (auth mode: %s)",
       async (authMode) => {
-        const payload = await replyTo(exhausted(authMode), dm);
+        const payload = await replyTo(exhausted(authMode), dmOwner);
         expect(payload.text).toBe(
           "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
         );
@@ -548,7 +593,8 @@ describe("provider failures in configured shared rooms", () => {
   });
 
   it.each([
-    ["a direct chat", dm, ownerAllowFrom],
+    ["an owner direct chat", dmOwner, ownerAllowFrom],
+    ["a direct chat with no configured owners", dmMember, []],
     ["no configured owners", member, []],
     ["a wildcard-only owner list", member, ["*"]],
     ["an owner configured only on another channel", member, [`telegram:${ownerId}`]],
@@ -562,20 +608,25 @@ describe("provider failures in configured shared rooms", () => {
     expect((await admit(ctx, [ownerId])).providerFailureAudience).toBeUndefined();
   });
 
-  it("preserves the private Sign in action", async () => {
-    const payload = await replyTo(expiredLogin(), dm);
-    expect(payload.presentation).toMatchObject({
+  it("preserves the private Sign in action for owners and omits it for direct-chat non-owners", async () => {
+    const ownerPayload = await replyTo(expiredLogin(), dmOwner);
+    expect(ownerPayload.presentation).toMatchObject({
       blocks: [
         { buttons: [{ label: "Sign in", action: { type: "command", command: "/login openai" } }] },
       ],
     });
+    const memberPayload = await replyTo(expiredLogin(), dmMember);
+    expectMemberNotice(memberPayload.text);
+    expect(memberPayload.presentation).toBeUndefined();
   });
 
   it.each([
-    ["member", member],
-    ["owner", owner],
-    ["unidentified sender", room],
-  ] as const)("keeps the outer error path in parity for a room %s", async (_label, ctx) => {
+    ["room member", member],
+    ["direct-chat non-owner", dmMember],
+    ["room owner", owner],
+    ["direct-chat owner", dmOwner],
+    ["unidentified room sender", room],
+  ] as const)("keeps the outer error path in parity for a %s", async (_label, ctx) => {
     const { run, providerFailureAudience } = await admit(ctx);
     const payload = await handleReplyAgentRunError(missingKey(), {
       sessionCtx: ctx,
@@ -694,6 +745,111 @@ describe("provider failures in configured shared rooms", () => {
     },
   );
 
+  it.each(
+    [member, dmMember].flatMap((sessionCtx) =>
+      [undefined, resetAt + 25 * 60_000].map((deadline) => ({ sessionCtx, deadline })),
+    ),
+  )(
+    "records the requested route's failure in $sessionCtx.ChatType history with reset $deadline",
+    async ({ sessionCtx, deadline }) => {
+      const requested = {
+        provider: "openai",
+        model: "requested",
+        reason: "rate_limit",
+        rateLimitResetAt: deadline,
+      } as const;
+      const fallback = {
+        provider: "anthropic",
+        model: "fallback",
+        reason: "rate_limit",
+        rateLimitResetAt: resetAt,
+      } as const;
+      const onTerminalEvent = vi.fn();
+      const followupRun = await admit(sessionCtx);
+      followupRun.run.internalEventExecution = {
+        onStarted: vi.fn(),
+        onTerminal: vi.fn(),
+        onTerminalEvent,
+      };
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        await params.onAgentEvent?.({
+          stream: "lifecycle",
+          data: {
+            phase: "finishing",
+            error: "429 rate limited",
+            errorObservation: { ...fallback, failoverReason: "rate_limit" },
+          },
+        });
+        throw new FailoverError("All models failed (2)", {
+          ...fallback,
+          requested,
+          attempts: [requested, fallback],
+        });
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+      expect(result).toMatchObject({
+        kind: "final",
+        payload: {
+          text: deadline
+            ? expect.stringContaining("2099")
+            : expect.stringContaining("Try again later."),
+        },
+      });
+      const observation = onTerminalEvent.mock.calls.at(-1)?.[0].data.errorObservation;
+      expect(observation).toMatchObject({ provider: "openai", model: "requested" });
+      expect(observation?.rateLimitResetAt).toBe(deadline);
+    },
+  );
+
+  it.each([member, dmMember])(
+    "clears provider errorObservation in $ChatType history when the requested saved login is unavailable",
+    async (sessionCtx) => {
+      const requested = {
+        provider: "openai",
+        model: "requested",
+        reason: "auth",
+        code: "selected_auth_profile_unavailable",
+      } as const;
+      const fallback = {
+        provider: "anthropic",
+        model: "fallback",
+        reason: "server_error",
+        status: 503,
+      } as const;
+      const onTerminalEvent = vi.fn();
+      const followupRun = await admit(sessionCtx);
+      followupRun.run.internalEventExecution = {
+        onStarted: vi.fn(),
+        onTerminal: vi.fn(),
+        onTerminalEvent,
+      };
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        await params.onAgentEvent?.({
+          stream: "lifecycle",
+          data: {
+            phase: "finishing",
+            error: "503 Service Unavailable",
+            errorObservation: { ...fallback, failoverReason: "server_error" },
+          },
+        });
+        throw new FailoverError("All models failed (2)", {
+          ...fallback,
+          requested,
+          attempts: [requested, fallback],
+        });
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+      expect(result.kind).toBe("final");
+      if (result.kind === "final") {
+        expectMemberNotice(result.payload.text);
+        expect(result.payload.text).not.toMatch(/openclaw configure|Models/iu);
+      }
+      expect(onTerminalEvent.mock.calls.at(-1)?.[0].data.errorObservation).toBeUndefined();
+    },
+  );
+
   it("does not restart an earlier attempt’s relative wait after fallback finishes", async () => {
     const requested = {
       provider: "openai",
@@ -740,7 +896,8 @@ describe("provider failures in configured shared rooms", () => {
     expect(shared.text).toContain("/new");
     expect(shared.text).not.toMatch(/sign in|Models/u);
     expect((await replyTo(expired(), owner)).text).toMatch(/Gateway owner.*\/new.*Models/u);
-    expect((await replyTo(expired(), dm)).text).toContain("sign in under Models");
+    expect((await replyTo(expired(), dmMember)).text).toBe(shared.text);
+    expect((await replyTo(expired(), dmOwner)).text).toContain("sign in under Models");
   });
 
   const localTimeout = () =>
@@ -816,5 +973,40 @@ describe("provider failures in configured shared rooms", () => {
   it("keeps failures that are not about the provider", async () => {
     const error = new Error("Preflight compaction required but failed: summary too large");
     expect((await replyTo(error)).text).toBe((await replyTo(error, room)).text);
+  });
+
+  it("only gives the owner setup steps after a WhatsApp direct message hits a 401", async () => {
+    const whatsappOwner = "whatsapp:+12025550101";
+    const whatsappDm: TemplateContext = {
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      ChatType: "direct",
+      From: "+12025550102",
+      SenderE164: "+12025550102",
+      MessageSid: "msg",
+    };
+    const signInRejected = () =>
+      new FailoverError("401 Unauthorized", {
+        reason: "auth",
+        provider: "openai",
+        model: "gpt-6.2",
+        status: 401,
+        rawError: '401 {"error":{"message":"Session token rejected"}}',
+      });
+
+    const memberPayload = await replyTo(signInRejected(), whatsappDm, [whatsappOwner]);
+    expect(memberPayload.isError).toBe(true);
+    expect(memberPayload.text).toBe(
+      "⚠️ This assistant couldn’t sign in to the AI service.\n\nError details: Session token rejected",
+    );
+    expect(memberPayload.presentation).toBeUndefined();
+
+    const ownerPayload = await replyTo(
+      signInRejected(),
+      { ...whatsappDm, From: "+12025550101", SenderE164: "+12025550101" },
+      [whatsappOwner],
+    );
+    expect(ownerPayload.text).toContain("openclaw configure");
+    expect(ownerPayload.text).toContain("Error details: Session token rejected");
   });
 });

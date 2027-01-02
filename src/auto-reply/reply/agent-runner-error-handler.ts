@@ -433,6 +433,14 @@ export async function handleAgentExecutionError(params: {
   const cliTimeout = findCliTimeoutError(err)?.cliTimeout;
   const deferPendingExec =
     !cliTimeout && !isBilling && (failoverReason === "timeout" || failoverReason === "unknown");
+  const providerFailure = () =>
+    resolveProviderFailure({
+      provider: failoverFacts.provider,
+      model: failoverFacts.model,
+      failoverReason,
+      rateLimitResetAt:
+        failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
+    });
   const sharedText = resolveSharedProviderFailureText({
     error: err,
     facts: failoverFacts,
@@ -442,23 +450,37 @@ export async function handleAgentExecutionError(params: {
     toolExecutionStarted: params.toolExecutionStarted,
     config: params.runtimeConfig,
   });
-  if (sharedText) {
-    defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({ text: sharedText }, undefined, deferPendingExec);
-  }
-  const selectedLoginCopy =
-    failoverFacts.code === "selected_auth_profile_unavailable"
-      ? renderFailoverCodeUserCopy(failoverFacts.code)
-      : undefined;
-  if (selectedLoginCopy) {
-    // A missing saved login is a host selection error, not a provider rejection.
-    return settleFailure({ text: selectedLoginCopy }, { errorObservation: undefined });
-  }
+  const selectedLoginUnavailable = failoverFacts.code === "selected_auth_profile_unavailable";
   // The last candidate's backstop still owns execution settlement. Replace its
   // observation with the same selected attempt used for the reply, never merge resets.
-  const terminalMetadata = failoverFacts.requestedAttemptObservation
-    ? { errorObservation: projectChatErrorDetail(failoverFacts.requestedAttemptObservation) }
+  // A missing saved login is a host selection error, not a provider rejection.
+  const terminalMetadata = selectedLoginUnavailable
+    ? { errorObservation: undefined }
+    : failoverFacts.requestedAttemptObservation
+      ? { errorObservation: projectChatErrorDetail(failoverFacts.requestedAttemptObservation) }
+      : undefined;
+  if (sharedText) {
+    defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
+    const result = await settleFailure({ text: sharedText }, terminalMetadata, deferPendingExec);
+    if (
+      result.payload.text &&
+      !isNonDirectConversationContext(turn.sessionCtx) &&
+      (failoverReason === "billing" || failoverReason === "rate_limit")
+    ) {
+      const failure = providerFailure();
+      if (failure) {
+        result.payload.failure = failure;
+        setReplyPayloadMetadata(result.payload, { providerNoticeSentence: sharedText });
+      }
+    }
+    return result;
+  }
+  const selectedLoginCopy = selectedLoginUnavailable
+    ? renderFailoverCodeUserCopy(failoverFacts.code)
     : undefined;
+  if (selectedLoginCopy) {
+    return settleFailure({ text: selectedLoginCopy }, { errorObservation: undefined });
+  }
   if (!providerRequestError) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     if (isContextOverflow) {
@@ -511,14 +533,7 @@ export async function handleAgentExecutionError(params: {
     failoverFacts.specificProviderAccessFailure ||
     (isAuth && failoverFacts.authMode === "api-key")
       ? undefined
-      : resolveProviderFailure({
-          // These facts already belong to the latest attempt of the requested route.
-          provider: failoverFacts.provider,
-          model: failoverFacts.model,
-          failoverReason,
-          rateLimitResetAt:
-            failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
-        });
+      : providerFailure();
   return await settleFailure(
     failure ? { ...reply, failure } : reply,
     terminalMetadata,

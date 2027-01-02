@@ -347,7 +347,8 @@ export function createAgentLifecycleTerminalBackstop(params: {
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&
         terminalValue.attempts?.length &&
-        terminalValue.reason === "rate_limit"
+        terminalValue.reason === "rate_limit" &&
+        !(extraData && Object.hasOwn(extraData, "errorObservation"))
       ) {
         const observation = projectChatErrorDetail(data.errorObservation);
         const rateLimitResetAt = resolveCronRateLimitResetAt(terminalValue);

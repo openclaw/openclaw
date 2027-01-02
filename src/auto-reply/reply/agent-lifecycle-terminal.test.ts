@@ -561,4 +561,74 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(JSON.stringify(event)).not.toContain(rawCause);
     expect(classifyProvider).not.toHaveBeenCalled();
   });
+
+  it("preserves explicit terminal errorObservation instead of replacing it with fallback reset", () => {
+    const fallbackResetAt = Date.UTC(2099, 0, 1, 15, 5);
+    const requestedResetAt = Date.UTC(2099, 0, 1, 15, 30);
+    const requested = {
+      provider: "openai",
+      model: "requested",
+      reason: "rate_limit" as const,
+      rateLimitResetAt: requestedResetAt,
+    };
+    const fallback = {
+      provider: "anthropic",
+      model: "fallback",
+      reason: "rate_limit" as const,
+      rateLimitResetAt: fallbackResetAt,
+    };
+    const error = new FailoverError("All models failed (2)", {
+      ...fallback,
+      requested,
+      attempts: [requested, fallback],
+    });
+
+    const explicitTerminal = createTerminal();
+    finishing(explicitTerminal, {
+      error: "429 rate limited",
+      errorObservation: {
+        provider: "anthropic",
+        model: "fallback",
+        failoverReason: "rate_limit",
+        rateLimitResetAt: fallbackResetAt,
+      },
+    });
+    explicitTerminal.emit("error", error, {
+      errorObservation: {
+        provider: "openai",
+        model: "requested",
+        failoverReason: "rate_limit",
+        rateLimitResetAt: requestedResetAt,
+      },
+    });
+    expect(emitted().data.errorObservation).toEqual({
+      provider: "openai",
+      model: "requested",
+      failoverReason: "rate_limit",
+      rateLimitResetAt: requestedResetAt,
+    });
+
+    emitAgentEvent.mockClear();
+    const suppressedTerminal = createTerminal();
+    finishing(suppressedTerminal, {
+      error: "429 rate limited",
+      errorObservation: {
+        provider: "anthropic",
+        model: "fallback",
+        failoverReason: "rate_limit",
+        rateLimitResetAt: fallbackResetAt,
+      },
+    });
+    suppressedTerminal.emit("error", error, { errorObservation: undefined });
+    expect(emitted().data.errorObservation).toBeUndefined();
+
+    emitAgentEvent.mockClear();
+    const aggregateTerminal = createTerminal();
+    aggregateTerminal.emit("error", error);
+    expect(emitted().data.errorObservation).toEqual({
+      provider: "anthropic",
+      failoverReason: "rate_limit",
+      rateLimitResetAt: fallbackResetAt,
+    });
+  });
 });
