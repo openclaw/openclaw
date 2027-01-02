@@ -37,7 +37,6 @@ import { normalizeOptionalString, uniqueStrings } from "openclaw/plugin-sdk/stri
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveIMessageDirectChatService } from "../chat-context.js";
 import { resolveIMessageConversationRoute } from "../conversation-route.js";
-import { resolveIMessageGroupSystemPrompt } from "../group-policy.js";
 import { isKnownFromMeIMessageTarget, rememberIMessageReplyCache } from "../monitor-reply-cache.js";
 import { getIMessageRuntime } from "../runtime.js";
 import {
@@ -268,7 +267,6 @@ type IMessageInboundDispatchDecision = {
   groupRequireMention: boolean;
   commandAuthorized: boolean;
   hasControlCommand: boolean;
-  groupSystemPrompt?: string;
 };
 
 type IMessageInboundReactionDecision = {
@@ -723,13 +721,6 @@ export async function resolveIMessageInboundDecision(params: {
     return { kind: "drop", reason: "no mention" };
   }
 
-  const groupSystemPrompt = isGroup
-    ? resolveIMessageGroupSystemPrompt({
-        groupConfig: groupListPolicy.groupConfig,
-        defaultConfig: groupListPolicy.defaultConfig,
-      })
-    : undefined;
-
   return {
     kind: "dispatch",
     resolveChannelIngress,
@@ -750,7 +741,6 @@ export async function resolveIMessageInboundDecision(params: {
     groupRequireMention: requireMention,
     commandAuthorized: commandAccess.authorized,
     hasControlCommand: hasControlCommandInMessage,
-    groupSystemPrompt,
   };
 }
 
@@ -898,7 +888,6 @@ export async function buildIMessageInboundContext(params: {
             sender: decision.replyContext.sender,
           }
         : undefined,
-      groupSystemPrompt: decision.isGroup ? decision.groupSystemPrompt : undefined,
     },
     media,
     messageId: messageSid,

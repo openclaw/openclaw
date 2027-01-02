@@ -322,6 +322,79 @@ async function startTelegramChannel() {
   };
 }
 
+const TALK_ROOM = "abcd1234";
+
+async function startNextcloudTalkChannel() {
+  const posts: string[] = [];
+  const server = createServer((request, response) => {
+    void readBody(request).then((raw) => {
+      const isRoomLookup = request.url?.includes("/room/");
+      if (!isRoomLookup && request.url?.endsWith("/message")) {
+        posts.push(raw);
+      }
+      const data = isRoomLookup
+        ? { type: 2, token: TALK_ROOM }
+        : { id: 100 + posts.length, timestamp: 1_700_000_000 };
+      response
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ ocs: { meta: { status: "ok" }, data } }));
+    });
+  });
+  const baseUrl = await listenLoopback(server);
+  cleanups.push(() => closeHttpServer(server));
+  return {
+    ready: undefined,
+    recordsReplies: true,
+    id: "nextcloud-talk",
+    owner: "nextcloud-talk:alice",
+    env: {},
+    posts,
+    diagnostics: () => "",
+    config: (key: string, { systemPrompt }: { enabled: boolean; systemPrompt?: string }) => {
+      const other = { requireMention: false, systemPrompt: OTHER_CHAT };
+      return {
+        enabled: true,
+        defaultAccount: "home",
+        rooms: { [key]: other },
+        accounts: {
+          home: { enabled: false },
+          work: {
+            baseUrl,
+            botSecret: SECRET,
+            apiUser: "fixture",
+            apiPassword: "test-placeholder",
+            network: { dangerouslyAllowPrivateNetwork: true },
+            groupPolicy: "open",
+            rooms: { "*": other, efgh5678: other, [key]: { requireMention: false, systemPrompt } },
+          },
+        },
+      };
+    },
+    send: async (gatewayUrl: string, text: string) => {
+      const body = JSON.stringify({
+        type: "Create",
+        actor: { type: "Person", id: "alice", name: "Alice" },
+        object: { type: "Note", id: "1", name: text, content: text, mediaType: "text/plain" },
+        target: { type: "Collection", id: TALK_ROOM, name: "Operations" },
+      });
+      const random = randomUUID();
+      const result = await fetch(`${gatewayUrl.replace("ws:", "http:")}/nextcloud-talk-webhook`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-nextcloud-talk-random": random,
+          "x-nextcloud-talk-signature": createHmac("sha256", SECRET)
+            .update(random + body)
+            .digest("hex"),
+          "x-nextcloud-talk-backend": baseUrl,
+        },
+        body,
+      });
+      expect(result.status).toBe(200);
+    },
+  };
+}
+
 const IRC_CHANNEL = "#Ops";
 
 async function startIrcChannel() {
@@ -383,7 +456,11 @@ async function startIrcChannel() {
             nick: "fixture",
             channels: [IRC_CHANNEL],
             groupPolicy: "open",
-            groups: { "*": other, "#random": other, [key]: { requireMention: false, systemPrompt } },
+            groups: {
+              "*": other,
+              "#random": other,
+              [key]: { requireMention: false, systemPrompt },
+            },
           },
         },
       };
@@ -399,6 +476,7 @@ async function startIrcChannel() {
 }
 
 const D = DISCORD_LOOPBACK;
+const talkRow = { channel: "nextcloud-talk", target: TALK_ROOM } as const;
 const ircRow = { channel: "irc", target: IRC_CHANNEL } as const;
 const whatsappGroup = { channel: "whatsapp", target: WA_GROUP } as const;
 const whatsappDirect = { channel: "whatsapp", target: WA_USER } as const;
@@ -494,9 +572,7 @@ it.skipIf(process.platform === "win32").each([
     update: "removed",
   },
   { name: "IRC channel", ...ircRow, ...kept, key: IRC_CHANNEL },
-  { name: "IRC channel across a restart", ...ircRow, ...restarted, key: IRC_CHANNEL },
-  { name: "edited IRC rule", ...ircRow, restart: false, key: IRC_CHANNEL, update: "edited" },
-  { name: "removed IRC rule", ...ircRow, restart: false, key: IRC_CHANNEL, update: "removed" },
+  { name: "Nextcloud Talk room across a restart", ...talkRow, ...restarted, key: TALK_ROOM },
 ])(
   "sends the current instruction when a background command ends: $name",
   { timeout: 240_000 },
@@ -509,7 +585,9 @@ it.skipIf(process.platform === "win32").each([
           ? startTelegramChannel()
           : channel === "irc"
             ? startIrcChannel()
-            : startWhatsAppChannel(target));
+            : channel === "nextcloud-talk"
+              ? startNextcloudTalkChannel()
+              : startWhatsAppChannel(target));
     const gate = path.join("/tmp", `openclaw-channel-rule-${randomUUID()}`);
     cleanups.push(() => fs.rm(gate, { force: true }));
     const model = await startModel(

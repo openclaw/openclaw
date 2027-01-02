@@ -320,3 +320,24 @@ describe.each(channels)("$id group instructions", (channel) => {
     ).toBe("Own");
   });
 });
+
+it("picks no Google Chat rule when an older session could match two spaces", () => {
+  expect(
+    googlechatPlugin.groups?.resolveSystemPrompt?.({
+      cfg: {
+        channels: {
+          googlechat: {
+            groups: {
+              "*": { systemPrompt: "Any" },
+              "spaces/AbC": { systemPrompt: "First" },
+              "spaces/aBc": { systemPrompt: "Second" },
+            },
+          },
+        },
+      },
+      chatType: "channel",
+      recorded: true,
+      groupId: "spaces/abc",
+    }),
+  ).toBeUndefined();
+});
