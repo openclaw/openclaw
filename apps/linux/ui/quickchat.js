@@ -1402,12 +1402,17 @@ async function send(openDashboard) {
       updateSendButton();
       return;
     }
-    sendError = friendlyError(error);
+    if (error?.recipient) {
+      draftRecipient = error.recipient;
+      renderIdentity(error);
+      sendError = `Draft kept. Check the connection, then send again to ${elements.agentChip.title}.`;
+    } else {
+      sendError = friendlyError(error);
+    }
     renderStatus();
     updateSendButton();
     elements.input.focus();
     // A strict send failure can mean the pinned agent vanished; re-sync the chip.
-    draftRecipient = undefined;
     void refreshAgents();
   }
 }

@@ -229,10 +229,10 @@ impl QuickChatState {
         message: String,
         displayed_recipient: Option<&QuickChatRecipient>,
         expected_reply: Option<ExpectedReply>,
-    ) -> Result<QuickChatReply, String> {
+    ) -> Result<QuickChatReply, Value> {
         let message = message.trim().to_string();
         if message.is_empty() {
-            return Err("Message cannot be empty.".to_string());
+            return Err("Message cannot be empty.".into());
         }
         let generation = gateway.generation();
         let gateway_config = gateway.configuration(generation)?;
@@ -264,8 +264,7 @@ impl QuickChatState {
                 .selected_agent(gateway, MissingSelection::Fail, expected_reply.is_some())
                 .await?;
             let identity = agent.ok_or("Choose an agent before sending.")?;
-            let agent = identity.agent;
-            let target = routing_target(&catalog.scope, &agent.id, &catalog.main_key);
+            let target = routing_target(&catalog.scope, &identity.agent.id, &catalog.main_key);
             if expected_reply.as_ref().is_some_and(|reply| {
                 reply.gateway_generation != generation || reply.target != target
             }) {
@@ -274,11 +273,9 @@ impl QuickChatState {
                 );
             }
             if displayed_recipient != Some(&identity.recipient) {
-                return Err(format!(
-                    "Draft kept. Check the connection, then send again to {}.",
-                    agent.name
-                ));
+                return Err(serde_json::json!(identity));
             }
+            let agent = identity.agent;
             let (mut identity, replay) = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
@@ -318,7 +315,8 @@ impl QuickChatState {
                 if error.failed_chat_input {
                     self.clear_send_retry(&identity);
                 }
-            })?;
+            })
+            .map_err(String::from)?;
             gateway.with_generation(generation, || {
                 if result.completed_run() {
                     self.update_retry(&identity, |current| {
@@ -358,6 +356,7 @@ impl QuickChatState {
                 recovered_messages,
             })
         })
+        .map_err(Value::String)
     }
 
     async fn recover_reply(
@@ -1587,7 +1586,7 @@ pub async fn quickchat_send(
     message: String,
     displayed_recipient: Option<QuickChatRecipient>,
     expected_reply: Option<ExpectedReply>,
-) -> Result<QuickChatReply, String> {
+) -> Result<QuickChatReply, Value> {
     require_quickchat_webview(&webview)?;
     state
         .send(
@@ -1827,7 +1826,7 @@ mod tests {
         state: &QuickChatState,
         fixture: &RpcFixture,
         message: &str,
-    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, Value>> {
         start_send_to(state, fixture, message, "work")
     }
 
@@ -1836,7 +1835,7 @@ mod tests {
         fixture: &RpcFixture,
         message: &str,
         displayed_agent_id: &'static str,
-    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, Value>> {
         let state = state.clone();
         let gateway = fixture.client.clone();
         let message = message.to_string();
@@ -1889,7 +1888,10 @@ mod tests {
             })))
             .unwrap();
         tokio::select! {
-            result = sending => assert!(result.unwrap().is_err()),
+            result = sending => {
+                let identity = result.unwrap().unwrap_err();
+                assert_eq!(identity["recipient"]["agentId"], "personal");
+            },
             (request, _) = fixture.request("chat.send") => {
                 panic!("redirected draft to {}", request["params"]["sessionKey"]);
             }
@@ -1943,7 +1945,7 @@ mod tests {
             tokio::select! {
                 result = sending => {
                     let error = result.unwrap().unwrap_err();
-                    assert!(error.contains("Open the original chat"), "{error}");
+                    assert!(error.as_str().unwrap().contains("Open the original chat"), "{error}");
                 },
                 _ = fixture.request("chat.send") => panic!("redirected /stop"),
             }
@@ -2505,7 +2507,7 @@ mod tests {
             )))
             .unwrap();
         tokio::select! {
-            result = send => assert!(result.unwrap().unwrap_err().contains("without sending again")),
+            result = send => assert!(result.unwrap().unwrap_err().as_str().unwrap().contains("without sending again")),
             _ = fixture.request("agent.wait") => panic!("a handoff write key is not a source run identity"),
         }
         assert_eq!(fixture.chat_frames().len(), 1);
@@ -2594,6 +2596,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err()
+            .as_str()
+            .unwrap()
             .contains("newer Quick Chat request"));
         let (request, reply) = fixture.request("chat.send").await;
         let newer_key = request["params"]["idempotencyKey"].clone();
@@ -2694,7 +2698,7 @@ mod tests {
                 None,
             )))
             .unwrap();
-        assert!(retry.await.unwrap().unwrap_err().contains("truncated"));
+        assert!(retry.await.unwrap().unwrap_err().as_str().unwrap().contains("truncated"));
 
         let retry = start_send(&state, &fixture, "hello");
         let (_, reply) = fixture.request("chat.history").await;
@@ -2713,6 +2717,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err()
+            .as_str()
+            .unwrap()
             .contains("physical session changed"));
 
         let retry = start_send(&state, &fixture, "hello");
@@ -2724,6 +2730,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err()
+            .as_str()
+            .unwrap()
             .contains("without sending again"));
         // A method-level recovery failure must not mark the connection broken.
         assert!(fixture.client.agents_list(false).await.is_ok());
@@ -2921,6 +2929,8 @@ mod tests {
                         .await
                         .unwrap()
                         .unwrap_err()
+                        .as_str()
+                        .unwrap()
                         .contains("truncated"));
                     None
                 }
@@ -2997,7 +3007,7 @@ mod tests {
                         panic!("an invalidated A ACK must not request history");
                     }
                 };
-                assert!(result.unwrap_err().contains("newer Quick Chat request"));
+                assert!(result.unwrap_err().as_str().unwrap().contains("newer Quick Chat request"));
                 fixture.no_request().await;
             }
             let switched = matches!(
@@ -3022,6 +3032,8 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap_err()
+                    .as_str()
+                    .unwrap()
                     .contains("newer Quick Chat request"));
             }
             if switched {
@@ -3583,7 +3595,7 @@ mod tests {
             );
         } else {
             assert!(
-                result.unwrap_err().contains("without sending again"),
+                result.unwrap_err().as_str().unwrap().contains("without sending again"),
                 "{case}"
             );
             // Even a rejected window remains terminal: retry must only load history.
@@ -3668,7 +3680,7 @@ mod tests {
         reply
             .send(Ok(json!({"runId": "different-run", "status": "ok"})))
             .unwrap();
-        assert!(first.await.unwrap().unwrap_err().contains("different"));
+        assert!(first.await.unwrap().unwrap_err().as_str().unwrap().contains("different"));
         let retry = start_send(&state, &fixture, "hello");
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"]["idempotencyKey"], key);
@@ -3730,6 +3742,8 @@ mod tests {
                 send.await
                     .unwrap()
                     .unwrap_err()
+                    .as_str()
+                    .unwrap()
                     .contains("without sending again"),
                 "{case}"
             );

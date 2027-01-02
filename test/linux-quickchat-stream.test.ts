@@ -155,13 +155,13 @@ function createQuickChatHarness(
   const ready = Promise.withResolvers<boolean>();
   let nativeReady = !options.initialize;
   let nativeVisible = true;
-  const identity = (id: string, name: string) => ({
+  const identity = (id: string, name: string, endpoint = "wss://gateway.example/") => ({
     id,
     name,
     isDefault: true,
     recipient: {
       agentId: id,
-      gateway: { endpoint: "wss://gateway.example/", ownership: "Remote" },
+      gateway: { endpoint, ownership: "Remote" },
     },
   });
   let defaultAgent = identity("work", "Work");
@@ -392,14 +392,15 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
         ...value,
       });
     },
-    rejectSend: (message: string, index = sends.length - 1) => {
-      pendingAt(sends, index, "send").reject(new Error(message));
+    rejectSend: (error: unknown, index = sends.length - 1) => {
+      pendingAt(sends, index, "send").reject(typeof error === "string" ? new Error(error) : error);
     },
     event: (runId: string, state: string, details: Record<string, unknown> = {}) =>
       browserContext.harness.handleChatEvent(chatEvent(runId, state, details)),
     sendCount: () => sends.length,
-    setDefaultAgent: (id: string, name: string) => {
-      defaultAgent = identity(id, name);
+    setDefaultAgent: (id: string, name: string, endpoint?: string) => {
+      defaultAgent = identity(id, name, endpoint);
+      return defaultAgent;
     },
     calls,
     callsFor: (method: string) => calls.filter((call) => call.method === method),
@@ -673,17 +674,51 @@ test.each([
   harness.setDefaultAgent("writer", "Writer");
   harness.setGatewayUp();
   await harness.drain();
-  harness.setDefaultAgent(resolved.id, resolved.name);
+  const recipient = harness.setDefaultAgent(resolved.id, resolved.name);
   assert.equal(harness.composerAgentName(), "Writer");
   const first = harness.send(false);
   assert.equal(harness.callsFor("quickchat_send")[0].args.displayedRecipient, undefined);
-  harness.rejectSend("Check the recipient and send again.");
+  harness.rejectSend(recipient);
   await first;
   await harness.drain();
   expectState(harness, { draft: "For Work", composerAgentName: resolved.name });
+  assert.equal(
+    harness.error(),
+    `Draft kept. Check the connection, then send again to ${resolved.name}.`,
+  );
   const confirmed = harness.send(false);
   assert.equal(harness.callsFor("quickchat_send")[1].args.displayedRecipient.agentId, resolved.id);
   harness.resolveSend({ ...chatTarget("confirmed"), agentId: resolved.id });
+  await confirmed;
+});
+
+test("a failed catalog lookup cannot confirm a replacement Gateway for a draft", async () => {
+  const harness = createQuickChatHarness({ initialize: true });
+  await harness.initialized();
+  harness.setGatewayUp();
+  await harness.drain();
+  harness.setMessage("For the original connection");
+  harness.emitGatewayState({ state: "down" });
+  const replacement = harness.setDefaultAgent("work", "Work", "wss://other.example.test/");
+  harness.setGatewayUp();
+  await harness.drain();
+  const failed = harness.send(false);
+  harness.rejectSend("Agent catalog unavailable.");
+  await failed;
+  await harness.drain();
+  expectState(harness, { draft: "For the original connection", composerAgentName: "Work" });
+  const retry = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[1].args.displayedRecipient, undefined);
+  harness.rejectSend(replacement);
+  await retry;
+  await harness.drain();
+  assert.equal(harness.error(), "Draft kept. Check the connection, then send again to Work.");
+  const confirmed = harness.send(false);
+  assert.equal(
+    harness.callsFor("quickchat_send")[2].args.displayedRecipient.gateway.endpoint,
+    "wss://other.example.test/",
+  );
+  harness.resolveSend(chatTarget("confirmed"));
   await confirmed;
 });
 
