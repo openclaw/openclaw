@@ -64,6 +64,7 @@ For other service problems, see [Gateway and service recovery](/cli/doctor/recov
 - Old `~/.openclaw/cron/jobs.json` files are imported into the database.
 - Doctor lists cron jobs with their own `payload.model`. Check these when scheduled jobs use another provider or account than your chats.
 - A cron job that is still marked as running after a crash is cleared when the Gateway starts.
+- If a failure alert could not be delivered, Doctor lists the job and the recorded reason. Check its delivery target and messaging channel.
 
 ## Tool and channel policy
 
