@@ -257,6 +257,8 @@ With `tools.fs.workspaceOnly: true`, image paths in prompts must be in the works
 
 Gemini CLI image turns use ACP mode (`gemini --acp`, 0.34.0+), which skips `@file` text. With Gemini tool hooks or a sandbox configured, they use `@path` references, which 0.69.0+ ignores.
 
+With workspace-only tools, Gemini follow-ups can reuse earlier screenshots. A potentially applicable `.env` sandbox declaration keeps the native route instead. This check is conservative: a shadowed or excluded sandbox declaration can also leave earlier screenshots unavailable.
+
 <a id="plugin-owned-defaults" />
 
 ## Bundled backends

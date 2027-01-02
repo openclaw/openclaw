@@ -4079,6 +4079,7 @@ describe("prepareCliRunContext", () => {
 
       const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
       expect(fresh.openClawHistoryPrompt).toContain("What is in this screenshot?");
+      expect(fresh.singleUseImageReplay).toBe(false);
       expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
         requestCaption,
       );
@@ -4512,6 +4513,7 @@ describe("prepareCliRunContext", () => {
         sessionId && !singleUse ? { mode: "reuse", sessionId } : { mode: "none" },
       );
       expect(context.preparedBackend.backend.sessionMode).toBe(singleUse ? "none" : "existing");
+      expect(context.singleUseImageReplay).toBe(singleUse);
       expect(runAuthorizedPromptBuild).toHaveBeenCalledWith(
         expect.objectContaining({
           continuity:

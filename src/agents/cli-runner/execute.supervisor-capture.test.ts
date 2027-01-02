@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -442,7 +441,8 @@ it.each([
   { savedFile: "available", attached: "1", transport: "file references" },
   { savedFile: "missing", attached: "none", transport: "file references" },
   { savedFile: "available", attached: "1", transport: "an input session" },
-  { savedFile: "available-history", attached: "1", transport: "an input session" },
+  { savedFile: "single-use-history", attached: "1", transport: "an input session" },
+  { savedFile: "reusable-history", attached: "1", transport: "an input session" },
   { savedFile: "missing", attached: "none", transport: "an input session" },
   { savedFile: "cache-blocked", attached: "1", transport: "an input session" },
   { savedFile: "cache-blocked-current", attached: "1", transport: "an input session" },
@@ -473,7 +473,9 @@ it.each([
     context.workspaceDir = dir;
     context.preparedBackend.backend.imageArg = "@";
     context.preparedBackend.backend.imagePathScope = "workspace";
-    context.params.images = ["cache-blocked", "available-history"].includes(savedFile)
+    const historyOnly = savedFile === "cache-blocked" || savedFile.endsWith("-history");
+    context.singleUseImageReplay = savedFile !== "reusable-history";
+    context.params.images = historyOnly
       ? []
       : [{ type: "image", data: current.toString("base64"), mimeType: "image/png" }];
     if (savedFile.startsWith("cache-blocked")) {
@@ -486,7 +488,7 @@ it.each([
           prompt: string;
           images: readonly { data: string }[];
           getEnv?: (name: string) => string | undefined;
-          recoveredImages?: boolean;
+          singleUseImageReplay?: boolean;
         }
       | undefined;
     if (transport === "an input session") {
@@ -494,10 +496,7 @@ it.each([
         GEMINI_SANDBOX: "docker",
         GEMINI_CLI_SYSTEM_DEFAULTS_PATH: "/nonexistent/openclaw-gemini-child-defaults.json",
       };
-      const stagedSettings = path.join(dir, "native-settings.json");
-      context.preparedBackend.beforeExecution = () => fs.writeFile(stagedSettings, "prepared");
       context.backendResolved.openInputSession = (input) => {
-        expect(readFileSync(stagedSettings, "utf8")).toBe("prepared");
         session = input;
         return undefined;
       };
@@ -515,13 +514,13 @@ it.each([
     await execution;
     const expectedImages = [
       ...(savedFile === "missing" ? [] : [png]),
-      ...(["cache-blocked", "available-history"].includes(savedFile) ? [] : [current]),
+      ...(historyOnly ? [] : [current]),
     ];
     if (transport === "an input session") {
       assert(session);
       expect(session.getEnv?.("GEMINI_SANDBOX")).toBe("docker");
-      expect(session.recoveredImages).toBe(
-        ["cache-blocked", "available-history"].includes(savedFile) ? true : undefined,
+      expect(session.singleUseImageReplay).toBe(
+        historyOnly && savedFile !== "reusable-history" ? true : undefined,
       );
       expect(session.getEnv?.("GEMINI_CLI_SYSTEM_DEFAULTS_PATH")).toBe(
         "/nonexistent/openclaw-gemini-child-defaults.json",

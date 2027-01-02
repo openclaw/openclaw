@@ -6,67 +6,51 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type Environment = (name: string) => string | undefined;
 
-function readSettings(file: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(
-      fs
-        .readFileSync(file, "utf8")
-        .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "$1"),
-    );
-    return isRecord(value) ? value : {};
-  } catch {
-    return {};
-  }
-}
-
-function canonicalPath(file: string): string {
+function canonicalPath(file: string, cwd: string): string {
+  const absolute = path.resolve(cwd, file);
   let resolved: string;
   try {
-    resolved = fs.realpathSync(file);
+    resolved = fs.realpathSync(absolute);
   } catch {
-    resolved = path.resolve(file);
+    resolved = absolute;
   }
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-function trustedWorkspace(
-  cwd: string,
-  home: string,
-  settings: Record<string, unknown>,
-  env: Environment,
-): boolean {
+function mayTrustSingleUseWorkspace(cwd: string, home: string, env: Environment): boolean {
   if (env("GEMINI_RESTRICTED_MODE") === "true" || env("GEMINI_CLI_TRUST_WORKSPACE") === "false") {
     return false;
   }
   if (env("GEMINI_CLI_TRUST_WORKSPACE") === "true") {
     return true;
   }
-  const security = isRecord(settings.security) ? settings.security : undefined;
-  const folderTrust = security?.folderTrust;
-  if (isRecord(folderTrust) && folderTrust.enabled === false) {
-    return true;
+  try {
+    const file = path.resolve(
+      cwd,
+      env("GEMINI_CLI_TRUSTED_FOLDERS_PATH") || path.join(home, ".gemini", "trustedFolders.json"),
+    );
+    const rules: unknown = JSON.parse(
+      fs
+        .readFileSync(file, "utf8")
+        .replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "$1"),
+    );
+    if (!isRecord(rules)) {
+      return false;
+    }
+    const location = canonicalPath(cwd, cwd);
+    return Object.entries(rules).some(([folder, level]) => {
+      if (level !== "TRUST_FOLDER" && level !== "TRUST_PARENT") {
+        return false;
+      }
+      const parent = canonicalPath(level === "TRUST_PARENT" ? path.dirname(folder) : folder, cwd);
+      const relative = path.relative(parent, location);
+      return (
+        relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)
+      );
+    });
+  } catch {
+    return false;
   }
-  const rules = readSettings(
-    env("GEMINI_CLI_TRUSTED_FOLDERS_PATH") || path.join(home, ".gemini", "trustedFolders.json"),
-  );
-  const location = canonicalPath(cwd);
-  let longest = -1;
-  let trusted = false;
-  for (const [file, level] of Object.entries(rules)) {
-    if (!["TRUST_FOLDER", "TRUST_PARENT", "DO_NOT_TRUST"].includes(String(level))) {
-      continue;
-    }
-    const parent = canonicalPath(level === "TRUST_PARENT" ? path.dirname(file) : file);
-    const relative = path.relative(parent, location);
-    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
-      continue;
-    }
-    if (file.length > longest) {
-      longest = file.length;
-      trusted = level !== "DO_NOT_TRUST";
-    }
-  }
-  return trusted;
 }
 
 function findEnvironmentFile(
@@ -94,48 +78,39 @@ function findEnvironmentFile(
   }
 }
 
-export function readGeminiCliSandboxEnv(
+export function mayLoadGeminiCliSandboxEnv(
   cwd: string,
   env: Environment = (name) => process.env[name],
-): string | undefined {
-  const inherited = env("GEMINI_SANDBOX");
-  if (inherited !== undefined) {
-    return inherited;
+): boolean {
+  if (env("GEMINI_SANDBOX") !== undefined || env("SANDBOX")) {
+    return false;
   }
-  const home = env("GEMINI_CLI_HOME") || os.homedir();
-  const user = readSettings(path.join(home, ".gemini", "settings.json"));
-  if (!trustedWorkspace(cwd, home, user, env)) {
-    return undefined;
+  const home = path.resolve(cwd, env("GEMINI_CLI_HOME") || os.homedir());
+  if (!mayTrustSingleUseWorkspace(cwd, home, env)) {
+    return false;
   }
-  const workspace = readSettings(path.join(cwd, ".gemini", "settings.json"));
-  const advanced = {
-    ...(isRecord(user.advanced) ? user.advanced : {}),
-    ...(isRecord(workspace.advanced) ? workspace.advanced : {}),
-  };
-  const file = findEnvironmentFile(cwd, home, Boolean(advanced.ignoreLocalEnv));
-  if (!file) {
-    return undefined;
-  }
-  try {
-    const values = parseDotEnv(fs.readFileSync(file, "utf8"));
-    for (const [key, value] of Object.entries(values)) {
-      if (
-        key !== "GEMINI_SANDBOX" &&
-        !(process.platform === "win32" && key.toUpperCase() === "GEMINI_SANDBOX")
-      ) {
-        continue;
-      }
-      if (
-        !file.includes(".gemini") &&
-        Array.isArray(advanced.excludedEnvVars) &&
-        advanced.excludedEnvVars.includes(key)
-      ) {
-        continue;
-      }
-      return value;
+  const candidates = new Set([
+    findEnvironmentFile(cwd, home, false),
+    findEnvironmentFile(cwd, home, true),
+  ]);
+  return [...candidates].some((file) => {
+    if (!file) {
+      return false;
     }
-  } catch {
-    return undefined;
-  }
-  return undefined;
+    try {
+      const values = parseDotEnv(fs.readFileSync(file, "utf8"));
+      for (const [key, value] of Object.entries(values)) {
+        if (
+          key === "GEMINI_SANDBOX" ||
+          (process.platform === "win32" && key.toUpperCase() === "GEMINI_SANDBOX")
+        ) {
+          const sandbox = value.trim().toLowerCase();
+          return sandbox !== "" && sandbox !== "false" && sandbox !== "0";
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  });
 }

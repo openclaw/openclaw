@@ -1621,6 +1621,17 @@ async function prepareCliRunContextWithinReadFence(
             throughCheckpointId: params.cliSessionResumeAt,
           }
         : undefined;
+    const recoverForkImages =
+      (Boolean(forkSource) &&
+        !reusableCliSessionId &&
+        !cliHistoryAdmission?.forkRequesterUserEntryId &&
+        privateContext) ||
+      (freshFork && executionTarget.kind === "process");
+    const singleUseImageReplay =
+      includeTurnContext &&
+      !recoverForkImages &&
+      preparedExecution?.singleUseSession === true &&
+      executionTarget.kind === "process";
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,
@@ -1640,13 +1651,7 @@ async function prepareCliRunContextWithinReadFence(
           claudeForkHistory,
           forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
           liveForkRequester: cliHistoryAdmission?.liveForkRequester,
-          recoverForkImages:
-            (Boolean(forkSource) &&
-              !reusableCliSessionId &&
-              !cliHistoryAdmission?.forkRequesterUserEntryId &&
-              privateContext) ||
-            ((freshFork || preparedExecution?.singleUseSession) &&
-              executionTarget.kind === "process"),
+          recoverForkImages: recoverForkImages || singleUseImageReplay,
           forkImageInput:
             (preparingFork ||
               (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
@@ -1906,6 +1911,7 @@ async function prepareCliRunContextWithinReadFence(
         : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
+      singleUseImageReplay,
       ...((mintProcessGrant && preparedBackend.renderRecoveryOverlay) || nativeSkills.claim
         ? {
             prepareRecoveryProcess: AsyncLocalStorage.bind(async () => {

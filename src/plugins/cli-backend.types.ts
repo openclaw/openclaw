@@ -443,7 +443,7 @@ type CliBackendPluginBase = {
     images: readonly CliBackendInputImage[];
     cwd: string;
     getEnv?: (name: string) => string | undefined;
-    recoveredImages?: boolean;
+    singleUseImageReplay?: boolean;
   }) => CliBackendInputSession | undefined;
   validateExecution?: (input: {
     command: string;

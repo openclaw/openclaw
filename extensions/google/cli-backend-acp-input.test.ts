@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGoogleGeminiCliBackend } from "./cli-backend.js";
 
 const image = { data: "aW1hZ2U=", mimeType: "image/png" };
@@ -78,8 +78,6 @@ function startImageTurn(args: readonly string[]) {
 }
 
 describe("Gemini CLI image turns", () => {
-  afterEach(() => vi.restoreAllMocks());
-
   beforeEach(() => {
     vi.stubEnv("GEMINI_CLI_HOME", "/nonexistent/openclaw-gemini-acp-test-home");
     vi.stubEnv("GEMINI_SANDBOX", "");
@@ -124,28 +122,25 @@ describe("Gemini CLI image turns", () => {
         const home = path.join(root, "home");
         await fs.mkdir(path.join(cwd, ".gemini"), { recursive: true });
         await fs.mkdir(path.join(home, ".gemini"), { recursive: true });
-        await fs.writeFile(
-          path.join(home, ".gemini", "settings.json"),
-          JSON.stringify({ security: { folderTrust: { enabled: true } } }),
-        );
         const trustFile = path.join(home, ".gemini", "trustedFolders.json");
         const env: Record<string, string> = {
           GEMINI_CLI_HOME: home,
-          GEMINI_CLI_TRUSTED_FOLDERS_PATH: trustFile,
+          GEMINI_CLI_TRUSTED_FOLDERS_PATH: path.relative(cwd, trustFile),
         };
         const backend = buildGoogleGeminiCliBackend();
-        const open = () =>
+        const open = (singleUseImageReplay = true) =>
           backend.openInputSession?.({
             prompt: "look",
             images: [image],
             cwd,
             getEnv: (name) => env[name],
-            recoveredImages: true,
+            singleUseImageReplay,
           });
         await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=docker\n");
         expect(open()).toBeDefined();
         await fs.writeFile(trustFile, JSON.stringify({ [await fs.realpath(cwd)]: "TRUST_FOLDER" }));
         expect(open()).toBeUndefined();
+        expect(open(false)).toBeDefined();
         for (const value of ["false", ""]) {
           env.GEMINI_SANDBOX = value;
           expect(open()).toBeDefined();
@@ -153,6 +148,13 @@ describe("Gemini CLI image turns", () => {
         delete env.GEMINI_SANDBOX;
         await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=false\n");
         expect(open()).toBeDefined();
+        await fs.mkdir(path.join(root, ".gemini"));
+        await fs.writeFile(path.join(root, ".gemini", ".env"), "GEMINI_SANDBOX=docker\n");
+        if (file === ".env") {
+          expect(open()).toBeUndefined();
+        } else {
+          expect(open()).toBeDefined();
+        }
       });
     },
   );
