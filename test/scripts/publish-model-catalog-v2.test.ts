@@ -24,7 +24,10 @@ afterEach(() => {
   }
 });
 
-function fixtureRoot(videoOnlySeeds = 0) {
+function fixtureRoot(
+  videoOnlySeeds = 0,
+  recommendedModels = ["seed-2", "paid", "seed-0", "video-only"],
+) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-catalog-v2-"));
   roots.push(root);
   const dir = path.join(root, "extensions", "fixture");
@@ -91,7 +94,7 @@ function fixtureRoot(videoOnlySeeds = 0) {
   fs.mkdirSync(path.join(root, "scripts", "lib"), { recursive: true });
   fs.writeFileSync(
     path.join(root, "scripts", "lib", "recommended-models.json"),
-    JSON.stringify(["seed-2", "paid", "seed-0", "video-only"]),
+    JSON.stringify(recommendedModels),
   );
   return root;
 }
@@ -141,6 +144,16 @@ function fixtureFetch() {
   });
 }
 
+function publishFixture(rootDir: string, args: string[], fetchImpl = fixtureFetch()) {
+  return runPublishModelCatalog({
+    rootDir,
+    args,
+    fetchImpl,
+    now: () => 42,
+    sourceCommit: "fixture",
+  });
+}
+
 function pairFixture(existing = true) {
   const rootDir = fixtureRoot();
   const outputs: [string, string] = [
@@ -153,14 +166,7 @@ function pairFixture(existing = true) {
       fs.writeFileSync(file, `previous v${index + 1}`);
     }
   });
-  const run = () =>
-    runPublishModelCatalog({
-      rootDir,
-      sourceCommit: "fixture",
-      now: () => 42,
-      fetchImpl: fixtureFetch(),
-      args: ["--out", outputs[0], "--out-v2", outputs[1]],
-    });
+  const run = () => publishFixture(rootDir, ["--out", outputs[0], "--out-v2", outputs[1]]);
   const recovery = (index: number) => {
     const output = outputs[index];
     if (!output) {
@@ -215,8 +221,9 @@ describe("publish model catalog v2", () => {
         if (link) {
           expect(fs.readlinkSync(file)).toBe(link);
         }
-        expect(JSON.parse(fs.readFileSync(target, "utf8")).schemaVersion).toBe(index + 1);
-        expect(fs.readFileSync(file)).toEqual(fs.readFileSync(target));
+        const targetBytes = fs.readFileSync(target);
+        expect(JSON.parse(targetBytes.toString("utf8")).schemaVersion).toBe(index + 1);
+        expect(fs.readFileSync(file)).toEqual(targetBytes);
         expect(
           fs.readdirSync(path.dirname(target)).filter((name) => name.startsWith(".catalog-pair-")),
         ).toEqual([]);
@@ -442,15 +449,8 @@ describe("publish model catalog v2", () => {
       for (const output of outputs) {
         fs.writeFileSync(path.join(rootDir, output), "previous catalog");
       }
-      await expect(
-        runPublishModelCatalog({
-          rootDir,
-          sourceCommit: "fixture",
-          now: () => 42,
-          fetchImpl: fixtureFetch(),
-          args: ["--out", "v1.json", ...(paired ? ["--out-v2", "v2.json"] : [])],
-        }),
-      ).rejects.toThrow(error);
+      const args = ["--out", "v1.json", ...(paired ? ["--out-v2", "v2.json"] : [])];
+      await expect(publishFixture(rootDir, args)).rejects.toThrow(error);
       for (const output of outputs) {
         expect(fs.readFileSync(path.join(rootDir, output), "utf8")).toBe("previous catalog");
       }
@@ -462,13 +462,8 @@ describe("publish model catalog v2", () => {
     const fetchImpl = fixtureFetch();
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    await runPublishModelCatalog({
-      rootDir,
-      fetchImpl,
-      now: () => 42,
-      sourceCommit: "fixture",
-      args: ["--pricing", "--out", "v1/catalog.json", "--out-v2", "v2/catalog.json"],
-    });
+    const args = ["--pricing", "--out", "v1/catalog.json", "--out-v2", "v2/catalog.json"];
+    await publishFixture(rootDir, args, fetchImpl);
     const v1 = parseRemoteModelCatalogBundle(
       JSON.parse(fs.readFileSync(path.join(rootDir, "v1/catalog.json"), "utf8")),
     );
@@ -489,9 +484,10 @@ describe("publish model catalog v2", () => {
       expect(provider).not.toHaveProperty("defaultModel");
       expect(provider).not.toHaveProperty("defaultUtilityModel");
     }
-    expect(
-      v2.models.find((model) => model.provider === "anthropic" && model.id === "seed-0")?.input,
-    ).toEqual(["text", "image", "document"]);
+    const anthropicSeed = v2.models.find(
+      (model) => model.provider === "anthropic" && model.id === "seed-0",
+    );
+    expect(anthropicSeed?.input).toEqual(["text", "image", "document"]);
     for (const model of [
       ...Object.values(v1.providers).flatMap((provider) => provider.models),
       ...v2.models,
@@ -506,9 +502,7 @@ describe("publish model catalog v2", () => {
     expect(v2.providers.anthropic?.recommendedModels).toEqual(["seed-2"]);
     expect(v2.providers["fixture-native"]?.recommendedModels).toEqual(["paid"]);
     expect(v1.providers.anthropic).not.toHaveProperty("recommendedModels");
-    expect(
-      v2.models.find((model) => model.provider === "anthropic" && model.id === "seed-0")?.pricing,
-    ).toEqual({
+    expect(anthropicSeed?.pricing).toEqual({
       status: "known",
       currency: "USD",
       unit: "million_tokens",
@@ -565,26 +559,13 @@ describe("publish model catalog v2", () => {
       output: 15,
       source: "modelsDev",
     });
-    expect(
-      Object.keys({ ...v2.upstreamPricing, ...v2.providerPricing }).some((key) =>
-        key.startsWith("mygate-md/"),
-      ),
-    ).toBe(false);
-    expect(
-      Object.keys({ ...v2.upstreamPricing, ...v2.providerPricing }).some((key) =>
-        key.startsWith("gateway/"),
-      ),
-    ).toBe(false);
+    const pricingKeys = Object.keys({ ...v2.upstreamPricing, ...v2.providerPricing });
+    expect(pricingKeys.some((key) => key.startsWith("mygate-md/"))).toBe(false);
+    expect(pricingKeys.some((key) => key.startsWith("gateway/"))).toBe(false);
     expect(
       fetchImpl.mock.calls.filter(([url]) => url === "https://models.opencode.ai/api.json"),
     ).toHaveLength(1);
-    await runPublishModelCatalog({
-      rootDir,
-      fetchImpl: fixtureFetch(),
-      now: () => 42,
-      sourceCommit: "fixture",
-      args: ["--pricing", "--out", "v1-only.json"],
-    });
+    await publishFixture(rootDir, ["--pricing", "--out", "v1-only.json"]);
     expect(fs.readFileSync(path.join(rootDir, "v1-only.json"), "utf8")).toBe(
       fs.readFileSync(path.join(rootDir, "v1/catalog.json"), "utf8"),
     );
@@ -631,11 +612,7 @@ describe("publish model catalog v2", () => {
       error: "at most 200",
     },
   ])("fails publication on a recommended list with a $problem", async ({ list, error }) => {
-    const rootDir = fixtureRoot();
-    fs.writeFileSync(
-      path.join(rootDir, "scripts", "lib", "recommended-models.json"),
-      JSON.stringify(list),
-    );
+    const rootDir = fixtureRoot(0, list);
     const out = path.join(rootDir, "v1.json");
     fs.writeFileSync(out, "previous v1");
     await expect(
