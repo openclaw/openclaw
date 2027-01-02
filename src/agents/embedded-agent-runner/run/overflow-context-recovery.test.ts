@@ -779,7 +779,8 @@ it.each(["summary-login", undefined])(
         input.contextEngine.compact = vi.fn(async () => ({
           ok: false,
           compacted: false,
-          reason: "401 Incorrect API key provided",
+          reason:
+            "All models failed (2): 413 Request too large (TPM): Limit 8000, Requested 8098 | 401 Incorrect API key provided",
           failure: { reason: "auth", provider, status: 401 },
         }));
         const outcome = await recoverEmbeddedRunOverflow({
@@ -791,6 +792,9 @@ it.each(["summary-login", undefined])(
         });
         const text = outcome.action === "surface" ? outcome.userText : "";
         expect(outcome).toMatchObject({ loginFailure: { reason: "auth" } });
+        expect(outcome.action === "surface" && outcome.errorText).not.toMatch(
+          /Limit 8000|All models failed/u,
+        );
         expect(text).toContain(provider ?? "Couldn't sign in to summarize this conversation.");
         expect(text).toContain("Open Models in the OpenClaw app to sign in again");
         expect(text).not.toMatch(/contextWindow|contextTokens|fixture-provider/u);

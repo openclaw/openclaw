@@ -433,7 +433,7 @@ export async function recoverEmbeddedRunOverflow(
         : reasonClass === "timeout"
           ? "Auto-compaction timed out after the provider rejected the prompt. Send the message again to retry, or use /reset (or /new) to start a fresh session."
           : "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model.",
-      `Auto-compaction failed after the provider rejected the prompt: ${failedReason}`,
+      `Auto-compaction failed after the provider rejected the prompt: ${signInText ?? failedReason}`,
       accountFailure ? "" : limitGuidance,
       loginFailure,
     );
