@@ -5,10 +5,10 @@ import { runningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { projectSessionTree, SidebarSessionTree } from "./app-sidebar-session-tree.ts";
 import {
   SIDEBAR_SESSION_NO_ATTENTION,
+  summarizeTeamSessionSlots,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
 import { showsSessionActivity } from "./session-leading-indicator.ts";
-import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
 
 const homeKey = "agent:main:main";
 const conversationKey = "agent:main:dashboard:conversation";

@@ -5,12 +5,14 @@ import {
   formatMediaUnderstandingBody,
 } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
-import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveEmbeddedFullAccessState } from "../../agents/embedded-agent-runner/sandbox-info.js";
 import { resolveRequestGitCoauthorPrompt } from "../../agents/git-coauthor-prompt.js";
 import { resolveAgentIdentity } from "../../agents/identity.js";
-import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import {
+  appendCurrentInboundContext,
+  type CurrentInboundPromptContext,
+  type RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
 import { buildPrAttributionPrompt, preparePrAttribution } from "../../agents/pr-attribution.js";
 import {
   isSyntheticSourceReplyTurn,
