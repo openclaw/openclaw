@@ -159,13 +159,6 @@ no-self-blob-url extensions/xai/model-profiles/grok-frontier.yml	4
 no-self-blob-url extensions/xai/model-profiles/realtime-conversation.yml	6
 no-self-blob-url extensions/xai/model-profiles/realtime-transcription.yml	4
 no-self-blob-url extensions/xai/model-profiles/speech.yml	10
-no-self-blob-url extensions/xiaomi/model-profiles/mimo-2-5-pro.yml	2
-no-self-blob-url extensions/xiaomi/model-profiles/mimo-2-5.yml	2
-no-self-blob-url extensions/xiaomi/model-profiles/mimo-2-6-flash.yml	2
-no-self-blob-url extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml	4
-no-self-blob-url extensions/xiaomi/model-profiles/mimo-2-6-pro.yml	2
-no-self-blob-url extensions/xiaomi/model-profiles/speech.yml	2
-no-self-blob-url extensions/xiaomi/model-profiles/voicedesign.yml	2
 no-self-blob-url extensions/zai/model-profiles/glm-5-2.yml	2
 no-self-blob-url extensions/zai/model-profiles/glm-5-3.yml	2
 no-self-blob-url extensions/zai/model-profiles/glm-5-4.yml	2
