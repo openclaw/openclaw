@@ -57,6 +57,30 @@ extension OpenClawChatViewModel {
         return await task.value
     }
 
+    var openedMessageID: String? {
+        self.openedMessage?.sessionKey == self.sessionKey ? self.openedMessage?.messageID : nil
+    }
+
+    func loadHistory(through transcriptMessageID: String) async -> UUID? {
+        let session = self.currentSessionSnapshot()
+        var failed = false
+        while !Task.isCancelled, self.isCurrentSession(session) {
+            if let message = self.messages.first(where: { $0.transcriptMessageID == transcriptMessageID }) {
+                return message.id
+            }
+            if let active = self.olderHistoryLoad {
+                _ = await active.task.value
+                failed = self.olderHistoryLoadFailed
+                continue
+            }
+            guard !failed, let cursor = self.historyOlderCursor else { return nil }
+            let prepended = await self.loadOlderHistory()
+            guard prepended || self.historyOlderCursor != cursor else { return nil }
+            failed = self.olderHistoryLoadFailed
+        }
+        return nil
+    }
+
     private func loadOlderHistoryPage(cursor: String, session: SessionSnapshot) async -> OlderHistoryPage {
         let cursorGeneration = self.historyCursorGeneration
         let depth = self.olderHistoryDepth
@@ -108,6 +132,10 @@ extension OpenClawChatViewModel {
             if next == nil, !self.provisionalOlderHistoryIDs.isEmpty {
                 self.olderHistoryWillFinishCachedPage?()
             }
+            if self.isReplacingPagedHistory, next == nil, payload.hasMore != true {
+                self.isReplacingPagedHistory = false
+                self.readerHistoryDeletionRevision &+= 1
+            }
             self.historyOlderCursor = next
             self.olderHistoryDepth += 1
             let prepended = if self.provisionalOlderHistoryIDs.isEmpty {
@@ -124,7 +152,7 @@ extension OpenClawChatViewModel {
             }
             await self.confirmOutboxCommandsNow(
                 in: older,
-                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+                cancelledInputs: payload.cancelledInputs.filter { self.outboxMessageIDsByCommandID[$0.key] != nil })
             await acceptedPageWrite?.value
             return prepended ? .prepended : (next == nil ? .stopped : .empty)
         } catch {
@@ -216,6 +244,7 @@ extension OpenClawChatViewModel {
                 continue
             }
             self.fullMessageRevisions[id] = UUID()
+            self.invalidateCachedFullMessage(for: id)
         }
     }
 
@@ -292,11 +321,16 @@ extension OpenClawChatViewModel {
         to nextMessages: inout [OpenClawChatMessage])
     {
         guard !isDelta else { return }
-        if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
         if replacingCanonicalHistory {
             self.fullMessageHistoryRevision = UUID()
             self.fullMessageRevisions.removeAll()
+            self.clearCachedFullMessages()
+        }
+        if self.isReplacingPagedHistory, !replacingCanonicalHistory, page.isEmpty { return }
+        if replacingCanonicalHistory || (self.isReplacingPagedHistory && payload.hasMore == false) {
             self.resetOlderHistory()
+            self.isReplacingPagedHistory = payload.hasMore != false && payload.olderCursor != nil
+            if payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
         }
         if !self.olderHistoryMessageIDs.isEmpty, self.retainOlderHistory(before: page, in: &nextMessages) {
             return

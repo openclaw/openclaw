@@ -12,7 +12,7 @@ import {
   normalizeWhatsAppPayloadTextPreservingIndentation as normalizeText,
 } from "./outbound-media-contract.js";
 import { WHATSAPP_LEGACY_OUTBOUND_SEND_DEP_KEYS } from "./outbound-send-deps.js";
-import { lookupInboundMessageMetaForTarget } from "./quoted-message.js";
+import { lookupInboundMessageMetaForTarget, withCachedQuotedMessage } from "./quoted-message.js";
 import { resolveWhatsAppOutboundTarget } from "./resolve-outbound-target.js";
 import { getWhatsAppRuntime } from "./runtime.js";
 import { sendMessageWhatsApp, sendPollWhatsApp } from "./send.js";
@@ -38,46 +38,45 @@ const dispatchMessage = async (
   const lookupAccountId =
     normalizeOptionalAccountId(params.accountId) ?? resolveDefaultWhatsAppAccountId(params.cfg);
   const replyToId = params.replyToId?.trim();
-  let quotedMessageKey: WhatsAppSendOptions["quotedMessageKey"];
-  if (replyToId) {
-    const targetJid = toWhatsappJid(params.to);
-    const cachedMeta = lookupInboundMessageMetaForTarget(lookupAccountId, targetJid, replyToId);
-    quotedMessageKey = {
-      id: replyToId,
-      remoteJid: cachedMeta?.remoteJid ?? targetJid,
-      fromMe: cachedMeta?.fromMe ?? false,
-      participant: cachedMeta?.participant,
-      ...(cachedMeta && cachedMeta.remoteJid !== targetJid ? { lookupTargetJid: targetJid } : {}),
-      messageText: cachedMeta?.body,
-      media: cachedMeta?.media,
-    };
-  }
-  const send = quotedMessageKey
-    ? undefined
-    : resolveOutboundSendDep<WhatsAppSendMessage>(params.deps, "whatsapp", {
-        legacyKeys: WHATSAPP_LEGACY_OUTBOUND_SEND_DEP_KEYS,
+  const targetJid = replyToId ? toWhatsappJid(params.to) : "";
+  return await withCachedQuotedMessage(
+    {
+      accountId: lookupAccountId,
+      targetJid,
+      messageId: replyToId,
+      cached: replyToId
+        ? lookupInboundMessageMetaForTarget(lookupAccountId, targetJid, replyToId)
+        : undefined,
+    },
+    async (quotedMessageKey) => {
+      const send = quotedMessageKey
+        ? undefined
+        : resolveOutboundSendDep<WhatsAppSendMessage>(params.deps, "whatsapp", {
+            legacyKeys: WHATSAPP_LEGACY_OUTBOUND_SEND_DEP_KEYS,
+          });
+      const onDeliveryResult = params.onDeliveryResult;
+      return await (send ?? sendMessageWhatsApp)(params.to, text ?? normalizeText(params.text), {
+        verbose: false,
+        ...(!send ? { preserveLeadingWhitespace: true } : {}),
+        cfg: params.cfg,
+        ...mediaOptions,
+        accountId: params.accountId ?? undefined,
+        gifPlayback: params.gifPlayback,
+        replyToIdSource: params.replyToIdSource,
+        replyToMode: params.replyToMode,
+        formatting: params.formatting,
+        onPlatformSendDispatch: params.onPlatformSendDispatch,
+        ...(quotedMessageKey ? { quotedMessageKey } : {}),
+        ...(onDeliveryResult
+          ? {
+              onDeliveryResult: async (result) => {
+                await onDeliveryResult(attachChannelToResult("whatsapp", result));
+              },
+            }
+          : {}),
       });
-  const onDeliveryResult = params.onDeliveryResult;
-  return await (send ?? sendMessageWhatsApp)(params.to, text ?? normalizeText(params.text), {
-    verbose: false,
-    ...(!send ? { preserveLeadingWhitespace: true } : {}),
-    cfg: params.cfg,
-    ...mediaOptions,
-    accountId: params.accountId ?? undefined,
-    gifPlayback: params.gifPlayback,
-    replyToIdSource: params.replyToIdSource,
-    replyToMode: params.replyToMode,
-    formatting: params.formatting,
-    onPlatformSendDispatch: params.onPlatformSendDispatch,
-    ...(quotedMessageKey ? { quotedMessageKey } : {}),
-    ...(onDeliveryResult
-      ? {
-          onDeliveryResult: async (result) => {
-            await onDeliveryResult(attachChannelToResult("whatsapp", result));
-          },
-        }
-      : {}),
-  });
+    },
+  );
 };
 
 const outbound = {

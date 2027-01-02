@@ -35,6 +35,7 @@ import type {
   McpRequestOptions,
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
+import { scheduledScribe } from "./knowledge-scribe-scope.js";
 import {
   getCatalogListTimeoutMs,
   listAllMcpTools,
@@ -354,7 +355,7 @@ function createServerMcpRuntime(
         client: { Client, SessionMcpClient, traceMcpHandshake, runDetachedMcpCatalogSetup },
         catalog: { projectBundleMcpServerCatalog },
         elicitation: { bindMcpClientElicitation },
-        lifecycle: { ensureMcpSessionConnected, isMcpHttpSessionExpired },
+        lifecycle: { ensureMcpSessionConnected, getMcpStdioLaunchHint, isMcpHttpSessionExpired },
         errors: { isMcpMethodNotFoundError, redactMcpDiagnosticError },
         validator: { createMcpJsonSchemaValidator },
         transport: { resolveMcpTransport },
@@ -509,7 +510,7 @@ function createServerMcpRuntime(
             !createdSession.retiring &&
             currentSession === createdSession
           ) {
-            awaitSessionRecovery ||= createdSession.transportType === "sse";
+            awaitSessionRecovery ||= createdSession.transportType !== "stdio";
             scheduleCatalogServerRetry("mcp transport closed");
             logWarn(`bundle-mcp: server "${serverName}" closed; next request reconnects`);
           }
@@ -542,7 +543,7 @@ function createServerMcpRuntime(
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {
-            await startup.connect(async () => {
+            const handshake = async () => {
               try {
                 await connect(session!);
               } catch (error) {
@@ -567,7 +568,10 @@ function createServerMcpRuntime(
                 currentSession = session;
                 await connect(session);
               }
-            });
+            };
+            await startup.connect(handshake, (error, diagnostic) =>
+              getMcpStdioLaunchHint(session!.transport, error, diagnostic),
+            );
           } finally {
             probe?.detach();
           }
@@ -686,7 +690,10 @@ function createServerMcpRuntime(
     }
   };
 
-  const getCatalog = async (discoveryContext?: NativeMcpClientContext): Promise<McpToolCatalog> => {
+  const getCatalog = async (
+    discoveryContext?: NativeMcpClientContext,
+    awaitStartupRetry = false,
+  ): Promise<McpToolCatalog> => {
     failIfDisposed();
     if (startupRetryAfterMs === Infinity && !startup.get()) {
       startupRetryAfterMs = undefined;
@@ -715,7 +722,12 @@ function createServerMcpRuntime(
     if (catalog && (catalogRetryAfterMs === undefined || monotonicNow() < catalogRetryAfterMs)) {
       return catalog;
     }
-    if (!catalog && !lastListedCatalog) {
+    if (
+      (!catalog &&
+        (!lastListedCatalog ||
+          (lastListedCatalog.tools.length === 0 && scheduledScribe.getStore()))) ||
+      (!lastListedCatalog && awaitStartupRetry && startupRetryAfterMs !== undefined)
+    ) {
       return loadCatalog(discoveryContext);
     }
 
@@ -819,7 +831,7 @@ function createServerMcpRuntime(
         activeLeases -= 1;
       };
     },
-    getCatalog,
+    getCatalog: (options) => getCatalog(undefined, options?.awaitStartupRetry),
     get retiredCatalog() {
       return retiredCatalog;
     },

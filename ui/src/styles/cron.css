@@ -162,7 +162,8 @@
   transition: color var(--duration-fast) var(--ease-out);
 }
 
-.cron-back:hover {
+.cron-back:hover,
+.cron-form-status__link:hover {
   color: var(--text-strong);
 }
 
@@ -198,7 +199,8 @@
   overflow-wrap: anywhere;
 }
 
-.cron-detail-meta {
+.cron-detail-meta,
+.cron-failure-details__line {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -215,6 +217,10 @@
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.cron-detail-description .btn {
+  margin: var(--space-1);
 }
 
 .cron-detail-sub {
@@ -592,13 +598,6 @@
   font-size: 13.5px;
 }
 
-.cron-failure-details__line {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
 .cron-failure-details__dot {
   flex: 0 0 auto;
   width: 7px;
@@ -867,10 +866,6 @@ details[open] > .cron-advanced__summary > svg {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: var(--cursor-action);
-}
-
-.cron-form-status__link:hover {
-  color: var(--text-strong);
 }
 
 .cron-editor-actions {
@@ -1386,7 +1381,8 @@ details[open] > .cron-advanced__summary > svg {
 }
 
 .cron-sentence__part:hover,
-.cron-sentence__part[aria-expanded="true"] {
+.cron-sentence__part[aria-expanded="true"],
+.cron-sentence__choice:hover {
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
@@ -1433,10 +1429,6 @@ details[open] > .cron-advanced__summary > svg {
   font-size: 13px;
   text-align: start;
   cursor: var(--cursor-action);
-}
-
-.cron-sentence__choice:hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
 }
 
 .cron-sentence__choice[aria-pressed="true"] {

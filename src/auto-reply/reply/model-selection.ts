@@ -352,6 +352,7 @@ export async function createModelSelectionState(params: {
         if (storePath) {
           const { persistReplySessionEntry } = await sessionPersistenceRuntimeLoader.load();
           const persistence = await persistReplySessionEntry({
+            agentId: params.agentId,
             storePath,
             sessionKey,
             initialEntry: initialSessionEntry,

@@ -48,7 +48,6 @@ import {
   applyCurrentMessageProvider,
   applyToolSendReceiptForExtraction,
   buildPatchSummaryText,
-  buildProcessTerminalDiagnostic,
   didShellCronAddSucceed,
   emitToolResultOutput,
   extractExecOutput,
@@ -86,6 +85,7 @@ import { parseExecApprovalResultText } from "./exec-approval-result.js";
 import { isCronAddAction } from "./harness/tool-result-facts.js";
 import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { readMcpAppChannelView } from "./mcp-ui-resource.js";
+import { buildProcessTerminalDiagnostic } from "./process-terminal-diagnostic.js";
 import type { AgentEvent } from "./runtime/index.js";
 import {
   createToolValidationErrorSummary,
@@ -400,6 +400,10 @@ export async function prepareToolExecutionEnd(
       ...(hasRichContent ? { hasRichContent: true as const } : {}),
       ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
     });
+    const sent = ctx.state.messagingToolSentTargets.at(-1);
+    if (sent?.allMediaDelivered && deliveredToCurrentRoute && !sent.partialDelivery) {
+      ctx.state.currentSourceSentMedia.push(sent);
+    }
     ctx.trimMessagingToolSent();
   }
   const sourceReplyText = deliveredMessageToolSourceReply

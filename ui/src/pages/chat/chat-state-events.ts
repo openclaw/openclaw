@@ -59,6 +59,7 @@ import { rememberAuthoritativeTerminal } from "./terminal-message-identity.ts";
 const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "reset", "new"]);
 const PENDING_INPUT_REASONS = new Set([
   "send",
+  "abort",
   "agent.run.started",
   "agent.input.queued",
   "agent.input.steering",
@@ -150,7 +151,7 @@ function reconcileProjectedInput(
 ): boolean {
   const [item, other] = state.chatQueue;
   const first = !state.chatRunId && item?.sendState === "sending" && item.sendAttempts === 1;
-  const queued = item?.queueMode || item?.displayTargetRunId || item?.waitingForInjection;
+  const queued = item?.queueMode || item?.waitingForInjection;
   const special = item?.offlineTarget || item?.intent || item?.localCommandName;
   const runId = state.chatRunId ?? (state.chatSending && !other && item?.sendRunId);
   if (
@@ -438,6 +439,7 @@ function handleSessionsChangedEvent(
     typeof source?.reason === "string" &&
     !(source.reason === "agent.input.settled" && settled) &&
     PENDING_INPUT_REASONS.has(source.reason) &&
+    !(source.reason === "abort" && runIdBeforeApply && !state.chatRunId) &&
     !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
   ) {
     refreshChatEventHistory(state, presented, true);

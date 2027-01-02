@@ -16,6 +16,7 @@ import {
 
 export { applyEmbeddedToolGrant, createExactToolMatcher };
 export type { ToolGrantOptions } from "../shared/tool-grant.js";
+export { isScheduledOwnerToolPolicyRestricted } from "../agents/harness/scheduled-owner-tool-policy-scope.js";
 export { resolveHostToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 export { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 export { normalizeAgentToolResultMiddlewareRuntimeIds } from "../plugins/agent-tool-result-middleware.js";
@@ -33,6 +34,7 @@ export {
   collectAgentHarnessMessagingMediaUrls,
   mapAgentHarnessMessagingMediaValues,
 } from "../agents/harness/messaging-media.js";
+export { createDeliveredMediaContentMatcher } from "../media/sent-media-digests.js";
 export { readAutomationToolCreation } from "../chat/automation-job-result.js";
 export { getCoreTtsToolResultMediaUrls } from "../agents/tools/tts-tool-result-provenance.js";
 export {
@@ -105,7 +107,7 @@ type ToolSurfaceParams = Omit<
   toolsAllow?: ToolGrant<readonly string[]>;
 };
 
-/** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await createAgentHarnessToolSurfaceRuntimeAsync. Removal is pending until published plugins have migrated. */
 export function createAgentHarnessToolSurfaceRuntime(
   params: AgentHarnessToolSurfaceRuntimeParams,
 ): AgentHarnessToolSurfaceRuntime {

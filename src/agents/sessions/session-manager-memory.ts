@@ -42,9 +42,6 @@ export function createSessionManagerMemoryDatabase(
       };
       const execute = async (command: SessionActorMemoryMetadataCommand) => {
         prepareSessionManagerMetadataCommand(command, admission.control);
-        if (command.type === "session.metadata.mutation") {
-          return storage.read(command, authority);
-        }
         const initialWriterRunId =
           "initialWriterRunId" in command.input ? command.input.initialWriterRunId : undefined;
         if (

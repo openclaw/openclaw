@@ -111,8 +111,7 @@ function resolveDeferredReceiver(
   const paced =
     job.pacing && !preservesOccurrence && job.state.runningScheduleChangeId === undefined;
   const useActualSlot =
-    hookAction === "wake" &&
-    (runningAtMs !== undefined || (job.state.lastRunAtMs !== undefined && !preserveEveryAnchor));
+    runningAtMs !== undefined || (job.state.lastRunAtMs !== undefined && !preserveEveryAnchor);
   const schedule =
     job.schedule.kind === "every"
       ? {
@@ -284,10 +283,13 @@ export async function enqueueCronNotification(
   },
 ): Promise<void> {
   const { job, kind } = notification;
-  const text =
+  const message =
     kind === "failure-alert"
       ? (notification.ownerFallbackText ?? notification.payload.text ?? "")
       : notification.text;
+  const text = options?.failedTransport
+    ? [message, "The failure alert couldn't be sent."].filter(Boolean).join("\n")
+    : message;
   const warn = (error: unknown) => {
     state.deps.log.warn(
       { jobId: job.id, kind, error: formatErrorMessage(error) },
@@ -395,6 +397,7 @@ export async function wake(
     ...(originDeliveryContext ? { deliveryContext: originDeliveryContext } : {}),
     createIfMissing,
     assertAcceptanceCurrent: opts.commitGuard,
+    replyExpectation: "allow-silence" as const,
   };
   if (opts.mode === "now" || sessionKey) {
     if (!state.deps.enqueueSessionEvent) {

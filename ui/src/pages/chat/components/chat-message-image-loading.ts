@@ -4,7 +4,7 @@ import { chatImageRenditionWidth } from "./chat-image-rendition.ts";
 import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
   isManagedOutgoingMediaSource,
-  resolveManagedOutgoingMediaSessionKey,
+  resolveManagedMediaReaderSessionKey,
 } from "./chat-message-attachment-availability.ts";
 import { buildManagedOutgoingImageVariantUrl } from "./chat-message-local-media.ts";
 import {
@@ -46,7 +46,7 @@ function managedImageResourceIdentity(
   const artifactKey = artifactId?.trim() ?? "";
   const artifactSessionKey =
     artifactKey && opts?.resolveArtifactDownload && source
-      ? resolveManagedOutgoingMediaSessionKey(source)
+      ? resolveManagedMediaReaderSessionKey(source, opts)
       : undefined;
   const cacheKey = JSON.stringify([
     opts?.connectionEpoch,
@@ -181,7 +181,7 @@ async function fetchManagedImageBlob(
   preferOriginal: boolean,
 ): Promise<Blob | null | "cached-original"> {
   const requesterSessionKey = source
-    ? resolveManagedOutgoingMediaSessionKey(source)
+    ? resolveManagedMediaReaderSessionKey(source, opts)
     : opts?.sessionKey;
   const artifactDownload =
     requesterSessionKey && artifactId && opts?.resolveArtifactDownload
