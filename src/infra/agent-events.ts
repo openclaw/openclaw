@@ -495,6 +495,10 @@ function enrichAgentEvent(
     metadata.value = deliverySessionKey;
     Object.defineProperty(enriched, "deliverySessionKey", metadata);
   }
+  if (event.stream === "tool" && routing?.sessionId) {
+    metadata.value = routing.sessionId;
+    Object.defineProperty(enriched, "deliverySessionId", metadata);
+  }
   return enriched;
 }
 

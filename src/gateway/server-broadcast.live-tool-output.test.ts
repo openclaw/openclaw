@@ -195,11 +195,10 @@ it.each(
 
     await h.emit(runId, "tool", stdout("legacy\n", false), { seq: 3 });
     expect(peers.map((peer) => peer.frames.length)).toEqual([route === "session" ? 1 : 2, 1, 0]);
-    expect(snapshot).toHaveBeenCalledTimes(1);
-    expect(peers[route === "session" ? 1 : 0]!.frames.at(-1)?.payload).toMatchObject({
-      label: "Roster metadata",
-      session: { key: sessionKey, label: "Roster metadata" },
-      data: { partialResult: { text: "legacy\n" } },
-    });
+    expect(snapshot).not.toHaveBeenCalled();
+    const legacy = peers[route === "session" ? 1 : 0]!.frames.at(-1)?.payload;
+    expect(legacy).toMatchObject({ data: { partialResult: { text: "legacy\n" } } });
+    expect(legacy).not.toHaveProperty("session");
+    expect(legacy).not.toHaveProperty("label");
   },
 );

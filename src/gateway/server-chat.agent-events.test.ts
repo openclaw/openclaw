@@ -24,6 +24,7 @@ import {
   getAgentEventLifecycleGeneration,
   onAgentRuntimeEvent,
   resetAgentEventsForTest,
+  withAgentRunLifecycleGeneration,
   type AgentEventPayload,
 } from "../infra/agent-events.js";
 import {
@@ -1509,6 +1510,62 @@ describe("agent event handler", () => {
     expect(mirror).not.toHaveProperty("label");
     expect(mirror).not.toHaveProperty("lastAssistantMessage");
   });
+
+  it.each([true, false])(
+    "sends tool events without session row fields (visible run: %s)",
+    async (isControlUiVisible) => {
+      const runId = "run-lean-tool";
+      const sessionKey = "session-lean-tool";
+      loadGatewaySessionRow.mockReturnValue({
+        key: sessionKey,
+        sessionId: "session-row-id",
+        label: "Tool session",
+        childSessions: ["agent:main:child"],
+      });
+      const h = createHarness();
+      h.toolEventRecipients.add(runId, "conn-run");
+      h.sessionMessageSubscribers.subscribe("conn-message", sessionKey);
+      const subscription = subscribeAgentEvents(h.handler);
+      onTestFinished(subscription);
+      const emit = (data: Record<string, unknown>) =>
+        emitRuntimeAgentEvent({
+          runId,
+          stream: "tool",
+          data: { name: "exec", toolCallId: "lean-1", ...data },
+        });
+      withAgentRunLifecycleGeneration(getAgentEventLifecycleGeneration(), () => {
+        registerAgentRunContext(runId, {
+          sessionKey,
+          sessionId: "session-lean-id",
+          verboseLevel: "full",
+          isControlUiVisible,
+        });
+        emit({ phase: "start" });
+        emit({ phase: "update", outputOnly: true });
+        clearRegisteredAgentRunContext(runId);
+        expect(getAgentRunContext(runId)).toBeUndefined();
+        emit({ phase: "result", result: "done" });
+      });
+      await subscription.drain();
+
+      const clients = h.targetedAgent().map(([, payload]) => payload);
+      const nodes = h.nodeAgent().map((call) => call[2]);
+      expect(clients.map((payload) => payload.data.phase)).toEqual(["start", "result"]);
+      expect(h.targetedAgent().at(-1)?.[2]).toEqual(
+        new Set([isControlUiVisible ? "conn-run" : "conn-message"]),
+      );
+      expect(nodes.map((payload) => payload.data.phase)).toEqual(
+        isControlUiVisible ? ["start", "update", "result"] : [],
+      );
+      for (const payload of [...clients, ...nodes]) {
+        expect(payload).toMatchObject({ runId, sessionKey, sessionId: "session-lean-id" });
+        expect(payload).not.toHaveProperty("deliverySessionId");
+        expect(payload).not.toHaveProperty("session");
+        expect(payload).not.toHaveProperty("label");
+        expect(payload).not.toHaveProperty("childSessions");
+      }
+    },
+  );
 
   it.each(["dispatch_action", "mcp_report"])(
     "preserves %s display output while omitting only the dispatcher's raw result mirror",

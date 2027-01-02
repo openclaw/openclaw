@@ -292,5 +292,5 @@ export function createSessionLifecyclePublisher(
       }
     }
   };
-  return { buildSnapshot, persist, publish };
+  return { persist, publish };
 }

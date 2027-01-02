@@ -1,6 +1,5 @@
 import type { AgentEventPayload } from "../infra/agent-events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
-import type { createSessionLifecyclePublisher } from "./server-chat-lifecycle-publication.js";
 import { liveTextDelivery } from "./server-chat-live-text.js";
 import type {
   ChatRunState,
@@ -16,7 +15,6 @@ export function createAgentToolEventDelivery({
   sessionEventSubscribers,
   sessionMessageSubscribers,
   resolveSessionDeliveryKeys,
-  buildSessionEventSnapshot,
   sendAgentPayload,
 }: {
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
@@ -25,7 +23,6 @@ export function createAgentToolEventDelivery({
   sessionEventSubscribers: SessionEventSubscriberRegistry;
   sessionMessageSubscribers: SessionMessageSubscriberRegistry;
   resolveSessionDeliveryKeys: (sessionKey: string, agentId?: string) => string[];
-  buildSessionEventSnapshot: ReturnType<typeof createSessionLifecyclePublisher>["buildSnapshot"];
   sendAgentPayload: (
     sessionKey: string,
     payload: AgentEventPayload,
@@ -64,22 +61,12 @@ export function createAgentToolEventDelivery({
       ? new Set([...(registeredToolRecipients ?? [])].filter((id) => outputRecipients.has(id)))
       : registeredToolRecipients;
     if (isControlUiVisible && runToolRecipients && runToolRecipients.size > 0) {
-      broadcastToConnIds(
-        "agent",
-        sessionKey && !outputOnly
-          ? {
-              ...agentPayload,
-              ...buildSessionEventSnapshot(sessionKey, undefined, sessionAgentId),
-            }
-          : agentPayload,
-        runToolRecipients,
-        {
-          sessionKeys: sessionKey
-            ? resolveSessionDeliveryKeys(sessionKey, sessionAgentId)
-            : undefined,
-          liveText: liveTextDelivery(chatRunState, clientRunId),
-        },
-      );
+      broadcastToConnIds("agent", agentPayload, runToolRecipients, {
+        sessionKeys: sessionKey
+          ? resolveSessionDeliveryKeys(sessionKey, sessionAgentId)
+          : undefined,
+        liveText: liveTextDelivery(chatRunState, clientRunId),
+      });
     }
     if (
       !isControlUiVisible &&
@@ -87,13 +74,7 @@ export function createAgentToolEventDelivery({
       hasSessionMessageSubscribers &&
       (!outputRecipients || outputRecipients.size > 0)
     ) {
-      const toolPayload = outputOnly
-        ? agentPayload
-        : {
-            ...agentPayload,
-            ...buildSessionEventSnapshot(sessionKey, undefined, sessionAgentId),
-          };
-      sendAgentPayload(sessionKey, toolPayload, {
+      sendAgentPayload(sessionKey, agentPayload, {
         agentId: sessionAgentId,
         controlUiVisible: false,
         dropIfSlow: true,

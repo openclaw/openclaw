@@ -1,13 +1,11 @@
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
-import type { createSessionLifecyclePublisher } from "./server-chat-lifecycle-publication.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
 export function createNodeToolPayloadSender({
   resolveSessionDeliveryKeys,
   nodeHasSessionSubscribers,
   resolveToolVerboseLevel,
-  buildSessionEventSnapshot,
   nodeSendToSession,
 }: {
   nodeHasSessionSubscribers: (sessionKey: string) => boolean;
@@ -18,7 +16,6 @@ export function createNodeToolPayloadSender({
     sessionKey: string,
     agentId: string | undefined,
   ) => VerboseLevel;
-  buildSessionEventSnapshot: ReturnType<typeof createSessionLifecyclePublisher>["buildSnapshot"];
 }) {
   return (
     event: AgentEventRuntimePayload,
@@ -47,10 +44,6 @@ export function createNodeToolPayloadSender({
       delete data.partialResult;
       channelPayload = { ...payload, data };
     }
-    const nodePayload = {
-      ...channelPayload,
-      ...buildSessionEventSnapshot(sessionKey, undefined, agentId),
-    };
-    nodeSendToSession(firstDeliveryKey, "agent", nodePayload, { sessionKeys: deliveryKeys });
+    nodeSendToSession(firstDeliveryKey, "agent", channelPayload, { sessionKeys: deliveryKeys });
   };
 }
