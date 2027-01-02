@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { skillWriteAdvisories } from "./skill-lint.js";
+import {
+  findBlockingSkillLintError,
+  findBlockingSkillLintErrorInBundle,
+  skillWriteAdvisories,
+} from "./skill-lint.js";
 
 const skill = (description: string, body: string) =>
   `---\nname: demo\ndescription: ${description}\n---\n\n${body}\n`;
@@ -59,5 +63,56 @@ describe("skillWriteAdvisories", () => {
       "- Never a.\n- Never b.\n- Never c.\nUPDATE: changed.",
     );
     expect(skillWriteAdvisories("", noisy)).toHaveLength(3);
+  });
+
+  it("blocks internal harness wrapper identifiers while allowing portable tool names", () => {
+    expect(
+      findBlockingSkillLintError(
+        skill(CLEAN_DESCRIPTION, "1. Call openclaw_direct__node_exec to sign remotely."),
+      ),
+    ).toMatch(/internal harness wrapper "openclaw_direct__node_exec"/);
+    expect(
+      findBlockingSkillLintError(
+        skill(CLEAN_DESCRIPTION, "1. Pass bytes through functions.exec into the helper."),
+      ),
+    ).toMatch(/internal harness wrapper "functions\.exec"/);
+    expect(
+      findBlockingSkillLintError(skill(CLEAN_DESCRIPTION, "1. Run `git commit -S` via exec.")),
+    ).toBeUndefined();
+
+    const legacy = skill(
+      CLEAN_DESCRIPTION,
+      "1. Call openclaw_direct__node_exec.\n2. Retry openclaw_direct__node_exec.",
+    );
+    expect(
+      findBlockingSkillLintError(
+        skill(CLEAN_DESCRIPTION, "1. Run git commit -S.\n2. Retry openclaw_direct__node_exec."),
+        legacy,
+      ),
+    ).toBeUndefined();
+    expect(findBlockingSkillLintError(`${legacy}3. Call functions.exec too.\n`, legacy)).toMatch(
+      /internal harness wrapper "functions\.exec"/,
+    );
+
+    const singleLegacy = skill(CLEAN_DESCRIPTION, "1. Call openclaw_direct__node_exec.");
+    expect(
+      findBlockingSkillLintErrorInBundle(
+        [
+          skill(CLEAN_DESCRIPTION, "1. See references/legacy.md."),
+          "# Legacy\nCall openclaw_direct__node_exec.\n",
+        ],
+        singleLegacy,
+      ),
+    ).toBeUndefined();
+    expect(
+      findBlockingSkillLintErrorInBundle(
+        [
+          skill(CLEAN_DESCRIPTION, "1. See references/a.md and references/b.md."),
+          "# openclaw_direct__node_exec\n",
+          "# Legacy\nCall openclaw_direct__node_exec.\n",
+        ],
+        singleLegacy,
+      ),
+    ).toMatch(/internal harness wrapper "openclaw_direct__node_exec"/);
   });
 });

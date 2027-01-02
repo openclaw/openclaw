@@ -30,7 +30,6 @@ const visualCases = [
   },
   { name: "unknown-phone-light", width: 390, height: 844, theme: "light" as const, unknown: true },
 ];
-// The viewport/theme matrix is proof-only; CI keeps the two distinct behavior paths.
 const cases = capture
   ? visualCases
   : visualCases.filter(({ name }) => name === "desktop-dark" || name === "unknown-phone-light");

@@ -75,7 +75,6 @@ function eligibility(
 
 it("binds all immutable review fields while treating artifact and scope lists as sets", () => {
   const original = request();
-  // Existing v1 approval records bind these exact field-order bytes.
   expect(serializeFastTrackRequest(original)).toBe(JSON.stringify(original));
   const identity = fastTrackRequestDigest(original);
   expect(identity).toMatch(/^sha256:[a-f0-9]{64}$/u);
@@ -140,10 +139,8 @@ it("exempts beta prereleases from the reference release and delta ceiling", () =
   };
   expect(parseFastTrackRequest(beta)).toEqual(beta);
   expect(serializeFastTrackRequest(beta)).not.toContain("reference");
-  // Beta deltas are not measured, so a recorded baseline would be unverified evidence.
   expect(() => parseFastTrackRequest({ ...beta, reference })).toThrow(/omit reference/u);
   expect(() => parseFastTrackRequest({ ...beta, delta })).toThrow(/omit reference/u);
-  // A final version on the beta dist-tag can later move to latest, so it keeps the ceiling.
   expect(() =>
     parseFastTrackRequest({ ...beta, releaseTag: "v2026.11.2", channel: "beta" }),
   ).toThrow(/require a published reference/u);

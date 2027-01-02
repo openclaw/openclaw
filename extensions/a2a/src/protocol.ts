@@ -82,8 +82,6 @@ export const A2aTaskRequestParamsSchema = z.object({
 
 type A2aCanonicalMethod = "SendMessage" | "GetTask";
 
-// Hermes-generation A2A 0.3 peers use dotted RPC names; only these
-// explicitly supported interoperability aliases are accepted.
 const A2A_METHOD_ALIASES: Readonly<Record<string, A2aCanonicalMethod>> = {
   SendMessage: "SendMessage",
   GetTask: "GetTask",
@@ -92,9 +90,6 @@ const A2A_METHOD_ALIASES: Readonly<Record<string, A2aCanonicalMethod>> = {
 };
 
 const A2A_UNSUPPORTED_METHODS = new Set([
-  // Cancellation is refused rather than faked: a dispatched agent run has no
-  // plugin-facing abort seam, so acknowledging it would report a terminal state
-  // while the run kept using tools.
   "CancelTask",
   "tasks/cancel",
   "ListTasks",
@@ -147,7 +142,6 @@ export function extractA2aMessageText(parts: unknown[]): string | undefined {
   }
 
   const prefixBytes = A2A_MESSAGE_MAX_BYTES - Buffer.byteLength(A2A_TRUNCATION_MARKER);
-  // Preserve TextDecoder's leading-BOM removal for truncated messages.
   return truncateUtf8Prefix(text, prefixBytes).replace(/^\uFEFF/, "") + A2A_TRUNCATION_MARKER;
 }
 

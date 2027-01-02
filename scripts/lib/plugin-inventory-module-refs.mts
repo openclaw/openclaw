@@ -11,7 +11,6 @@ const REFERENCE_SLOTS = [
   "legacySessionSurface",
 ];
 
-/** Give the SDK's lazy companion declarations real edges in the inventory build graph. */
 export function createPluginInventoryModuleRefsPlugin(pluginRoot: string): TsdownPlugin {
   const root = path.resolve(pluginRoot);
   return {
@@ -47,8 +46,6 @@ export function createPluginInventoryModuleRefsPlugin(pluginRoot: string): Tsdow
             }
           }
         }
-        // These shipped entries export the declaration directly. Restricting this to
-        // module scope prevents a shadowing parameter/local function from gaining edges.
         const declaration = program.body.find((node) => node.type === "ExportDefaultDeclaration");
         if (
           declaration?.type !== "ExportDefaultDeclaration" ||
@@ -137,7 +134,6 @@ export function createPluginInventoryModuleRefsPlugin(pluginRoot: string): Tsdow
             importer: id,
             preserveSignature: "strict",
           });
-          // Stable SDKs resolve filesystem specifiers; keep the URL nested for capture.
           edits.push({
             start: specifier.start,
             end: specifier.end,

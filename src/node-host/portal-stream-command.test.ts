@@ -117,10 +117,8 @@ it("closes an attached Gateway socket without a readiness frame when loopback re
   const targetPort = portOf(reservedTarget);
   closeServer(reservedTarget);
   let refusedTargets = 0;
-  // Preserve each caller's native socket through Reflect.apply below.
   // oxlint-disable-next-line typescript/unbound-method
   const originalConnect = net.Socket.prototype.connect;
-  // A released port can be reclaimed by another test before this connection.
   const connect = vi.spyOn(net.Socket.prototype, "connect").mockImplementation(function (
     this: net.Socket,
     ...args: unknown[]

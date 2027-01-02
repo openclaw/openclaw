@@ -73,7 +73,6 @@ export async function setSessionReactionAsync(
   assertCurrent();
   const env = cloneEnvWithPlatformSemantics(scope.env ?? process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-  // Resolve the logical key without consulting a custom store's native registry.
   const logical = resolveSqliteScope({ ...scope, storePath: undefined, env });
   const storePath =
     logical.path ?? scope.storePath ?? resolveOpenClawAgentSqlitePath(toDatabaseOptions(logical));
@@ -91,7 +90,8 @@ export async function setSessionReactionAsync(
           (error: unknown) => err<never, unknown>(error),
         );
         try {
-          const result = await runOpenClawAgentWorkerWrite(options, async () => {
+          const reservation = { ...options, admissionScope: { chatKeys: [logical.sessionKey] } };
+          const result = await runOpenClawAgentWorkerWrite(reservation, async () => {
             const acquired = await captured;
             if (!acquired.ok) {
               throw acquired.error;

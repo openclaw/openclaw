@@ -1,4 +1,3 @@
-/** Exact command identity fences a placement to its enrolled model configuration. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +7,6 @@ import { parse as parseToml } from "smol-toml";
 
 const PREFIX = "codex.app-server.stdio.v1";
 
-/** Availability and execution consume the same enrolled command-auth contract. */
 export function resolveCodexWorkerAuthHelper(config: string, directory: string): string {
   let native: unknown;
   try {
@@ -38,7 +36,6 @@ export function resolveCodexWorkerAuthHelper(config: string, directory: string):
   return helper;
 }
 
-/** Relocation does not change identity; helper name, config and executable bytes do. */
 export function deriveCodexWorkerConfigurationVersion(
   configToml: string,
   helperPath: string,
@@ -75,7 +72,6 @@ function readPrivateSource(file: string): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
-/** Operator-owned worker inputs only; never the Gateway's CODEX_HOME or credentials. */
 export function readCodexWorkerProvisioningBundle(env: NodeJS.ProcessEnv = process.env) {
   const directory = path.join(resolveStateDir(env), "worker-provisioning", "codex");
   try {
@@ -100,7 +96,6 @@ export function readCodexWorkerProvisioningBundle(env: NodeJS.ProcessEnv = proce
       configVersion: deriveCodexWorkerConfigurationVersion(configToml, helperPath, helperScript),
     };
   } catch {
-    // Parser/file details may contain private inputs; only the action crosses this boundary.
     throw new Error(
       "Worker Codex provisioning bundle is invalid or unavailable; check its private config.toml and auth helper",
     );

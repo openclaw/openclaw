@@ -90,9 +90,6 @@ function parsePage(page: JsonPage, commit: string, kind: "runs" | "statuses"): C
     }
     const id = count(entry.id);
     const name = requiredString(entry, kind === "runs" ? "name" : "context");
-    // GitHub's latest filter owns run selection. Different workflows can share
-    // an app/name, so only repeated run IDs denote the same check. Legacy
-    // statuses instead have explicitly case-insensitive context identities.
     const key = kind === "runs" ? String(id) : name.toLowerCase();
     if ((latest.get(key)?.id ?? -1) >= id) {
       continue;
@@ -134,19 +131,25 @@ export async function fetchPullChecks(
   const items: Check[] = [];
   let total = 0;
   let truncated = false;
-  // Two bounded pages, no per-job reads or pagination. Sequential
-  // dispatch lets the existing API cooldown stop a second request on exhaustion.
-  for (const kind of ["runs", "statuses"] as const) {
-    try {
-      const suffix = kind === "runs" ? "/check-runs?filter=latest&per_page=" : "/status?per_page=";
-      const page = parsePage(await fetchPage(commitUrl + suffix + CHECK_LIMIT), headSha, kind);
-      items.push(...page.items);
-      total += page.total;
-      truncated ||= page.truncated;
-    } catch {
-      // Optional CI must not hide the PR body or disclose transport diagnostics.
+  const pages = await Promise.all(
+    (["runs", "statuses"] as const).map(async (kind) => {
+      try {
+        const suffix =
+          kind === "runs" ? "/check-runs?filter=latest&per_page=" : "/status?per_page=";
+        return parsePage(await fetchPage(commitUrl + suffix + CHECK_LIMIT), headSha, kind);
+      } catch {
+        return undefined;
+      }
+    }),
+  );
+  for (const page of pages) {
+    if (!page) {
       truncated = true;
+      continue;
     }
+    items.push(...page.items);
+    total += page.total;
+    truncated ||= page.truncated;
   }
   items.sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || a.name.localeCompare(b.name));
   truncated ||= items.length > CHECK_LIMIT;
@@ -154,8 +157,6 @@ export async function fetchPullChecks(
   for (const item of items) {
     counts[item.state] += 1;
   }
-  // Known failures outrank pending work; incomplete data can never imply success.
-  // Empty complete responses are neutral, not GitHub's legacy empty "pending".
   const state = counts.failure
     ? "failure"
     : counts.pending

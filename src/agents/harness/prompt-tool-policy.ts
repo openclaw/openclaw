@@ -22,6 +22,7 @@ import {
   applyEmbeddedToolEntryCap,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
@@ -39,8 +40,6 @@ import type { AnyAgentTool } from "../tools/common.js";
 
 type NamedTool = { name: string };
 type CatalogDiagnosticIdentity = { agentId?: string; sessionKey?: string; sessionId?: string };
-// Prompt policy is turn-owned. Keep bounded fingerprints, never executable objects;
-// FIFO eviction or process restart may repeat a previously seen warning.
 const largeCatalogWarnings = new Set<string>();
 
 function warnLargeCatalog(
@@ -91,7 +90,6 @@ function uniqueToolsByName<T extends NamedTool>(tools: readonly T[]): Map<string
   return unique;
 }
 
-/** Only the bound tool instance and an admitted catalog executor can attest a plugin route. */
 export function collectPluginToolRoutes(
   directTools: readonly NamedTool[],
   entries: readonly ToolSearchCatalogEntry[] = [],
@@ -109,8 +107,8 @@ export function collectPluginToolRoutes(
   const codeBindings =
     code && !dispatch
       ? new Map(
-          getPreparedCodeModeCatalogBindings(entries).map(({ id, callableName }) => [
-            id,
+          getPreparedCodeModeCatalogBindings(entries).map(({ entry, callableName }) => [
+            entry.id,
             callableName,
           ]),
         )
@@ -142,7 +140,6 @@ export function collectPluginToolRoutes(
       }
     }
   }
-  // A verified direct binding takes precedence over its catalog entry.
   for (const tool of direct.values()) {
     if (tool) {
       add(tool, "direct");
@@ -163,6 +160,7 @@ function filterTools<T extends NamedTool>(
 }
 
 export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: {
+  deferredEditors?: ReadonlySet<string>;
   diagnosticIdentity?: CatalogDiagnosticIdentity;
   tools: readonly T[];
   catalogRef?: ToolSearchCatalogRef;
@@ -192,10 +190,17 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
       : undefined;
   return {
     apply: (input: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
-      const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(input.toolsAllow, {
+      const requested = mergeForcedEmbeddedAttemptToolsAllow(input.toolsAllow, {
         forceToolNames: input.forceToolNames,
       });
-      const allowedTools = filterTools(baselineTools, toolsAllow);
+      const hidden =
+        params.deferredEditors?.size && !promptToolsAllowRestrictsTools(requested)
+          ? params.deferredEditors
+          : undefined;
+      const toolsAllow = hidden ? undefined : requested;
+      const allowedTools = hidden
+        ? baselineTools.filter((tool) => !hidden.has(tool.name) || getPluginToolMeta(tool))
+        : filterTools(baselineTools, toolsAllow);
       if (!catalog) {
         finalizeAgentToolAvailability(allowedTools.filter(isAgentTool));
         warnLargeCatalog(allowedTools, params.diagnosticIdentity);
@@ -208,7 +213,11 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
         };
       }
       const allowedEntries = applyEmbeddedToolEntryCap(
-        catalog.entries,
+        hidden
+          ? catalog.entries.filter(
+              (entry) => !hidden.has(entry.name) || getPluginToolMeta(entry.tool),
+            )
+          : catalog.entries,
         toolsAllow,
         (entry) => entry.tool,
         (entry, tool) => ({ ...entry, tool }),
@@ -237,7 +246,6 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
       const catalogReachable =
         catalogCount > 0 &&
         tools.some((tool) => catalog.controlNames.has(normalizeToolPolicyName(tool.name)));
-      // Offered controls preserve the prompt prefix even when this turn cannot execute them.
       const diagnosticCatalogReachable =
         catalogReachable &&
         tools.some(

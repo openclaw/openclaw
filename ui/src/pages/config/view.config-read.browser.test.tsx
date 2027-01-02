@@ -25,6 +25,8 @@ it("renders and retries a failed initial configuration read", async () => {
   });
   const { container, props } = renderConfigView({
     schema,
+    connected: false,
+    configReadAccess: "connecting",
     configLoaded: false,
     configRead: failed.promise,
     onRetryConfig,
@@ -32,6 +34,10 @@ it("renders and retries a failed initial configuration read", async () => {
     formValue: null,
     forceShowAdvanced: true,
   });
+  expect(container.querySelector(".config-loading")).not.toBeNull();
+  props.connected = true;
+  props.configReadAccess = "available";
+  renderConfigInto(props, container);
   expect(container.querySelector(".config-loading")).not.toBeNull();
   expect(container.querySelector(".config-content input")).toBeNull();
   failed.resolve({ ok: false, error: "Configuration request failed" });
@@ -268,7 +274,6 @@ it.each(["includeSections", "excludeSections"] as const)(
       expect(document.activeElement).toBe(field);
       expect([field.selectionStart, field.selectionEnd]).toEqual([1, 4]);
 
-      // Disabling a native field may blur it; identity and its draft must survive.
       renderConfigInto({ ...props, loading: true }, container);
       expect(field.disabled).toBe(true);
       renderConfigInto({ ...props, loading: false }, container);

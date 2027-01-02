@@ -4,16 +4,12 @@ import type { GatewaySessionEntryRead } from "../session-utils.js";
 
 export const ACTIVE_LEAF_CHANGED_ERROR_REASON = "active-leaf-changed";
 
-/**
- * What a sender saw must be a prefix of the active path: its leaf, or an ancestor that later
- * appends extended. An empty view is a prefix of every path. A rewind, branch switch or reset
- * away from the leaf leaves it off the path and refuses the send.
- */
 export function assertExpectedLeafActive(
   session: Pick<GatewaySessionEntryRead, "canonicalKey" | "entry" | "storePath"> & {
     transcript?: SessionTranscriptAnchorFacts;
   },
   expectedLeafEntryId: string | null,
+  refuseCleared = false,
 ) {
   const onActivePath =
     expectedLeafEntryId === null ||
@@ -21,16 +17,11 @@ export function assertExpectedLeafActive(
   if (onActivePath === undefined) {
     throw new Error("Chat admission omitted its worker-prepared active path");
   }
-  if (!onActivePath) {
+  if (!onActivePath || (refuseCleared && session.transcript?.clearedAfter)) {
     throw new Error(ACTIVE_LEAF_CHANGED_ERROR_REASON);
   }
 }
 
-/**
- * Incognito transcripts live in the process-local session actor, which read workers cannot
- * open. This read precedes the caller's entry snapshot; its session-id fence rejects resets, and
- * an append landing between the two reads is an accepted, retryable race.
- */
 export async function readIncognitoActivePath(
   session: Pick<GatewaySessionEntryRead, "canonicalKey" | "entry" | "storePath">,
   agentId: string,

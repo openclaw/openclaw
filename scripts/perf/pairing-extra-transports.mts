@@ -1,4 +1,3 @@
-// These attribution adapters inject synthetic wire events; they do not prove agent replies.
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
@@ -40,7 +39,6 @@ export const EXTRA_PAIRING_CHANNELS = [
 ] as const;
 type ExtraPairingChannel = (typeof EXTRA_PAIRING_CHANNELS)[number];
 
-// No redirects or ambient proxy: this fixture sends only to its owned loopback listeners.
 async function post(
   address: string,
   body: string,
@@ -128,7 +126,6 @@ function adapter(
       "Native sender and conversation identities are fixed by each fixture; QA input identities are scenario labels only.",
       ...(options.notes ?? []),
     ],
-    // Retain provider sockets until the Gateway has confirmed its own shutdown.
     cleanup: async () => {
       accepting = false;
     },

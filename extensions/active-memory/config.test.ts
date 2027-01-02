@@ -64,7 +64,6 @@ describe("active-memory manifest config schema", () => {
   });
 
   it.each([
-    // Mode-only payloads must stay valid for partial configuration updates.
     ["escalate mode", { mode: "escalate" }, true],
     ["always mode", { mode: "always" }, true],
     ["off mode", { mode: "off" }, true],

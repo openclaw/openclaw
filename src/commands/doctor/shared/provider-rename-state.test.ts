@@ -243,7 +243,6 @@ describe("persisted provider rename", () => {
           expect(readSession("resume")).toEqual(
             repaired(sessionBefore, { modelProvider: "ollama-cloud" }),
           );
-          // The hosted source remains the retry marker until state repair is complete.
           expect(await readConfig()).toEqual(source);
           await runInitialConfigWriteHealth(
             context({

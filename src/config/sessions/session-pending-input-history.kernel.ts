@@ -1,12 +1,12 @@
 import { expressionBuilder } from "kysely";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
@@ -33,7 +33,6 @@ function pendingInputHistoryEligibility(query: PendingInputHistoryQuery) {
     : eb("state", "in", ["cancelled", "queued"]);
 }
 
-/** The admitted reader owns the snapshot; process-held incognito uses the same kernel. */
 export function readPendingInputHistoryInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   query: PendingInputHistoryQuery,
@@ -49,8 +48,7 @@ export function readPendingInputHistoryInDatabase(
   if (query.includeTotal === false || query.id !== undefined) {
     return readPendingInputPageInDatabase(database, query, hasConsumption);
   }
-  return runSqliteReadSnapshotSync(database.db, () => {
-    // Read the persisted run and queue in one native snapshot, including an empty queue.
+  return runOwnedReadSnapshotSync(database.db, () => {
     const row = query.includeQueueObservation
       ? getExactSessionEntryQueries(database.db).canonical(query.sessionKey, "list", false)
       : undefined;
@@ -106,7 +104,6 @@ function readPendingInputPageInDatabase(
         qb
           .selectFrom("session_pending_inputs")
           .select("seq")
-          // Measure stored bytes before selecting any accepted-message payload.
           .select((eb) => eb.fn<number>("octet_length", ["message_json"]).as("serialized_bytes"))
           .where("session_key", "=", query.sessionKey)
           .where("session_id", "=", query.sessionId)

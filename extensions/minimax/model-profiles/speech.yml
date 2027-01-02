@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: minimax-speech
+extends: openclaw/base
+appliesTo:
+  providers: [minimax]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: English_expressive_narrator
+        speed: 1
+        outputFormat: mp3

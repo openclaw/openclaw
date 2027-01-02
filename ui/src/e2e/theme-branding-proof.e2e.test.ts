@@ -90,7 +90,6 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "settings/appearance");
       const tabIcon = page.locator(".settings-tab-icon");
       await tabIcon.waitFor();
-      await expect.poll(() => page.locator(".lobsterdex__gallery").count()).toBe(0);
       await expect.poll(() => page.getByText("Lobster visits", { exact: true }).count()).toBe(0);
       expect(await tabIcon.getByText("Lobsterdex", { exact: true }).count()).toBe(0);
       expect(

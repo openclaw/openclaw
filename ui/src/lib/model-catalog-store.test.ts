@@ -24,6 +24,128 @@ const prepared = { id: "prepared", name: "Prepared", provider: "example" };
 const published = { id: "published", name: "Published", provider: "example" };
 
 describe("model catalog display cache", () => {
+  it("rejects a listing consumed entirely in transit even when the response fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = createDeferred<ModelCatalogResult>();
+      const client = createTestGatewayClient(
+        createGatewayRequestMock().mockReturnValueOnce(pending.promise),
+      );
+      const read = loadModelCatalog(client, {});
+      await vi.advanceTimersByTimeAsync(1_200);
+      pending.resolve({
+        models: [prepared, { ...published, listingValidForMs: 1_000 }],
+        refreshFailed: true,
+        refreshFailures: [{ acquisition: "provider", provider: "other" }],
+      });
+      expect((await read).models).toEqual([prepared]);
+      expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual([prepared]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retires account listings on expiry even in stale reads and retries the wire", async () => {
+    vi.useFakeTimers();
+    try {
+      const listing = { ...published, listingValidUntil: Date.now() + 60_000 };
+      const request = createGatewayRequestMock()
+        .mockResolvedValueOnce({ models: [prepared, listing] })
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce({ models: [prepared] });
+      const client = createTestGatewayClient(request);
+      const notify = vi.fn();
+      const stop = subscribeModelCatalogCache(client, notify);
+      expect((await loadModelCatalog(client, {})).models).toEqual([prepared, listing]);
+      notify.mockClear();
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "invalidated" }));
+      expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual([prepared]);
+      await expect(loadModelCatalog(client, {})).rejects.toThrow("offline");
+      await vi.advanceTimersByTimeAsync(86_400_000);
+      expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual([prepared]);
+      expect((await loadModelCatalog(client, {})).models).toEqual([prepared]);
+      expect(request).toHaveBeenCalledTimes(3);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([{ refreshFailed: true }, { pendingProviders: [published.provider] }])(
+    "does not retain account-only choices on an uncertain read: %j",
+    async (status) => {
+      const listing = { ...published, listingValidUntil: Date.now() + 60_000 };
+      const request = createGatewayRequestMock().mockResolvedValue({
+        models: [prepared, listing],
+        ...status,
+      });
+      const client = createTestGatewayClient(request);
+      expect((await loadModelCatalog(client, {})).models).toEqual([prepared]);
+      expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual([prepared]);
+    },
+  );
+
+  it("keeps ordinary ID-only responses without treating them as listing evidence", async () => {
+    const models = [{ id: "gpt-4.1" }, { id: "grok-5-beta" }, { id: "xai/grok-5-beta" }];
+    const client = createTestGatewayClient(
+      createGatewayRequestMock().mockResolvedValue({ models }),
+    );
+    expect((await loadModelCatalog(client, {})).models).toEqual([{ id: "gpt-4.1" }]);
+  });
+
+  it("does not cache discovery-only choices without listing evidence", async () => {
+    const model = { provider: "xai", name: "Grok 5 Beta", id: "grok-5-beta" };
+    const client = createTestGatewayClient(
+      createGatewayRequestMock().mockResolvedValue({ models: [prepared, model] }),
+    );
+    expect((await loadModelCatalog(client, {})).models).toEqual([prepared]);
+    expect(peekModelCatalog(client, {})?.models).toEqual([prepared]);
+  });
+
+  it.each([
+    ["provider", "other", true],
+    ["native", "xai", true],
+    ["native", undefined, true],
+    ["provider", undefined, false],
+    ["provider", "xai", false],
+  ] as const)("scopes listing failures to %s/%s", async (acquisition, provider, visible) => {
+    const model = {
+      provider: "xai",
+      name: "Grok 5 Beta",
+      id: "grok-5-beta",
+      listingValidUntil: Date.now() + 60000,
+    };
+    const request = createGatewayRequestMock().mockResolvedValue({
+      models: [prepared, model],
+      refreshFailed: true,
+      refreshFailures: [{ acquisition, provider }],
+    });
+    const client = createTestGatewayClient(request);
+    const result = await loadModelCatalog(client, {});
+    const expected = visible ? [prepared, model] : [prepared];
+    expect(result.models).toEqual(expected);
+    expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual(expected);
+    clearModelCatalogCache(client);
+  });
+
+  it("drops stale listings during refresh without borrowing another profile's evidence", async () => {
+    const one = { authProfileId: "example:one" };
+    const two = { authProfileId: "example:two" };
+    const listing = { ...published, listingValidUntil: Date.now() + 60_000 };
+    const pending = createDeferred<ModelCatalogResult>();
+    const request = createGatewayRequestMock().mockReturnValueOnce(pending.promise);
+    const client = createTestGatewayClient(request);
+    publishModelCatalogResult(beginModelCatalogRead(client, one), one, {
+      models: [prepared, listing],
+    });
+    expect(peekModelCatalog(client, two, { allowStale: true })).toBeUndefined();
+    const refresh = loadModelCatalog(client, { ...one, refresh: true });
+    expect(peekModelCatalog(client, one, { allowStale: true })?.models).toEqual([prepared]);
+    pending.resolve({ models: [prepared] });
+    expect((await refresh).models).toEqual([prepared]);
+  });
+
   it("keeps replacement observers when a retired subscription is disposed again", () => {
     const client = createTestGatewayClient(createGatewayRequestMock());
     const retired = vi.fn();
@@ -45,6 +167,32 @@ describe("model catalog display cache", () => {
     }
   });
 
+  it("keeps the invalidation exemption from the captured cache revision", () => {
+    const client = createTestGatewayClient(createGatewayRequestMock());
+    const scope = { agentId: "writer" };
+    const publish = (sessionModelRevision: string) =>
+      publishModelCatalogResult(beginModelCatalogRead(client, scope), scope, {
+        models: [prepared],
+        sessionModelRevision,
+      });
+    publish("old");
+    const stop = subscribeModelCatalogCache(client, (update) => {
+      if (update.type === "invalidated") {
+        publish("new");
+      }
+    });
+    try {
+      const matches = invalidateModelCatalogCache(client, {
+        ...scope,
+        sessionModelRevision: "old",
+      });
+      expect(peekModelCatalog(client, scope)?.sessionModelRevision).toBe("new");
+      expect(matches(scope)).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
   it("settles display readers from a published snapshot before their wire responds", async () => {
     const wire = createDeferred<ModelCatalogResult>();
     const request = createGatewayRequestMock().mockReturnValueOnce(wire.promise);
@@ -61,6 +209,36 @@ describe("model catalog display cache", () => {
       wire.resolve({ models: [prepared] });
       await original;
     }
+  });
+  it("keys catalog reads by projection fields, not their order or refresh flag", async () => {
+    const configured = { models: [prepared] };
+    const detailed = { models: [published] };
+    const request = createGatewayRequestMock()
+      .mockResolvedValueOnce(configured)
+      .mockResolvedValueOnce(detailed);
+    const client = createTestGatewayClient(request);
+    const scope = { agentId: "writer", provider: "fixture", includeProviderCapabilities: true };
+    expect(await loadModelCatalog(client, scope)).toBe(configured);
+    expect(
+      peekModelCatalog(client, {
+        refresh: true,
+        includeProviderCapabilities: true,
+        provider: "fixture",
+        includeDetails: undefined,
+        view: "configured",
+        agentId: " writer ",
+      }),
+    ).toBe(configured);
+    expect(
+      await loadModelCatalog(client, {
+        includeProviderCapabilities: true,
+        provider: "fixture",
+        agentId: "writer",
+        refresh: false,
+      }),
+    ).toBe(configured);
+    expect(await loadModelCatalog(client, { ...scope, includeDetails: true })).toBe(detailed);
+    expect(request).toHaveBeenCalledTimes(2);
   });
   it("rereads readiness when the earliest Gateway cooldown expires without a publication", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
@@ -225,6 +403,39 @@ describe("model catalog display cache", () => {
       ).toEqual(refreshFailed ? [prepared] : undefined);
     },
   );
+
+  it("retries failed account renewals on ordinary reads but retains a confirmed removal", async () => {
+    vi.useFakeTimers();
+    try {
+      const live = { models: [prepared, { ...published, listingValidForMs: 60_000 }] };
+      const request = createGatewayRequestMock()
+        .mockResolvedValueOnce(live)
+        .mockResolvedValueOnce({
+          models: [prepared],
+          refreshFailed: true,
+          refreshFailures: [{ acquisition: "provider", provider: published.provider }],
+        })
+        .mockResolvedValueOnce(live)
+        .mockResolvedValueOnce({ models: [prepared] });
+      const client = createTestGatewayClient(request);
+      const read = async () => (await loadModelCatalog(client, {})).models.map(({ id }) => id);
+      expect(await read()).toEqual([prepared.id, published.id]);
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(await read()).toEqual([prepared.id]);
+      expect(peekModelCatalog(client, {})).toBeUndefined();
+      expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual([prepared]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual([prepared.id, published.id]);
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(await read()).toEqual([prepared.id]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await read()).toEqual([prepared.id]);
+      expect(request).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("retries partial refreshes and transport failures, but retains successful empty catalogs", async () => {
     const request = createGatewayRequestMock()

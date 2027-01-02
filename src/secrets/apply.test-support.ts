@@ -97,7 +97,6 @@ export function mutateAuthStoreBeforeNextPublication(
     const committed = save(params);
     const publish = committed.publishRuntimeSnapshots;
     committed.publishRuntimeSnapshots = () => {
-      // Mutate after commit, before ownership capture; rollback must retain this newer writer.
       const concurrentStore: AuthProfileStore = {
         ...(readPersistedAuthProfileStoreRaw(agentDir) as AuthProfileSecretsStore),
         ...(readPersistedAuthProfileStateRaw(agentDir) as AuthProfileState | null),

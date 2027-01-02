@@ -1,11 +1,12 @@
 import path from "node:path";
+import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import {
   hasUnavailableSkillSecretOwners,
   isSkillSecretOwnerUnavailable,
 } from "../skills/loading/config.js";
 import { prepareSkillResourceRoot } from "../skills/runtime/refresh.js";
 import { resolveSkillFileHost } from "../skills/skill-file-host.js";
-import type { SkillSnapshot } from "../skills/types.js";
+import type { SkillSnapshot, SkillUsagePath } from "../skills/types.js";
 import { resolveSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { resolveCodeModeSkills, type CodeModeSkillReader } from "./code-mode-skills.js";
 import { MAX_SKILL_INSTRUCTION_BYTES, type InstalledSkill } from "./installed-skill-catalog.js";
@@ -13,9 +14,9 @@ import type { SandboxContext } from "./sandbox/types.js";
 import { resolveSessionSkillResourceCatalog } from "./session-placement-skill-resources.js";
 import { getAgentWorkspaceAccess, WorkspaceAccessUnavailableError } from "./workspace-access.js";
 
-/** Bind already-admitted identities to the filesystem owner for this attempt. */
 export function prepareInstalledSkillCatalog(params: {
   snapshot: SkillSnapshot | undefined;
+  skillUsagePaths?: readonly SkillUsagePath[];
   workspaceDir: string;
   sandbox?: SandboxContext | null;
   assertCurrent?: () => void;
@@ -31,6 +32,8 @@ export function prepareInstalledSkillCatalog(params: {
   const deliveredByName = new Map(
     delivered?.snapshot.discoverySkills?.map((skill) => [skill.name, skill]),
   );
+  const usageByName =
+    params.skillUsagePaths && indexFirstByKey(params.skillUsagePaths, (usage) => usage.skillName);
   const candidates = snapshot.discoverySkills ?? snapshot.resolvedSkills ?? [];
   const promptListed = new Set(
     resolveCodeModeSkills({ skillsPrompt: snapshot.prompt, candidates }).map((skill) => skill.name),
@@ -46,13 +49,13 @@ export function prepareInstalledSkillCatalog(params: {
       (skill) =>
         !skill.disableModelInvocation &&
         (!fallback || fallback.has(skill.name)) &&
-        // Legacy snapshots cannot identify renamed secret owners reliably.
         (!unavailableOwners || keys.get(skill.name) !== undefined) &&
         !isSkillSecretOwnerUnavailable(keys.get(skill.name) ?? skill.name),
     )
     .map((skill) => {
       const fileHost = resolveSkillFileHost(skill);
       const resource = deliveredByName.get(skill.name);
+      const usage = usageByName?.get(skill.name);
       const deliveredContent =
         resource?.filePath === skill.filePath ? resource.readContent : undefined;
       const assertCurrent = () => {
@@ -101,8 +104,6 @@ export function prepareInstalledSkillCatalog(params: {
           params.assertCurrent?.();
           return content;
         };
-        // This resource owner supports whole reads only. Its document bridge
-        // is not a substitute for bounded skill-resource authority.
       }
       const resourceRoot =
         !sandbox?.enabled &&
@@ -112,7 +113,6 @@ export function prepareInstalledSkillCatalog(params: {
         path.isAbsolute(skill.filePath)
           ? prepareSkillResourceRoot(path.dirname(skill.filePath), skill.resourceRootIdentity)
           : undefined;
-      // Missing admission must not create an unhandled rejection before a companion read.
       void resourceRoot?.catch(() => undefined);
       const contentHash =
         sandbox?.enabled && typeof deliveredContent === "string"
@@ -121,6 +121,7 @@ export function prepareInstalledSkillCatalog(params: {
       return {
         instructionDelivery: params.instructionDelivery,
         catalogRevision: contentHash,
+        usage: usage?.readPath === skill.filePath ? usage : undefined,
         name: skill.name,
         promptListed: promptListed.has(skill.name),
         description: [skill.description, skill.locationNote].filter(Boolean).join("\n"),

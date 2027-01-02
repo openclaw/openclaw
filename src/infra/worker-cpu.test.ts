@@ -4,10 +4,16 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { MessageChannel, MessagePort, Worker } from "node:worker_threads";
+import type { WorkerLifecycle } from "@openclaw/worker-runtime/lifecycle";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import type { WorkerMemorySample } from "./diagnostic-process-types.js";
+import {
+  createRuntimeProcessEntrypoints,
+  pluginRuntimeProcessManifest,
+} from "./runtime-process-manifest.js";
 import {
   getTrackedWorkerCpuSources,
   getTrackedWorkerLifecycleSnapshot,
@@ -21,14 +27,18 @@ import {
   flushWorkerDiagnostics,
   setTrackedWorkerGcObserver,
 } from "./worker-cpu.js";
+import { withWorkerRoleName } from "./worker-diagnostic-script.js";
 import {
   getWorkerMessageMetrics,
   type WorkerMessageKind,
   type WorkerMessageDirection,
 } from "./worker-message-metrics.js";
+import {
+  closeDefaultRetainedNativeWorkerSource,
+  createRetainedNativeWorker,
+} from "./worker-native-lifecycle.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 
-// These endpoints run on the Gateway main thread; Vitest itself runs in a worker.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -95,6 +105,58 @@ async function roundTrip(
   return reply;
 }
 
+it("assigns distinct Linux thread names to the known worker roles", () => {
+  withMockedPlatform("linux", () => {
+    const entries = [
+      ...Object.values(createRuntimeProcessEntrypoints(import.meta.url)),
+      ...Object.values(pluginRuntimeProcessManifest),
+    ];
+    const names = entries.map((entry) => withWorkerRoleName(entry.distWorkerPath)?.name);
+    expect(names).toEqual(names.map(() => expect.stringMatching(/^[a-z0-9._-]{1,15}$/u)));
+    expect(new Set(names).size).toBe(entries.length);
+    expect(withWorkerRoleName("/plugins/@openclaw/logbook/dist/src/store.worker.js")?.name).toBe(
+      "logbook-store",
+    );
+    expect(withWorkerRoleName("extensions/team-reports/src/store.worker.ts")?.name).toBe(
+      "team-reports",
+    );
+    expect(withWorkerRoleName("unknown-session-worker.js")).toBeUndefined();
+    expect(withWorkerRoleName("sqlite-store.worker.js", { eval: true })).toEqual({ eval: true });
+  });
+});
+
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun)).each([
+  { name: undefined, expected: "sqlite-store" },
+  { name: "custom-worker", expected: "custom-worker" },
+])("names direct and retained workers $expected in Linux procfs", async ({ name, expected }) => {
+  const file = join(tempDirs.make("worker-role-"), "sqlite-store.worker.mjs");
+  await writeFile(
+    file,
+    `import { readFileSync } from "node:fs";
+       import { parentPort } from "node:worker_threads";
+       parentPort.on("message", () => {
+         parentPort.postMessage(readFileSync("/proc/thread-self/comm", "utf8").trim());
+       });`,
+  );
+  const url = pathToFileURL(file);
+  const direct = createCpuTrackedWorker(url, { name });
+  workers.push(direct);
+  const retained = createRetainedNativeWorker(url, { name });
+  const namedWorkers: WorkerLifecycle[] = [direct, retained];
+  try {
+    for (const worker of namedWorkers) {
+      const reply = Promise.withResolvers<unknown>();
+      worker.on("message", reply.resolve);
+      worker.on("error", reply.reject);
+      worker.postMessage("read-name", []);
+      expect(await reply.promise).toBe(expected);
+    }
+  } finally {
+    await retained.terminate();
+    await closeDefaultRetainedNativeWorkerSource();
+  }
+});
+
 function metricDelta(kind: WorkerMessageKind, direction: WorkerMessageDirection) {
   const before = getWorkerMessageMetrics().find(
     (row) => row.kind === kind && row.direction === direction,
@@ -128,7 +190,6 @@ describe("worker CPU lifecycle", () => {
       for (let sample = 0; sample < 60; sample++) {
         expect(getTrackedWorkerCpuSources()).toBe(added);
       }
-      // Cleanup can remove exit listeners; pruning still invalidates the snapshot.
       worker.removeAllListeners("exit");
       worker.threadId = -1;
       expect(added.currentRevision()).toBeGreaterThan(added.revision);
@@ -171,7 +232,6 @@ describe("worker CPU lifecycle", () => {
         heapUsed: heapUsed / 2,
         flushed: true,
       });
-      // The retained cleanup path must make progress without running port callbacks.
       flush.service();
       expect(flush.read().status).toBe("fulfilled");
       await flush.result;
@@ -493,7 +553,6 @@ describe("worker CPU lifecycle", () => {
       markWorkerRetirement(owned, "idle_timeout");
       markWorkerRetirement(owned, "failure");
       expect(sampleTrackedWorkerMemory().workerLifecycle).toEqual(memory.workerLifecycle);
-      // Some consumers clear listeners before native teardown; counters must still retire.
       direct.removeAllListeners();
       await Promise.all([direct.terminate(), owned.terminate()]);
       expect(getTrackedWorkerLifecycleSnapshot().workerCount).toBe(initial.workerCount);

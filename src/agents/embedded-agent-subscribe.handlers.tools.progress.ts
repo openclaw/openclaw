@@ -36,7 +36,6 @@ const LIVE_EXEC_UPDATE_MIN_INTERVAL_MS = 250;
 
 function readChannelToolProgress(result: unknown): string | undefined {
   const progress = readRecordField(asOptionalObjectRecord(result)?.progress);
-  // Only typed progress crosses into UI; tool output/details may contain private data.
   if (progress?.visibility !== "channel" || progress.privacy !== "public") {
     return undefined;
   }
@@ -64,8 +63,6 @@ function prepareLiveExecUpdate(
     }
     return { emitItems };
   }
-  // Skip payload work inside the throttle; stamp after preparation so slow
-  // redaction cannot make the next detailed frame arrive back-to-back.
   const sanitizedResult = sanitizeToolResult(partialResult);
   const output = extractLiveExecOutput(sanitizedResult);
   const result = capLiveExecResult(sanitizedResult);
@@ -73,7 +70,6 @@ function prepareLiveExecUpdate(
   return { update: { result, output }, emitItems: true };
 }
 
-/** Handles partial tool output and emits throttled live UI updates. */
 export function handleToolExecutionUpdate(
   ctx: ToolHandlerContext,
   evt: AgentEvent & {
@@ -130,7 +126,6 @@ export function handleToolExecutionUpdate(
     ...(includeResult ? { partialResult: liveResult } : {}),
     ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
   });
-  // Typed progress already has a sanitized path; suppress duplicate raw previews.
   const emitDetailedLiveUpdate = !toolProgress && (!isExecTool || execUpdate !== undefined);
   if (emitDetailedLiveUpdate) {
     emitAgentEvent({

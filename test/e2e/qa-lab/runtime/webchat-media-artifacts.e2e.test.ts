@@ -79,7 +79,6 @@ it("WebChat keeps one user identity across media reply events", { timeout: 180_0
   const userMessageIds = userEvents.map(
     (event) => userEventIdentitySchema.parse(event.payload).messageId,
   );
-  expect(userMessageIds.length).toBeGreaterThan(0);
   expect(new Set(userMessageIds).size, JSON.stringify(userMessageIds)).toBe(1);
   expect(history.messages?.filter((message) => message.role === "user")).toHaveLength(1);
   expect(JSON.stringify(userEvents)).toContain("MEDIA:./artifact.json");

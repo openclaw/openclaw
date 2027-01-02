@@ -1,6 +1,5 @@
 import { requireNodeSqlite } from "./sqlite-native-runtime.js";
 
-// The standalone retention child also uses this fixture, without Vitest.
 export function seedAuthProfileRows(
   source: string,
   key = "synthetic",

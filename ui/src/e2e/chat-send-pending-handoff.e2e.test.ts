@@ -16,7 +16,7 @@ type FrameSample = {
   rowKeys: string[];
   imageCount: number;
   loadedImageCount: number;
-  enteringBubbleCount: number;
+  bubbleVisible: boolean;
 };
 
 type SamplerWindow = Window & {
@@ -50,6 +50,9 @@ async function startFrameSampler(page: Page, probeText = PROBE_TEXT): Promise<vo
       const images = rows.flatMap((row) => [
         ...row.querySelectorAll<HTMLImageElement>(".chat-message-image"),
       ]);
+      const bubble = rows[0]?.querySelector<HTMLElement>(".chat-bubble");
+      const bounds = bubble?.getBoundingClientRect();
+      const clip = bubble?.closest(".chat-thread-content")?.getBoundingClientRect();
       frames.push({
         t: performance.now(),
         present: rows.length > 0,
@@ -58,9 +61,13 @@ async function startFrameSampler(page: Page, probeText = PROBE_TEXT): Promise<vo
         loadedImageCount: images.filter(
           (image) => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0,
         ).length,
-        enteringBubbleCount: rows.reduce(
-          (count, row) => count + row.querySelectorAll(".chat-bubble--enter").length,
-          0,
+        bubbleVisible: Boolean(
+          bounds &&
+          clip &&
+          bounds.height > 0 &&
+          bounds.top >= clip.top &&
+          bounds.bottom <= clip.bottom &&
+          bubble?.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
         ),
       });
       requestAnimationFrame(sample);
@@ -188,7 +195,6 @@ async function finishRunAndSettle(
     Date.now() + 1,
   );
   await gateway.setHistoryMessages([...BASE_HISTORY, userEcho, finalMessage]);
-  // Count either terminal trigger's authoritative history read.
   const historyRequestsBeforeTerminal = (await gateway.getRequests("chat.history")).length;
   await gateway.emitGatewayEvent("chat", {
     message: finalMessage,
@@ -207,7 +213,6 @@ async function finishRunAndSettle(
   await emitSessionMessage(gateway, finalMessage, finalMessageId, 3, [], {
     clientRunId: runId,
   });
-  // The persisted turn must still occupy exactly one row after the history read.
   await expect
     .poll(async () => (await gateway.getRequests("chat.history")).length, { timeout: 10_000 })
     .toBeGreaterThan(historyRequestsBeforeTerminal);
@@ -219,7 +224,6 @@ async function finishRunAndSettle(
       },
     )
     .toBe(1);
-  // Let a few more frames elapse so trailing samples cover the settled state.
   await page.waitForTimeout(500);
   return stopFrameSampler(page);
 }
@@ -272,8 +276,6 @@ suite.define(() => {
         const send = await gateway.waitForRequest("chat.send");
         const runId = (send.params as { idempotencyKey: string }).idempotencyKey;
         expect(runId).toBeTruthy();
-        // The sequence-bearing ACK retires the outbox without its transcript
-        // payload. Older history must retire the remaining local display copy.
         await gateway.resolveDeferred("chat.send", { runId, status: "started", messageSeq: 120 });
         const canonicalUser = historyMessage(
           "user",
@@ -331,8 +333,6 @@ suite.define(() => {
           message: { role: "assistant", content: [{ type: "text", text: fallback }] },
         });
         await page.locator(".chat-bubble").getByText(fallback, { exact: true }).waitFor();
-        // The terminal protocol permits omission of the final message; the UI
-        // materializes its already-received assistant stream in that case.
         await gateway.emitGatewayEvent("chat", { sessionKey: "main", runId, state: "final" });
         const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
         const readQualification = () =>
@@ -422,7 +422,6 @@ suite.define(() => {
           agentModel: "openai/gpt-5.5",
           historyMessages: BASE_HISTORY,
           sessions: [{ key: "main", sessionId, label: "Synthetic PR landing" }],
-          // Reconnect refreshes can retire and reissue viewport-fill reads.
           heldRequests: [{ method: "chat.history", match: { cursor: "older-handoff" } }],
         });
         const { runId } = await openChatAndSubmitProbe(page, gateway, {
@@ -520,7 +519,10 @@ suite.define(() => {
         await gateway.setOnline(true);
         const replay = await gateway.waitForRequest("chat.send", { after: 1 });
         expect(replay.params).toMatchObject({ idempotencyKey: runId, message: prompt });
-        await page.getByText(finalText, { exact: true }).waitFor();
+        const finalReply = page
+          .locator(".chat-group.assistant .chat-bubble")
+          .getByText(finalText, { exact: true });
+        await finalReply.waitFor();
         await expect.poll(() => page.locator(".chat-send-status").count()).toBe(0);
         await emitSessionMessage(gateway, finalMessage, "consumed-prompt-final", 605, [], {
           sessionId,
@@ -528,8 +530,6 @@ suite.define(() => {
           session: sessionInfo,
         });
         await waitForChatScrollIdle(page);
-        // Retain the failed UI too: a phantom source appears below the completed
-        // answer even though its only durable copy belongs to an older page.
         await capture("consumed-prompt-latest-page.png");
         const userBubbles = page.locator(".chat-bubble").getByText(prompt, { exact: true });
         const latestPromptCount = await userBubbles.count();
@@ -545,6 +545,7 @@ suite.define(() => {
         await waitForChatScrollIdle(page);
         await capture("consumed-prompt-loaded-history.png");
         expect(latestPromptCount).toBe(0);
+        expect(await finalReply.count()).toBe(1);
         expect(await userBubbles.count()).toBe(1);
         expect(await page.locator(".chat-send-status").count()).toBe(0);
         expect(await page.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
@@ -592,7 +593,6 @@ suite.define(() => {
 
         await startFrameSampler(page);
         await gateway.emitChatFinal({ runId, text: "Run complete." });
-        // Include trailing outbox retirement and history reconciliation frames.
         await page.waitForTimeout(500);
         const frames = await stopFrameSampler(page);
         await capture("04-terminal-replay.png");
@@ -625,12 +625,9 @@ suite.define(() => {
           await expect
             .poll(async () => (await readFrames(page)).some(isHealthyImageFrame))
             .toBe(true);
-          expect((await readFrames(page)).some((frame) => frame.enteringBubbleCount === 1)).toBe(
-            true,
-          );
+          expect((await readFrames(page)).find((frame) => frame.present)?.bubbleVisible).toBe(true);
           await gateway.deferNext("chat.history");
         } else {
-          // The persisted user echo arrives before the send acknowledgement.
           await gateway.setHistoryMessages([...BASE_HISTORY, echo]);
           const historyCount = (await gateway.getRequests("chat.history")).length;
           await emitSessionMessage(gateway, echo, echo["__openclaw"].id, 2, [runId], {
@@ -645,7 +642,6 @@ suite.define(() => {
         }
         await gateway.resolveDeferred("chat.send");
         if (image) {
-          // Let the live receipt land before history returns the same turn.
           await page.locator(`.chat-bubble[data-entry-id="${imageEntryId}"]`).waitFor();
         }
         const userEcho = image
@@ -660,7 +656,6 @@ suite.define(() => {
                   source: { type: "url", url: ONE_PIXEL_PNG_DATA_URL },
                 },
               ],
-              // The default image ACK publishes this same persisted turn live.
               __openclaw: { ...echo["__openclaw"], id: imageEntryId, runId: "queued-execution" },
             }
           : echo;
@@ -678,7 +673,6 @@ suite.define(() => {
           const row = page.locator("[data-virtual-row-key]").filter({ hasText: IMAGE_PROBE_TEXT });
           expect(await row.getByText("Attached image", { exact: false }).count()).toBe(0);
         } else {
-          // The completed entry-animation class may remain on the stable node.
           expect(await page.locator(".chat-bubble--enter").count()).toBeLessThanOrEqual(1);
         }
       });

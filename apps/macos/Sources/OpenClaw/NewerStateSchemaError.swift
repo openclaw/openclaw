@@ -6,12 +6,24 @@ struct NewerStateSchemaError: LocalizedError {
     let supported: Int
 
     init?(diagnostic: String) {
-        let marker = "uses newer schema version "
-        guard let markerRange = diagnostic.range(of: marker),
-              let separator = diagnostic[markerRange.upperBound...].range(of: "; this build supports "),
-              let required = Int(diagnostic[markerRange.upperBound..<separator.lowerBound]),
-              let supported = Int(diagnostic[separator.upperBound...].prefix(while: \.isNumber)),
-              required > supported
+        self.init(
+            diagnostic: diagnostic,
+            pattern: #/uses newer schema version ([0-9]+); this build supports ([0-9]+)/#)
+    }
+
+    init?(credentialDiagnostic diagnostic: String) {
+        guard let header = diagnostic.range(of: "OpenClaw database schema(s) are newer than this build.") else {
+            self.init(diagnostic: diagnostic)
+            return
+        }
+        self.init(
+            diagnostic: String(diagnostic[header.upperBound...]),
+            pattern: #/uses schema ([0-9]+); this build supports ([0-9]+);/#)
+    }
+
+    private init?(diagnostic: String, pattern: Regex<(Substring, Substring, Substring)>) {
+        guard let match = diagnostic.firstMatch(of: pattern),
+              let required = Int(match.1), let supported = Int(match.2), required > supported
         else { return nil }
         self.required = required
         self.supported = supported

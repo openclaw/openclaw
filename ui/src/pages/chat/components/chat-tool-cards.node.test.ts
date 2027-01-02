@@ -6,9 +6,10 @@ import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import {
   extractToolCardsCached as extractToolCards,
   isRoutineWidgetReceipt,
-  readLiveToolStreamOutput,
   resolveToolCardOutcome,
 } from "../../../lib/chat/tool-cards.ts";
+import { liveToolDisplays } from "../../../lib/chat/tool-live-output.ts";
+import { publishedToolMessage } from "../tool-stream.test-helpers.ts";
 
 const assistantCards = (content: unknown[], metadata: Record<string, unknown> = {}) =>
   extractToolCards({ role: "assistant", content, ...metadata });
@@ -20,6 +21,14 @@ const browserCard = (browserTab: unknown, fields: Record<string, unknown>) =>
     details: { browserTab },
     ...fields,
   })[0];
+
+it("leaves the sign-in request to the card but keeps browser failures visible", () => {
+  const [card] = assistantCards([
+    { type: "toolCall", name: "browser", arguments: { action: "requestLogin" } },
+  ]);
+  expect(isRoutineWidgetReceipt(card!)).toBe(true);
+  expect(isRoutineWidgetReceipt({ ...card!, isError: true })).toBe(false);
+});
 
 it.each(["assistant_message", "node_panel"])(
   "only suppresses the inline widget receipt (%s)",
@@ -211,28 +220,12 @@ it.each([
 ] as const)(
   "settles live output only with a result receipt: %s",
   (received, text, active, idle) => {
-    const cards = assistantCards(
-      [
-        { type: "toolcall", name: "bash" },
-        { type: "toolresult", name: "bash", text },
-      ],
-      {
-        toolCallId: "call-live",
-        __openclawToolStreamLive: true,
-        __openclawToolStreamResultReceived: received,
-      },
-    );
+    const message = publishedToolMessage({ name: "bash", output: text, resultReceived: received });
+    const cards = extractToolCards(message);
     expect(cards).toMatchObject([{ live: true, completed: received, outputText: text }]);
-    expect(
-      readLiveToolStreamOutput({
-        content: [
-          { type: "toolcall", name: "bash" },
-          { type: "toolresult", text },
-        ],
-        __openclawToolStreamLive: true,
-        __openclawToolStreamResultReceived: received,
-      }),
-    ).toEqual(received ? undefined : { outputText: text, liveOutput: undefined });
+    expect(liveToolDisplays.get(message)).toEqual(
+      received ? undefined : { outputText: text, liveOutput: undefined },
+    );
     expect(
       cards.map((card) => [
         resolveToolCardOutcome(card, true),

@@ -7,38 +7,22 @@ read_when:
   - You need to choose between mirror and remote workspace modes
 ---
 
-OpenShell is a managed sandbox backend: OpenClaw delegates sandbox lifecycle to
-the `openshell` CLI and executes commands over SSH. The selected OpenShell
-gateway can manage sandboxes locally with Docker, Podman, or virtualization, or
-run them on separate infrastructure. This OpenShell gateway is distinct from the
-OpenClaw Gateway, which continues to run the agent and host-side plugins.
+<a id="how-it-works" />
 
-The plugin reuses the same SSH transport and remote filesystem bridge as the
-generic [SSH backend](/gateway/sandboxing#ssh-backend), and adds OpenShell
-lifecycle (`sandbox create/get/delete/ssh-config`) plus an optional `mirror`
-workspace sync mode.
+OpenShell is a managed sandbox backend. OpenClaw creates sandboxes with the `openshell` CLI and runs agent commands in them over SSH. An OpenShell gateway can run sandboxes on this machine with Docker, Podman or virtualization, or on separate infrastructure.
 
-For brokered inference inside an OpenShell-hosted node, see
-[OpenShell worker inference](/gateway/openshell-workers). That opt-in flow works
-without OCE or Kubernetes and does not change this sandbox-only backend.
+The OpenShell gateway is not the OpenClaw Gateway. The OpenClaw Gateway still runs the agent and plugins on your host.
+
+To run a paired node inside OpenShell instead, see [OpenShell workers](/gateway/openshell-workers).
 
 ## Prerequisites
 
-- `openshell` CLI installed and on the OpenClaw Gateway process's `PATH` (or a
-  custom absolute path via
-  `plugins.entries.openshell.config.command`)
-- OpenSSH client available on the Gateway host
-- OpenShell `v0.0.88` or newer when configuring an OpenShell workspace
-- An active, reachable OpenShell gateway with permission to create sandboxes.
-  Local gateways do not require a cloud account
-- A supported compute runtime on the OpenShell gateway host when using local
-  sandboxes
-- OpenClaw Gateway running on the host
+- `openshell` CLI on the OpenClaw Gateway process's `PATH`, or its absolute path in `plugins.entries.openshell.config.command`
+- OpenShell `v0.0.88` or newer if you select an OpenShell workspace
+- OpenSSH client on the Gateway host
+- A reachable OpenShell gateway where you may create sandboxes. Local gateways do not need a cloud account.
 
-Install the CLI and configure an OpenShell gateway using the
-[NVIDIA OpenShell documentation](https://docs.nvidia.com/openshell/latest).
-Before configuring OpenClaw, verify the OpenShell CLI as the same operating
-system user that runs the OpenClaw Gateway:
+Install the CLI and set up a gateway with the [NVIDIA OpenShell documentation](https://docs.nvidia.com/openshell/latest). Then check it as the operating system user that runs the OpenClaw Gateway:
 
 ```bash
 openshell --version
@@ -46,18 +30,15 @@ openshell gateway list
 openshell sandbox list
 ```
 
-`gateway list` marks the active gateway with `*`. If no gateway is selected,
-run `openshell gateway select <gateway-name>`. To register an existing local
-gateway endpoint, run `openshell gateway add http://127.0.0.1:8080 --local`.
-Replace the endpoint with the address of your running gateway. For an
-authenticated remote gateway, follow its login flow with
-`openshell gateway login <gateway-name>`.
+`gateway list` marks the active gateway with `*`. To change it:
 
-The OpenClaw Gateway service must see the same OpenShell CLI, gateway
-registration, credentials, and OpenShell workspace selection as these preflight
-commands.
-A shell-only `PATH` or `OPENSHELL_WORKSPACE` setting does not automatically
-reach a background service.
+| Task                        | Command                                               |
+| --------------------------- | ----------------------------------------------------- |
+| Select a gateway            | `openshell gateway select <gateway-name>`             |
+| Register a local gateway    | `openshell gateway add http://127.0.0.1:8080 --local` |
+| Sign in to a remote gateway | `openshell gateway login <gateway-name>`              |
+
+A background Gateway service does not read your shell's `PATH` or `OPENSHELL_WORKSPACE`. Set `command`, `gateway` and `workspace` in the plugin config if the service needs them.
 
 ## Quick start
 
@@ -98,8 +79,7 @@ openclaw config validate
 openclaw gateway restart
 ```
 
-On the next agent turn OpenClaw creates an OpenShell sandbox and routes tool
-execution through it. Verify both the plugin and the effective sandbox:
+On the next agent turn OpenClaw creates a sandbox and runs tools in it. Check the result:
 
 ```bash
 openclaw plugins inspect openshell --runtime --json
@@ -108,193 +88,91 @@ openclaw sandbox explain
 openshell sandbox list
 ```
 
-`openclaw sandbox list` is empty until a sandboxed agent turn first needs a
-runtime.
+`openclaw sandbox list` is empty until a sandboxed turn first runs a tool.
+
+<a id="choosing-a-mode" />
 
 ## Workspace modes
 
-This is the most important OpenShell decision.
+`plugins.entries.openshell.config.mode` decides which copy of the workspace files is the real one.
 
-OpenShell also has a control-plane resource named a **workspace**. That is
-separate from the filesystem workspace described below: it scopes sandboxes,
-providers, policies, inference routes, and membership. Set
-`plugins.entries.openshell.config.workspace` to use an existing non-default
-OpenShell workspace. The plugin does not create OpenShell workspaces or manage
-their membership. When this setting is unset, the plugin preserves the
-OpenShell CLI's ambient `OPENSHELL_WORKSPACE` selection, or the CLI's `default`
-fallback when no ambient selection exists.
+|                          | `mirror` (default)       | `remote`                |
+| ------------------------ | ------------------------ | ----------------------- |
+| **Source of truth**      | Local host               | Remote sandbox          |
+| **Sync**                 | Both ways, on every exec | One copy at first use   |
+| **Overhead per command** | Higher                   | Lower                   |
+| **Local edits visible?** | Yes, on the next exec    | No, until you recreate  |
+| **Best for**             | Development              | Long-running agents, CI |
 
 ### mirror (default)
 
-`plugins.entries.openshell.config.mode: "mirror"` keeps the **local workspace as the source of truth**:
+OpenClaw uploads the local workspace before each `exec` and downloads the changes afterwards. Commands that share a workspace run one at a time.
 
-- Before `exec`, OpenClaw syncs the local workspace into the sandbox.
-- After `exec`, OpenClaw syncs the remote workspace back to local.
-- Within one OpenClaw Gateway process, commands and file-tool operations sharing
-  a workspace wait for the current operation to finish. The lock covers the
-  complete upload, command, and download, or the complete file read/mutation and
-  its synchronization. Separate backend handles share the same lock.
-- File tools go through the sandbox bridge, but local stays source of truth
-  between turns.
-- Working-directory checks inspect the host directories that will be uploaded
-  and release their lock before returning. Execution owns its own complete
-  upload-to-download operation. An abandoned check cannot block later tools.
-  Remote permissions and image-specific restrictions are checked when execution
-  starts.
+If you edit a file on the host while a command runs:
 
-Best for development workflows: local edits outside OpenClaw show up on the
-next exec, and the sandbox behaves close to the Docker backend.
+- Your host edits, additions and deletions are kept.
+- If the sandbox changed the same path, the host version stays and the exec result reports a conflict. When possible it names a recovery copy of the sandbox version. Compare it with your file, then delete it.
+- Changes under `.openclaw/sandbox-skills` and nested agent workspace mounts are not copied back. Download them with the OpenShell CLI before the next command.
 
-Tradeoff: upload + download cost on every exec turn.
-
-External editors and other Gateway processes do not participate in that lock.
-After a command, OpenClaw compares the download with what it uploaded. Host-only edits, additions, and deletions survive; sandbox-only changes sync back. If both sides change the same path differently, OpenClaw keeps the host version and reports the conflict. If the sandbox version is a regular file or directory the mirror can copy, the error names a separate local recovery copy. Compare it with your workspace and remove it when you are finished.
-
-The same conflict rule applies if an editor saves a regular file during copy-back. OpenClaw stages the sandbox file beside its destination. If neither a hard link nor an exclusive rename is available on the host volume, OpenClaw leaves the host file in place and reports the sandbox recovery path.
-
-If copy-back is interrupted, a `.openclaw-mirror-` directory with a six-letter-or-digit suffix can remain beside the destination. New staging directories contain a host-only ownership marker that the sandbox cannot copy back, plus their own `.gitignore`. Workspace sync leaves these directories on the host, and normal Git status omits their contents. Ordinary files and directories with similar names still sync. Leftovers created before the marker existed cannot be identified by name alone; inspect them before the next mirrored command. OpenShell does not delete leftovers because `previous` may be the only copy of the host file. With no mirror command running, compare `previous` and the staged sandbox file (`ready` or `incoming`) with the destination before removing the directory.
-
-Copy-back leaves `.openclaw/sandbox-skills` and the host paths shadowed by nested agent workspace mounts in place. A host save there survives even if it happens while other files are being copied back. If OpenClaw cannot tell whether a filename refers to one of these paths, it reports the filename instead of skipping it. Download any needed sandbox changes with the OpenShell CLI before the next mirrored command.
+If a download is interrupted, a `.openclaw-mirror-` directory with a six-character suffix can remain next to the file. Its `previous` file may be the only copy of your host file. With no command running, compare `previous` and `ready` or `incoming` with the destination before you delete the directory.
 
 ### remote
 
-`mode: "remote"` makes the **remote workspace the source of truth**:
+OpenClaw copies the local workspace into the sandbox once. After that, `exec`, `read`, `write`, `edit` and `apply_patch` work directly on the remote files. Remote changes are **not** copied back to your host.
 
-- On first use after sandbox creation, OpenClaw seeds the remote workspace
-  from local once. If the Gateway restarts before that first use, the next use
-  detects the still-empty remote workspace and seeds it. A remote workspace
-  that already holds content is never re-seeded.
-- After that, `exec`, `read`, `write`, `edit`, and `apply_patch` operate
-  directly on the remote workspace. OpenClaw does **not** sync remote changes
-  back to local.
-- Initialization is serialized per remote runtime, but commands and file tools
-  can overlap after initialization, including across agent turns. A background
-  command can therefore wait for a file written by a later turn. Concurrent
-  writes to the same file follow normal remote filesystem semantics.
-- Materialized skills refresh when a backend initializes for a turn, rather
-  than before every filesystem operation. As with other sandbox backends, a
-  later turn can refresh skills while older background commands are running.
-- Prompt-time media reads still work (file/media tools read through the
-  sandbox bridge).
-- Outbound images and other attachments can use paths under the configured
-  remote workspace, such as `/sandbox/chart.png`.
-
-Best for long-running agents and CI: lower per-turn overhead, and host-local
-edits cannot silently clobber remote state.
+Commands and file tools can run at the same time. To send an attachment, use a path in the remote workspace, such as `/sandbox/chart.png`.
 
 <Warning>
-Editing files on the host outside OpenClaw after the initial seed is invisible to the remote sandbox. Run `openclaw sandbox recreate` to re-seed.
+The sandbox does not see host edits you make after the first copy. `openclaw sandbox recreate` copies the workspace again, but it deletes everything that exists only in the remote workspace.
 </Warning>
-
-### Choosing a mode
-
-|                          | `mirror`                   | `remote`                  |
-| ------------------------ | -------------------------- | ------------------------- |
-| **Source of truth**      | Local host                 | Remote OpenShell          |
-| **Sync direction**       | Bidirectional (every exec) | One-time seed             |
-| **Per-turn overhead**    | Higher (upload + download) | Lower (direct remote ops) |
-| **Local edits visible?** | Yes, on next exec          | No, until recreate        |
-| **Best for**             | Development workflows      | Long-running agents, CI   |
 
 ## Configuration reference
 
 All OpenShell config lives under `plugins.entries.openshell.config`:
 
-| Key                       | Type                     | Default       | Description                                                                            |
-| ------------------------- | ------------------------ | ------------- | -------------------------------------------------------------------------------------- |
-| `mode`                    | `"mirror"` or `"remote"` | `"mirror"`    | Workspace sync mode                                                                    |
-| `command`                 | `string`                 | `"openshell"` | Path or name of the `openshell` CLI                                                    |
-| `from`                    | `string`                 | `"openclaw"`  | Sandbox source for first-time create                                                   |
-| `gateway`                 | `string`                 | unset         | OpenShell gateway name (top-level `--gateway`)                                         |
-| `gatewayEndpoint`         | `string`                 | unset         | OpenShell gateway endpoint (top-level `--gateway-endpoint`)                            |
-| `workspace`               | `string`                 | unset         | Existing OpenShell workspace used for every CLI operation                              |
-| `policy`                  | `string`                 | unset         | Path to a sandbox policy YAML file on the OpenClaw Gateway host                        |
-| `providers`               | `string[]`               | `[]`          | Provider names attached at sandbox creation (deduped, one `--provider` flag per entry) |
-| `gpu`                     | `boolean`                | `false`       | Request GPU resources (`--gpu`)                                                        |
-| `autoProviders`           | `boolean`                | `true`        | Pass `--auto-providers` (or `--no-auto-providers` when false) during create            |
-| `remoteWorkspaceDir`      | `string`                 | `"/sandbox"`  | Primary writable workspace inside the sandbox                                          |
-| `remoteAgentWorkspaceDir` | `string`                 | `"/agent"`    | Agent workspace mount path (read-only when workspace access is not `rw`)               |
-| `timeoutSeconds`          | `number`                 | `120`         | Timeout for `openshell` CLI operations                                                 |
+| Key                       | Type                     | Default       | Description                                                                          |
+| ------------------------- | ------------------------ | ------------- | ------------------------------------------------------------------------------------ |
+| `mode`                    | `"mirror"` or `"remote"` | `"mirror"`    | Workspace sync mode                                                                  |
+| `command`                 | `string`                 | `"openshell"` | Path or name of the `openshell` CLI                                                  |
+| `from`                    | `string`                 | `"openclaw"`  | Sandbox source, such as an image                                                     |
+| `gateway`                 | `string`                 | unset         | OpenShell gateway name                                                               |
+| `gatewayEndpoint`         | `string`                 | unset         | OpenShell gateway endpoint                                                           |
+| `workspace`               | `string`                 | unset         | Existing [OpenShell workspace](#openshell-workspace)                                 |
+| `policy`                  | `string`                 | unset         | Path to a sandbox [policy file](#policy-file) on the Gateway host                    |
+| `providers`               | `string[]`               | `[]`          | OpenShell credential providers to attach at creation                                 |
+| `gpu`                     | `boolean`                | `false`       | Request a GPU                                                                        |
+| `autoProviders`           | `boolean`                | `true`        | Let OpenShell create missing providers from credentials the Gateway process has      |
+| `remoteWorkspaceDir`      | `string`                 | `"/sandbox"`  | Main writable workspace in the sandbox                                               |
+| `remoteAgentWorkspaceDir` | `string`                 | `"/agent"`    | Agent workspace path (read-only unless workspace access is `rw`)                     |
+| `timeoutSeconds`          | `number`                 | `120`         | Timeout for `openshell` commands. Sandbox creation always gets at least 300 seconds. |
+| `worker`                  | `object`                 | unset         | See [OpenShell workers](/gateway/openshell-workers)                                  |
 
-`remoteWorkspaceDir` and `remoteAgentWorkspaceDir` must be absolute paths and
-stay under the managed roots `/sandbox` or `/agent`. Other absolute paths are
-rejected. Choose distinct, non-overlapping directories because OpenClaw manages
-their contents independently. Previously configured overlapping roots remain
-accepted for upgrade compatibility.
+The two remote directories must be absolute paths under `/sandbox` or `/agent` and must not overlap.
 
-`timeoutSeconds` applies to ordinary OpenShell CLI operations. Sandbox creation
-always receives at least 300 seconds so image builds and first-time provisioning
-are not cut short by the default 120-second command timeout.
+Sandbox `mode`, `scope` and `workspaceAccess` live under `agents.defaults.sandbox`, as for any backend. See [Sandboxing](/gateway/sandboxing).
 
-`policy` is a file path, not a policy name or ID. Relative paths are resolved
-from the directory containing the operator's OpenClaw configuration file.
-Keep policy files outside agent workspaces and mirrored directories. The file
-must be owned by the operator or root and must not be writable by other users
-or hardlinked. An explicit policy overrides
-the OpenShell CLI's `OPENSHELL_SANDBOX_POLICY` environment variable. When
-neither is set, OpenShell uses its normal policy selection and defaults. The
-same ownership and configuration-directory rules apply to an inherited
-`OPENSHELL_SANDBOX_POLICY` path and to a local rootfs archive used by `from`.
-Container image references keep their normal OpenShell behavior.
+### OpenShell workspace
 
-`providers` names existing OpenShell credential providers in the selected
-OpenShell workspace. With `autoProviders: true`, OpenShell may create missing
-providers from credentials already available to the Gateway process. With
-`autoProviders: false`, create required providers first and verify them with
-`openshell --workspace <workspace-name> provider list`. Keep API keys in
-OpenShell providers rather than adding them to sandbox environment variables.
+An OpenShell workspace is a group of sandboxes, providers and policies. It is not the file workspace described above. All sandboxes of this plugin use the same one; you cannot choose one per agent or session.
 
-`workspace` must match OpenShell's current workspace-name contract: 1-19
-lowercase alphanumeric characters or single hyphens, with no leading,
-trailing, or consecutive hyphen. Create it first with
-`openshell workspace create --name <name>`. OpenShell rejects sandbox
-operations when the selected workspace does not exist or is being deleted.
-Set it to `"default"` to override an ambient non-default OpenShell workspace
-explicitly.
+- Create it first with `openshell workspace create --name <name>`. OpenClaw does not create it.
+- Names have 1 to 19 lowercase letters, digits or single hyphens, with no hyphen at either end.
+- When unset, OpenShell uses `OPENSHELL_WORKSPACE`, then `default`. Set `"default"` to ignore that variable.
+- To change it, delete OpenClaw's sandboxes while the old workspace is still configured. Then change the setting and restart the Gateway.
 
-The setting applies to every OpenShell sandbox managed by this plugin instance.
-It cannot select different OpenShell workspaces per OpenClaw agent or session.
-Changing it does not migrate existing sandboxes. Delete OpenClaw's OpenShell
-sandboxes while the old workspace is still configured, then change the setting
-and restart the Gateway.
+### Policy file
 
-Sandbox-level settings (`mode`, `scope`, `workspaceAccess`) live under
-`agents.defaults.sandbox` like any backend. See
-[Sandboxing](/gateway/sandboxing) for the full matrix.
+Relative paths start from the directory of your OpenClaw config file. Keep the file outside agent workspaces. You or root must own it, other users must not be able to write to it, and it must not be hardlinked. The same rules apply to a local rootfs archive in `from`.
 
-To pass non-secret environment values into sandboxed commands, use the existing
-`agents.defaults.sandbox.docker.env` setting. The OpenShell backend also
-applies those values during command execution. OpenShell does not currently
-inject them into sandbox creation or background services. Keep credentials in
-OpenShell providers or another dedicated secret-delivery mechanism.
+`policy` overrides the `OPENSHELL_SANDBOX_POLICY` environment variable. When neither is set, OpenShell uses its own default.
+
+### Credentials and environment
+
+Keep API keys in OpenShell providers, not in sandbox environment variables. With `autoProviders: false`, create the providers first and check them with `openshell --workspace <workspace-name> provider list`.
+
+For non-secret values, use `agents.defaults.sandbox.docker.env`. They apply to commands, not to sandbox creation or background services.
 
 ## Examples
-
-### Minimal remote setup
-
-```json5
-{
-  agents: {
-    defaults: {
-      sandbox: {
-        mode: "all",
-        backend: "openshell",
-      },
-    },
-  },
-  plugins: {
-    entries: {
-      openshell: {
-        enabled: true,
-        config: {
-          from: "openclaw",
-          mode: "remote",
-        },
-      },
-    },
-  },
-}
-```
 
 ### Mirror mode with GPU
 
@@ -381,113 +259,42 @@ openclaw sandbox recreate --agent researcher
 openclaw sandbox recreate --session "agent:researcher:main"
 ```
 
-For `remote` mode, recreate is especially important: it deletes the primary
-remote workspace for that scope, and the next use seeds a fresh one from
-local. For `mirror` mode, recreate mainly resets the remote execution
-environment since local stays the source of truth.
-
-Sandbox list and recreate commands activate the configured backend's owning
-plugin plus the owner of each recorded runtime before inspecting or deleting
-it. Unrelated plugins are not loaded for these operations, and browser-only
-commands remain independent of the OpenShell backend.
-
-OpenClaw keeps a registered sandbox's shipped legacy runtime name after an
-upgrade so its remote workspace remains addressable. Recreating that scope
-deletes the legacy runtime. The next use creates the current 19-character
-runtime name.
-
-OpenClaw records creation-source provenance in OpenShell when it creates a
-sandbox. A sandbox with that record can be reused after a Gateway restart.
-If an older sandbox has no verifiable record, OpenClaw leaves it and its files
-in place and refuses agent execution. Moving its policy file does not establish
-how the sandbox was created. While the original OpenShell gateway and workspace
-are still selected, download any remote-only work from the configured remote
-roots and verify the backup. Stop the OpenClaw Gateway through its service owner,
-wait for state ownership to release, and run the scoped
-`openclaw sandbox recreate` command. The next use creates a sandbox from the
-admitted operator sources. The same source-admission rules apply to
-`openclaw openshell worker create`; its pairing and broker setup remain unchanged.
-
-OpenShell v0.0.92 can still locate a sandbox record created by v0.0.68, but a
-Docker-backed sandbox may remain in a non-Ready phase after the gateway
-upgrade. OpenClaw preserves the registered runtime identity, refuses to create
-a replacement implicitly, and reports the scoped `openclaw sandbox recreate`
-command. Treat that recreation as destructive in `remote` mode because the
-remote workspace is the source of truth.
-
-Recreate after changing any of:
+Recreate after you change any of these:
 
 - `agents.defaults.sandbox.backend`
-- `plugins.entries.openshell.config.from`
-- `plugins.entries.openshell.config.mode`
-- `plugins.entries.openshell.config.policy`
-- `plugins.entries.openshell.config.providers`, `gpu`, or `autoProviders`
-- `plugins.entries.openshell.config.remoteWorkspaceDir` or
-  `remoteAgentWorkspaceDir`
+- Under `plugins.entries.openshell.config`: `from`, `mode`, `policy`, `providers`, `gpu`, `autoProviders`, `remoteWorkspaceDir` or `remoteAgentWorkspaceDir`
 
-When changing the OpenShell gateway or OpenShell workspace, recreate the
-affected sandboxes while the old gateway and workspace are still selected.
-Otherwise cleanup targets the new location instead of the existing sandbox.
+<Warning>
+In `remote` mode, recreate deletes the remote workspace. Download any work you need first. In `mirror` mode your files stay on the host.
+</Warning>
 
-If OpenShell cannot delete a sandbox, OpenClaw reports the failure and keeps the
-runtime registry entry so recreation or pruning can be retried safely. Restore
-the original gateway, workspace, authentication, and connectivity, inspect the
-runtime with `openshell --workspace <workspace-name> sandbox get <sandbox-name>`,
-and rerun the scoped `openclaw sandbox recreate` command. Do not switch the
-configured workspace or delete the registry entry to hide the failure.
+Before you change the OpenShell gateway or workspace, recreate the affected sandboxes while the old one is still selected. Otherwise cleanup looks in the wrong place.
+
+If OpenClaw refuses to use a sandbox from an older version, or it stays in a non-Ready phase after an OpenShell upgrade, back up its remote files with the old gateway and workspace still selected. Then stop the Gateway and run the `openclaw sandbox recreate` command from the error.
 
 ## Security hardening
 
-The mirror-mode filesystem bridge pins the local workspace root and rechecks
-resolved filesystem paths (via realpath) before every read, write, mkdir, remove, and
-rename, rejecting mid-path symlinks. A symlink swap or a remounted local
-workspace cannot redirect file access outside the mirrored tree.
+- File tools in `mirror` mode cannot leave the mirrored workspace through symlinks.
+- `.git` is never copied in either direction, at any depth. Neither are `hooks` and `git-hooks` at the workspace root. This keeps credentials, history and hooks out of the sandbox.
+- For Git work that must persist in the sandbox, use `remote` mode and clone or initialize the repository there. In `mirror` mode, a repository created in the sandbox loses its `.git` before the next command.
+- In `mirror` mode, symlinks, FIFOs and sockets are not copied. Existing ones on the host stay in place.
+- If the exec result reports that a sandbox file conflicts with one of these protected host entries, download that file with the OpenShell CLI before the next command discards it.
 
-Workspace synchronization excludes `.git` files and directories at every depth,
-including nested repositories, and excludes `hooks` and `git-hooks` at the
-workspace root, in both directions. This includes alternate filenames that resolve
-to the same entries on the host filesystem. Excluded host entries and their parent
-directories survive sandbox deletions. Repository credentials, history, and
-trusted hook code remain on the OpenClaw Gateway host instead of being copied
-into an untrusted sandbox. A repository created inside a mirrored sandbox loses
-its `.git` metadata before the next command; use `remote` mode for Git workflows
-that must persist inside the sandbox. Remote-mode seeding also omits `.git` at
-every depth, so initialize or clone repositories inside that sandbox.
-If a sandbox file would replace a host directory containing repository metadata,
-synchronization reports each conflict by workspace-relative path. Download the files
-directly with the OpenShell CLI before another mirrored command discards them.
-
-Mirror synchronization never copies entries it cannot represent, such as
-symlinks, FIFOs, or Unix sockets, into either workspace. Existing host entries
-of those types remain intact at every depth, along with their parent directories,
-even if the sandbox deletes those directories or replaces them with files.
-If a sandbox change conflicts directly with a preserved host entry, the host entry stays in place. The exec result reports the conflict and names a recovery copy if the sandbox version can be copied. If a sandbox symlink or special file replaces a regular host file, the host file stays in place and the conflict names the path. OpenClaw does not follow the link or save a recovery copy of the unsupported entry.
-Ordinary files and directories still receive remote changes and deletions.
-
-Local filesystem inspection errors, such as permission or I/O failures, stop the
-affected synchronization instead of treating the path as missing. Fix the reported
-filesystem error before retrying; materialized skills are inspected before the
-existing remote skills view is cleared.
+If synchronization stops with a permission or I/O error, fix that error on the host and retry.
 
 ## Custom image contract
 
-The OpenShell source image owns the remote operating system and package set.
-OpenClaw does not apply Docker image, root-filesystem, network, user, or package
-settings to this backend.
-
-Custom images used with the OpenClaw filesystem bridge must provide:
+A custom image must provide:
 
 - `/bin/sh`
-- `sleep` for the persistent sandbox main process, when the OpenShell CLI supports detached sandbox creation (`sandbox create --detach`)
-- `python3` for pinned remote filesystem reads and mutations
+- `sleep`
+- `python3`
 - GNU-compatible `stat` (`-c`), `readlink` (`-f`), and `find`
 - standard `mkdir`, `mv`, `rm`, and `rmdir` utilities
 
-When the agent workspace differs from the sandbox workspace, the sandbox user
-and policy also need write access to both configured remote roots. Standard
-unprivileged images often cannot create the default `/agent` directory. Either
-create and grant access to `/agent` in the image and policy, or configure two
-non-overlapping directories beneath the already-writable sandbox root:
+Include other packages and private certificate roots in the image, or install them from inside the sandbox if its policy allows it.
+
+The sandbox user and policy need write access to both remote directories. Many unprivileged images cannot create `/agent`. Grant access to it, or use two directories under `/sandbox`:
 
 ```json5
 {
@@ -505,30 +312,16 @@ non-overlapping directories beneath the already-writable sandbox root:
 }
 ```
 
-Package installation and private certificate roots must be included in the
-source image or installed from inside the sandbox. The selected OpenShell
-policy must permit the required network destinations, and the sandbox user and
-filesystem must permit the writes. `sandbox.docker.network`,
-`sandbox.docker.readOnlyRoot`, `sandbox.docker.user`, and
-`sandbox.docker.setupCommand` do not configure OpenShell.
-
 ## Current limitations
 
-- Sandbox browser is not supported on the OpenShell backend.
-- One plugin instance uses one OpenShell workspace. Per-agent or per-session
-  OpenShell workspace selection is not supported.
-- `sandbox.docker.binds` does not apply to OpenShell. Sandbox creation fails
-  if binds are configured.
-- Docker-specific runtime knobs under `sandbox.docker.*` (other than `env`)
-  apply only to the Docker backend.
-- Native plugin code and Gateway RPC stay on the Gateway host. Plugin-owned and
-  MCP tools are available to sandboxed sessions only when sandbox tool policy
-  allows them.
+- The sandbox browser is not supported.
+- Sandbox creation fails when `sandbox.docker.binds` is set.
+- Other `sandbox.docker.*` settings, such as `network`, `readOnlyRoot`, `user` and `setupCommand`, have no effect. Only `env` applies.
+- Plugin and MCP tools run on the Gateway host. Sandboxed sessions get them only when [sandbox tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) allows them.
 
 ## Troubleshooting
 
-First separate OpenClaw Gateway health, plugin activation, and OpenShell
-gateway connectivity:
+Check the Gateway, the plugin and OpenShell in turn:
 
 ```bash
 openclaw gateway status --deep --require-rpc
@@ -540,64 +333,18 @@ openshell sandbox list
 openclaw logs --follow
 ```
 
-- **Plugin missing or backend unavailable:** Install
-  `@openclaw/openshell-sandbox`, set `plugins.entries.openshell.enabled: true`,
-  validate the config, and restart the OpenClaw Gateway. Run
-  `openclaw plugins inspect openshell --runtime --json` to check the running
-  Gateway rather than only the on-disk plugin registration.
-- **`openshell` not found:** Install the CLI for the user running the Gateway,
-  or set `plugins.entries.openshell.config.command` to its absolute executable
-  path. A working interactive shell does not prove the managed service has the
-  same `PATH`.
-- **No active gateway, unauthorized, or connection failed:** Check
-  `openshell gateway list`, select the intended gateway, and reauthenticate with
-  `openshell gateway login <gateway-name>` when its deployment requires login.
-  Set `plugins.entries.openshell.config.gateway` explicitly when the service
-  should not depend on the interactive CLI's active selection.
-- **Workspace missing or the wrong sandbox list:** Verify the selected
-  OpenShell workspace with `openshell workspace list`, then run
-  `openshell --workspace <workspace-name> sandbox list`. Create missing
-  workspaces with `openshell workspace create --name <workspace-name>` before
-  enabling them in OpenClaw. Remember that the Gateway service may not inherit
-  `OPENSHELL_WORKSPACE` from your interactive shell.
-- **Policy file cannot be read or outbound traffic is denied:** Configure an
-  existing YAML policy file using an absolute host path, check its permissions,
-  and verify that the policy permits the destination and requesting binary.
-  Inspect a running sandbox with
-  `openshell sandbox get <sandbox-name> --policy-only`. Docker network settings
-  do not change OpenShell policy.
-- **Provider creation fails:** Inspect the selected OpenShell workspace with
-  `openshell provider list`, then create or refresh the required provider using
-  OpenShell's documented credential flow. If `autoProviders` is disabled,
-  required providers must already exist.
-- **Remote files are missing locally:** This is expected in `remote` mode.
-  Remote files are the source of truth and are not synchronized back to the host. Use
-  `mirror` mode when host-visible changes are required. Recreating a remote
-  sandbox destroys its remote-only files.
-- **An image or attachment cannot be sent:** Use a path under the configured
-  `remoteWorkspaceDir`, such as `/sandbox/report.png`, rather than assuming
-  every backend uses Docker's `/workspace` directory.
-- **Recreate or prune cannot delete a sandbox:** Restore access to the original
-  OpenShell gateway and workspace, confirm the sandbox still exists with
-  `openshell --workspace <workspace-name> sandbox get <sandbox-name>`, and retry
-  the scoped recreation. OpenClaw retains the registry entry until deletion
-  succeeds.
-
-## How it works
-
-1. OpenClaw runs `sandbox get` for the sandbox name (with the selected
-   OpenShell workspace and any configured `--gateway`/`--gateway-endpoint`). If
-   that fails it creates one in the same OpenShell workspace with
-   `sandbox create`, passing `--name`, `--from`, `--policy` when set, `--gpu`
-   when enabled, `--auto-providers`/`--no-auto-providers`, and one
-   `--provider` flag per configured provider.
-2. OpenClaw runs `sandbox ssh-config` for the sandbox name to fetch SSH
-   connection details.
-3. Core writes the SSH config to a temp file and opens an SSH session through
-   the same remote filesystem bridge as the generic SSH backend.
-4. In `mirror` mode: sync local to remote before exec, run, sync back after.
-5. In `remote` mode: seed once on first use, then operate directly on the
-   remote workspace.
+| Problem                                               | Fix                                                                                                                                                                           |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plugin missing or backend unavailable                 | Install `@openclaw/openshell-sandbox`, set `plugins.entries.openshell.enabled: true` and restart the Gateway.                                                                 |
+| `openshell` not found                                 | Set `plugins.entries.openshell.config.command` to its absolute path. The Gateway service may have a different `PATH` than your shell.                                         |
+| No active gateway, unauthorized, or connection failed | Run `openshell gateway list`, then `openshell gateway login <gateway-name>`. Set `gateway` in the plugin config so the service does not depend on your CLI selection.         |
+| Workspace missing, or the wrong sandbox list          | Run `openshell workspace list`, then `openshell --workspace <workspace-name> sandbox list`. Set `workspace` in the plugin config.                                             |
+| Policy file cannot be read                            | Use an absolute host path and check the [file rules](#policy-file).                                                                                                           |
+| Outbound traffic is denied                            | Check the policy with `openshell sandbox get <sandbox-name> --policy-only`. It must permit the destination and the requesting binary.                                         |
+| Provider creation fails                               | Run `openshell provider list` in the selected workspace and create the missing provider.                                                                                      |
+| Remote files are missing locally                      | Expected in `remote` mode. Use `mirror` if you need the changes on your host.                                                                                                 |
+| An attachment cannot be sent                          | Use a path under `remoteWorkspaceDir`, such as `/sandbox/report.png`, not `/workspace`.                                                                                       |
+| A sandbox cannot be deleted                           | Restore access to its original gateway and workspace, check it with `openshell --workspace <workspace-name> sandbox get <sandbox-name>`, then run the recreate command again. |
 
 ## Related
 

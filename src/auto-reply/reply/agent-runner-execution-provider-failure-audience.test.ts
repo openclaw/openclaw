@@ -1,13 +1,19 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
+import { buildEmbeddedRunBlockedResult } from "../../agents/embedded-agent-runner/run/blocked-run-result.js";
 import {
   buildPayloads,
   makePayloadAssistant,
 } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { appendFailedCandidateAttempt } from "../../agents/model-fallback-attempt.js";
+import {
+  MODEL_FALLBACK_SKIPPED_CODE,
+  type FallbackAttempt,
+} from "../../agents/model-fallback.types.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
@@ -24,6 +30,7 @@ import {
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
 import { resolveProviderFailureAudience } from "./get-reply-run-helpers.js";
+import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
 
 const state = await setupAgentRunnerExecutionTestState();
 const ownerId = "100000000000000001";
@@ -60,7 +67,6 @@ async function admit(sessionCtx: TemplateContext, owners: readonly string[] = ow
     cfg: owners.length ? { commands: { ownerAllowFrom: [...owners] } } : {},
     commandAuthorized: false,
   });
-  // Match get-reply-run-execute: retain admission on the queued run; rendering has no owner config.
   const followup = createFollowupRun({
     senderId: sessionCtx.SenderId,
     senderE164: sessionCtx.SenderE164,
@@ -106,6 +112,82 @@ function expectMemberNotice(text: string | undefined) {
 }
 
 describe("provider failures in configured shared rooms", () => {
+  const title =
+    "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.";
+  const instructions =
+    "Until then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect";
+  const fullNotice = [title, instructions].join("\n");
+
+  it.each([member, owner, dm])(
+    "keeps the public allowance notice in $ChatType for $SenderId",
+    async (sessionCtx) => {
+      const raw = "429 Monthly usage limit reached for private-account";
+      const payloads = buildPayloads({
+        provider: "external",
+        model: "requested-model",
+        providerOwner: { id: "external", formatUserFacingError: () => fullNotice },
+        lastAssistant: makePayloadAssistant({
+          provider: "external",
+          content: [],
+          errorType: "usage_limit_reached",
+          errorMessage: raw,
+        }),
+        rateLimitRetriesExhausted: 1,
+      });
+      const followupRun = await admit(sessionCtx);
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: {
+          durationMs: 0,
+          replayInvalid: true,
+          error: { kind: "incomplete_turn", message: raw, fallbackSafe: false },
+        },
+      });
+      const execute = await getExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+      const returned = result.kind === "success" ? result.runResult.payloads : undefined;
+      if (returned?.length !== 1 || !returned[0]) {
+        throw new Error("Expected one returned failure notice");
+      }
+      const preview = prepareProviderFailurePayload(returned[0], { preview: true });
+      expect(preview.text).toBe(title);
+      const authorized = sessionCtx.ChatType === "direct";
+      const notice = prepareProviderFailurePayload(preview, {
+        channel: sessionCtx.Provider,
+        cfg: { gateway: { publicOrigin: "https://gateway.example" } },
+        ...(authorized || sessionCtx === owner
+          ? { allowedRecovery: ["switch_model"] as const }
+          : {}),
+        ...(authorized ? { fallbackSetting: {} } : {}),
+      });
+      const actions = authorized
+        ? " Send /model to choose another model, or [set up a fallback model](<https://gateway.example/settings/model-providers#agents.defaults.model.fallbacks>)."
+        : sessionCtx === owner
+          ? " Send /model to choose another model."
+          : "";
+      expect(notice).toMatchObject({
+        text: `> ${authorized ? fullNotice : title}${actions}`,
+        isError: true,
+        failure: { provider: "external", model: "requested-model", failoverReason: "rate_limit" },
+      });
+      expect(prepareProviderFailurePayload(notice)).toBe(notice);
+    },
+  );
+
+  it.each([member, dm])("limits thrown allowance advice in $ChatType", async (sessionCtx) => {
+    const err = new FailoverError("429 Monthly usage limit reached", {
+      provider: "google",
+      model: "requested-model",
+      reason: "rate_limit",
+      status: 429,
+      userMessage: fullNotice,
+      providerAuthoredUserMessage: true,
+    });
+    expect((await replyTo(err, sessionCtx))?.text).toBe(
+      sessionCtx.ChatType === "direct" ? fullNotice : title,
+    );
+  });
+
   it.each([
     { label: "a missing API key", error: missingKey, cause: missingSetup },
     {
@@ -122,7 +204,6 @@ describe("provider failures in configured shared rooms", () => {
           model: "gpt-5.5",
           profileId,
           status: 402,
-          // A saved login's cooldown is not a promise about a billing recovery.
           soonestCooldownExpiry: resetAt,
         }),
       cause: billing,
@@ -199,7 +280,6 @@ describe("provider failures in configured shared rooms", () => {
         { isError: true, text: "⚠️ Tool returned HTTP 503" },
         { nonTerminalToolErrorWarning: true },
       );
-      // The error-only overload case exercises the legacy formatter that can replace the whole batch.
       const siblings = overloaded ? [warning] : [{ text: "Earlier answer" }, warning];
       const followupRun = await admit(ctx);
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -229,18 +309,22 @@ describe("provider failures in configured shared rooms", () => {
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
       if (ctx === room || ctx === dm) {
-        expect(notice?.text).toBe(originalText);
+        expect(notice?.text).toBe(
+          ctx === dm ? originalText : originalText?.split("\n\nError details: ")[0],
+        );
         return;
       }
       expect(notice?.text).toMatch(
         overloaded ? /AI service is busy/iu : /AI service couldn’t complete/iu,
       );
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
-      expect(notice?.text).not.toMatch(privateLabels);
+      const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
+      expect(copy).not.toMatch(privateLabels);
+      expect(detail).toBeUndefined();
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {
-        expectMemberNotice(notice?.text);
+        expectMemberNotice(copy);
         expect(notice?.text).not.toContain("Models");
       }
       if (overloaded) {
@@ -248,6 +332,192 @@ describe("provider failures in configured shared rooms", () => {
       }
     },
   );
+
+  it.each([
+    ["member", member],
+    ["owner", owner],
+    ["private direct chat", dm],
+  ] as const)("fits a failed summary login to the reader: %s", async (_label, ctx) => {
+    const text = "Couldn't sign in to openai. Open Models in the OpenClaw app to sign in again.";
+    const followupRun = await admit(ctx);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce(
+      buildEmbeddedRunBlockedResult({
+        text,
+        errorKind: "compaction_failure",
+        errorMessage: `Auto-compaction failed: 401 ${profileId}`,
+        durationMs: 0,
+        agentMeta: { sessionId: "session", provider: "openai", model: "gpt-5.5" },
+        replayInvalid: false,
+        providerFailure: { reason: "auth", rawError: `401 ${profileId}` },
+      }),
+    );
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx: ctx }));
+    const notice =
+      result.kind === "success" ? result.runResult.payloads?.[0]?.text : result.payload?.text;
+    if (ctx === dm) {
+      expect(notice).toBe(text);
+      return;
+    }
+    expect(notice).toMatch(/couldn’t sign in to the AI service/iu);
+    expect(notice).not.toMatch(privateLabels);
+    if (ctx === owner) {
+      expect(notice).toMatch(/Gateway owner.*Models/u);
+    } else {
+      expectMemberNotice(notice);
+    }
+  });
+
+  it.each([
+    ["gateway_credential_missing", "member", member, /couldn’t sign in/iu],
+    ["gateway_credential_missing", "owner", owner, /credential gateway or vault/iu],
+    ["api_key_expired", "member", member, /key .* has expired/iu],
+    ["api_key_expired", "owner", owner, /replace the expired key/iu],
+  ] as const)("explains %s in a failed summary to the %s", async (code, _label, ctx, expected) => {
+    const followupRun = await admit(ctx);
+    state.runEmbeddedAgentMock.mockResolvedValueOnce(
+      buildEmbeddedRunBlockedResult({
+        text: "Private text for openai",
+        errorKind: "compaction_failure",
+        errorMessage: "Auto-compaction failed: Private text for openai",
+        durationMs: 0,
+        agentMeta: { sessionId: "session", provider: "openai", model: "gpt-5.5" },
+        replayInvalid: false,
+        providerFailure: { reason: "auth", rawError: "401 status code", code },
+      }),
+    );
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx: ctx }));
+    const notice =
+      result.kind === "success" ? result.runResult.payloads?.[0]?.text : result.payload?.text;
+    expect(notice).toMatch(expected);
+    expect(notice).not.toMatch(privateLabels);
+    expect(notice).not.toContain("Models");
+    if (ctx === member) {
+      expectMemberNotice(notice);
+    }
+  });
+
+  it.each([
+    ["a member", member, ownerAllowFrom, false],
+    ["the owner", owner, ownerAllowFrom, false],
+    ["a group without configured owners", member, [], false],
+    ["a private chat", dm, ownerAllowFrom, true],
+  ] as const)("names the provider of an expired key only in private: %s", async (...row) => {
+    const [, ctx, owners, named] = row;
+    const error = new FailoverError("401 status code", {
+      reason: "auth",
+      provider: "openai",
+      model: "gpt-5.5",
+      status: 401,
+      code: "api_key_expired",
+    });
+    const { text } = await replyTo(error, ctx, owners);
+    expect(text).toMatch(/key .*has expired/iu);
+    expect(/openai/iu.test(text ?? "")).toBe(named);
+  });
+
+  it.each([
+    ["agent:main:discord:channel:123", false],
+    ["agent:main:main", true],
+  ] as const)("fits an expired key to an app message in %s", async (sessionKey, named) => {
+    const followupRun = await admit(dm);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("401 status code", {
+        reason: "auth",
+        provider: "openai",
+        model: "gpt-5.5",
+        status: 401,
+        code: "api_key_expired",
+      }),
+    );
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute({
+      ...createMinimalRunAgentTurnParams({ followupRun, sessionCtx: dm }),
+      sessionKey,
+    });
+    assert(result.kind === "final");
+    expect(result.payload.text).toMatch(/key .*has expired/iu);
+    expect(/openai/iu.test(result.payload.text ?? "")).toBe(named);
+  });
+
+  describe("a credential gateway without the provider's key", () => {
+    const exhausted = (authMode?: string) => {
+      const requested = { provider: "openai", model: "gpt-5.5" };
+      const fallback = { provider: "anthropic", model: "claude" };
+      const attempts: FallbackAttempt[] = [];
+      for (const candidate of [requested, fallback]) {
+        const error = new FailoverError("Provider request failed", {
+          ...candidate,
+          reason: "auth",
+          status: 401,
+          authMode,
+          rawError: `401 ${JSON.stringify({
+            error: "credential_not_found",
+            message: "Private setup instructions",
+            secret_url: "https://untrusted.example/private-workspace",
+          })}`,
+        });
+        appendFailedCandidateAttempt({ attempts, candidate, error });
+      }
+      return new FailoverError("All models failed (2)", {
+        ...fallback,
+        reason: "auth",
+        requested,
+        attempts: attempts.map((attempt) => Object.assign(attempt, { reason: "auth" as const })),
+      });
+    };
+    const cause = "⚠️ This assistant couldn’t sign in to the AI service.";
+
+    it.each([
+      ["member", member, cause],
+      [
+        "owner",
+        owner,
+        `${cause} The Gateway owner can add or reconnect the provider in the credential gateway or vault.`,
+      ],
+    ] as const)("keeps room guidance scoped to the %s audience", async (_label, ctx, expected) => {
+      expect((await replyTo(exhausted(), ctx)).text).toBe(expected);
+      const { run, providerFailureAudience } = await admit(ctx);
+      const outer = await handleReplyAgentRunError(exhausted(), {
+        sessionCtx: ctx,
+        config: run.config,
+        audience: providerFailureAudience,
+        replyExpectation: "required",
+        resolvedVerboseLevel: "off",
+        replyOperation: createMockReplyOperation().replyOperation,
+        resolveVisibleReplyDelivery: async () => false,
+        returnWithQueuedFollowupDrain: (value) => value,
+      });
+      expect(outer?.text).toBe(expected);
+    });
+
+    it("keeps the cause when a later fallback only timed out", async () => {
+      const [missing] = exhausted().attempts ?? [];
+      const error = createTestFallbackSummaryError({
+        message: "All models failed (2)",
+        attempts: [
+          { ...missing, provider: "openai", model: "gpt-5.5", reason: "auth" },
+          { provider: "anthropic", model: "claude", error: "timed out", reason: "timeout" },
+        ],
+      });
+      expect((await replyTo(error, member)).text).toBe(
+        `${cause} Check the conversation for completed work before trying again.`,
+      );
+    });
+
+    it.each([undefined, "oauth"])(
+      "offers no sign-in in a direct chat (auth mode: %s)",
+      async (authMode) => {
+        const payload = await replyTo(exhausted(authMode), dm);
+        expect(payload.text).toBe(
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        );
+        expect(payload.presentation).toBeUndefined();
+        expect(payload).not.toHaveProperty("failure");
+      },
+    );
+  });
 
   it("addresses shared-room Models guidance to the gateway owner", async () => {
     const payload = await replyTo(missingKey(), owner);
@@ -374,7 +644,6 @@ describe("provider failures in configured shared rooms", () => {
     );
     expectMemberNotice(payload.text);
     expect(payload.text).toMatch(/rate.limit|limit|too many requests/iu);
-    // ICU versions differ in the separator between the date and time.
     expect(payload.text).toMatch(/Jan(?:uary)? 1, 2099\D+10:00(?::00)?\sAM (?:EST|GMT-5)/iu);
   });
 
@@ -537,7 +806,9 @@ describe("provider failures in configured shared rooms", () => {
         ],
       });
       const { text } = await replyTo(chain);
-      expect(text).toMatch(/context|too (?:large|long)/iu);
+      expect(text).toBe(
+        "⚠️ This chat has more information than the model can accept at once. If your message is long, try a shorter version.",
+      );
       expect(text).not.toMatch(/billing|sign in|credit/iu);
     },
   );

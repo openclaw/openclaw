@@ -38,7 +38,6 @@ export class GatewayPageBinding {
   private stopActivation: Array<() => void> = [];
   private currentGateway: ApplicationContext["gateway"] | null = null;
   private currentSnapshot: ApplicationGatewaySnapshot | null = null;
-  // Snapshots can be mutated in place; retain the previous transport facts.
   private currentClient: GatewayBrowserClient | null = null;
   private currentConnected = false;
   private currentPresentationKey: number | undefined;
@@ -74,7 +73,6 @@ export class GatewayPageBinding {
       return;
     }
     this.applySnapshot(gateway.snapshot, { initial, sourceChanged });
-    // Source replacements and same-client reconnects retire stale requests before notifying consumers.
     this.stopGateway = gateway.subscribe((snapshot) => {
       if (this.currentGateway === gateway && this.options.getGateway() === gateway) {
         this.applySnapshot(snapshot, { initial: false, sourceChanged: false });
@@ -126,8 +124,6 @@ export class GatewayPageBinding {
     if (data.gatewaySnapshot === current) {
       return true;
     }
-    // Recovery-scope and shell metadata can clone a connected snapshot. The hello object
-    // identifies its transport epoch; accepting another hello would revive stale route work.
     return (
       data.gatewaySnapshot.phase === "connected" &&
       current.phase === "connected" &&
@@ -192,7 +188,6 @@ export class GatewayPageBinding {
     const identityChanged = !binding.initial && (clientChanged || presentationChanged);
     const lifecycleChanged = this.lifecycle.transition(snapshot);
     if (identityChanged && !lifecycleChanged) {
-      // Account and provider ownership can change while reusing the same socket.
       this.lifecycle.invalidate();
     }
     this.currentSnapshot = snapshot;

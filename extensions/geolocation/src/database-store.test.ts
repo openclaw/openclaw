@@ -15,7 +15,6 @@ let stateDir: string;
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
-  // Realpath first: macOS tmp is a symlink and the store compares resolved paths.
   stateDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "geolocation-store-")));
 });
 
@@ -57,7 +56,6 @@ it("tries the previous month when the current build is not published yet", async
 });
 
 it("shares an oversized download and rejects callers only after cancellation settles", async () => {
-  // The third 128 MiB chunk exceeds the 256 MiB compressed ceiling.
   const cancellationStarted = createDeferred<void>();
   const finishCancellation = createDeferred<void>();
   let cancellationFinished = false;
@@ -103,7 +101,6 @@ function cityDatabase(city: string): Buffer {
   const text = (value: string) =>
     Buffer.concat([Buffer.from([0x40 + Buffer.byteLength(value)]), Buffer.from(value)]);
   const field = (key: string, bytes: number[]) => Buffer.concat([text(key), Buffer.from(bytes)]);
-  // One IPv4 node points both branches at the same synthetic city record.
   return Buffer.concat([
     Buffer.from([0, 0, 17, 0, 0, 17]),
     Buffer.alloc(16),
@@ -179,8 +176,21 @@ it.each([true, false])("evicts idle readers only when published: %s", async (pub
   expect(reopened.map(cityOf)).toEqual(["Vienna", "Vienna"]);
   expect(readFile).toHaveBeenCalledTimes(published ? 1 : 0);
   expect(store.fetchImpl).toHaveBeenCalledOnce();
-  // An in-progress request may still own the old reader after idle eviction.
   expect(cityOf(active)).toBe("Vienna");
+});
+
+it("refreshes a reopened disk cache when its original age expires", async () => {
+  const store = createStore(paris);
+  await seedCache(store, vienna);
+  const cachedAt = new Date(now.getTime() - store.settings.refreshMs + 60_000);
+  await fs.utimes(store.databaseFile, cachedAt, cachedAt);
+
+  expect(cityOf(await store.load())).toBe("Vienna");
+  expect(store.fetchImpl).not.toHaveBeenCalled();
+  vi.setSystemTime(now.getTime() + 60_001);
+  expect(cityOf(await store.load())).toBe("Paris");
+  expect(store.fetchImpl).toHaveBeenCalledOnce();
+  await expectPublished(store, paris);
 });
 
 it("preserves failed-refresh backoff across idle reopens without extending it", async () => {
@@ -231,7 +241,6 @@ it("publishes concurrent stores atomically through a symlink without replacing t
     configureFsSafeNative({ mode: nativeMode });
     expect(cityOf(await secondStore.load())).toBe("Paris");
     configureFsSafeNative({ mode: "off" });
-    // Replace the first publication before its load returns, as another process could.
     const rename = fs.rename;
     vi.spyOn(fs, "rename").mockImplementationOnce(async (source, target) => {
       await rename(source, target);

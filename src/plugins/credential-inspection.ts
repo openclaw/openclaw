@@ -8,7 +8,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 
-/** Never resolve references; authored literals require the explicit administrator reveal flow. */
 export function inspectPluginCredentialValue(
   config: OpenClawConfig,
   descriptor: PluginCredentialDescriptor,
@@ -49,7 +48,6 @@ export function inspectPluginCredentialPresence(
   env: NodeJS.ProcessEnv,
 ): NonNullable<PluginsInspectResult["credentials"]>[number] {
   const credential = inspectPluginCredentialValue(config, descriptor, env);
-  // Public inspection carries presence. The administrator editor owns values and references.
   const status =
     credential.kind === "reference"
       ? credential.unresolved

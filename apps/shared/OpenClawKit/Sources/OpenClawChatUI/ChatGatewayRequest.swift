@@ -12,6 +12,15 @@ public struct OpenClawChatGatewayRequest: Sendable, Equatable {
         self.params = params
         self.timeoutMs = timeoutMs
     }
+
+    /// The Gateway refuses the message when this entry is no longer part of the chat.
+    public func expectingLeaf(_ entryID: String?) -> Self {
+        guard let entryID, !entryID.isEmpty else { return self }
+        return Self(
+            method: self.method,
+            params: self.params.merging(["expectedLeafEntryId": AnyCodable(entryID)]) { $1 },
+            timeoutMs: self.timeoutMs)
+    }
 }
 
 public enum OpenClawChatSessionUnreadPatch: Sendable, Equatable {
@@ -224,6 +233,7 @@ public enum OpenClawChatGatewayRequests {
         includeUnknown: Bool = false,
         activeMinutes: Int? = nil,
         spawnedBy: String? = nil,
+        includeDerivedTitles: Bool = false,
         offset: Int? = nil,
         configuredAgentsOnly: Bool? = nil,
         timeoutMs: Double = 15000) -> OpenClawChatGatewayRequest
@@ -236,6 +246,7 @@ public enum OpenClawChatGatewayRequests {
         params["limit"] = limit.map(AnyCodable.init)
         params["activeMinutes"] = activeMinutes.map(AnyCodable.init)
         self.add(spawnedBy, to: &params, key: "spawnedBy")
+        if includeDerivedTitles { params["includeDerivedTitles"] = AnyCodable(true) }
         params["offset"] = offset.map(AnyCodable.init)
         params["configuredAgentsOnly"] = configuredAgentsOnly.map(AnyCodable.init)
         self.add(search, to: &params, key: "search")
@@ -288,6 +299,7 @@ public enum OpenClawChatGatewayRequests {
         parentSessionKey: String?,
         worktree: Bool?,
         worktreeBaseRef: String? = nil,
+        projectId: String? = nil,
         category: String? = nil,
         cwd: String? = nil) -> OpenClawChatGatewayRequest
     {
@@ -297,6 +309,7 @@ public enum OpenClawChatGatewayRequests {
         self.add(agentID, to: &params, key: "agentId")
         self.add(label, to: &params, key: "label", trim: false)
         self.add(parentSessionKey, to: &params, key: "parentSessionKey", trim: false)
+        self.add(projectId, to: &params, key: "projectId")
         params["worktree"] = worktree.map(AnyCodable.init)
         self.add(worktreeBaseRef, to: &params, key: "worktreeBaseRef")
         return OpenClawChatGatewayRequest(
@@ -305,14 +318,25 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: self.mutationTimeoutMs)
     }
 
+    /// True when a `chat.abort` with `discardPendingInput` dropped the input.
+    public static func pendingInputWasWithdrawn(_ data: Data) throws -> Bool {
+        try JSONDecoder().decode(PendingInputWithdrawal.self, from: data).aborted == true
+    }
+
+    private struct PendingInputWithdrawal: Decodable {
+        let aborted: Bool?
+    }
+
     public static func abortRun(
         sessionKey: String,
         agentID: String?,
         runID: String,
+        discardPendingInput: Bool = false,
         requestTimeoutMs: Int = 10000) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["runId"] = AnyCodable(runID)
+        if discardPendingInput { params["discardPendingInput"] = AnyCodable(true) }
         return OpenClawChatGatewayRequest(
             method: "chat.abort",
             params: params,
@@ -726,6 +750,7 @@ public enum OpenClawChatGatewayRequests {
         fallbackAgentID: String?) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
+            "provider": AnyCodable("webchat"),
             "scope": AnyCodable("text"),
             "includeArgs": AnyCodable(true),
         ]
@@ -754,6 +779,7 @@ public enum OpenClawChatGatewayRequests {
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
         replyToId: String? = nil,
+        expectedSessionID: String? = nil,
         mentions: [OpenClawChatHumanMention] = []) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
@@ -777,6 +803,21 @@ public enum OpenClawChatGatewayRequests {
         }
         params["timeoutMs"] = runTimeoutMs.map(AnyCodable.init)
         self.add(replyToId, to: &params, key: "replyToId")
+        self.add(expectedSessionID, to: &params, key: "expectedSessionId")
+        self.addTurnContent(mentions: mentions, attachments: attachments, to: &params)
+        return OpenClawChatGatewayRequest(
+            method: "chat.send",
+            params: params,
+            timeoutMs: Double(requestTimeoutMs ?? self.sendTimeoutMs(attachments)))
+    }
+
+    /// The mentions and attachments of a user turn, encoded the same for `chat.send` and for the first message
+    /// sent with `sessions.create`.
+    public static func addTurnContent(
+        mentions: [OpenClawChatHumanMention],
+        attachments: [OpenClawChatAttachmentPayload],
+        to params: inout [String: AnyCodable])
+    {
         if !mentions.isEmpty {
             params["mentions"] = AnyCodable(mentions.map {
                 ["profileId": AnyCodable($0.profileId), "start": AnyCodable($0.start), "end": AnyCodable($0.end)]
@@ -794,13 +835,9 @@ public enum OpenClawChatGatewayRequests {
             }
             params["attachments"] = AnyCodable(encoded)
         }
-        return OpenClawChatGatewayRequest(
-            method: "chat.send",
-            params: params,
-            timeoutMs: Double(requestTimeoutMs ?? self.sendTimeoutMs(attachments)))
     }
 
-    private static func sendTimeoutMs(_ attachments: [OpenClawChatAttachmentPayload]) -> Int {
+    public static func sendTimeoutMs(_ attachments: [OpenClawChatAttachmentPayload]) -> Int {
         // Admission includes audio transcription; zero waits until the
         // captured connection closes, the caller cancels, or the ACK arrives.
         if attachments.contains(where: { $0.mimeType.lowercased().hasPrefix("audio/") }) { return 0 }

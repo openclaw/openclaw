@@ -50,7 +50,6 @@ suite.define(() => {
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       const gateway = await installMockGateway(page, {
-        // The final reload has only an unbound pane; selecting Home releases the roster.
         awaitInitialRoster: false,
         sessionKey: homeKey,
         sessionScope: "per-sender",
@@ -80,7 +79,6 @@ suite.define(() => {
       await waitForCommittedChatRoute(page);
       await expect.poll(() => page.url()).toBe(currentUrl);
 
-      // A close must not silently reopen the bound conversation in the surviving unknown pane.
       await page.evaluate(
         ({ key, layout }) => {
           const settings = JSON.parse(localStorage.getItem(key) ?? "{}");

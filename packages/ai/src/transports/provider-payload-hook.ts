@@ -2,7 +2,6 @@ import type { Model } from "@openclaw/llm-core";
 import type { StreamOptions } from "../types.js";
 import { awaitProviderLifecycleCallback } from "./transport-stream-shared.js";
 
-/** Applies `onPayload` like the shared adapters: cancellation stops the wait, not the hook. */
 export async function applyProviderPayloadHook(
   options: Pick<StreamOptions, "onPayload" | "signal"> | undefined,
   payload: unknown,

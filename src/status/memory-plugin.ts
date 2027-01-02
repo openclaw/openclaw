@@ -11,7 +11,6 @@ export type MemoryPluginStatus = {
   reason?: string;
 };
 
-/** Resolves whether memory status should be shown and which slot owns it. */
 export function resolveMemoryPluginStatus(cfg: OpenClawConfig): MemoryPluginStatus {
   const pluginsEnabled = cfg.plugins?.enabled !== false;
   if (!pluginsEnabled) {

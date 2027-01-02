@@ -92,8 +92,6 @@ describe.skipIf(!connection)("Workboard PostgreSQL worker recovery", () => {
     await observer.query("BEGIN");
     let pending: Promise<unknown> | undefined;
     try {
-      // Board registration reads before its UPSERT. SHARE allows those reads
-      // while holding the actual write at RowExclusiveLock acquisition.
       await observer.query(`LOCK TABLE ${table} IN SHARE MODE`);
       const { rows: lockers } = await observer.query<{ pid: number }>(
         "SELECT pg_backend_pid() AS pid",
@@ -135,8 +133,6 @@ describe.skipIf(!connection)("Workboard PostgreSQL worker recovery", () => {
       }
     }
 
-    // The failed mutation invalidates the primed list; this request must reopen
-    // storage through the same facade, without a manual close or retry.
     const recovered = (await store.listBoards()).boards;
     expect(recovered.map((board) => board.id)).toEqual(["before"]);
     expect(recovered.find((board) => board.id === "before")).toMatchObject({ name: "Retained" });

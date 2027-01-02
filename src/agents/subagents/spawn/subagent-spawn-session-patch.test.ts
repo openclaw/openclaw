@@ -10,6 +10,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionStorePaths from "../../../config/sessions/session-store-path.js";
+import * as transcriptMatch from "../../../config/sessions/session-transcript-match.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import {
   bindInProcessSessionRun,
@@ -62,6 +63,35 @@ async function spawn(patch: Partial<SpawnInput> = {}) {
   return createInitialSubagentSession({ ...input, parentTarget });
 }
 
+it.each([
+  { agentHarnessId: undefined, searches: 1 },
+  { agentHarnessId: "openclaw", searches: 1 },
+  { agentHarnessId: "codex", searches: 0 },
+])(
+  "searches a $agentHarnessId parent for its tool order $searches times",
+  async ({ agentHarnessId, searches }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      const toolUsageRankingSeed = {
+        version: 1 as const,
+        at: 1_700_000_000_000,
+        orderedToolIds: ["openclaw:core:read"],
+        newcomers: {},
+      };
+      await upsertSessionEntryCore(
+        { agentId: "main", storePath, sessionKey },
+        { sessionId: "ranking-parent", agentHarnessId, toolUsageRankingSeed },
+      );
+      using search = vi.spyOn(transcriptMatch, "findTranscriptEvent");
+      await spawn({
+        cfg: { agents: { defaults: { experimental: { usageRankedToolIndex: true } } } },
+      });
+      expect(search).toHaveBeenCalledTimes(searches);
+      expect(readEntry(storePath, childSessionKey)).toMatchObject({ toolUsageRankingSeed });
+    });
+  },
+);
+
 const INHERIT_REFUSAL = "The parent session's project is not available to this requester.";
 
 it.each([
@@ -83,7 +113,6 @@ it.each([
       { sessionId: "project-parent", projectId: project.id, sessionRoot: repo, spawnedCwd: repo },
     );
     const workspaceWorktree = source.includes("agent-workspace");
-    // The parent's checkout read itself is covered by the visible-spawn suite.
     using _ = vi.spyOn(sessionProjectSource, "resolveSpawnParentWorktreeSource").mockResolvedValue({
       kind: "worktree",
       workspace: workspaceWorktree ? resolveAgentWorkspaceDir({}, "main") : repo,
@@ -93,7 +122,6 @@ it.each([
         throw new Error("inherited source preparation reached");
       },
     });
-    // GitHub reports the repository private; verified account 101 (login "guest") can read it.
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const pathname = new URL(url).pathname;
@@ -131,9 +159,7 @@ it.each([
         });
         expect(fetchImpl).toHaveBeenCalledOnce();
       } else {
-        // Allowed: preparation proceeds to the inherited source instead of refusing it.
         expect(JSON.stringify(result)).not.toContain(INHERIT_REFUSAL);
-        // A private GitHub grant also asks GitHub whether the person can read the repository.
         expect(fetchImpl.mock.calls.length > 0).toBe(source.includes("role-granted"));
       }
     } finally {
@@ -457,7 +483,6 @@ it.each(["sqlite", "json"] as const)(
         agentId: "main",
         projection: "full",
       });
-      // A legacy JSON selector must keep the registered suffix owner's routing.
       if (extension === "json") {
         openOpenClawAgentDatabase({
           agentId: "other",

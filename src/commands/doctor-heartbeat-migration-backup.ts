@@ -20,11 +20,10 @@ import {
   needsSharedStateMigrationBackup,
 } from "./doctor-migration-backup.js";
 
-/** Version migrations settle before retirement captures its same-schema rollback group. */
 export async function prepareDoctorMigrationBackups(params: {
   schemas: DoctorDatabasePreflight;
   env: NodeJS.ProcessEnv;
-  check: "quick" | "full";
+  check: "quick" | "full" | undefined;
   verifiedSnapshots: readonly BackupSqliteSnapshotFact[];
   automaticRepair: boolean;
   runtime: Pick<RuntimeEnv, "log">;
@@ -66,7 +65,6 @@ export async function prepareDoctorMigrationBackups(params: {
   }
 }
 
-/** Agent stores Doctor may migrate: discovered, and neither refused nor indeterminate. */
 async function resolveMigrationDatabaseTargets(schemas: DoctorDatabasePreflight) {
   const { createOpenClawAgentDatabasePathMatcher } =
     await import("../state/openclaw-agent-db.paths.js");
@@ -89,15 +87,6 @@ async function resolveMigrationDatabaseTargets(schemas: DoctorDatabasePreflight)
   );
 }
 
-/**
- * Read-only: whether {@link prepareDoctorMigrationBackups} would migrate or back up a
- * store. It reuses the step's gates on the prepared preflight: a pending version
- * migration, a refused or indeterminate store, a shared state database whose schema
- * needs repair, an automatic heartbeat repair, and pending heartbeat retirement.
- * It reads the live stores, never a copy, so it is undecidable under an updater's
- * migration capture (which always adds agent schemas) or an artifact-preserving read,
- * and for a store no connection holds open (the read would create its WAL sidecars).
- */
 export async function checkDoctorDatabaseMigrationsPending(params: {
   schemas: DoctorDatabasePreflight;
   env: NodeJS.ProcessEnv;
@@ -112,7 +101,6 @@ export async function checkDoctorDatabaseMigrationsPending(params: {
   }
   const sharedPath = resolveOpenClawStateSqlitePath(env);
   const targets = await resolveMigrationDatabaseTargets(schemas);
-  // The step's artifact-preserving reads see the same bytes, copied.
   return decideDoctorPendingFromLiveStores(
     [sharedPath, ...(targets?.map((target) => target.path) ?? [])],
     async () =>
@@ -128,11 +116,6 @@ export async function checkDoctorDatabaseMigrationsPending(params: {
   );
 }
 
-/**
- * Report stores that canonical readers still cannot open. The version phase commits
- * every migration it returns, so those stores are current and need no conservative
- * full backup; refused, unreadable, or unmigrated stores still do.
- */
 function hasUnpreparedSchemas(
   schemas: Pick<DoctorDatabasePreflight, "pendingMigrations" | "agentRefusals" | "indeterminate">,
   committedVersionMigrations: readonly { path: string }[] | undefined,
@@ -187,7 +170,6 @@ async function hasPendingHeartbeatMigration(
   }
 }
 
-/** Older or refused stores cannot use canonical readers before schema repair. */
 async function needsHeartbeatMigrationBackup(params: {
   env: NodeJS.ProcessEnv;
   agentDatabaseTargets?: readonly AgentDatabaseMigrationTarget[];
@@ -208,7 +190,6 @@ async function needsHeartbeatMigrationBackup(params: {
   );
 }
 
-/** Heartbeat retirement changes current-schema data too; preserve the complete rollback group. */
 async function backupHeartbeatMigrationDatabases(
   params: Omit<
     Parameters<typeof backupDoctorMigrationDatabases>[0],

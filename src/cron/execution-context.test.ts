@@ -5,7 +5,6 @@ import {
   type ScheduledAdmissionFacts,
   type ScheduledExecutionFacts,
 } from "./execution-context.js";
-import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 const PARENT_KEY = "agent:main:dashboard:parent";
@@ -51,7 +50,7 @@ function parentLinked(overrides: Partial<CronStoredJob> = {}) {
 function facts(overrides: Partial<ScheduledAdmissionFacts> = {}): ScheduledAdmissionFacts {
   return {
     trigger: "cron",
-    occurrence: { runId: "run-1", executionRevision: "exec-1" },
+    occurrence: { runId: "run-1" },
     agentId: "main",
     runSessionKey: RUN_KEY,
     agentMainSessionKey: MAIN_KEY,
@@ -113,15 +112,12 @@ describe("buildScheduledExecutionContext principals", () => {
     expect(resolveScheduledRequester(parentLinked({ createdActor: undefined }))).toEqual({
       kind: "unknown",
     });
-    // A passing check for some other identity never lends owner status.
     expect(context.authority).toMatchObject({ owner: false, basis: "none" });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
     expect(context.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 
   it("keeps operator authority for a linked trusted-policy job without a recorded requester", () => {
-    // v2026.10.6 shape: an operator's `cron.add --session-key` stored the parent and a
-    // trusted policy but no createdActor.
     const stored = parentLinked({
       createdActor: undefined,
       owner: undefined,
@@ -135,41 +131,15 @@ describe("buildScheduledExecutionContext principals", () => {
 
   it("fails closed when the caller did not run the requester check", () => {
     const context = ready(parentLinked(), facts({ requesterCheck: undefined }));
-    expect(context.authority).toMatchObject({ owner: false, basis: "none" });
+    expect(context.authority).toMatchObject({ owner: false, basis: "profile-role" });
   });
 
   it("treats a requester who no longer passes as non-owner", () => {
     const context = ready(parentLinked(), facts({ requesterCheck: { owner: false } }));
-    expect(context.authority).toMatchObject({ owner: false, basis: "none" });
+    expect(context.authority).toMatchObject({ owner: false, basis: "profile-role" });
   });
 
-  it("prefers the operator source and names its exact incarnation", () => {
-    const stored = parentLinked({
-      sessionTarget: `session:${PARENT_KEY}`,
-      operatorSource: createTestCronOperatorSource(PARENT_KEY),
-    });
-    const context = ready(stored, facts({ runSessionKey: PARENT_KEY }));
-    expect(context.principal).toMatchObject({
-      kind: "parent",
-      parent: { sessionKey: PARENT_KEY, sessionId: "parent-session", lifecycleRevision: "rev-1" },
-      requester: { kind: "operator-source" },
-    });
-    expect(context.placement).toBe("in-session");
-    expect(context.authority.basis).toBe("operator-source");
-  });
-
-  it("fails an occurrence whose stored operator source does not decode", () => {
-    const stored = parentLinked({
-      operatorSource: { executionRevision: "x", source: { version: 2 } } as never,
-    });
-    expect(buildScheduledExecutionContext(stored, facts())).toEqual({
-      status: "fail",
-      error:
-        "stored operator source is invalid. Recreate the automation from a chat that still has access.",
-    });
-  });
-
-  it("keeps account-mode jobs without an incarnation on their legacy decisions", () => {
+  it("requires admission for a recorded requester without a parent incarnation", () => {
     const stored = job({
       owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
       scheduledToolPolicy: ACCOUNT_POLICY,
@@ -182,8 +152,8 @@ describe("buildScheduledExecutionContext principals", () => {
     });
     expect(context.placement).toBe("detached");
     expect(context.authority).toEqual({
-      owner: true,
-      basis: "legacy",
+      owner: false,
+      basis: "profile-role",
       admissionSource: "requester-schedule",
     });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
@@ -197,7 +167,6 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
-  // Older jobs name their conversation only by key.
   const KEY_OWNER = { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" };
   const LIVE_ROW = {
     sessionId: "parent-session",
@@ -232,12 +201,11 @@ describe("buildScheduledExecutionContext principals", () => {
       workspace: { source: "run-session" },
       sandbox: { required: false, basis: [] },
     });
-    // A recorded requester's check for this occurrence decides the memory owner bit only.
     const checked = ready(
       job({ owner: KEY_OWNER, createdActor: PROFILE_ACTOR }),
       facts({ parentRow: LIVE_ROW, requesterCheck: { owner: false } }),
     );
-    expect(checked.authority).toMatchObject({ owner: true, basis: "legacy" });
+    expect(checked.authority).toMatchObject({ owner: false, basis: "profile-role" });
     expect(checked.resources.memory).toMatchObject({ source: "parent", owner: false });
   });
 
@@ -251,8 +219,6 @@ describe("buildScheduledExecutionContext principals", () => {
   });
 
   it("keeps trusted-policy jobs with an owner key requester-scoped", () => {
-    // owner.sessionKey makes the legacy rule requester-schedule; a trusted
-    // policy must not promote the job to operator-schedule.
     const stored = job({
       sessionTarget: `session:${PARENT_KEY}`,
       owner: { agentId: "main", sessionKey: PARENT_KEY },
@@ -298,7 +264,6 @@ describe("buildScheduledExecutionContext principals", () => {
     expect(context.placement).toBe("detached");
     expect(context.authority).toMatchObject({ owner: true, basis: "legacy" });
     expect(context.toolPolicy.automations).toEqual({ scope: "self", jobId: "job-1" });
-    // Inside a session the key is that run's own lane, not a creating conversation.
     const inSession = job({ sessionKey: PARENT_KEY, sessionTarget: `session:${PARENT_KEY}` });
     expect(ready(inSession, facts({ parentRow: undefined })).principal).toEqual({
       kind: "operator",
@@ -361,8 +326,6 @@ describe("buildScheduledExecutionContext parent lifecycle", () => {
     });
   });
 
-  // An edit or branch switch rotates the session id; a daily or manual reset rotates the
-  // revision. The key-only link keeps the parent's workspace, memory, board and sandbox.
   it.each([
     ["edited", { ...live, sessionId: "new-session", sandboxRequired: true }],
     ["reset", { ...live, lifecycleRevision: "rev-2", sandboxRequired: true }],
@@ -394,13 +357,10 @@ describe("buildScheduledExecutionContext parent lifecycle", () => {
     },
   );
 
-  it("pauses when the parent's bound worktree is gone", () => {
-    const parentRow = { ...live, worktree: { path: "/work/tree", exists: false } };
-    expect(buildScheduledExecutionContext(parentLinked(), facts({ parentRow }))).toEqual({
-      status: "pause",
-      reason: "worktree-missing",
-      parentSessionKey: PARENT_KEY,
-      worktreePath: "/work/tree",
+  it("stays ready so the run can restore a removed worktree", () => {
+    const parentRow = { ...live, cwd: "/work/tree", worktree: { path: "/work/tree" } };
+    expect(buildScheduledExecutionContext(parentLinked(), facts({ parentRow }))).toMatchObject({
+      status: "ready",
     });
   });
 

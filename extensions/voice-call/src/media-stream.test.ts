@@ -192,6 +192,66 @@ describe("MediaStreamHandler security hardening", () => {
     });
   });
 
+  it.each([
+    { providerConfig: { endpointingMs: 6_000 }, quietFrames: 400 },
+    { providerConfig: { silenceDurationMs: 3_000 }, quietFrames: 250 },
+    { providerConfig: { vadSilenceThresholdSecs: 3, minSilenceDurationMs: 100 }, quietFrames: 250 },
+    {
+      providerConfig: { vadSilenceThresholdSecs: 0.3, minSilenceDurationMs: 2_000 },
+      quietFrames: 200,
+    },
+    {
+      providerConfig: {
+        commitStrategy: "manual",
+        vadSilenceThresholdSecs: 3,
+        minSilenceDurationMs: 2_000,
+      },
+      quietFrames: 100,
+    },
+  ])(
+    "recovers after the normalized recognition silence window (%j)",
+    async ({ providerConfig, quietFrames }) => {
+      let callbacks: RealtimeTranscriptionSessionCreateRequest | undefined;
+      const ready = createDeferred<void>();
+      const recovered = vi.fn();
+      const handler = createHandler({
+        providerConfig,
+        transcriptionProvider: createStubSttProvider((request) => {
+          callbacks = request;
+          return createStubSession();
+        }),
+        shouldAcceptStream: () => true,
+        onTranscriptionReady: () => ready.resolve(),
+        onUnconfirmedSpeechEnd: recovered,
+      });
+      await withConnection(handler, async (ws) => {
+        try {
+          sendStart(ws, "MZ-silence", "CA-silence");
+          await ready.promise;
+          if (!callbacks) {
+            throw new Error("Expected active transcription callbacks");
+          }
+          callbacks.onPartial?.("held speech");
+          const quiet = Buffer.alloc(160, 0xff).toString("base64");
+          for (let frame = 0; frame < quietFrames - 1; frame += 1) {
+            sendMedia(ws, quiet, "MZ-silence");
+          }
+          const before = once(ws, "pong");
+          ws.ping();
+          await before;
+          expect(recovered).not.toHaveBeenCalled();
+          sendMedia(ws, quiet, "MZ-silence");
+          const after = once(ws, "pong");
+          ws.ping();
+          await after;
+          expect(recovered).toHaveBeenCalledExactlyOnceWith("CA-silence", "MZ-silence");
+        } finally {
+          await closeWs(ws);
+        }
+      });
+    },
+  );
+
   it("emits common Talk events for telephony STT/TTS sessions", async () => {
     let callbacks: RealtimeTranscriptionSessionCreateRequest | undefined;
     const sentAudio: Buffer[] = [];

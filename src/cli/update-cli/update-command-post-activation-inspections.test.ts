@@ -75,6 +75,16 @@ it.each(["none", "info", "warning"] as const)(
   },
 );
 
+it("does not report unrun inspections without a Gateway when none were deferred", async () => {
+  const result = updateResult({ durationMs: 0, steps: [doctorStep([])] });
+  const observed = await runPostActivationInspections({
+    root: "/synthetic/candidate",
+    gatewayReady: false,
+    result,
+  });
+  expect(observed).toBe(result);
+});
+
 it("passes selectors as literal arguments and reports checks the target did not run", async () => {
   const root = tempDirs.make("doctor-unrun-selectors-");
   const argvPath = path.join(root, "argv.json");
@@ -100,7 +110,6 @@ process.exitCode = 1;
 });
 
 it("keeps the version change but flags inspections a missing post-swap module left unrun", async () => {
-  // The replaced package no longer has a chunk this run expected.
   const observed = await inspectFixture(
     "doctor-missing-module-",
     `process.stderr.write("Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'dist/doctor-health-contributions-old.mjs'\\n");

@@ -62,6 +62,15 @@ describe("hasUnbackedReminderCommitment", () => {
 });
 
 describe("appendUnscheduledReminderNote", () => {
+  it.each([
+    "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.",
+    "Note: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.",
+  ])("preserves replies that already carry a legacy note", (note) => {
+    const text = `I'll remind you tomorrow.\n\n${note}`;
+    expect(hasUnbackedReminderCommitment(text, true)).toBe(false);
+    expect(appendUnscheduledReminderNote([{ text }], true)).toEqual([{ text }]);
+  });
+
   it("appends the completed note once, to assistant text rather than an error or notice", () => {
     const text = "Your reminder has been scheduled.";
     const status = { text, isStatusNotice: true };
@@ -78,7 +87,7 @@ describe("appendUnscheduledReminderNote", () => {
     expect(keptStatus).toBe(status);
     expect(keptError).toBe(error);
     expect(keptLast).toBe(last);
-    const expected = `${text}\n\nNote: I didn’t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.`;
+    const expected = `${text}\n\nNote: OpenClaw didn’t create a new reminder or automation. Check whether one already exists before scheduling another.`;
     expect(guarded?.text).toBe(expected);
     expect(getReplyPayloadMetadata(guarded ?? {})).toEqual({ assistantTranscriptOwned: true });
     expect(appendUnscheduledReminderNote([{ text: expected }], true)).toEqual([{ text: expected }]);
@@ -92,7 +101,9 @@ describe("appendUnscheduledReminderNote", () => {
 
     const [guarded] = appendUnscheduledReminderNote([payload]);
 
-    expect(guarded?.text).toContain("I did not schedule a reminder");
+    const expected = `I'll remind you tomorrow.\n\nNote: This reply won’t trigger a reminder on its own.`;
+    expect(guarded?.text).toBe(expected);
+    expect(appendUnscheduledReminderNote([{ text: expected }])).toEqual([{ text: expected }]);
     expect(getReplyPayloadMetadata(guarded ?? {})).toEqual({
       assistantTranscriptOwned: true,
     });

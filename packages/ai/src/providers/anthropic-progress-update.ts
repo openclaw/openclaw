@@ -1,10 +1,5 @@
 import type { TextContent } from "@openclaw/llm-core";
 
-// Opus 5.5, Sonnet 5.5, Fable and Mythos return the notes they write for the
-// user between tool calls as signed `thinking` blocks ("progress updates").
-// Under `display: "summarized"` the API gives them no field that separates
-// them from reasoning. Their signature metadata does: like Claude Code, read
-// the kind label at protobuf field 2 > 1 > 8, which is "narration" for them.
 const PROGRESS_UPDATE_KIND = "narration";
 
 function readVarint(
@@ -22,7 +17,16 @@ function readVarint(
   return undefined;
 }
 
-/** Returns the last length-delimited value of `field`, or undefined for malformed input. */
+function skipVarint(bytes: Uint8Array, offset: number): number | undefined {
+  for (let index = offset; index < bytes.length && index - offset < 10; index += 1) {
+    const byte = bytes[index] ?? 0;
+    if ((byte & 0x80) === 0) {
+      return index - offset === 9 && byte > 1 ? undefined : index + 1;
+    }
+  }
+  return undefined;
+}
+
 function readBytesField(bytes: Uint8Array, field: number): Uint8Array | undefined {
   let found: Uint8Array | undefined;
   let offset = 0;
@@ -34,11 +38,11 @@ function readBytesField(bytes: Uint8Array, field: number): Uint8Array | undefine
     offset = key.next;
     const wireType = key.value % 8;
     if (wireType === 0) {
-      const skipped = readVarint(bytes, offset);
+      const skipped = skipVarint(bytes, offset);
       if (!skipped) {
         return undefined;
       }
-      offset = skipped.next;
+      offset = skipped;
     } else if (wireType === 1 || wireType === 5) {
       offset += wireType === 1 ? 8 : 4;
     } else if (wireType === 2) {
@@ -70,10 +74,6 @@ function isProgressUpdateSignature(signature: string): boolean {
   return kind !== undefined && new TextDecoder().decode(kind) === PROGRESS_UPDATE_KIND;
 }
 
-/**
- * Converts a completed progress-update thinking block to visible text. The text
- * keeps its signature so replay can return the block to Anthropic unchanged.
- */
 export function toAnthropicProgressUpdateText(block: {
   thinking: string;
   thinkingSignature?: string;
@@ -92,7 +92,6 @@ export function toAnthropicProgressUpdateText(block: {
     : undefined;
 }
 
-/** Keep the public note when its original thinking signature cannot be replayed. */
 export function withoutAnthropicProgressUpdateSignature(block: TextContent): TextContent {
   if (!readAnthropicProgressUpdateSignature(block.textSignature)) {
     return block;
@@ -101,7 +100,6 @@ export function withoutAnthropicProgressUpdateSignature(block: TextContent): Tex
   return unsigned;
 }
 
-/** Reads the signature a progress-update text block must be replayed with. */
 export function readAnthropicProgressUpdateSignature(textSignature: unknown): string | undefined {
   if (typeof textSignature !== "string" || !textSignature.startsWith("{")) {
     return undefined;

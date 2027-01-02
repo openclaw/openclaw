@@ -13,12 +13,10 @@ import type { ChatTranscript } from "../components/chat-transcript-controller.ts
 import type { TranscriptRow } from "../components/chat-transcript-layout.ts";
 import { TranscriptSearch } from "../components/chat-transcript-search.tsx";
 import type { ChatTranscriptSession } from "../components/chat-transcript-session.ts";
-import { ChatSessionVirtualizerHost } from "../components/chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   type TestContentRow,
 } from "../components/chat-transcript.test-support.ts";
-import { yieldChatTask } from "../yield-chat-task.ts";
 import { settleChatMount } from "./chat-mount-frames.ts";
 
 class NativeFixture {
@@ -67,7 +65,6 @@ export function renderTranscriptSearch(paneId: string) {
   return new NativeFixture(paneId, true);
 }
 
-/** Retain native components between commits, including moves of session-owned row roots. */
 export function render(value: NativeContent, container: HTMLElement): void {
   const transcript = value instanceof NativeFixture ? value.thread?.transcript : undefined;
   transcript?.start();
@@ -206,29 +203,8 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
-  // Fake-timer callers advance this zero-delay task right after starting the mount.
-  const pruned = flushDeferredRowPrune();
-  const { session } = mounted;
-  // Without rows, placement starts with the first rendered row instead.
-  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
-    // A cold tail fills the viewport one posted task at a time; timers do not order with them.
-    while (session.initialRange.pending) {
-      await yieldChatTask();
-    }
-  }
-  await pruned;
+  await flushDeferredRowPrune();
   return mounted;
-}
-
-export function numberedContentRows(
-  length: number,
-  content: (index: number) => JSX.Element = (index) => <div>row {index}</div>,
-): TestContentRow[] {
-  return Array.from({ length }, (_, index) => ({
-    kind: "content",
-    key: `row:${index}`,
-    content: content(index),
-  }));
 }
 
 export const contact = (identifier: number, target: EventTarget, x = 0, y = 100): Touch => ({

@@ -16,6 +16,7 @@ import {
   resolveSlackThreadHistory,
   type SlackThreadStarter,
 } from "../thread.js";
+import { resolveSlackUserMentions } from "./prepare-content.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 import { resolveSlackTimestampMs } from "./timestamp.js";
 
@@ -77,7 +78,6 @@ export async function resolveSlackRoomHistory(params: {
     const userIds = [
       ...new Set(history.flatMap((message) => (message.userId ? [message.userId] : []))),
     ];
-    // Keep the thread-history lookup bound and drain admitted readers before omission.
     const users = await runTasksWithConcurrency({
       tasks: userIds.map((userId) => async () => {
         params.assertCurrent();
@@ -120,15 +120,18 @@ export async function resolveSlackRoomHistory(params: {
     const entries: HistoryEntry[] = [];
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
     for (const { message, sender } of permitted.slice(-params.ctx.historyLimit)) {
-      // Keep media on the same native snapshot as text, including edits and deletions.
       const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {
         kind: "image",
         messageId: message.ts,
       });
       params.assertCurrent();
+      const { render } = await resolveSlackUserMentions([message.text], (id) =>
+        params.ctx.resolveUserName(id, params.eventScope, "cache-only"),
+      );
+      params.assertCurrent();
       entries.push({
         sender,
-        body: message.text,
+        body: render(message.text),
         timestamp: resolveSlackTimestampMs(message.ts),
         messageId: message.ts,
         ...(media.length > 0 ? { media } : {}),
@@ -186,7 +189,7 @@ export function createSlackHistoryMediaResolver(params: {
       attachments,
       client: eventScope?.client ?? ctx.app.client,
       token: ctx.botToken,
-      maxBytes: Math.min(ctx.mediaMaxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
+      maxBytes: Math.min(ctx.mediaLimit.maxBytes, SLACK_HISTORY_MEDIA_MAX_BYTES),
       readIdleTimeoutMs: SLACK_HISTORY_MEDIA_IDLE_TIMEOUT_MS,
       totalTimeoutMs: SLACK_HISTORY_MEDIA_TOTAL_TIMEOUT_MS,
       assertCurrent,

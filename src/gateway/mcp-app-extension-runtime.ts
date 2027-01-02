@@ -20,6 +20,7 @@ import type { McpAppPrepareToolCall } from "../agents/mcp-ui-resource.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveMcpAppRequesterId } from "./mcp-app-host-files.js";
@@ -30,7 +31,6 @@ import { resolveSessionResourceToolPolicy } from "./session-resource-tool-policy
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { resolveSessionSelectedModelRefAsync } from "./session-utils-model-selection.js";
 
-/** A request borrows the current owner; it never substitutes a different native transport. */
 export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandlerOptions) {
   const access = options.sessionAccessAuthority;
   const projection = getSessionRowProjection(options.context);
@@ -48,8 +48,6 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
   if (cfg.mcp?.apps?.enabled !== true) {
     throw new Error("MCP Apps are disabled");
   }
-  // An open App keeps its selected transport until reopened. Model-selection
-  // changes need not revoke it; credentials and isolation remain live boundaries.
   const selectedModel = await resolveSessionSelectedModelRefAsync({
     cfg,
     agentId,
@@ -190,7 +188,7 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
             permissionMode: live.entry.permissionMode,
             sessionRoot: live.entry.sessionRoot,
             toolOverrides: live.entry.toolOverrides,
-            spawnedBy: live.entry.spawnedBy,
+            spawnedBy: resolveSessionLimitSource(live.entry).sessionKey,
             groupId: live.entry.groupId,
             groupChannel: live.entry.groupChannel,
             groupSpace: live.entry.space,
@@ -207,7 +205,6 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
         assertPreparationCurrent();
         return setup.preparation;
       })();
-      // Observe rejected setup even when a plugin delays or omits awaiting its admitted promise.
       void preparing.catch(() => {});
       return preparing;
     };
@@ -237,8 +234,6 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
     } catch (error) {
       failures.push(error);
     } finally {
-      // A plugin may return without awaiting prepareSession. Seal new admission,
-      // then join the admitted preparation before releasing its late-created owners.
       preparationClosed = true;
       preparationLifetime.abort(new Error("MCP App session preparation is closed"));
       await settle(() => preparing);
@@ -247,7 +242,6 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
       await settle(() => preparationOwner.access?.release());
     }
     if (failures.length > 0) {
-      // Acquisition can succeed before preparation cleanup fails; that lease is still ours.
       if (lease) {
         const acquired = lease;
         await settle(() => releaseSessionMcpRuntime(acquired));
@@ -442,6 +436,23 @@ export async function prepareMcpAppExtensionRuntime(options: GatewayRequestHandl
       options,
       runtime,
       catalog: { ...catalog, tools },
+      async canSignInToPlugin(serverName: string) {
+        if (harnessId !== "codex" || !Object.hasOwn(loaded.pluginIdsByServer ?? {}, serverName)) {
+          return false;
+        }
+        const server = loaded.mcpServers[serverName];
+        const [{ resolveOperatorMcpOAuthConfig }, { codexMcpServerAllowsAgent }] =
+          await Promise.all([
+            import("../plugins/mcp-auth-status.js"),
+            import("../agents/codex-mcp-config.js"),
+          ]);
+        current();
+        return Boolean(
+          server &&
+          codexMcpServerAllowsAgent(server, agentId) &&
+          resolveOperatorMcpOAuthConfig(serverName, server),
+        );
+      },
       agentId,
       sessionKey,
       sessionId,

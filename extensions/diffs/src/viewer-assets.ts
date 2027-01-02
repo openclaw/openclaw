@@ -5,8 +5,6 @@ export const VIEWER_ASSET_PREFIX = "/plugins/diffs/assets/";
 export const VIEWER_RUNTIME_PATH = `${VIEWER_ASSET_PREFIX}viewer-runtime.js`;
 export const LANGUAGE_PACK_VIEWER_ASSET_PREFIX = "/plugins/diffs-language-pack/assets/";
 const VIEWER_RUNTIME_RELATIVE_IMPORT_PATH = "./viewer-runtime.js";
-// Unified builds hoist this module to the dist root while plugin assets stay under dist/extensions.
-// Keep those candidates last so package and source layouts retain their first-hit paths.
 const VIEWER_RUNTIME_CANDIDATE_RELATIVE_PATHS = [
   "./assets/viewer-runtime.js",
   "../assets/viewer-runtime.js",
@@ -60,7 +58,6 @@ function createViewerAssetHandler(
       return null;
     }
     try {
-      // Packaged viewer assets remain stable until the plugin runtime reloads.
       const assets = (cache ??= await loadRuntimeAssets());
       return {
         body: pathname === loaderPath ? assets.loaderBody : assets.runtimeBody,

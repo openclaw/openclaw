@@ -87,7 +87,6 @@ export function normalizeChatProjectionEvent(
   }
   const error = readNonEmptyString(payload.errorMessage);
   const stopReason = readNonEmptyString(payload.stopReason);
-  // Gateway timeout aborts publish this mechanical chat frame before lifecycle.
   const type =
     state === "final"
       ? "run.completed"

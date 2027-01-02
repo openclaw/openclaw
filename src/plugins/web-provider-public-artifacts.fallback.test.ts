@@ -90,7 +90,7 @@ describe("manifest-declared web candidates", () => {
   it("keeps unmatched origin filters scoped-empty", () => {
     expect(resolve({ origin: "bundled" })).toStrictEqual([]);
   });
-  it("limits sandboxed fetch to bundled and trusted official installs", () => {
+  it("limits fetch credential discovery to bundled and verified official installs when requested", () => {
     mocks.resolveMetadata.mockReturnValue(
       createPluginMetadataSnapshotFixture({
         plugins: (
@@ -109,7 +109,11 @@ describe("manifest-declared web candidates", () => {
       }),
     );
     expect(
-      resolveCandidates({ contract: "webFetchProviders", configKey: "webFetch", sandboxed: true }),
+      resolveCandidates({
+        contract: "webFetchProviders",
+        configKey: "webFetch",
+        origin: "bundled-or-official",
+      }),
     ).toEqual(["bundled-fetch", "firecrawl"]);
   });
   it("derives candidates from config and contract declarations", () => {

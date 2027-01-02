@@ -226,8 +226,6 @@ function sourceFingerprint(
   );
 }
 
-/** Offline repair retires the old selector only after backed-up, verified same-owner copies. */
-/** Read-only: whether {@link repairRelativeSessionStores} has a relative store to move. */
 export function checkRelativeSessionStoresPending(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -242,6 +240,7 @@ export async function repairRelativeSessionStores(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   registeredDatabases?: readonly { agentId: string; path: string }[];
+  integrityCheck?: "quick" | "full";
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const changes: string[] = [];
   const warnings: string[] = [];
@@ -295,6 +294,7 @@ export async function repairRelativeSessionStores(params: {
               mode: "import",
               agent: source.databaseAgentId,
               store: legacyStorePath,
+              integrityCheck: params.integrityCheck,
             },
             authority,
           );

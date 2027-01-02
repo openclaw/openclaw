@@ -4,6 +4,7 @@ import type {
   SkillsLibraryListResult,
   SkillsLibraryReceipt,
 } from "../../../packages/gateway-protocol/src/index.ts";
+import { createReport, createSkill } from "../pages/skills/view.test-support.ts";
 import { answerConfirmModal } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { buildSkillLibraryMock } from "../test-helpers/skill-library-fixtures.ts";
@@ -58,7 +59,6 @@ async function openSkillSettings(page: Page) {
   await page.waitForURL(`${suite.server.baseUrl}settings/skills?agent=main`);
 }
 
-// Phone widths keep the library's page actions in a menu.
 async function openLibraryAction(page: Page, name: "Create skill" | "Import skill") {
   if ((page.viewportSize()?.width ?? 0) <= 640) {
     await page.getByRole("button", { name: "More actions", exact: true }).click();
@@ -109,6 +109,23 @@ async function expectSkillNameValidation(page: Page) {
 }
 
 suite.define(() => {
+  it("keeps library actions on the phone list and restores them after leaving skill details", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        await libraryGateway(page, { "skills.status": createReport([createSkill()]) });
+        await page.goto(`${suite.server.baseUrl}settings/skills`);
+        await page.getByRole("radio", { name: "Agent & workspace" }).tap();
+        await page.getByRole("link", { name: "Open Repo Skill details" }).tap();
+        await page.getByRole("heading", { name: "Repo Skill", exact: true }).waitFor();
+        expect(await page.getByRole("button", { name: "More actions" }).count()).toBe(0);
+        await page.getByRole("button", { name: "Back", exact: true }).tap();
+        await openLibraryAction(page, "Create skill");
+        await expectLibraryDialogOpen(page);
+      },
+    );
+  });
+
   it("keeps a long supporting-file path and its editor inside the phone dialog", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const path =
@@ -331,7 +348,6 @@ suite.define(() => {
         await picker.selectOption("references/lilac.txt");
         expect(await support.inputValue()).toBe("Supporting instructions.\n");
         const deleteFile = page.getByRole("button", { name: "Delete file", exact: true });
-        // The saved receipt precedes refresh completion; press() does not wait for enabled controls.
         await expect.poll(() => deleteFile.isEnabled()).toBe(true);
         await deleteFile.press("Enter");
         const undo = page.getByRole("button", { name: "Undo", exact: true });
@@ -423,7 +439,6 @@ suite.define(() => {
       await page.getByRole("radio", { name: "Team", exact: true }).click();
       await page.getByRole("button", { name: /release-notes Prepare the team's/u }).click();
       await page.getByText(/only its owner or an authorized admin/u).waitFor();
-      // The read-only checks can finish while the reader is still animating in.
       await expectLibraryDialogOpen(page);
       expect(await page.getByRole("button", { name: "Transfer to team" }).count()).toBe(0);
       expect(await page.getByRole("button", { name: "Share with team" }).count()).toBe(0);

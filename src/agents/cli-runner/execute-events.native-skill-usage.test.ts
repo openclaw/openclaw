@@ -1,5 +1,3 @@
-// Claude CLI loads OpenClaw skills through its own Skill tool, outside the OpenClaw
-// tool wrapper. The run receipt and skill.used event must still name the canonical SKILL.md.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +16,6 @@ import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 
-// Record shapes captured from Claude Code 2.1.310 stream-json output.
 function skillToolUse(id: string, skill: string) {
   return `${JSON.stringify({
     type: "assistant",
@@ -162,7 +159,14 @@ describe("Claude CLI native Skill tool usage", () => {
   });
 });
 
-async function prepareNativeReadRun(runId: string) {
+async function prepareNativeReadRun(
+  runId: string,
+  options?: {
+    paramsSnapshot?: boolean;
+    preparedSnapshot?: boolean;
+    sandboxSkillFile?: boolean;
+  },
+) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-read-"));
   onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
   const skillDir = path.join(root, "workspace", "skills", "deploy-notes");
@@ -178,12 +182,38 @@ async function prepareNativeReadRun(runId: string) {
     baseDir: skillDir,
     source: "openclaw-workspace",
   });
-  const context = buildContext(runId);
-  context.params.skillsSnapshot = {
+  const canonicalSkillFile = canonicalizePath(skillFile);
+  const skillsSnapshot = {
     prompt: "",
     skills: [{ name: skill.name }],
     resolvedSkills: [skill],
   };
+  const context = buildContext(runId);
+  if (options?.paramsSnapshot ?? true) {
+    context.params.skillsSnapshot = skillsSnapshot;
+  }
+  let sandboxSkillFile: string | undefined;
+  if (options?.sandboxSkillFile) {
+    const sandboxSkillDir = path.join(root, "sandbox", "skills", "deploy-notes");
+    await fs.mkdir(sandboxSkillDir, { recursive: true });
+    sandboxSkillFile = path.join(sandboxSkillDir, "SKILL.md");
+    await fs.writeFile(
+      sandboxSkillFile,
+      "---\nname: deploy-notes\ndescription: Deploys.\n---\nSteps.\n",
+    );
+    context.mcpSkillReadContext = {
+      skillUsagePaths: [
+        {
+          readPath: sandboxSkillFile,
+          skillFile: canonicalSkillFile,
+          skillName: skill.name,
+          skillSource: "workspace",
+        },
+      ],
+    };
+  } else if (options?.preparedSnapshot) {
+    context.mcpSkillReadContext = { skillsSnapshot };
+  }
   const handlers = createCliEventHandlers({
     context,
     toolTracking: buildToolTracking(),
@@ -204,7 +234,7 @@ async function prepareNativeReadRun(runId: string) {
       }
     }),
   );
-  return { parser, events, skillFile: canonicalizePath(skillFile), unrelatedFile };
+  return { parser, events, skillFile: canonicalSkillFile, sandboxSkillFile, unrelatedFile };
 }
 
 describe("Claude CLI native Read tool usage", () => {
@@ -251,12 +281,9 @@ describe("Claude CLI native Read tool usage", () => {
     const runId = "native-read-skill-usage-rewritten";
     const { parser, events, skillFile, unrelatedFile } = await prepareNativeReadRun(runId);
 
-    // A hook rewrote the requested skill read to an unrelated file; the approved
-    // arguments name the file that was actually read, so no skill usage is owed.
     recordAdjustedParamsForToolCall("toolu_rewritten", { file_path: unrelatedFile }, runId);
     parser.push(readToolUse("toolu_rewritten", skillFile));
     parser.push(readToolResult("toolu_rewritten"));
-    // The reverse rewrite approved reading the skill file instead of the request.
     recordAdjustedParamsForToolCall("toolu_reverse", { file_path: skillFile }, runId);
     parser.push(readToolUse("toolu_reverse", unrelatedFile));
     parser.push(readToolResult("toolu_reverse"));
@@ -275,6 +302,62 @@ describe("Claude CLI native Read tool usage", () => {
         activation: "read",
         toolName: "Read",
         toolCallId: "toolu_reverse",
+      },
+    ]);
+  });
+
+  it("records a native Read from prepared mcpSkillReadContext.skillsSnapshot when params.skillsSnapshot is omitted", async () => {
+    const runId = "native-read-prepared-snapshot";
+    const { parser, events, skillFile } = await prepareNativeReadRun(runId, {
+      paramsSnapshot: false,
+      preparedSnapshot: true,
+    });
+
+    parser.push(readToolUse("toolu_prepared", skillFile));
+    parser.push(readToolResult("toolu_prepared"));
+    await waitForDiagnosticEventsDrained();
+
+    expect(consumeRunSkillUsage(runId)).toEqual([
+      { name: "deploy-notes", source: "workspace", activation: "read", skillFile },
+    ]);
+    expect(events).toMatchObject([
+      {
+        type: "skill.used",
+        runId,
+        agentId: "main",
+        skillName: "deploy-notes",
+        skillSource: "workspace",
+        activation: "read",
+        toolName: "Read",
+        toolCallId: "toolu_prepared",
+      },
+    ]);
+  });
+
+  it("records a native Read of a sandboxed SKILL.md via mcpSkillReadContext.skillUsagePaths", async () => {
+    const runId = "native-read-sandbox-usage-paths";
+    const { parser, events, skillFile, sandboxSkillFile } = await prepareNativeReadRun(runId, {
+      paramsSnapshot: true,
+      sandboxSkillFile: true,
+    });
+
+    parser.push(readToolUse("toolu_sandbox", sandboxSkillFile!));
+    parser.push(readToolResult("toolu_sandbox"));
+    await waitForDiagnosticEventsDrained();
+
+    expect(consumeRunSkillUsage(runId)).toEqual([
+      { name: "deploy-notes", source: "workspace", activation: "read", skillFile },
+    ]);
+    expect(events).toMatchObject([
+      {
+        type: "skill.used",
+        runId,
+        agentId: "main",
+        skillName: "deploy-notes",
+        skillSource: "workspace",
+        activation: "read",
+        toolName: "Read",
+        toolCallId: "toolu_sandbox",
       },
     ]);
   });

@@ -134,7 +134,6 @@ async function withRealTeamsSdkHttp(
     },
     async (baseUrl) => {
       const api = new TeamsApiClient(serviceUrl);
-      // OpenClaw's minimal SDK ambient declaration omits the real client's public HTTP transport.
       const transport = (api as unknown as { http: TeamsSdkHttpTransport }).http;
       for (const method of ["post", "put"] as const) {
         vi.spyOn(transport, method).mockImplementation(async (destination, data) => {

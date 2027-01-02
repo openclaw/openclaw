@@ -1,10 +1,3 @@
-/**
- * Worker CPU capture cost, including the live registry snapshot and revision checks.
- * node --import ./scripts/tsx.mjs scripts/perf/worker-cpu-measure.ts \
- *   --workers 42 --batches 2000 --yield-ms 0 --output result.json
- * Use --allocations in a separate pass; --registry-only isolates snapshot preparation.
- * --retained exercises the lifecycle-thread RPC used by task pools.
- */
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -40,7 +33,6 @@ const batches = integer(values.batches, "--batches");
 const yieldMs = integer(values["yield-ms"], "--yield-ms", 0);
 const startAt = integer(values["start-at"], "--start-at", 0);
 assert.ok(values.output, "--output is required");
-// Reserve both artifacts before starting workers or replacing either file.
 writeFileSync(values.output, "", { flag: "wx" });
 if (values.allocations) {
   writeFileSync(`${values.output}.heapprofile`, "", { flag: "wx" });

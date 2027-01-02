@@ -76,7 +76,6 @@ export async function resolveBoundAcpSessionForCommandReset(params: {
   ctx: MsgContext;
   bindingContext?: ReturnType<typeof resolveSessionConversationBindingContext>;
 }): Promise<string | undefined> {
-  // null is the caller's decision (system events skip binding reads); only re-derive when omitted.
   const bindingContext =
     params.bindingContext === undefined
       ? resolveSessionConversationBindingContext(params.cfg, params.ctx)
@@ -98,8 +97,6 @@ export function assertPreparedConversationBindingRoute(
 ): void {
   const expected = readConversationBindingRouteFacts(ctx);
   if (expected && !matchesConversationBindingRouteFacts(expected, current)) {
-    // Session snapshot retries retain this channel-prepared context. Only ingress
-    // can rebuild its route from the raw event and the current binding owner.
     throw new SessionWorkStartChangedError(
       "Conversation binding changed while preparing the reply. Retry the message.",
     );
@@ -150,14 +147,11 @@ export async function resolveSessionConversationBinding(params: {
   mode: "preprocessing" | "initialization";
 }) {
   const { cfg, ctx, mode } = params;
-  // Automated system events must not reset sessions or retarget conversation bindings.
   const isSystemEvent = ctx.InternalTurnSource !== undefined;
   const conversationBindingContext = isSystemEvent
     ? null
     : (readConversationBindingRouteFacts(ctx)?.conversation ??
       resolveSessionConversationBindingContext(cfg, ctx));
-  // Slash/menu commands may arrive on a transport session while targeting the chat session.
-  // Prefer explicit command target before binding lookup so command mutations land there.
   const commandTargetSessionKey = resolveCommandTurnTargetSessionKey(ctx);
   let resolvedBinding: SessionBindingRecord | null | undefined;
   if (!commandTargetSessionKey && conversationBindingContext) {

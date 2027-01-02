@@ -1,15 +1,3 @@
-// Owner microbenchmark: 64-message, ~49 KiB synthetic text/tool-result batches,
-// including multibyte UTF-8 and JSON escapes.
-// Bundle each revision's src/worker/worker-rpc-transcript-client.ts using esbuild:
-// --bundle --format=esm --platform=node --outfile=<revision>.mjs
-// --banner:js='import { createRequire } from "node:module"; const require = createRequire(import.meta.url);'
-// node scripts/perf/worker-transcript-batch-measure.ts \
-//   <revision.mjs> [timing|allocation] [iterations=2000] [arm=candidate]
-// Run paired base/candidate processes, then swap placement/order. Allocation sampling
-// includes collected objects; timing is untraced. No source runtime imports are used,
-// so the harness and dependency-inclusive bundles can run without a checkout/install.
-// Acceptance: identical messages/batch counts, reduced allocation, no material CPU
-// regression. This measures the owner with synthetic RPC acknowledgements, not a Gateway.
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -52,8 +40,6 @@ const { WorkerTranscriptCommitClient: Client } = (await import(pathToFileURL(fil
 };
 let calls = 0;
 let received = 0;
-// The only replaced boundary is the remote acknowledgement; batching and byte
-// admission execute unchanged from the selected revision.
 const connection = {
   waitForReady: async () => {},
   rpc: {

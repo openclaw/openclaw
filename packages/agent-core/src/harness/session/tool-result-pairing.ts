@@ -132,6 +132,18 @@ export function isSyntheticMissingToolResult(message: {
   );
 }
 
+export function isPlaceholderToolResult(message: AgentMessage): boolean {
+  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
+    return false;
+  }
+  const [block] = message.content;
+  return !(
+    message.content.length === 1 &&
+    block?.type === "text" &&
+    isStoppedRunToolResultText(block.text)
+  );
+}
+
 function normalizeToolResultName(
   message: ToolResultMessage,
   fallbackName?: string,
@@ -144,7 +156,6 @@ function normalizeToolResultName(
   return toolName && toolName !== rawToolName ? { ...message, toolName } : message;
 }
 
-/** Adjacent, ordered results need no repair; reject extras that could replace earlier results. */
 export function isToolUseResultPairingCanonical(messages: readonly AgentMessage[]): boolean {
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index];
@@ -174,7 +185,6 @@ export function isToolUseResultPairingCanonical(messages: readonly AgentMessage[
   return true;
 }
 
-/** Collect ownership facts while a source row is decoded; never retain its content or details. */
 export function collectToolPairingMessageFact(
   message: AgentMessage,
 ): ToolPairingMessageFact | undefined {
@@ -190,33 +200,38 @@ export function collectToolPairingMessageFact(
     };
   }
   if (message.role === "assistant" && Array.isArray(message.content)) {
-    const stopReason = message.stopReason;
+    const { stopReason, content } = message;
+    const calls: Extract<ToolPairingMessageFact, { role: "assistant" }>["calls"] = [];
+    for (let contentIndex = 0; contentIndex < content.length; contentIndex++) {
+      const call = readToolCall(content[contentIndex]);
+      if (call) {
+        calls.push({ id: call.id, name: call.name, contentIndex });
+      }
+    }
     return {
       role: "assistant",
-      calls: message.content.flatMap((block, contentIndex) => {
-        const call = readToolCall(block);
-        return call ? [{ ...call, contentIndex }] : [];
-      }),
+      calls,
       failed: stopReason === "error" || stopReason === "aborted",
     };
   }
   return { role: "other" };
 }
 
-/** Classifies call/result ownership without reordering or synthesizing transcript messages. */
 export function classifyToolUseResultPairing(
   messages: readonly AgentMessage[],
   options?: { preserveUnframedToolResults?: boolean },
 ): ToolUsePairingFrame[] {
-  const frames = classifyToolPairingFacts(messages.map(collectToolPairingMessageFact), options);
+  const facts = messages.map(collectToolPairingMessageFact);
+  const frames = classifyToolPairingFacts(facts, options);
   const readResult = (index: number, id: string | null) => {
     const source = messages[index];
-    if (source?.role !== "toolResult") {
+    const fact = facts[index];
+    if (source?.role !== "toolResult" || fact?.role !== "toolResult") {
       throw new Error("Tool pairing result does not reference a tool result");
     }
     return {
       source,
-      normalized: id && id !== extractToolResultId(source) ? { ...source, toolCallId: id } : source,
+      normalized: id && id !== fact.id ? { ...source, toolCallId: id } : source,
     };
   };
   return frames.map((frame) => {
@@ -224,23 +239,29 @@ export function classifyToolUseResultPairing(
     if (assistant?.role !== "assistant") {
       throw new Error("Tool pairing frame does not reference an assistant");
     }
+    const remainder: AgentMessage[] = [];
+    for (const { index, id } of frame.remainder) {
+      const message = messages[index];
+      if (message) {
+        remainder.push(id !== undefined ? readResult(index, id).normalized : message);
+      }
+    }
     return {
       startIndex: frame.startIndex,
       endIndex: frame.endIndex,
       assistant,
       failed: frame.failed,
-      remainder: frame.remainder.flatMap(({ index, id }) => {
-        const message = messages[index];
-        return message ? [id !== undefined ? readResult(index, id).normalized : message] : [];
-      }),
-      occurrences: frame.occurrences.map(({ result, ...occurrence }) => {
+      remainder,
+      occurrences: frame.occurrences.map(({ id, name, contentIndex, result }) => {
         if (!result) {
-          return occurrence;
+          return { id, name, contentIndex };
         }
         const { source, normalized } = readResult(result.index, result.id);
         return {
-          ...occurrence,
-          result: normalizeToolResultName(normalized, occurrence.name),
+          id,
+          name,
+          contentIndex,
+          result: normalizeToolResultName(normalized, name),
           sourceResult: source,
           sourceResultIndex: result.index,
         };
@@ -249,7 +270,6 @@ export function classifyToolUseResultPairing(
   });
 }
 
-/** Select actual completed occurrences, never unmatched calls or synthesized missing results. */
 export function collectCompletedToolCallBlocks(
   messages: readonly AgentMessage[],
   frames = classifyToolUseResultPairing(messages),
@@ -268,7 +288,6 @@ export function collectCompletedToolCallBlocks(
   return completed;
 }
 
-/** Select reset-tail model context without changing persisted entry bytes or order. */
 export function selectResetKeptEntries(entries: readonly SessionTreeEntry[]): SessionTreeEntry[] {
   return selectResetKeptMessageFacts(
     entries.flatMap((entry) =>

@@ -2,6 +2,7 @@ import type { BrowserContext, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { computeBaseConfigSchemaResponse } from "../../../src/config/schema-base.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiBundledGatewayUrl,
   controlUiBundledSettingsStorageKey,
@@ -53,7 +54,7 @@ function appearanceGateway(
   options: Parameters<typeof installMockGateway>[1] = {},
 ) {
   return installMockGateway(page, {
-    methodResponses: { "config.get": configResponse(prefs, hash), "config.patch": { ok: true } },
+    methodResponses: { "config.get": configResponse(prefs, hash) },
     ...options,
   });
 }
@@ -153,8 +154,6 @@ async function readAccentPresentation(page: Page) {
   });
 }
 
-/** Resolves --primary-hover to concrete channels via a painted probe; computed
- * custom-property reads return the raw color-mix() expression, not a color. */
 async function readResolvedPrimaryHover(page: Page): Promise<number[]> {
   return page.evaluate(() => {
     const probe = document.createElement("div");
@@ -162,7 +161,6 @@ async function readResolvedPrimaryHover(page: Page): Promise<number[]> {
     document.body.append(probe);
     const value = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    // Chromium serializes mixed colors as color(srgb r g b) with 0-1 floats.
     const channels = (value.match(/\d+(?:\.\d+)?/g) ?? []).slice(0, 3).map(Number);
     return channels.every((channel) => channel <= 1)
       ? channels.map((channel) => channel * 255)
@@ -273,8 +271,6 @@ suite.define(() => {
       await expectPressed(mintPreset);
       await expectAccent(page, mintAccent, "#000000");
       await expect.poll(() => readPersistedSettings(page)).toMatchObject({ accent: mintAccent });
-      // Dark Knot primary buttons hover on --primary-hover; it must track the
-      // selected accent (mint mixed 18% toward white), not the theme default.
       const hoverChannels = await readResolvedPrimaryHover(page);
       const expectedHover = [0x52, 0xc9, 0x9a].map((channel) =>
         Math.round(channel * 0.82 + 255 * 0.18),
@@ -382,7 +378,6 @@ suite.define(() => {
       await dashboards.getByRole("button", { name: "Pin", exact: true }).click();
       await pinnedDashboards.getByRole("link", { name: "Dashboards", exact: true }).waitFor();
       await dashboards.getByRole("button", { name: "Unpin", exact: true }).waitFor();
-      // Without a writable profile, personal navigation is browser-local, never global config.
       await expect
         .poll(() => readPersistedSettings(page))
         .toMatchObject({ railShortcuts: [...pinsBefore, "route:dashboards"] });
@@ -427,10 +422,8 @@ suite.define(() => {
         .toBe("There was a problem importing the theme.tweakcn returned HTTP 503.");
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
 
-      await gateway.setMethodResponse(
-        "config.get",
-        configResponse({ theme: "custom", accent: "theme" }, "custom-theme-imported-2"),
-      );
+      await gateway.deferNext("config.patch");
+      const readsBeforeRetry = await gateway.deferNext("config.get");
       await importer.locator("input").fill("https://tweakcn.com/themes/retry-theme");
       await importer.locator("button.primary").click();
       await expectText(importer.locator(".settings-theme-import__meta-value"), "Light Green");
@@ -446,8 +439,26 @@ suite.define(() => {
       const [themePatch] = await gateway.getRequests("config.patch");
       expect(patchPrefs(themePatch!)).toEqual({ theme: "custom", accent: "theme" });
 
+      const readEditorSnapshot = () =>
+        evaluateControlUiContext(
+          page,
+          (application) => application.runtimeConfig.state.configSnapshot,
+        );
+      const saved = {
+        config: { ui: { prefs: { theme: "custom", accent: "theme" } } },
+        hash: "mock-config-hash-1",
+      };
+      expect(await readEditorSnapshot()).toMatchObject({ hash: "custom-theme-invalid-1" });
+      await gateway.resolveDeferred("config.patch");
+      await expect.poll(readEditorSnapshot).toMatchObject(saved);
+      expect((await gateway.getRequests("config.get")).length).toBeLessThanOrEqual(
+        readsBeforeRetry + 1,
+      );
+
       await page.reload();
       await waitForControlUiSettingsTakeover(page);
+      await gateway.waitForRequest("config.get");
+      await expect.poll(readEditorSnapshot).toMatchObject(saved);
       await expectAttribute(page.locator("html"), "data-theme", "custom");
       await expectText(importer.locator(".settings-theme-import__meta-value"), "Light Green");
       expect((await readPersistedSettings(page)).customTheme).toEqual(importedSettings.customTheme);
@@ -518,7 +529,6 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           methodResponses: {
-            // Locale unset: the reported bare empty box came from this state.
             "config.get": configResponse({ theme: "claw" }, "locale-omitted-1"),
             "config.schema": computeBaseConfigSchemaResponse({
               generatedAt: "2026-10-15T00:00:00.000Z",
@@ -531,11 +541,9 @@ suite.define(() => {
         await waitForControlUiSettingsTakeover(page);
         await gateway.waitForRequest("config.get");
 
-        // Appearance → Language still owns the setting.
         const languageRow = settingsRow(page, "Language");
         await expect.poll(() => languageRow.locator("openclaw-select-picker").count()).toBe(1);
 
-        // The generic UI prefs form must not re-render it as a bare text box.
         await page.getByRole("tab", { name: "UI", exact: true }).click();
         const panel = page.locator("#config-section-panel");
         await expect.poll(() => panel.locator(".settings-row").count()).toBeGreaterThan(0);

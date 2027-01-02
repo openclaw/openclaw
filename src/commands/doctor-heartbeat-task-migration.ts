@@ -1,8 +1,8 @@
-/** Doctor-owned migration from heartbeat scratch `tasks:` blocks into cron jobs. */
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
@@ -62,15 +62,18 @@ function resolveHeartbeatTaskMigrationAgents(cfg: OpenClawConfig) {
   }));
 }
 
-/** Reports task blocks still owned by heartbeat scratch without changing them. */
 export async function collectHeartbeatTaskMigrationFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<readonly HealthFinding[]> {
+  const repairCommand = formatRecoveryCommand("openclaw doctor --fix", {
+    ...env,
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+  });
   const MIGRATION_FINDING_DEFAULTS = {
     checkId: "core/doctor/heartbeat-task-cron-migration",
     severity: "warning",
-    fixHint: `Run ${formatCliCommand("openclaw doctor --fix")} to convert heartbeat tasks into automations.`,
+    fixHint: `Run ${repairCommand} to convert heartbeat tasks into automations.`,
   } as const;
   const storePath = resolveCronJobsStorePathFromConfig(cfg, env);
   const findings: HealthFinding[] = [];
@@ -116,7 +119,6 @@ export async function collectHeartbeatTaskMigrationFindings(
   return findings;
 }
 
-/** Converts rows from earlier Doctors even when their source scratch block is already gone. */
 export async function migrateStoredHeartbeatTaskJobs(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -247,7 +249,6 @@ type HeartbeatTaskMigrationCandidate = {
   scratch: NonNullable<CronJobScratchState["scratch"]>;
 };
 
-/** The scratch task blocks the migration converts: valid, inside a heartbeat monitor. */
 async function collectHeartbeatTaskMigrationCandidates(
   cfg: OpenClawConfig,
   storePath: string,
@@ -292,10 +293,6 @@ async function collectHeartbeatTaskMigrationCandidates(
   return { candidates, warnings, inspectionFailed };
 }
 
-/**
- * Read-only: whether {@link maybeMigrateHeartbeatTasksToCron} would convert a task block.
- * Undecidable when a monitor's scratch could not be read; it reads the live state database.
- */
 export async function checkHeartbeatTaskMigrationPending(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;
@@ -315,7 +312,6 @@ export async function checkHeartbeatTaskMigrationPending(params: {
   });
 }
 
-/** Converts valid scratch tasks and removes their source block in one SQLite transaction. */
 export async function maybeMigrateHeartbeatTasksToCron(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;
@@ -348,8 +344,6 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
 
   let snapshot: CronPlanningSnapshot;
   try {
-    // The scratch revisions above are pinned before this async planning read.
-    // Concurrent doctors can therefore plan R together and serialize at commit.
     snapshot = await loadCronPlanningSnapshot(storePath, env);
   } catch (error) {
     const warning = `Could not inspect cron jobs for heartbeat task migration: ${errorMessage(error)}`;
@@ -427,9 +421,6 @@ export async function maybeMigrateHeartbeatTasksToCron(params: {
     );
 
     try {
-      // Session task timestamps live in the per-agent database, so they cannot
-      // join the state-DB commit. They are advisory once cron owns scheduling;
-      // this idempotent cleanup may safely be retried or skipped after a crash.
       await clearLegacyTaskTimestamps({
         agentId: agent.agentId,
         storePath: session.storePath,

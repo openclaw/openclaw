@@ -1,5 +1,9 @@
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
-import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import {
+  CONTROL_UI_BASE_PATH_ATTRIBUTE,
+  CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+  type ControlUiBootstrapConfig,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
   inferBasePathFromPathname,
   normalizeBasePath,
@@ -14,6 +18,15 @@ type WindowWithControlUiBasePath = Window &
     [key: string]: unknown;
   };
 
+export function readDocumentBootstrap(resourceBasePath: string) {
+  const raw = document.documentElement.getAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
+  const config: ControlUiBootstrapConfig | null = raw ? JSON.parse(raw) : null;
+  return typeof config?.basePath === "string" &&
+    normalizeBasePath(config.basePath) === normalizeBasePath(resourceBasePath)
+    ? config
+    : null;
+}
+
 export function resolveControlUiPaths(pathname: string) {
   const windowValue =
     typeof window === "undefined"
@@ -26,7 +39,6 @@ export function resolveControlUiPaths(pathname: string) {
         ? null
         : document.documentElement.getAttribute(CONTROL_UI_BASE_PATH_ATTRIBUTE);
   const resourceBasePath = value === null ? null : normalizeBasePath(value);
-  // Cold slug links use the declared root; known route namespaces can still use root resources.
   const basePath =
     resourceBasePath === "" && pluginSlugCandidate(pathname)
       ? ""
@@ -68,8 +80,6 @@ export function createBrowserHistory(): RouterHistory {
 
   return {
     location: readLocation,
-    // Only app-owned pushes establish a usable back target. history.length also
-    // counts a WebView's initial blank document and cannot prove that boundary.
     push: (location) =>
       window.history.pushState(
         embedded ? { openclawNativeEmbedDepth: nativeEmbedHistoryDepth() + 1 } : {},

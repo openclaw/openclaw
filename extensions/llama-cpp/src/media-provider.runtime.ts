@@ -26,7 +26,6 @@ export async function describeLlamaCppImages(req: ImagesDescriptionRequest) {
     return await describeImagesWithModel(req);
   }
   req.signal?.throwIfAborted();
-  // A managed media route cannot turn into an external endpoint after setup.
   const preparedProvider =
     req.preparedModelRuntime?.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
   const assertDirectLoopback = () => {
@@ -102,10 +101,7 @@ export async function describeLlamaCppImages(req: ImagesDescriptionRequest) {
   const result = await describeImagesWithModelPayloadTransform(
     { ...req, prompt, maxTokens: Math.min(Math.floor(maxTokens), LLAMA_CPP_MEDIA_MAX_TOKENS) },
     (payload, model) => {
-      // Environment proxy routing can change while the shared runtime prepares the model.
       assertDirectLoopback();
-      // A retained runtime may resolve different metadata than the request config.
-      // Validate the final transport target before handing it any image bytes.
       if (
         model.provider !== LLAMA_CPP_PROVIDER_ID ||
         model.id !== req.model ||
@@ -121,8 +117,6 @@ export async function describeLlamaCppImages(req: ImagesDescriptionRequest) {
       if (!request || !Array.isArray(user?.content)) {
         throw new Error("Local media requires the OpenAI image request format.");
       }
-      // GLM-OCR's trained task token belongs beside the image in the user message.
-      // Vision receives the caller's full question through the same image transport.
       return {
         ...request,
         temperature: 0,

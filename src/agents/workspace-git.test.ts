@@ -75,7 +75,6 @@ it("rechecks host authority before initializing a new repository", async () => {
 it("caches workspace Git presentation between observation invalidations", async () => {
   const workspace = tempDirs.make("workspace-git-cache-");
   const listeners: Parameters<typeof directoryObservation.observeOwnedDirectory>[1][] = [];
-  // Native registration may finish after the first read; control that notification for work counts.
   vi.spyOn(directoryObservation, "observeOwnedDirectory").mockImplementation(
     (_directory, listener) => {
       listeners.push(listener);
@@ -196,7 +195,6 @@ it.for(["native", "named-change"] as const)(
       void expected.promise.catch(() => undefined);
     }
     await fs.promises.writeFile(path.join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
-    // A platform may report this membership transition as a named content change.
     if (controlled) {
       for (const listener of metadataListeners) {
         listener("HEAD", "change");

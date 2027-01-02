@@ -11,15 +11,12 @@ export type ControlUiRpcRecord = {
   params?: unknown;
   frameBytes: number;
   payloadBytes: number;
-  /** Serialized field values, excluding their keys and enclosing punctuation. */
   payloadFieldBytes: Record<string, number>;
-  /** Top-level payload arrays; "$" denotes an array payload itself. */
   payloadArrayCounts: Record<string, number>;
   parseMs: number;
   parseCalls: number;
   applyMs: number;
   listenerCalls: number;
-  /** End of synchronous listeners to the next MessageChannel task, not CPU time. */
   microtaskSettleMs?: number;
   requestAtMs?: number;
   requestPhase?: string;
@@ -34,15 +31,6 @@ declare global {
   }
 }
 
-/**
- * Synthetic-only browser instrumentation, serialized with page.addInitScript.
- * Metadata needs its own untimed parse/serialization, so instrument both sides of
- * a comparison alike. Only the application's parse of the delivered frame counts
- * toward parseMs. applyMs covers synchronous message listeners, not async work,
- * rendering or paint. The settle marker includes microtasks and scheduling delay;
- * other queued work can extend it. Binary frames and onmessage handlers are not
- * timed: the Control UI protocol uses text frames and addEventListener.
- */
 export function installControlUiRpcObserver() {
   if (window.openclawRpcPayloads) {
     return;
@@ -122,7 +110,6 @@ export function installControlUiRpcObserver() {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols);
       this.socketId = ++nextSocketId;
-      // Registered first, and directly on the native owner, outside the timers.
       super.addEventListener("message", (event: MessageEvent<unknown>) => {
         if (typeof event.data !== "string") {
           return;
@@ -175,7 +162,6 @@ export function installControlUiRpcObserver() {
         atMs: performance.now(),
         id: typeof frame.id === "string" ? frame.id : undefined,
         method: typeof frame.method === "string" ? frame.method : undefined,
-        // Never retain authentication material, even in a synthetic capture.
         params: frame.method === "connect" ? "[redacted]" : frame.params,
         frameBytes: encoder.encode(data).byteLength,
         ...payloadShape(frame.method === "connect" ? undefined : frame.params),
@@ -189,7 +175,6 @@ export function installControlUiRpcObserver() {
         this.requests.set(record.id, record);
       }
       try {
-        // Keep outgoing census work out of the client-observed round trip.
         record.atMs = performance.now();
         super.send(data);
       } catch (error) {

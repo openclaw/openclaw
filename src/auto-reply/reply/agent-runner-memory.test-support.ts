@@ -2,6 +2,7 @@ import type { PreparedAgentRunAdmission } from "../../agents/admitted-run-contex
 import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
 import { createAssistantErrorTranscript } from "../../agents/assistant-error-transcript.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { ensureSelectedAgentHarnessPlugin } from "../../agents/harness/runtime-plugin.js";
 import type { ModelFallbackAttemptProvenance } from "../../agents/model-fallback.types.js";
@@ -73,7 +74,6 @@ export async function seedMemoryAccountingTranscript(
   if (newUser) {
     transcript.appendMessage({ ...user, content: "Save my own notes", timestamp: 3 });
   }
-  // The bounded case loses the original turn marker across this tail.
   for (let index = 0; index < customTail; index += 1) {
     transcript.appendCustomEntry("fixture-tail", { index });
   }
@@ -81,7 +81,6 @@ export async function seedMemoryAccountingTranscript(
 
 type FileFlushPlan = Extract<MemoryFlushPlan, { relativePath: string }>;
 
-/** File-arm fixture shared by the runner's flush scenarios. */
 export function createMemoryFlushPlan(): FileFlushPlan {
   return {
     softThresholdTokens: 4_000,
@@ -93,7 +92,6 @@ export function createMemoryFlushPlan(): FileFlushPlan {
   };
 }
 
-/** Override a file-arm fixture without admitting incompatible tools-arm fields. */
 export function createModifiedMemoryFlushPlan(overrides: Partial<FileFlushPlan>): MemoryFlushPlan {
   return { ...createMemoryFlushPlan(), ...overrides };
 }
@@ -147,6 +145,7 @@ export async function runSelectedMemoryModel({ provider, model, run }: ModelFall
 export function createMemoryRunEntryMockImplementation(deps: {
   runWithModelFallback: (params: ModelFallbackParams) => Promise<unknown>;
   ensureSelectedAgentHarnessPlugin: typeof ensureSelectedAgentHarnessPlugin;
+  observeMeteredPhase?: (phase: string) => void;
 }) {
   return async (params: Parameters<typeof runEmbeddedAgentEntry<EmbeddedAgentRunResult>>[0]) => {
     const assistantErrorTranscript = createAssistantErrorTranscript();
@@ -183,6 +182,7 @@ export function createMemoryRunEntryMockImplementation(deps: {
           plan: {} as never,
           assistantErrorTranscript,
           classifyResult: () => undefined,
+          observeMeteredPhase: deps.observeMeteredPhase,
           allowTransientCooldownProbe: options.allowTransientCooldownProbe,
           isFinalFallbackAttempt: options.isFinalFallbackAttempt,
           isFallbackRetry: false,
@@ -210,6 +210,7 @@ export function createMemoryRunEntryMockImplementation(deps: {
 }
 
 export type EmbeddedAgentParams = {
+  onExecutionPhase?: RunEmbeddedAgentInternalParams["onExecutionPhase"];
   sessionId?: string;
   sessionKey?: string;
   sessionPersistence?: "detached";

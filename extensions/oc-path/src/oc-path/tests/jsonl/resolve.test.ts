@@ -1,4 +1,3 @@
-// OC Path tests cover resolve plugin behavior.
 import { describe, expect, it } from "vitest";
 import { findOcPaths } from "../../find.js";
 import { parseJsonl } from "../../jsonl/parse.js";
@@ -32,18 +31,12 @@ describe("resolveJsonlOcPath", () => {
 });
 
 describe("resolveJsonlToUniversal — file-relative line metadata (regression)", () => {
-  // Regression: surfaced via the openclaw-path CLI scenario run on
-  // a multi-line session.jsonl. Every match returned `line: 1`
-  // because the inside-line jsonc parser numbers from 1 within each
-  // line's bytes; the universal resolve was preferring that local
-  // number over the JsonlLine's file-relative line.
-
   const logLocal = [
-    '{"event":"start"}', // line 1
-    '{"event":"step","n":1}', // line 2
-    '{"event":"step","n":2}', // line 3
-    '{"event":"end"}', // line 4
-    "", // line 5 (blank)
+    '{"event":"start"}',
+    '{"event":"step","n":1}',
+    '{"event":"step","n":2}',
+    '{"event":"end"}',
+    "",
   ].join("\n");
 
   it("findOcPaths over wildcard surfaces correct file-relative lines", () => {

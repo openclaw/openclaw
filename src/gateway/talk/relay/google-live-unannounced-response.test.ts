@@ -15,7 +15,6 @@ type WireFrame = {
   toolResponse?: { functionResponses?: { id?: string; willContinue?: boolean }[] };
 };
 
-// Only the remote peer is replaced. The Google plugin, the pinned SDK and the relay run as shipped.
 async function listenForGoogleLive() {
   const claim = await acquireTestPortBlock({ offsets: [0] });
   const server = new WebSocketServer({ host: "127.0.0.1", port: claim.port });
@@ -62,8 +61,6 @@ describe("Google Live through the talk realtime relay", () => {
   const createRelay = useRelayFixtures();
   afterEach(() => vi.unstubAllEnvs());
 
-  // Frame order as recorded from gemini-3.8-live on 2026-12-06: the consult tool call ends the
-  // question's turn, then Live speaks a filler and later the answer as plain serverContent.
   it("keeps the session when Live speaks after turnComplete while a consult is pending", async () => {
     const wire = await listenForGoogleLive();
     const broadcastToConnIds = vi.fn<(event: string, payload: RelayPayload) => void>();
@@ -82,7 +79,6 @@ describe("Google Live through the talk realtime relay", () => {
       payloads("transcript")
         .filter((payload) => payload.role === "assistant" && payload.final === true)
         .map((payload) => ({ text: payload.text, turnId: payload.talkEvent?.turnId }));
-    // Every wait fails on a relay error first, so a closed session reports its cause.
     const settled = (assertion: () => void) =>
       vi.waitFor(() => {
         expect(payloads("error")).toEqual([]);
@@ -143,7 +139,6 @@ describe("Google Live through the talk realtime relay", () => {
     });
     const callId = payloads("toolCall")[0]?.callId as string;
 
-    // No microphone frame arrived since the turn ended; nothing on the wire announces this turn.
     speak("Let me check that for you.");
     await settled(() => {
       expect(spoken()).toHaveLength(1);

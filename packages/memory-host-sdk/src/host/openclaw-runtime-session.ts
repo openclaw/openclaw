@@ -1,9 +1,9 @@
-// Session/runtime facade for memory transcript helpers.
 import path from "node:path";
 import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { cloneEnvWithPlatformSemantics } from "../../../../src/config/config-env-vars.js";
 import { readTranscriptStatsSync as readAccessorTranscriptStatsSync } from "../../../../src/config/sessions/session-accessor.js";
 import type { SessionTranscriptReadScope } from "../../../../src/config/sessions/session-accessor.types.js";
+import type { SessionActorMemoryCorpusReads } from "../../../../src/config/sessions/session-actor-memory-corpus-contract.js";
 import { withSessionActorStorage } from "../../../../src/config/sessions/session-actor-storage-acquisition.js";
 import type { SelectedSessionActorStorageBinding } from "../../../../src/config/sessions/session-actor-storage-binding.js";
 import { warnPluginSdkDeprecation } from "../../../../src/plugins/sdk-deprecation.js";
@@ -11,6 +11,7 @@ import { createLazyRuntimeMethodBinder } from "../../../../src/shared/lazy-runti
 import { captureMemoryOwner } from "./session-memory-authority.js";
 
 export { readAccessorTranscriptStatsSync as readTranscriptStatsSync };
+export { assertTranscriptSyncAccess } from "../../../../src/config/sessions/transcript-host-access.js";
 export { readTranscriptStatsAsync } from "../../../../src/config/sessions/session-transcript-stats.js";
 export { warnPluginSdkDeprecation };
 export { readRestoredSessionTranscript } from "../../../../src/config/sessions/session-cold-storage-read.js";
@@ -24,7 +25,6 @@ export type SessionEntrySnapshot = NonNullable<
   >
 >;
 
-/** Capture the memory namespace once; reads never create a missing owner or session. */
 export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) {
   const namespace = captureMemoryOwner(scope);
   if (!namespace) {
@@ -58,39 +58,29 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
     sessionKey: scope.sessionKey,
   };
   return {
-    memoryEntry(
-      absPath: string,
-      options: import("./session-files.js").BuildSessionEntryOptions,
-      sink: import("./session-entry-render.js").SessionEntryRenderSink,
-    ) {
-      return read(async (memory) => {
-        const { buildSessionEntryFromSnapshot } = await import("./session-files.js");
+    memoryEntry<T>(
+      includeMessages: boolean,
+      consume: (
+        snapshot: NonNullable<SessionActorMemoryCorpusReads["session.memory.entry"]["output"]>,
+        source: { agentId: string; storePath: string },
+        assertCurrent: () => void,
+      ) => Promise<T>,
+    ): Promise<T | null> {
+      return read<T | null>(async (memory) => {
         const snapshot = await memory.actor.storage.read(
           {
             type: "session.memory.entry",
-            input: { ...selection, includeMessages: Boolean(options.onTranscriptMessage) },
+            input: { ...selection, includeMessages },
           },
           memory.authority,
         );
         if (!snapshot) {
           return null;
         }
-        return buildSessionEntryFromSnapshot(
-          absPath,
-          {
-            ...options,
-            agentId: memory.agentId,
-            storePath: memory.path,
-            sessionId: snapshot.sessionId,
-            sessionKey: snapshot.sessionKey,
-          },
-          snapshot,
-          // A plugin callback is a disclosure effect; use the captured actor's live permission.
-          () => {
-            memory.actor.snapshot(memory.authority);
-          },
-          sink,
-        );
+        const source = { agentId: memory.agentId, storePath: memory.path };
+        return await consume(snapshot, source, () => {
+          memory.actor.snapshot(memory.authority);
+        });
       }, null);
     },
     memoryResetRecall() {
@@ -106,7 +96,6 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
   };
 }
 
-/** Keep worker launch machinery behind the memory host's existing lazy runtime bridge. */
 const bindTranscriptRead = createLazyRuntimeMethodBinder(
   () => import("../../../../src/config/sessions/session-transcript-read-worker-runtime.js"),
 );
@@ -139,15 +128,12 @@ export {
 } from "../../../../src/plugin-sdk/session-store-runtime.js";
 export { onSessionTranscriptUpdate } from "../../../../src/sessions/transcript-events.js";
 
-/** Extracts the agent id from a canonical `agents/<id>/sessions` directory path. */
 export function extractAgentIdFromSessionsDir(sessionsDir: string): string | null {
   const parts = path.normalize(path.resolve(sessionsDir)).split(path.sep).filter(Boolean);
   const sessionsSegment = parts.at(-1);
   const agentId = parts.at(-2);
   const agentsSegment = parts.at(-3);
   const isWindows = process.platform === "win32";
-  // Windows preserves path casing while matching canonical segments without it.
-  // Reject malformed ids before normalization to prevent cross-agent aliasing.
   if (
     !sessionsSegment ||
     !agentId ||
@@ -161,7 +147,6 @@ export function extractAgentIdFromSessionsDir(sessionsDir: string): string | nul
   return isWindows ? normalizeAgentId(agentId) : agentId;
 }
 
-/** Finds the nearest canonical sessions owner without escaping its directory. */
 export function extractAgentIdFromSessionPath(absPath: string): string | null {
   let currentDir = path.dirname(path.resolve(absPath));
   while (true) {
@@ -170,8 +155,6 @@ export function extractAgentIdFromSessionPath(absPath: string): string | null {
       (process.platform === "win32" ? currentSegment.toLowerCase() : currentSegment) === "sessions";
     if (isSessionsDir) {
       const agentId = extractAgentIdFromSessionsDir(currentDir);
-      // Nested transcript folders may also be named `sessions`; only a
-      // canonical agents/<id>/sessions ancestor establishes ownership.
       if (agentId) {
         return agentId;
       }

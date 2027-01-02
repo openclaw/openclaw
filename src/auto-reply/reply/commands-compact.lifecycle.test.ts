@@ -1,5 +1,5 @@
-// Tests compact-command authority and settlement through the real session controller.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -343,12 +343,7 @@ describe("handleCompactCommand lifecycle authority", () => {
         host?.onCommitted?.({
           sessionId: "successor-session",
           sessionFile: params.sessionFile,
-          sessionTarget: {
-            agentId: "main",
-            sessionId: "successor-session",
-            sessionKey: "agent:main:main",
-            storePath,
-          },
+          sessionTarget: mainSessionTarget("successor-session", "agent:main:main", storePath),
           entry: { ...initial, sessionId: "successor-session" },
           previousSessionId: initial.sessionId,
         });
@@ -381,6 +376,86 @@ describe("handleCompactCommand lifecycle authority", () => {
           ? { compacted: false, reason: "session accounting failed" }
           : { compacted: true, tokensAfter: 321 },
       );
+    },
+  );
+
+  it.each([
+    {
+      selection: "200k",
+      stored: 1_000_000,
+      live: 1_000_000,
+      configured: undefined,
+      budget: 200_000,
+    },
+    { selection: "200k", stored: 50_000, live: 0, configured: undefined, budget: 200_000 },
+    { selection: "200k", stored: 1_000_000, live: 120_000, configured: undefined, budget: 120_000 },
+    { selection: "200k", stored: 1_000_000, live: 1_000_000, configured: 90_000, budget: 90_000 },
+    { selection: "1m", stored: 200_000, live: 1_000_000, configured: undefined, budget: 1_000_000 },
+    {
+      selection: undefined,
+      stored: 200_000,
+      live: 1_000_000,
+      configured: undefined,
+      budget: 1_000_000,
+    },
+  ])(
+    "caps manual compaction at $budget for $selection with $stored cached",
+    async ({ selection, stored, live, configured, budget }) => {
+      const model = "claude-opus-5-6";
+      const provider = "anthropic";
+      vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: false });
+      await handleCompactCommand(
+        buildLifecycleParams({
+          cfg: {
+            commands: { text: true },
+            channels: { whatsapp: { allowFrom: ["*"] } },
+            models: configured
+              ? {
+                  providers: {
+                    anthropic: {
+                      baseUrl: "https://api.anthropic.com",
+                      models: [
+                        {
+                          id: model,
+                          name: model,
+                          reasoning: false,
+                          input: ["text"],
+                          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                          contextWindow: 1_000_000,
+                          maxTokens: 8192,
+                          contextTokens: configured,
+                        },
+                      ],
+                    },
+                  },
+                }
+              : undefined,
+          },
+          provider,
+          model,
+          contextTokens: live,
+          sessionEntry: {
+            sessionId: "window-session",
+            updatedAt: 1,
+            contextWindow: selection,
+            contextTokens: stored,
+          },
+          thinkingCatalog: [
+            {
+              provider,
+              id: model,
+              contextWindow: 1_000_000,
+              contextWindowDefault: "1m",
+              contextWindows: [
+                { id: "200k", label: "200K", contextWindow: 200_000 },
+                { id: "1m", label: "1M", contextWindow: 1_000_000 },
+              ],
+            },
+          ],
+        }),
+        true,
+      );
+      expect(requireCompactEmbeddedAgentSessionCall().contextTokenBudget).toBe(budget);
     },
   );
 

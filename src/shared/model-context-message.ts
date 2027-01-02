@@ -7,8 +7,6 @@ import {
   markOwnedTranscriptPayload,
 } from "./transcript-payload-ownership.js";
 
-// Native replay retains the exact submitted prompt. Model-context consumers already
-// have its visible content; copying this storage-only payload duplicates the prompt.
 export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = ["upstreamUserText"] as const;
 
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
@@ -49,7 +47,6 @@ export function stripToolResultDetails(messages: unknown[]): unknown[] {
   return touched ? out : messages;
 }
 
-/** A transient view; evidence and persistence readers must retain the original messages. */
 export function projectModelContextMessages(
   messages: AgentMessage[],
   onFreshMetadata?: (metadata: Record<string, unknown>) => void,
@@ -74,7 +71,6 @@ export function projectModelContextMessages(
     for (const key of MODEL_CONTEXT_PRIVATE_METADATA_KEYS) {
       delete projected[key];
     }
-    // This mutable envelope belongs only to this projection, never to its source or cache.
     onFreshMetadata?.(projected);
     output.push({ ...record, __openclaw: projected });
   }

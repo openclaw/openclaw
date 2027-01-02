@@ -29,7 +29,7 @@ async function startSignIn(page: Page, context: BrowserContext, held: string) {
   await openModelSetup(page);
   const [reserved] = await Promise.all([
     context.waitForEvent("page"),
-    page.locator('[data-auth-choice="openrouter-oauth"] button').click(),
+    page.locator('button[data-auth-choice="openrouter-oauth"]').click(),
   ]);
   expect(reserved.url()).toBe("about:blank");
   await gateway.waitForRequest(held);
@@ -71,7 +71,6 @@ suite.define(() => {
       });
       await notice.waitFor();
 
-      // The admitted wizard resumes; its URL stays reachable without the closed tab.
       await gateway.setOnline(true);
       await gateway.waitForRequest("wizard.next", { after: 1 });
       await gateway.deferNext("wizard.next", { answer: { stepId: "browser-note" } });

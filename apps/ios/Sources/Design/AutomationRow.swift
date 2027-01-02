@@ -11,7 +11,7 @@ struct AutomationRow: View {
                 .foregroundStyle(OpenClawBrand.textSecondary).frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: self.job.displayName ?? self.job.name).font(OpenClawType.body)
-                    .foregroundStyle(Color.primary)
+                    .foregroundStyle(Color.primary).lineLimit(2)
                 if let detail = self.detail {
                     Text(detail).font(OpenClawType.footnote)
                 }

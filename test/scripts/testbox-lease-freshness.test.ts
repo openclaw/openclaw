@@ -7,6 +7,7 @@ import {
   recordTestboxLeaseFreshness,
 } from "../../scripts/testbox-lease-freshness.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let fixture: ReturnType<typeof createLeaseFixture>;
@@ -224,11 +225,7 @@ it("allows operator one-shots and requires a task label to keep and reuse them",
 
 function createLeaseFixture() {
   const root = tempDirs.make("openclaw-testbox-freshness-");
-  const write = (file: string, content: string) => {
-    const target = join(root, file);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, content);
-  };
+  const { write } = fixtureFiles(root);
   const env = {
     ...process.env,
     GIT_CONFIG_GLOBAL: "/dev/null",

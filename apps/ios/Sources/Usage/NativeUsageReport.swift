@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 
 /// Read projections of the existing sessions.usage and usage.status responses.
 struct NativeUsageReport: Decodable, Sendable {
@@ -201,14 +202,15 @@ struct NativeUsageModelCatalog: Decodable, Sendable {
 
     let models: [Model]
 
-    /// Names by `provider/id` and by bare ID. An entry whose name is blank or repeats its ID adds nothing.
-    var names: [String: String] {
-        self.models.reduce(into: [:]) { names, model in
-            guard let name = model.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-                  name != model.id else { return }
-            if let provider = model.provider { names[provider + "/" + model.id] = name }
-            if names[model.id] == nil { names[model.id] = name }
+    var names: [String: [OpenClawChatModelChoice]] {
+        let choices = self.models.map { model in
+            OpenClawChatModelChoice(
+                modelID: model.id,
+                name: model.name ?? model.id,
+                provider: model.provider ?? "",
+                contextWindow: nil)
         }
+        return Dictionary(grouping: choices) { ChatModelDisplayName.bareID($0.modelID) }
     }
 }
 

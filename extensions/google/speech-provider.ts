@@ -6,13 +6,18 @@ import type {
   SpeechProviderPlugin,
   SpeechSynthesisRequest,
 } from "openclaw/plugin-sdk/speech-core";
-import { createSpeechDirectiveParser, retryAsync } from "openclaw/plugin-sdk/speech-provider";
+import {
+  createSpeechDirectiveParser,
+  resolveSpeechModelApiKey,
+  retryAsync,
+} from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
+import { GOOGLE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   assertSupportedGoogleTtsModel,
   DEFAULT_GOOGLE_TTS_MODEL,
@@ -24,6 +29,10 @@ import {
   normalizeGoogleTtsModel,
   normalizeGoogleTtsVoiceName,
 } from "./speech-models.js";
+import {
+  DEFAULT_GOOGLE_API_BASE_URL,
+  normalizeGoogleGenerativeAiBaseUrl,
+} from "./src/google-api-base-url.js";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 type GoogleTtsDialogueSpeaker = {
@@ -64,10 +73,6 @@ function readGoogleTtsSpeakers(value: unknown): GoogleTtsDialogueSpeaker[] | und
   return speakers;
 }
 
-// Only the two configured speaker names start a turn, with or without whitespace after the
-// colon ("Puck: Hello" and "Puck:Hello" both count). Every other line, including ordinary
-// colon-prefixed prose such as "Budget: 10 dollars" or an unconfigured "Alice: Hi", is spoken as
-// part of the current turn. Text before the first label is spoken by the first speaker.
 function splitGoogleTtsDialogue(
   text: string,
   speakers: readonly GoogleTtsDialogueSpeaker[],
@@ -85,7 +90,6 @@ function splitGoogleTtsDialogue(
     if (labeled && speaker && names.has(speaker)) {
       const spoken = labeled[2]?.trim();
       if (!spoken) {
-        // A bare "Puck:" line carries no words for this speaker.
         continue;
       }
       if (turns.length === 0 && lead.length > 0) {
@@ -112,9 +116,6 @@ function splitGoogleTtsDialogue(
   return turns;
 }
 
-// Google's 3.8 prompting guidance keeps `style` to delivery direction: speaker labels go in
-// the structured `speaker` field and voice identity comes from the selected voice, so
-// speaker and persona names are never folded into the style text.
 function composeGoogleInteractionsSpeechStyle(
   parts: Array<string | undefined>,
 ): string | undefined {
@@ -320,16 +321,26 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "cfg" | "agentDir" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
   const config = readGoogleTtsProviderConfig(req.providerConfig);
   const overrides = readGoogleTtsOverrides(req.providerOverrides);
-  const apiKey = resolveGoogleTtsApiKey({
-    cfg: req.cfg,
-    providerConfig: config,
-  });
+  const modelBaseUrl =
+    normalizeGoogleGenerativeAiBaseUrl(req.cfg?.models?.providers?.google?.baseUrl) ??
+    DEFAULT_GOOGLE_API_BASE_URL;
+  const speechBaseUrl = normalizeGoogleGenerativeAiBaseUrl(config.baseUrl) ?? modelBaseUrl;
+  const apiKey =
+    config.apiKey ??
+    (await resolveSpeechModelApiKey({
+      cfg: req.cfg,
+      provider: "google",
+      agentDir: req.agentDir,
+      baseUrl: speechBaseUrl,
+      modelBaseUrl,
+    })) ??
+    resolveGoogleEnvApiKey();
   if (!apiKey) {
     throw new Error("Google API key missing");
   }
@@ -339,7 +350,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
   const params = {
     text: req.text,
     apiKey,
-    baseUrl: config.baseUrl ?? normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl),
+    baseUrl: speechBaseUrl,
     request: sanitizeConfiguredModelProviderRequest(req.cfg?.models?.providers?.google?.request),
     model: normalizeGoogleTtsModel(overrides.model ?? config.model),
     voiceName: normalizeGoogleTtsVoiceName(overrides.voiceName ?? config.voiceName),
@@ -413,7 +424,6 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
         }
         interactionsBody = {
           model: params.model,
-          // Interactions stores requests by default (55 days paid / 1 day free); TTS is stateless.
           store: false,
           input: [{ type: "user_input", content }],
           response_format: {
@@ -432,9 +442,6 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
                 },
               }
             : {
-                // Single-voice requests keep the array form. Google only accepts a per-speaker voice
-                // map for two-speaker dialogue (live probe 2026-09-28: one entry is rejected with
-                // HTTP 400), so a lone speaker label travels in speech_metadata.speaker.
                 speech_config: [{ voice: params.voiceName }],
               },
         };
@@ -475,6 +482,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
               },
             },
         timeoutMs: params.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         pinDns: false,
         allowPrivateNetwork,
@@ -581,7 +589,6 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         : { model: normalizeGoogleTtsModel(params.modelId) }),
     }),
     listVoices: async () => GOOGLE_PREBUILT_VOICES.map((voice) => ({ id: voice, name: voice })),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     prepareSynthesis: (ctx) => {
@@ -590,13 +597,9 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
       const model = normalizeGoogleTtsModel(overrides.model ?? config.model);
       assertSupportedGoogleTtsModel(model);
       if (isGoogleInteractionsTtsModel(model)) {
-        // Gemini 3.8 speaks the transcript verbatim; the persona label is not delivery style.
         if (!isOpenClawGoogleAudioProfilePrompt(ctx.text)) {
           return undefined;
         }
-        // The wrapper emits the delimiter as its own line after a blank line and the transcript is
-        // always the last section, so the first structural delimiter wins. A later "### TRANSCRIPT"
-        // inside the spoken text is content, not structure.
         const match = /\n\n### TRANSCRIPT(?:\n|$)/u.exec(ctx.text);
         if (!match) {
           return undefined;
@@ -637,26 +640,26 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
     },
     synthesize: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);
-      if (req.target === "voice-note") {
+      const voiceCompatible = req.target === "voice-note";
+      // Only file playback follows the profile. Direct non-file synthesis keeps
+      // its container, and the telephony entry point below returns raw PCM.
+      const outputFormat =
+        req.target === "audio-file"
+          ? GOOGLE_SPEECH_DEFAULTS.outputFormat
+          : voiceCompatible
+            ? "opus"
+            : "wav";
+      let audioBuffer = wrapPcm16MonoToWav(pcm);
+      if (outputFormat === "opus") {
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
-        return {
-          audioBuffer: await transcodeAudioBufferToOpus({
-            audioBuffer: wrapPcm16MonoToWav(pcm),
-            inputExtension: "wav",
-            tempPrefix: "tts-google-",
-            timeoutMs: req.timeoutMs,
-          }),
-          outputFormat: "opus",
-          fileExtension: ".opus",
-          voiceCompatible: true,
-        };
+        audioBuffer = await transcodeAudioBufferToOpus({
+          audioBuffer,
+          inputExtension: "wav",
+          tempPrefix: "tts-google-",
+          timeoutMs: req.timeoutMs,
+        });
       }
-      return {
-        audioBuffer: wrapPcm16MonoToWav(pcm),
-        outputFormat: "wav",
-        fileExtension: ".wav",
-        voiceCompatible: false,
-      };
+      return { audioBuffer, outputFormat, fileExtension: `.${outputFormat}`, voiceCompatible };
     },
     synthesizeTelephony: async (req) => {
       const pcm = await synthesizeConfiguredGoogleTts(req);

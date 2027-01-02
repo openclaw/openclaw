@@ -17,8 +17,6 @@ import {
   tempDirs,
 } from "./crabbox-worker-warm-image.test-support.js";
 
-// Only the parent clock is virtual: the real SDK owns a child that exits when released.
-// Poll inside the child: filesystem notifications can miss the atomic release rename.
 const HELD_STOP = `
   const fs = require("node:fs");
   const marker = process.argv[1];
@@ -195,7 +193,6 @@ it.each(["destroy", "dispose", "inspection loss"] as const)(
       if (argv[1] === "heartbeat") {
         heartbeatSignal = options.signal;
         heartbeatStarted.resolve();
-        // Abort requests termination; the command runner still owns child settlement.
         return finishHeartbeat.promise.then(() => commandResult());
       }
       if (argv[1] === "inspect" && !recognized) {
@@ -306,7 +303,6 @@ it.each([
   } finally {
     fs.writeFileSync(`${marker}.tmp`, String(exitCode));
     fs.renameSync(`${marker}.tmp`, marker);
-    // Drain the SDK's process-tree settlement even when the baseline killed the child.
     await vi.advanceTimersByTimeAsync(10_000);
     await operation;
     vi.useRealTimers();

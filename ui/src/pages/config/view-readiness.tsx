@@ -86,7 +86,6 @@ export function ConfigReadBoundary(props: {
   let retryFocus: { region: HTMLElement; href: string } | undefined;
   const configResult = createMemo(() => props.config.configRead ?? undefined);
   const configReady = () => {
-    // Loaded drafts and publication recovery retain the owner's editor interlocks.
     if (!props.config.configLoaded && !props.config.configRecoveryError) {
       const result = configResult();
       if (result?.ok === false) {
@@ -102,7 +101,13 @@ export function ConfigReadBoundary(props: {
     >
       <Show
         when={props.displayReady || props.config.connected || props.config.configLoaded}
-        fallback={<SettingsUnavailable message={t("configView.readDisconnected")} />}
+        fallback={
+          props.config.configReadAccess === "connecting" ? (
+            (props.fallback ?? <ConfigReadLoading message={t("common.loading")} />)
+          ) : (
+            <SettingsUnavailable message={t("configView.readDisconnected")} />
+          )
+        }
       >
         <Show
           when={props.displayReady}
@@ -174,7 +179,6 @@ export function ConfigReadBoundary(props: {
   );
 }
 
-/** Keep section controls mounted while their shared config owner loads or retries. */
 export function ConfigReadStatus(props: { config: ConfigReadState }) {
   const loading = () => <SettingsLoadingSkeleton rows={2} />;
   return (

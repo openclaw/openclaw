@@ -30,10 +30,9 @@ export type WorkshopMutationContext = {
   actor: WorkshopActor;
   sessionKey?: string;
   runId?: string;
-  /** Selected Undo anchor, revalidated after the target's lock is acquired. */
   undoReviewChange?: { runId: string; id: string };
-  /** Throws once the caller lost write authority; checked under the skill locks before any write. */
   assertLive?: () => void;
+  onInstructions?: (bytes: string | Buffer | null) => void;
 };
 
 const skillLocks = new KeyedAsyncQueue();
@@ -49,8 +48,6 @@ async function hasRecentSkillChange(
     return recorded > cutoffMs;
   }
 
-  // Older stores may already have evicted the successful removal from the public feed.
-  // Its before-image alone also exists for a revoked edit; require an actual missing file.
   const recentRemovals = (await listVersions(paths.versionsDir)).filter(
     (version) => version.createdAtMs > cutoffMs && version.action === "remove_file",
   );
@@ -68,7 +65,6 @@ async function hasRecentSkillChange(
   return false;
 }
 
-/** Sorted acquisition keeps overlapping multi-skill mutations from deadlocking. */
 async function withSkillLocks<T>(keys: readonly string[], run: () => Promise<T>): Promise<T> {
   const [first, ...rest] = [...new Set(keys)].toSorted((a, b) => a.localeCompare(b));
   return first === undefined
@@ -82,7 +78,6 @@ export function firstReviewChangeForCurrentSkill(
   reviewChangeIds: ReadonlySet<string>,
 ): WorkshopChange | undefined {
   let first: WorkshopChange | undefined;
-  // Newest first. An independent create separates this skill from an earlier one of the same name.
   for (const row of feed) {
     if (row.skillName !== name) {
       continue;
@@ -98,7 +93,7 @@ export function firstReviewChangeForCurrentSkill(
 
 export type ApplySkillMutation = (
   paths: MutationPaths,
-) => Promise<{ summary: string; versionId?: string }>;
+) => Promise<{ summary: string; versionId?: string; changeId?: string }>;
 
 export function prepareSkillMutation(
   ctx: WorkshopMutationContext,
@@ -126,22 +121,18 @@ export function prepareSkillMutation(
       }
     }
     let change: WorkshopChange | undefined;
-    // The host refreshes discovery, then the change is recorded, then skill_changed observers hear.
     await commitSkillChange({
       config: ctx.config,
       agentId: ctx.agentId,
       skillName: name,
       apply: async () => {
-        // Checked at lock time to skip needless work, and again right before each file effect.
         const applied = await apply({ ...paths, assertLive: () => ctx.assertLive?.() });
         await pruneVersions(paths.versionsDir);
         return applied;
       },
-      // The change log is written after discovery refresh, so a failed record never leaves a
-      // committed skill undiscovered.
-      beforeDispatch: async ({ summary, versionId }) => {
+      beforeDispatch: async ({ summary, versionId, changeId }) => {
         change = {
-          id: randomUUID(),
+          id: changeId ?? randomUUID(),
           agentId: ctx.agentId,
           skillName: name,
           action,
@@ -162,6 +153,8 @@ export function prepareSkillMutation(
   };
   return {
     commit: () => withSkillLocks(lockKeys, commit),
+    decide: <T>(check: (save: typeof commit) => Promise<T>) =>
+      withSkillLocks(lockKeys, () => check(commit)),
     commitIfInactiveSince: (cutoffMs: number) =>
       withSkillLocks(lockKeys, async () => {
         if (await hasRecentSkillChange(ctx, name, paths, cutoffMs)) {

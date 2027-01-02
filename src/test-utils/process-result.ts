@@ -1,6 +1,5 @@
 import type { SpawnResult } from "../process/exec-result.js";
 
-// Keep command doubles shaped like the real process helper.
 export function createCommandResult(overrides: Partial<SpawnResult> = {}): SpawnResult {
   return {
     stdout: "",

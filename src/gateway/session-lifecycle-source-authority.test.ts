@@ -22,6 +22,7 @@ import { captureSessionEntrySourceAssertion } from "../config/sessions/session-e
 import {
   composePreparedOnlySessionSource,
   composeSessionSourceAssertion,
+  runWithSessionSourceScope,
 } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
@@ -224,7 +225,6 @@ it("reuses the eager write through chat while persisting the remapped terminal r
 it("settles terminal bookkeeping after its source authority no longer admits work", async () => {
   const fixture = await sourceFixture("changed");
   try {
-    // A yielded checkpoint needs a resume write; an already-running start is a no-op.
     const replacement = {
       ...fixture.entry,
       endedAt: 1_500,
@@ -295,6 +295,33 @@ it("writes cross-store patches in the worker and refuses a source revoked before
   }
 });
 
+it.each(["before", "during"])(
+  "honors cancellation %s a prepared request operation",
+  async (when) => {
+    const controller = new AbortController();
+    const prepared = async () => ({ checks: [], assertCurrent() {} });
+    const guard = Object.assign(() => {}, {
+      prepareSessionSource: prepared,
+      prepareSessionSourceScope: prepared,
+    });
+    const authority = readGatewayRequestMutationAuthority({
+      req: { type: "req", id: "edit", method: "sessions.goal.update" },
+      client: null,
+      signal: controller.signal,
+      sessionMutationCommitGuard: guard,
+    });
+    const reason = new Error("request cancelled");
+    const run = vi.fn(async () => controller.abort(reason));
+    if (when === "before") {
+      controller.abort(reason);
+    }
+    await expect(runWithSessionSourceScope(authority.assertLifetimeCurrent, run)).rejects.toBe(
+      reason,
+    );
+    expect(run).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+  },
+);
+
 it("keeps an admitted tool caller's source preparation through in-process Stop authority", async () => {
   expect(isMainThread).toBe(true);
   const fixture = await sourceFixture("in-process-stop-source");
@@ -327,7 +354,6 @@ it("keeps an admitted tool caller's source preparation through in-process Stop a
         operatorRoleActor: { kind: "system" },
         scopes: ["operator.write"],
       });
-      // Dispatch carries the actual captured caller through its composed host guard.
       const sessionMutationCommitGuard = composeSessionSourceAssertion([assertCallerCurrent]);
       const req = {
         type: "req" as const,
@@ -356,7 +382,6 @@ it("keeps an admitted tool caller's source preparation through in-process Stop a
         undefined,
       );
       const authority = readGatewayRequestMutationAuthority(handler);
-      // sessions.abort passes this request authority into the same lifecycle writer.
       const assertAbortCurrent = composeSessionSourceAssertion([authority.assertCurrent]);
       const sql = observeHostDataSql();
       try {

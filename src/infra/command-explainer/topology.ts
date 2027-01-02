@@ -1,19 +1,20 @@
-import type { CommandContext, CommandOperator, CommandOperatorKind, CommandStep } from "./types.js";
+import type { CommandOperator, CommandOperatorKind, CommandStep } from "./types.js";
 
 export type RecordedCommandStep = CommandStep & { id: string };
 
-export type CommandOperatorSource = {
-  context: CommandContext;
-  parentCommandId?: string;
+export type LocatedCommand = {
+  step: RecordedCommandStep;
   source: string;
+  startIndex: number;
+  endIndex: number;
 };
 
-type CommandTopologyBucket = [RecordedCommandStep, ...RecordedCommandStep[]];
+type CommandTopologyBucket = [LocatedCommand, ...LocatedCommand[]];
 
-function commandTopologyBuckets(commands: RecordedCommandStep[]): CommandTopologyBucket[] {
+function commandTopologyBuckets(commands: LocatedCommand[]): CommandTopologyBucket[] {
   const buckets = new Map<string, CommandTopologyBucket>();
   for (const command of commands) {
-    const key = `${command.context}\0${command.parentCommandId ?? ""}`;
+    const key = `${command.step.context}\0${command.step.parentCommandId ?? ""}`;
     const bucket = buckets.get(key);
     if (bucket) {
       bucket.push(command);
@@ -23,35 +24,16 @@ function commandTopologyBuckets(commands: RecordedCommandStep[]): CommandTopolog
   }
 
   for (const bucket of buckets.values()) {
-    bucket.sort((left, right) => left.span.startIndex - right.span.startIndex);
+    bucket.sort((left, right) => left.startIndex - right.startIndex);
   }
   return Array.from(buckets.values());
 }
 
-type CommandSourceRange = {
-  startIndex: number;
-  endIndex: number;
-};
-
-function commandSourceRanges(
-  source: string,
-  commands: readonly RecordedCommandStep[],
-): Map<string, CommandSourceRange> | null {
-  const ranges = new Map<string, CommandSourceRange>();
-  let cursor = 0;
-  for (const command of commands) {
-    const startIndex = source.indexOf(command.text, cursor);
-    if (startIndex < 0) {
-      return null;
-    }
-    const endIndex = startIndex + command.text.length;
-    ranges.set(command.id, { startIndex, endIndex });
-    cursor = endIndex;
+function topologyOperatorFromSeparator(gap: string): CommandOperatorKind | null {
+  const separator = gap.replace(/^(?:[ \t]|\\\n)+/u, "");
+  if (separator.startsWith("#") && separator.includes("\n")) {
+    return "newline-sequence";
   }
-  return ranges;
-}
-
-function topologyOperatorFromSeparator(separator: string): CommandOperatorKind | null {
   const candidates: Array<{ kind: CommandOperatorKind; text: string }> = [
     { kind: "and", text: "&&" },
     { kind: "or", text: "||" },
@@ -76,48 +58,24 @@ function topologyOperatorFromSeparator(separator: string): CommandOperatorKind |
   return best?.kind ?? null;
 }
 
-export function resolveCommandOperators(
-  source: string,
-  commands: RecordedCommandStep[],
-  operatorSources: readonly CommandOperatorSource[],
-): CommandOperator[] {
+export function resolveCommandOperators(commands: LocatedCommand[]): CommandOperator[] {
   const operators: CommandOperator[] = [];
 
   for (const bucket of commandTopologyBuckets(commands)) {
-    const context = bucket[0].context;
-    const parentCommandId = bucket[0].parentCommandId || undefined;
-    const bucketCommandOperatorSource = operatorSources.find(
-      (entry) => entry.context === context && entry.parentCommandId === parentCommandId,
-    );
-    const bucketRanges = bucketCommandOperatorSource
-      ? commandSourceRanges(bucketCommandOperatorSource.source, bucket)
-      : null;
-    for (const [index, fromCommand] of bucket.entries()) {
-      const toCommand = bucket[index + 1];
-      if (!toCommand) {
-        break;
-      }
-      let separatorSource = source;
-      let separatorStart = fromCommand.span.endIndex;
-      let separatorEnd = toCommand.span.startIndex;
-      const fromRange = bucketRanges?.get(fromCommand.id);
-      const toRange = bucketRanges?.get(toCommand.id);
-      if (bucketCommandOperatorSource && fromRange && toRange) {
-        separatorSource = bucketCommandOperatorSource.source;
-        separatorStart = fromRange.endIndex;
-        separatorEnd = toRange.startIndex;
-      }
-      if (separatorEnd < separatorStart) {
+    const parentCommandId = bucket[0].step.parentCommandId;
+    for (const [index, from] of bucket.entries()) {
+      const to = bucket[index + 1];
+      if (!to || to.startIndex < from.endIndex) {
         continue;
       }
-      const separator = separatorSource.slice(separatorStart, separatorEnd);
+      const separator = from.source.slice(from.endIndex, to.startIndex);
       const operator = topologyOperatorFromSeparator(separator);
       if (!operator) {
         continue;
       }
       const topologyOperator: CommandOperator = {
         kind: operator,
-        fromCommandId: fromCommand.id,
+        fromCommandId: from.step.id,
       };
       if (parentCommandId) {
         topologyOperator.parentCommandId = parentCommandId;

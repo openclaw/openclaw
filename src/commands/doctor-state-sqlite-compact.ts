@@ -12,7 +12,6 @@ import { assertOpenClawStateWriteAllowed } from "../state/openclaw-state-ownersh
 import { compactDoctorSqliteFile } from "./doctor-sqlite-compact.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
-/** Compact only the canonical shared state database resolved for this invocation. */
 export async function runDoctorStateSqliteCompact(options: { env?: NodeJS.ProcessEnv } = {}) {
   const env = options.env ?? process.env;
   const sqlitePath = resolveOpenClawStateSqlitePath(env);

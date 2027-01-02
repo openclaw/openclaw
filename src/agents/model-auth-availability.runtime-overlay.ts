@@ -1,11 +1,9 @@
-/** Runtime-snapshot credential overlay for read-only auth availability. */
 import { hasNonEmptyString as hasSecret } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { hasUsableOAuthCredential } from "./auth-profiles/credential-state.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 
-/** Overlays prepared runtime secrets onto persisted profiles with the same secret ref. */
 export function createRuntimeCredentialOverlay(params: {
   cfg: OpenClawConfig;
   authStore: AuthProfileStore;
@@ -13,7 +11,6 @@ export function createRuntimeCredentialOverlay(params: {
   now: number;
 }): {
   overlay: (profileId: string, credential: AuthProfileCredential) => AuthProfileCredential;
-  /** Profiles whose secret value came from the runtime snapshot. */
   hydratedProfileIds: ReadonlySet<string>;
   orderStore: AuthProfileStore;
 } {
@@ -23,8 +20,6 @@ export function createRuntimeCredentialOverlay(params: {
     if (!runtime || credential.type !== runtime.type || credential.provider !== runtime.provider) {
       return credential;
     }
-    // The snapshot key plus profile id and provider/type establish runtime ownership.
-    // Only ref-only stubs bootstrap; inline persisted OAuth remains authoritative.
     if (
       credential.type === "oauth" &&
       runtime.type === "oauth" &&

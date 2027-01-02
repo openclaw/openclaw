@@ -88,7 +88,6 @@ async function withReadyCliTimeout(
   let session: ReturnType<typeof startMatrixQaOpenClawCli> | undefined;
   try {
     session = startMatrixQaOpenClawCli(params);
-    // Only the execution deadline is held; process I/O and cleanup timers stay native.
     timer.mockRestore();
     await ready(session);
     expect(expire).toBeTypeOf("function");
@@ -348,7 +347,6 @@ describe("Matrix QA CLI runtime", () => {
           pids[0] = await readPidFile(childPidPath);
           pids[1] = await readPidFile(grandchildPidPath);
         };
-        // PID records precede the receipt; a session result can overtake its separate socket.
         await withinTest(
           Promise.race([
             receipts.waitFor(childPidPath, "ready").then(readReadyPids),
@@ -368,7 +366,6 @@ describe("Matrix QA CLI runtime", () => {
         await session?.wait().catch(() => undefined);
       }
     });
-    // A timed-out test callback may finish before its async cleanup; join the whole fixture.
     onTestFinished(() => cleanup);
     await cleanup;
   });

@@ -1,4 +1,3 @@
-/** Process-local cron operation serialization by SQLite store partition. */
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
 
@@ -6,7 +5,6 @@ const cronOperations = new KeyedAsyncQueue();
 type PendingCronSessionCleanup = { done: Promise<void>; agentId: string };
 const pendingSessionCleanups = new Map<string, Map<string, PendingCronSessionCleanup>>();
 
-/** Returns cleanup that must finish before the same durable job identity can be reused. */
 export function getPendingCronSessionCleanup(
   state: CronServiceState,
   jobId: string,
@@ -14,7 +12,6 @@ export function getPendingCronSessionCleanup(
   return pendingSessionCleanups.get(state.deps.storeKey)?.get(jobId)?.done;
 }
 
-/** Registers cleanup at the store-partition owner shared by sibling service instances. */
 export function registerPendingCronSessionCleanup(
   state: CronServiceState,
   jobId: string,
@@ -45,7 +42,6 @@ const resolveChain = (promise: Promise<unknown>) =>
     () => undefined,
   );
 
-/** Serializes operations by their actual SQLite partition and service-local order. */
 export async function locked<T>(state: CronServiceState, fn: () => Promise<T>): Promise<T> {
   const preparation = prepareCronServiceStore(state);
   if (preparation) {

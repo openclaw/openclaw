@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { redactSensitiveText } from "../logging/redact.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
 const loadConfig = vi.hoisted(() => vi.fn());
@@ -138,8 +139,10 @@ it("requires explicit auth and drops the configured TLS pin for a mismatched tar
     }),
   );
   const opts = { url: "wss://other.example/gateway", allowConfiguredAuthForExactTarget: true };
-  await expect(connect(opts)).rejects.toThrow(
-    /pass --token or --password once to request pairing/i,
+  const error = await connect(opts).catch((err: unknown) => err);
+  expect(error).toBeInstanceOf(Error);
+  expect(redactSensitiveText(String(error), { mode: "tools" })).toContain(
+    "Fix: to request pairing, run once with --token or --password, approve the request in that gateway's Control UI (Settings -> Devices), then retry with the same credential so OpenClaw can store the device token.",
   );
   const connection = await connect({ ...opts, token: "explicit-token" });
   expect(connection.token).toBe("explicit-token");

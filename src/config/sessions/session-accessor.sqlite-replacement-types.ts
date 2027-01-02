@@ -5,15 +5,14 @@ import type { ResolvedSessionEntryRow } from "./session-accessor.sqlite-entry-re
 import type {
   SessionEntryMaintenanceInput,
   SessionEntryMaintenancePlan,
+  SessionLifecycleCreation,
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type {
   SessionEntryCommitContext,
   SessionEntryReplacement,
-  TranscriptEvent,
 } from "./session-accessor.types.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
-import type { SessionEntrySnapshotField } from "./session-entry-snapshot-values.js";
 import type { SessionNativeBindingParticipants } from "./session-native-binding.types.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
@@ -23,13 +22,26 @@ export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
   archiveUndo?: import("./session-archive-undo.js").SessionArchiveUndoIntent;
 };
 
+export type SessionMetadataField =
+  | "pinnedAt"
+  | "snoozedUntil"
+  | "snoozedAt"
+  | "markedUnreadAt"
+  | "lastReadAt"
+  | "agentStatus"
+  | "fastMode"
+  | "icon"
+  | "color";
+
 export type SessionEntryReplacementCommit = {
+  postgresKeys?: readonly string[];
   memberSourceRoleImport?: LegacyOpenClawIdMemberRoleImport;
   creationOperation?: SessionCreationOperation;
   fieldPatch?: {
-    fields: readonly (keyof SessionEntry)[];
+    fields: readonly SessionMetadataField[];
     guardFields: readonly (keyof SessionEntry)[];
-    snapshotFields?: readonly SessionEntrySnapshotField[];
+    returnBaseline: boolean;
+    conditionalAckKeys?: ReadonlySet<string>;
   };
   sources?: SessionSourcePredicate[];
   nativeBindings?: SessionNativeBindingParticipants;
@@ -37,12 +49,12 @@ export type SessionEntryReplacementCommit = {
   labelOwnerKeys: string[];
   includeLabelOwners?: string;
   labelClaim?: { sessionKey: string; label: string };
-  preparedTranscript?: {
-    sessionKey: string;
-    sessionId: string;
-    events: readonly TranscriptEvent[];
-  };
+  preparedTranscript?: Omit<
+    NonNullable<SessionLifecycleCreation["preparedTranscript"]>,
+    "events"
+  > & { encodedBlocks: readonly Uint8Array[] };
   validationKeys: string[];
+  skipChangedExactRows?: true;
   replacements: SqliteSessionEntryReplacement[];
   checkPendingArchiveRecovery?: boolean;
   consumePendingReset?: boolean;

@@ -43,7 +43,6 @@ function dropBeforeCardId(
         return row.dataset.cardId ?? null;
       }
     }
-    // A row's lower half belongs before the next card, excluding the drag source.
     const index = cards.findIndex((card) => card.id === row.dataset.cardId);
     return cards.slice(index + 1).find((card) => card.id !== draggedCardId)?.id ?? null;
   }
@@ -192,7 +191,6 @@ export function WorkboardColumn(input: {
     );
   };
   const restoreToggleFocus = (event: MouseEvent) => {
-    // List toggles retain their DOM node; board toggles are replaced on collapse.
     pendingToggleFocus =
       surface() !== "list" && event.detail === 0 && event.currentTarget instanceof HTMLButtonElement
         ? event.currentTarget
@@ -251,7 +249,6 @@ export function WorkboardColumn(input: {
         if (!(column instanceof HTMLElement)) {
           return;
         }
-        // Moving between cards in the same column keeps that destination active.
         if (event.relatedTarget instanceof Node && column.contains(event.relatedTarget)) {
           return;
         }
@@ -426,7 +423,6 @@ export function WorkboardColumn(input: {
                 {input.cards.length ? (
                   <For each={input.cards} keyed={(card) => card.id}>
                     {(card) => (
-                      // Stable lightweight slots keep window changes from moving focused rows.
                       <div class="workboard-column__slot">
                         <Show when={columnWindow.includes(card().id)}>
                           <div

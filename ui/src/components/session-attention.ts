@@ -2,8 +2,8 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createMemo, createSignal, onSettled } from "solid-js";
 import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { compactApprovalCommand } from "../app/approval-presentation.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { compactApprovalCommand } from "../app/exec-approval.ts";
 import { canUseQuestionPrompts } from "../app/question-prompt-client.ts";
 import {
   type createQuestionPromptState,
@@ -33,12 +33,12 @@ type SessionAttentionResolver = (
 
 export type SessionAttention = ReturnType<typeof createSessionAttention>;
 
-/** Question records outlive a view root; subscriptions and display deadlines do not. */
 export function createSessionAttention(
   context: ApplicationContext,
   questions: ReturnType<typeof createQuestionPromptState>,
   host: HTMLElement,
   presented: () => boolean,
+  onSnoozeWake?: () => void,
 ) {
   const gateway = projectGateway(context.gateway);
   const overlays = projectOverlays(context.overlays);
@@ -57,7 +57,10 @@ export function createSessionAttention(
       setClock((revision) => revision + 1);
     }
   };
-  const wake = createSessionSnoozeWake(invalidateDeadline);
+  const wake = createSessionSnoozeWake(() => {
+    onSnoozeWake?.();
+    invalidateDeadline();
+  });
   onSettled(() => {
     let client: ApplicationContext["gateway"]["snapshot"]["client"] | undefined;
     const synchronize = () => {
@@ -87,7 +90,6 @@ export function createSessionAttention(
         );
       }
     };
-    // Retire the old question client before replacement-connection events arrive.
     const stopGateway = context.gateway.subscribe(synchronize);
     const stopEvents = context.gateway.subscribeEvents((event) => {
       if (host.isConnected) {
@@ -111,7 +113,6 @@ export function createSessionAttention(
     if (status && host.isConnected && status.expiresAt < agentStatusExpiryAt) {
       globalThis.clearTimeout(agentStatusExpiryTimer);
       agentStatusExpiryAt = status.expiresAt;
-      // Gateway owns expiry; this timer retires an otherwise-idle display at its timestamp.
       agentStatusExpiryTimer = globalThis.setTimeout(
         () => {
           agentStatusExpiryAt = Infinity;

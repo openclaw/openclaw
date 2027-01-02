@@ -96,8 +96,6 @@ const KEYBOARD_SHORTCUT_SECTIONS = [
   ]),
 ] as const satisfies readonly KeyboardShortcutSection[];
 
-// Both the chat composer and the new-session page submit on the same
-// chatSendShortcut preference, so their displayed chords swap together.
 const SEND_PREFERENCE_ENTRY_IDS = new Set(["sendMessage", "startNewSession"]);
 
 function resolveKeyboardShortcutSections(
@@ -129,8 +127,7 @@ function resolveKeyboardShortcutSections(
                   SEND_PREFERENCE_ENTRY_IDS.has(entry.id)
                 ? keyboardShortcutEntry(entry.id, KEYBOARD_SHORTCUT_COMBOS.modifiedEnter)
                 : sendShortcut === "modifier-enter" && entry.id === "startNewSessionBackground"
-                  ? // Send owns the modified chord, so Shift selects the background start.
-                    keyboardShortcutEntry(entry.id, KEYBOARD_SHORTCUT_COMBOS.approveAlways)
+                  ? keyboardShortcutEntry(entry.id, KEYBOARD_SHORTCUT_COMBOS.approveAlways)
                   : entry,
         ),
     ),
@@ -147,7 +144,6 @@ export const KeyboardShortcutsDialog = defineSolidBridge<DialogProps, DialogMeth
   "openclaw-keyboard-shortcuts-dialog",
   (props, host) => {
     const close = (event: Event) => {
-      // Removal owns focus restoration; do not also queue the modal's close callback.
       event.preventDefault();
       host.isOpen = false;
     };
@@ -181,7 +177,6 @@ export const KeyboardShortcutsDialog = defineSolidBridge<DialogProps, DialogMeth
       event.preventDefault();
       event.stopPropagation();
       host.isOpen = false;
-      // Release modal ownership and restore focus before navigation focuses the composer.
       await host.updateComplete;
       if (
         host.isConnected &&

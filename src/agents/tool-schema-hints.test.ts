@@ -72,7 +72,6 @@ describe("tool schema hints", () => {
     const input = inputHint(schema);
 
     expect(input).toContain("field_00: number /* integer, >= 0, <= 100, > 1, < 99 */");
-    // Every key is required, so overflow shortens types instead of dropping keys.
     expect(input).toContain("field_11: number }");
     expect(input).not.toContain("Description stays deferred.");
     expect(input.length).toBeLessThanOrEqual(300);
@@ -153,7 +152,6 @@ describe("tool schema hints", () => {
     { union: "anyOf", constraint: { anyOf: [{ type: "string", minLength: 2 }] } },
     { union: "oneOf", constraint: { oneOf: [{ type: "string", pattern: "^ok$" }] } },
     { union: "anyOf", constraint: { not: { const: "x" } } },
-    // Even a composition that accepts "x" requires describe; hints do not evaluate its branches.
     { union: "oneOf", constraint: { anyOf: [{ type: "string", minLength: 1 }] } },
   ])("demotes literal input unions with a constrained branch: %j", ({ union, constraint }) => {
     const schema = closedObject({
@@ -176,7 +174,6 @@ describe("tool schema hints", () => {
     const ok = { type: "string", const: "ok" };
     const x = { type: "string", const: "x" };
     const either = '"ok" | "x"';
-    // Excludes "x", but not "ok". Removing this sibling must restore the plain signature.
     const not = { type: "string", maxLength: 1 };
 
     function expectLiteralBoundary(plain: TSchema, negated: TSchema, values: string) {
@@ -267,7 +264,6 @@ describe("tool schema hints", () => {
   it("keeps input hints small while allowing larger exact output contracts", () => {
     const schema = fields(16, (i) => `field_${String(i).padStart(2, "0")}_with_long_name`);
 
-    // Required names alone overflow the input budget; a partial list would read as complete.
     expect(inputHint(schema)).toBe("{ ... }");
     expect(outputHint(schema)).toContain("field_15_with_long_name: string");
   });
@@ -307,7 +303,6 @@ describe("tool schema hints", () => {
       '{ attribution: string; items: Array<{ kind: "fact" | "preference" | "decision"; text: string; ... }>; requestId: string; note?: string; ... }',
     );
 
-    // Union variants keep their required keys instead of collapsing to unknown.
     const destination = closedObject({
       destination: Type.Union([
         closedObject({ id: Type.String(), revision: Type.Optional(Type.Integer()) }),
@@ -376,7 +371,6 @@ describe("tool schema hints", () => {
     );
     expect(input.length).toBeLessThanOrEqual(300);
 
-    // Short required types cost no more than their elided form.
     const manyRequired = closedObject({
       ...Object.fromEntries(
         Array.from({ length: 15 }, (_, i) => [
@@ -390,7 +384,6 @@ describe("tool schema hints", () => {
       /^\{ field_000: string; .*; field_014: string; \.\.\. \}$/u,
     );
 
-    // An open object's trailing ellipsis counts against the budget.
     const open = Type.Object(
       { a: Type.String(), z: Type.Literal("x".repeat(276)) },
       { additionalProperties: true },

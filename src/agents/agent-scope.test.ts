@@ -1,4 +1,3 @@
-/** Tests agent scope config, model selection, fallbacks, and workspace resolution. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +16,7 @@ import {
   resolveAgentDir,
   resolveAgentEffectiveModelPrimary,
   resolveAgentExplicitModelPrimary,
+  resolveAgentToolRepeatPolicy,
   resolveAgentSkillsFilter,
   resolveAgentModelFallbacksOverride,
   resolveRunModelFallbacksOverride,
@@ -68,6 +68,27 @@ function probeEntry(entry: ProbeParams["entry"], overrides: Partial<ProbeParams>
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+it("inherits repeat settings independently and honors an explicit zero", () => {
+  const config = {
+    tools: { loopDetection: { enabled: false, recoveryAttempts: 2 } },
+    agents: {
+      entries: {
+        first: { tools: { loopDetection: { enabled: true } } },
+        second: { tools: { loopDetection: { recoveryAttempts: 0 } } },
+      },
+    },
+  };
+  expect(resolveAgentToolRepeatPolicy(undefined)).toEqual({ enabled: true, recoveryAttempts: 0 });
+  expect(resolveAgentToolRepeatPolicy(config, "first")).toEqual({
+    enabled: true,
+    recoveryAttempts: 2,
+  });
+  expect(resolveAgentToolRepeatPolicy(config, "second")).toEqual({
+    enabled: false,
+    recoveryAttempts: 0,
+  });
+});
 
 describe("resolveAgentConfig", () => {
   it("prefers per-agent verbose defaults over global defaults", () => {
@@ -199,7 +220,6 @@ describe("resolveAgentConfig", () => {
     expect(resolveAgentEffectiveModelPrimary(cfg, "linus")).toBe("anthropic/claude-sonnet-4-6");
     expect(resolveAgentModelFallbacksOverride(cfg, "linus")).toEqual(["openai/gpt-5.4"]);
 
-    // If an agent owns a primary, missing fallbacks means no model fallback.
     const cfgNoOverride = withModel({ primary: "anthropic/claude-sonnet-4-6" });
     expect(resolveAgentModelFallbacksOverride(cfgNoOverride, "linus")).toStrictEqual([]);
     expect(fallbacks(cfgNoOverride)).toStrictEqual([]);
@@ -221,7 +241,6 @@ describe("resolveAgentConfig", () => {
       }),
     ).toStrictEqual([]);
 
-    // Explicit empty list disables global fallbacks for that agent.
     const cfgDisable = withModel({
       primary: "anthropic/claude-sonnet-4-6",
       fallbacks: [],

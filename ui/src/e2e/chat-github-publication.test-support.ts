@@ -58,7 +58,6 @@ export async function waitForWatchedSessionKey(
     .poll(async () => {
       watchedKey = "";
       const requests = await gateway.getRequests(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD);
-      // An empty latest subscription retires every earlier watched key.
       const params = requests.at(-1)?.params;
       if (!params || typeof params !== "object" || !("sessionKeys" in params)) {
         return watchedKey;

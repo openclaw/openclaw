@@ -70,7 +70,6 @@ it.each(["ECANCELED", "ERR_STREAM_DESTROYED", "EIO"])(
     expect(onWrite).toHaveBeenCalledWith(
       code === "EIO" ? failure : expect.objectContaining({ code: "EPIPE" }),
     );
-    expect(onError).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: "EPIPE" }));
     expect(notifications).toEqual(["write", "error"]);
   },

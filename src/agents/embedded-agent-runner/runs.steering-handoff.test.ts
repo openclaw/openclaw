@@ -86,7 +86,6 @@ it.each(["stopped", "replaced", "caller-revoked", "receiver-revoked"] as const)(
         },
       },
     });
-    // Join both outcomes even when replacement closes the predecessor's admission.
     const firstSettled = first.catch(() => {});
     await entered.promise;
     const second = steerSessionControllerOperation({
@@ -239,7 +238,6 @@ describe("captured question and drain ownership", () => {
     void originalWait.then(() => {
       originalDrained = true;
     });
-    // A logical replacement closes its owner before attaching the next turn.
     originalOperation.complete();
     setActiveEmbeddedRun(sessionId, replacement);
     const sessionWait = waitForEmbeddedAgentRunEnd(sessionId, null);

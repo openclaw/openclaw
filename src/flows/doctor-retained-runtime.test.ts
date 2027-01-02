@@ -71,10 +71,8 @@ function projection(suffix: string, root = parent): string {
 
 const shippedRetainedRoot = () => path.join(parent, "pnpm/global/5/previous/node_modules/openclaw");
 
-/** A runtime as updaters through 2026.11.10 leave it: no owner.json, its file list and native gate. */
 function shippedRuntime(suffix: string): string {
   const directory = path.join(parent, `openclaw-update-runtime-${suffix}`);
-  // The installation that retained it is gone: pnpm installs each update into a new directory.
   const retainedRoot = shippedRetainedRoot();
   const projected = projectedPath(directory, retainedRoot);
   fs.mkdirSync(path.join(projected, "dist"), { recursive: true });
@@ -99,7 +97,6 @@ const doctorEnv = () => ({
   TMPDIR: path.join(parent, "shell-tmp"),
 });
 
-/** Doctor's pending decision; it must not remove or report anything itself. */
 async function decidePending() {
   const pending = await checkRetainedUpdateRuntimesPending(doctorEnv());
   expect(mocks.census).not.toHaveBeenCalled();
@@ -411,7 +408,6 @@ it.each([
 ])("Doctor and a shipped updater's runtime when %s", async (condition, alter) => {
   const directory = shippedRuntime("Ship01");
   alter(directory);
-  // Read through tree/, so a symbolic link's target counts too.
   const retained = () =>
     fs.readFileSync(
       projectedPath(directory, path.join(shippedRetainedRoot(), "package.json")),

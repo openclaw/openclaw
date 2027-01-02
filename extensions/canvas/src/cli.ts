@@ -112,8 +112,6 @@ async function runCanvasCommand(
       timeoutMs,
     });
     const configuredGatewayTimeoutMs = parseStrictPositiveInteger(opts.timeout ?? 10_000);
-    // Preserve the existing Gateway parser's actionable invalid --timeout error.
-    // Node work owns its deadline; Gateway transport needs extra time to deliver that result.
     const transportTimeoutMs =
       configuredGatewayTimeoutMs === undefined
         ? undefined

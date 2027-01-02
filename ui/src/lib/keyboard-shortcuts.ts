@@ -1,3 +1,6 @@
+import { isApplePlatform } from "../../../src/shared/keyboard-shortcuts.ts";
+import { isIosBrowserPlatform } from "./browser-platform.ts";
+
 export { resolveAsciiShortcutKey } from "../../../src/shared/keyboard-shortcuts.ts";
 
 export function handleContextMenuEvent(
@@ -18,10 +21,32 @@ export function handleContextMenuEvent(
   if (!trigger && !(event.target instanceof HTMLElement)) {
     return;
   }
-  // Prevent the shortcut default so macOS Chromium does not synthesize a second context menu.
   event.preventDefault();
   event.stopPropagation();
   const resolvedTrigger = trigger ?? (event.target as HTMLElement);
   const rect = resolvedTrigger.getBoundingClientRect();
   open(resolvedTrigger, rect.right, rect.bottom + 4);
+}
+
+export function handleMacControlClick(
+  event: MouseEvent,
+  open: (event: MouseEvent) => void,
+  isOpen: () => boolean,
+): boolean {
+  if (
+    !event.ctrlKey ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.defaultPrevented ||
+    !isApplePlatform() ||
+    isIosBrowserPlatform()
+  ) {
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (!isOpen()) {
+    open(event);
+  }
+  return true;
 }

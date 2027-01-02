@@ -212,7 +212,6 @@ it("names a renamed include entry and the current tools the filter hides", () =>
       supportsParallelToolCalls: false,
     },
   });
-  // Include lists never widen: the renamed tool stays hidden until the entry changes.
   expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["get_meetings"]);
   expect(warn.mock.calls).toEqual([
     [

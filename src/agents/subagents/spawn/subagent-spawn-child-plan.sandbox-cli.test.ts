@@ -1,5 +1,5 @@
 import "./subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { installSpawnAuthorityFixture } from "./subagent-spawn.authority.test-support.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +25,6 @@ function useInProcessSpawns() {
   });
 }
 
-// Host CLI execution cannot honor a child's container sandbox.
 describe("subagent spawn sandbox-CLI admission", () => {
   beforeEach(() => {
     cliBackendsTesting.setDepsForTest({
@@ -124,7 +123,6 @@ describe("subagent spawn sandbox-CLI admission", () => {
       sandbox: "require",
       childModel: undefined,
       model: "openai/gpt-5.4",
-      // No Codex harness is registered here, so the turn, and the receipt, fall back to openclaw.
       runtime: "openclaw",
     },
     {
