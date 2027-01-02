@@ -101,7 +101,12 @@ function missingChat(error) {
   return error.code === 400 && error.message === "Chat not found";
 }
 
-export async function resolveTelegramChat(request, selector, requireMembership = false) {
+export async function resolveTelegramChat(
+  request,
+  selector,
+  requireMembership = false,
+  pageMs = requireMembership ? 10_000 : 30_000,
+) {
   if (!selector) {
     throw new Error("Missing chat. Pass --chat or configure a default chat.");
   }
@@ -143,10 +148,7 @@ export async function resolveTelegramChat(request, selector, requireMembership =
   for (const list of ["chatListMain", "chatListArchive"]) {
     for (;;) {
       try {
-        await request(
-          { _: "loadChats", chat_list: { _: list }, limit: 100 },
-          requireMembership ? 10_000 : 30_000,
-        );
+        await request({ _: "loadChats", chat_list: { _: list }, limit: 100 }, pageMs);
       } catch (error) {
         if (error.code !== 404) {
           throw error;
@@ -187,6 +189,16 @@ export async function leasedTester(request, user, timeout) {
   return me;
 }
 
+export function publicUser(me) {
+  return {
+    id: me.id,
+    firstName: me.first_name ?? null,
+    lastName: me.last_name ?? null,
+    username: me.usernames?.active_usernames?.[0] ?? null,
+    isBot: false,
+  };
+}
+
 export async function telegramStatus(request, user, version, { requireChat, checkChat }) {
   if (!version) {
     return { ok: false, authorized: false, next: "login --qr" };
@@ -195,13 +207,7 @@ export async function telegramStatus(request, user, version, { requireChat, chec
   const selected = checkChat ? await resolveTelegramChat(request, checkChat) : null;
   const access = selected ? await canSendToGroup(request, selected, me.id) : null;
   const chatId = requireChat ? await resolveTelegramChat(request, requireChat, true) : null;
-  const identity = {
-    id: me.id,
-    firstName: me.first_name ?? null,
-    lastName: me.last_name ?? null,
-    username: me.usernames?.active_usernames?.[0] ?? null,
-    isBot: false,
-  };
+  const identity = publicUser(me);
   const saved = {
     ...user.config,
     testerUserId: me.id,
@@ -222,7 +228,7 @@ export async function telegramStatus(request, user, version, { requireChat, chec
   };
 }
 
-async function canSendToGroup(request, chatId, testerId) {
+export async function canSendToGroup(request, chatId, testerId) {
   const chat = await request({ _: "getChat", chat_id: chatId });
   const kind = chat.type._;
   if (kind === "chatTypePrivate") {

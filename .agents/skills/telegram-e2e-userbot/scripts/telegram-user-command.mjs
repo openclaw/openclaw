@@ -6,6 +6,7 @@ import { sendAndObserve } from "./telegram-delivery.mjs";
 import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
 import { photoFile } from "./telegram-message.mjs";
 import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
+import { serveTelegramUser } from "./telegram-serve.mjs";
 import {
   authorizeTelegramUser,
   leasedTester,
@@ -32,6 +33,7 @@ function argumentsFor(command, args) {
   const delivery = { ...common, chat: string, text: string, output: string };
   const options = {
     send: delivery,
+    serve: { ...common, chat: string, "observe-chat": multiple },
     "binding-forum": { ...common, mode: string, fixture: string },
     "prepare-group": { ...common, chat: string },
     "cleanup-group": common,
@@ -61,14 +63,19 @@ function argumentsFor(command, args) {
     },
   };
   if (!Object.hasOwn(options, command)) {
-    throw new Error("Expected status, resolve-chat, send, probe, record or a fixture command");
+    throw new Error(
+      "Expected status, resolve-chat, send, probe, record, serve or a fixture command",
+    );
   }
   // The doctor passes negative group ids as separate arguments. parseArgs
   // treats a leading minus as an option unless the value follows '='.
   const normalized = [];
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
-    if (["--chat", "--require-chat", "--check-chat"].includes(key) && /^-\d+$/u.test(args[i + 1])) {
+    if (
+      ["--chat", "--require-chat", "--check-chat", "--observe-chat"].includes(key) &&
+      /^-\d+$/u.test(args[i + 1])
+    ) {
       normalized.push(key + "=" + args[++i]);
     } else {
       normalized.push(key);
@@ -86,6 +93,9 @@ export async function runTelegramUserCommand(
     signal,
     setThreadedMode,
     fetchImpl = fetch,
+    input,
+    output,
+    diagnostics,
   } = {},
 ) {
   const [command, ...args] = argv;
@@ -180,6 +190,18 @@ export async function runTelegramUserCommand(
       client.on("update", rememberUser);
     }
     const stop = signal ? AbortSignal.any([signal, client.signal]) : client.signal;
+    if (command === "serve") {
+      return await serveTelegramUser({
+        client,
+        user,
+        values,
+        expires,
+        signal: stop,
+        input,
+        output,
+        diagnostics,
+      });
+    }
     const version = await duringWindow(
       (s) => authorizeTelegramUser(client, user, s),
       expires - performance.now(),

@@ -3,6 +3,7 @@ import { EventEmitter, on } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runTelegramUserCommand } from "./telegram-user-command.mjs";
@@ -668,4 +669,225 @@ test("failed or cancelled sends never publish a successful receipt", async (t) =
     assert.equal(existsSync(output), false);
     assert.equal(client.closed, 1);
   }
+});
+
+function liveDriver(t) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const diagnostics = new PassThrough();
+  const rows = [];
+  const log = [];
+  output.on("data", (chunk) => rows.push(JSON.parse(chunk)));
+  diagnostics.on("data", (chunk) => log.push(JSON.parse(chunk)));
+  const f = deliveryFixture(t, (q, emit) => {
+    const message = {
+      ...delivered(2 ** 43, q.input_message_content.text.text, 43, q.reply_to?.message_id ?? null),
+      chat_id: q.chat_id,
+      topic_id: q.topic_id,
+      date: 150,
+    };
+    emit({ _: "updateMessageSendSucceeded", old_message_id: 7, message });
+    return { ...message, id: 7, sending_state: { _: "messageSendingStatePending" } };
+  });
+  const invoke = f.client.invoke;
+  const seen = new Set();
+  const handle = {
+    getChat: (q) =>
+      q.chat_id > 0
+        ? { id: q.chat_id, type: { _: "chatTypePrivate", user_id: q.chat_id } }
+        : {
+            id: q.chat_id,
+            type: { _: "chatTypeSupergroup", is_channel: false },
+            permissions: { can_send_basic_messages: true },
+          },
+    getChatMember: (q) => {
+      seen.add(q.chat_id);
+      return { status: { _: "chatMemberStatusMember" } };
+    },
+  };
+  f.client.invoke = async (q) => {
+    if (!Object.hasOwn(handle, q._)) {
+      return await invoke(q);
+    }
+    f.calls.push(q);
+    return await handle[q._](q);
+  };
+  const done = Promise.withResolvers();
+  output.once("data", done.resolve);
+  const run = (...args) =>
+    runTelegramUserCommand(["serve", "--chat", "-100", "--observe-chat", "-201", ...args], {
+      input,
+      output,
+      diagnostics,
+      env: f.env,
+      open: () => f.client,
+    });
+  const send = (id, text, extra) =>
+    input.write(JSON.stringify({ id, method: "send", text, ...extra }) + "\n");
+  t.after(() => assert.equal(f.client.closed, 1));
+  return { ...f, handle, seen, rows, log, run, send, input, ready: done.promise };
+}
+
+test("serve uses one leased client for DM, group and forum sends through EOF", async (t) => {
+  const f = liveDriver(t);
+  const running = f.run("--observe-chat", "-202");
+  await f.ready;
+  assert.equal(f.rows[0].type, "ready");
+  assert.equal(f.rows[0].user.id, 43);
+  assert.deepEqual([...f.seen], [-100, -201, -202]);
+  f.send("1", "@{sut} literal", { chatId: "42" });
+  f.send("2", "group");
+  f.send("3", "invalid", { forumTopicId: true });
+  f.send("4", "forum", { chatId: "-201", replyToMessageId: 2 ** 42, forumTopicId: 56 });
+  f.send("5", "other", { chatId: "-301" });
+  f.input.end();
+  assert.equal(await running, undefined);
+  const responses = f.rows.slice(1);
+  assert.deepEqual(
+    responses.map((r) => [r.type, r.id]),
+    ["1", "2", "3", "4", "5"].map((id) => ["response", id]),
+  );
+  assert.match(responses[2].error, /positive integer/u);
+  assert.deepEqual(
+    responses.filter((r) => r.result).map((r) => r.result.chatId),
+    [42, -100, -201, -301],
+  );
+  assert.equal(responses[0].result.text, "@{sut} literal");
+  assert.deepEqual([...f.seen], [-100, -201, -202, -301]);
+  const sent = f.calls.filter((q) => q._ === "sendMessage");
+  assert.equal(sent.length, 4);
+  assert.equal(sent[2].reply_to.message_id, 2 ** 42);
+  assert.equal(sent[2].topic_id.forum_topic_id, 56);
+  assert.equal(responses[3].result.botApiMessageId, 2 ** 23);
+  assert.equal(responses[3].result.timestamp, 150000);
+  assert.equal(responses[3].result.forumTopicId, 56);
+});
+
+test("serve hydrates complete rich messages in order and isolates edits by native chat and message IDs", async (t) => {
+  const f = liveDriver(t);
+  const running = f.run();
+  await f.ready;
+  const partial = { _: "messageRichMessage", message: { _: "richMessage", is_full: false } };
+  const text = {
+    _: "messageText",
+    text: {
+      text: "😀 plain",
+      entities: [{ offset: 3, length: 5, type: { _: "textEntityTypeBold" } }],
+    },
+  };
+  const original = {
+    ...delivered(2 ** 42, "", 42),
+    date: 50,
+    chat_id: -201,
+    content: partial,
+    topic_id: { _: "messageTopicForum", forum_topic_id: 36 },
+  };
+  let next = 0;
+  const edit = (chat, content) =>
+    f.emit({
+      _: "updateMessageContent",
+      chat_id: chat,
+      message_id: original.id,
+      new_content: content,
+    });
+  f.handle.getFullRichMessage = async (q) => {
+    assert.equal(q.chat_id, -201);
+    if (!next) {
+      edit(-100, text);
+      edit(-201, partial);
+      edit(-201, text);
+    }
+    await delay(2);
+    return {
+      _: "richMessage",
+      is_full: true,
+      is_rtl: false,
+      blocks: [
+        { _: "richMessageBlockParagraph", text: { _: "richTextPlain", text: "part" + ++next } },
+      ],
+    };
+  };
+  f.emit({ _: "updateNewMessage", message: { ...original, chat_id: -999 } });
+  f.emit({ _: "updateNewMessage", message: original });
+  await new Promise((resolve) => setImmediate(resolve));
+  f.input.end();
+  await running;
+  const updates = f.rows.slice(1).map((item) => item.update);
+  assert.deepEqual(
+    updates.map((m) => [m.kind, m.text]),
+    [
+      ["message", "part1"],
+      ["edit", "part2"],
+      ["edit", "😀 plain"],
+    ],
+  );
+  assert.equal(updates[0].richMessage["@type"], "richMessage");
+  assert.equal(updates[1].richMessage.is_full, true);
+  assert.equal(updates[2].richMessage, null);
+  assert.equal(updates[2].entities[0].type["@type"], "textEntityTypeBold");
+  assert.equal(updates[2].entities[0].offset, 3);
+  for (const update of updates) {
+    assert.equal(update.senderId, 42);
+    assert.equal(update.forumTopicId, 36);
+    assert.equal(update.timestamp, 50000);
+    assert.equal(update.chatId, -201);
+  }
+});
+
+test("serve waits for archived observers and rejects missing membership before readiness", async (t) => {
+  const f = liveDriver(t);
+  let archived = false;
+  const get = f.handle.getChat;
+  f.handle.getChat = (q) => {
+    if (q.chat_id === -201 && !archived) {
+      throw Object.assign(new Error("Chat not found"), { code: 400 });
+    }
+    return get(q);
+  };
+  f.handle.loadChats = (q) => {
+    if (q.chat_list._ === "chatListMain") {
+      throw Object.assign(new Error("end"), { code: 404 });
+    }
+    archived = true;
+    return { _: "ok" };
+  };
+  f.handle.getChatMember = (q) => ({
+    status: { _: q.chat_id === -201 ? "chatMemberStatusLeft" : "chatMemberStatusMember" },
+  });
+  await assert.rejects(f.run(), /group access failed/u);
+  assert(archived);
+  assert.deepEqual(f.rows, []);
+  assert.equal(f.log.at(-1).phase, "observer-chat-access");
+  assert.doesNotMatch(JSON.stringify(f.log), /synthetic|-201|-100/u);
+});
+
+test("serve reports only fixed startup diagnostics on a stalled cold chat", async (t) => {
+  const f = liveDriver(t);
+  f.handle.getChat = () => {
+    throw Object.assign(new Error("Chat not found"), { code: 400 });
+  };
+  f.handle.loadChats = () => {
+    f.emit({ _: "updateConnectionState", state: { _: "connectionStateConnecting" } });
+    return new Promise(() => {});
+  };
+  await assert.rejects(f.run("--timeout-ms", "125"), /Timed out waiting for loadChats/u);
+  assert.deepEqual(f.rows, []);
+  const last = f.log.at(-1);
+  assert.equal(last.method, "loadChats");
+  assert.equal(last.phase, "selected-chat");
+  assert.equal(last.outcome, "timeout");
+  assert.equal(last.connectionState, "connectionStateConnecting");
+  assert.equal(f.log.at(-2).outcome, "chat-not-found");
+  assert.doesNotMatch(JSON.stringify(f.log), /synthetic|-201|-100/u);
+});
+
+test("an idle serve loop exits on client failure without needing stdin", async (t) => {
+  const f = liveDriver(t);
+  const stop = new AbortController();
+  f.client.signal = stop.signal;
+  const running = f.run();
+  await f.ready;
+  stop.abort(new Error("native failure"));
+  await assert.rejects(running, /native failure/u);
+  assert.equal(f.rows.length, 1);
 });
