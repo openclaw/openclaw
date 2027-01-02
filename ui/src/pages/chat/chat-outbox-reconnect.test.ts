@@ -157,6 +157,46 @@ function syntheticRecording(recordingTarget?: ChatAttachment["recordingTarget"])
   return { attachments, content };
 }
 
+it.each([
+  { sessionId: "original", activeRunIds: ["peer"], send: true },
+  { sessionId: "original", activeRunIds: ["peer", "other"], send: false },
+  { sessionId: "replacement", activeRunIds: ["peer"], send: false },
+])(
+  "checks projected runs $activeRunIds in $sessionId for a recording from another tab",
+  async ({ sessionId, activeRunIds, send }) => {
+    const host = makeAnchoredHost({ "chat.send": ack("ok") });
+    host.chatAttachments = syntheticRecording({
+      runId: crypto.randomUUID(),
+      sessionId: "original",
+      leaf: "anchor",
+    }).attachments;
+    host.sessionsResult = sessionsResult([
+      {
+        ...idleChatHistory(host.sessionKey).sessionInfo,
+        sessionId,
+        activeRunIds,
+        hasActiveRun: true,
+        status: "running",
+      },
+    ]);
+    await handleSendChat(host, undefined, {
+      followUpMode: "followup",
+      onOutboxAdmitted: () => {
+        host.chatDisplayedLeafEntryId = "reply";
+      },
+    });
+    if (!send) {
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expect(host.chatQueue[0]?.savedRecording).toBe("local");
+      return;
+    }
+    expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+      expectedLeafEntryId: "anchor",
+      __controlUiRecordingRunId: "peer",
+    });
+  },
+);
+
 it("keeps the microphone click target when the run finishes before WAV preparation", async () => {
   const runId = crypto.randomUUID();
   const { attachments } = syntheticRecording({

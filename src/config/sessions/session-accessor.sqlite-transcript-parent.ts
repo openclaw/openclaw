@@ -9,13 +9,13 @@ import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
-import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import {
   readJsonPredicateScalar,
   scanJsonObjectFields,
 } from "../../state/json-predicate-fields.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { assertRecordingTarget } from "./recording-leaf.js";
 import type {
   TranscriptEvent,
   TranscriptEventAppendOptions,
@@ -429,86 +429,36 @@ export function assertRecordingLeaf(
   sessionId: string,
   target: RecordingLeaf,
 ) {
-  const turn = typeof target === "object" ? target : null;
-  const leaf = typeof target === "string" ? target : turn?.leaf;
+  const leaf = typeof target === "string" ? target : target?.leaf;
   const tail = readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "");
-  if (tail === (leaf ?? null)) {
-    return;
-  }
-  if (turn && tail && recordingTurnReached(database, sessionId, turn, tail)) {
-    return;
-  }
-  throw new Error("active-leaf-changed");
-}
-
-function recordingTurnReached(
-  database: Pick<OpenClawAgentDatabase, "db" | "path">,
-  sessionId: string,
-  turn: { leaf: string; runId: string },
-  tail: string,
-): boolean {
-  const anchor = readTranscriptIdentityInTransaction(database, sessionId, turn.leaf);
-  if (!anchor) {
-    return false;
-  }
-  const rows = iterateSqliteQuerySync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events as event")
-      .leftJoin("transcript_event_identities as identity", (join) =>
-        join
-          .onRef("identity.session_id", "=", "event.session_id")
-          .onRef("identity.seq", "=", "event.seq"),
-      )
-      .select([
-        "identity.event_id",
-        "identity.parent_id",
-        "identity.event_type",
-        jsonObjectFieldsForScan(database.db, transcriptEventNavigationSql(database.db, "event"), {
-          customType: true,
-          message: { role: true, __openclaw: { runId: true } },
-        }).as("facts"),
-      ])
-      .where("event.session_id", "=", sessionId)
-      .where("event.seq", ">", anchor.seq)
-      .orderBy("event.seq", "asc")
-      .limit(PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 1),
-  );
-  let parent = turn.leaf;
-  let count = 0;
-  let replied = false;
-  for (const row of rows) {
-    if (
-      !row.event_id ||
-      row.parent_id !== parent ||
-      ++count > PREPARED_ASSISTANT_MAX_NEWER_MESSAGES
-    ) {
-      return false;
+  assertRecordingTarget(target, tail, function* (id) {
+    const anchor = readTranscriptIdentityInTransaction(database, sessionId, id);
+    if (!anchor) {
+      return;
     }
-    const facts: unknown = JSON.parse(row.facts);
-    if (!isRecord(facts)) {
-      return false;
+    const rows = iterateSqliteQuerySync(
+      database.db,
+      getSessionKysely(database.db)
+        .selectFrom("transcript_events")
+        .select(
+          jsonObjectFieldsForScan(database.db, transcriptEventNavigationSql(database.db), {
+            id: true,
+            parentId: true,
+            type: true,
+            customType: true,
+            message: { role: true, __openclaw: { runId: true } },
+          }).as("facts"),
+        )
+        .where("session_id", "=", sessionId)
+        .where("seq", ">", anchor.seq)
+        .orderBy("seq", "asc")
+        .limit(PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 1),
+    );
+    for (const row of rows) {
+      const facts: unknown = JSON.parse(row.facts);
+      yield facts;
     }
-    if (row.event_type === "message") {
-      const message = facts.message;
-      if (
-        !isRecord(message) ||
-        (message.role !== "assistant" && message.role !== "toolResult") ||
-        readSessionTranscriptRunId(message) !== turn.runId
-      ) {
-        return false;
-      }
-      replied = true;
-    } else if (
-      !replied ||
-      row.event_type !== "custom" ||
-      facts.customType !== "openclaw:bootstrap-context:full"
-    ) {
-      return false;
-    }
-    parent = row.event_id;
-  }
-  return replied && parent === tail;
+  });
 }
 
 function readActiveTranscriptAppendParentId(

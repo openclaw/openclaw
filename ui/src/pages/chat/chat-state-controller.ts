@@ -12,6 +12,7 @@ import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { loadPrivateDraftReview } from "./chat-outbox-reload-recovery.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
+import { recordingRunAtClick } from "./chat-recording-run.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
@@ -387,7 +388,12 @@ export function createChatState<TState extends ChatPageHost>(
           const sessionId = state.currentSessionId;
           const leaf = state.chatDisplayedLeafEntryId;
           return sessionId && leaf !== undefined
-            ? { sessionKey: state.sessionKey, sessionId, leaf, activeRunId: state.chatRunId }
+            ? {
+                sessionKey: state.sessionKey,
+                sessionId,
+                leaf,
+                activeRunId: recordingRunAtClick(state),
+              }
             : undefined;
         },
         recordingTarget: () => {

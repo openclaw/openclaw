@@ -57,6 +57,7 @@ import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
+import { recordingRunAtClick } from "./chat-recording-run.ts";
 import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
@@ -259,7 +260,11 @@ async function submitChat(
     return false;
   }
   const submittedLeaf = click ? click.leaf : host.chatDisplayedLeafEntryId;
-  const recordingRunId = host.connected ? (click ? click.activeRunId : host.chatRunId) : null;
+  const recordingRunId = host.connected
+    ? click
+      ? click.activeRunId
+      : recordingRunAtClick(host)
+    : null;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId =
     recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
