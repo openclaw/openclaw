@@ -29,6 +29,10 @@ export async function setupWizardShellCompletion(params: {
       if (!failure) {
         throw error;
       }
+      if (failure.kind === "cache") {
+        await params.prompter.note(failure.message, t("wizard.completion.title"));
+        return false;
+      }
       const command = terminalText`${formatCompletionReloadCommand(
         completionStatus.shell,
         completionStatus.cachePath,

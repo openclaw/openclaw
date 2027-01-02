@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { constants, existsSync, realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -25,7 +25,8 @@ import {
 import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import { decodeWindowsTextFileBuffer } from "../infra/windows-encoding.js";
 import { escapeRegExp, pathExists } from "../utils.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatRecoveryCommand } from "./command-format.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { publishOutputFileAtomically } from "./output-file.runtime.js";
 import { quotePowerShellArg } from "./quote-cli-arg.js";
 
@@ -618,11 +619,43 @@ export async function usesSlowDynamicCompletion(
 
 const PROFILE_WRITE_ERROR_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
 
-class CompletionCacheMissingError extends Error {
+class CompletionCacheError extends ExpectedCliError {
   constructor(message: string) {
-    super(message);
-    this.name = "CompletionCacheMissingError";
+    super({ message, humanOutput: message, machineOutput: message });
   }
+}
+
+async function requireCompletionCache(cachePath: string, binName: string): Promise<void> {
+  let problem: string;
+  try {
+    if ((await fs.stat(cachePath)).isFile()) {
+      const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NONBLOCK;
+      const handle = await fs.open(cachePath, flags);
+      await handle.close();
+      return;
+    }
+    problem = `Completion cache is not a file at ${cachePath}. Move that entry aside.`;
+  } catch (error) {
+    switch (isErrno(error) ? error.code : undefined) {
+      case "ENOENT":
+        problem = `Completion cache not found at ${cachePath}.`;
+        break;
+      case "ENOTDIR":
+        problem = `Completion cache directory at ${path.dirname(cachePath)} is blocked by a non-directory entry. Move that entry aside.`;
+        break;
+      case "ELOOP":
+        problem = `Completion cache path has a symlink loop at ${cachePath}. Correct the link.`;
+        break;
+      case "EACCES":
+      case "EPERM":
+        problem = `Cannot access completion cache at ${cachePath}. Check the permissions on the cache and its parent directories.`;
+        break;
+      default:
+        throw error;
+    }
+  }
+  const command = formatRecoveryCommand(`${binName} completion --write-state`);
+  throw new CompletionCacheError(terminalText`${problem} Run \`${command}\` first.`);
 }
 
 function findCompletionProfileWriteError(err: unknown): NodeJS.ErrnoException | undefined {
@@ -633,12 +666,16 @@ function findCompletionProfileWriteError(err: unknown): NodeJS.ErrnoException | 
 }
 
 export type OptionalCompletionInstallFailure =
+  | { kind: "cache"; message: string }
   | { kind: "write"; error: NodeJS.ErrnoException }
   | { kind: "encoding"; message: string; profilePath: string };
 
 export function findOptionalCompletionInstallFailure(
   err: unknown,
 ): OptionalCompletionInstallFailure | undefined {
+  if (err instanceof CompletionCacheError) {
+    return { kind: "cache", message: err.message };
+  }
   const writeError = findCompletionProfileWriteError(err);
   if (writeError) {
     return { kind: "write", error: writeError };
@@ -663,13 +700,7 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
   }
 
   const cachePath = resolveCompletionCachePath(shell, binName);
-  const cacheExists = await pathExists(cachePath);
-  if (!cacheExists) {
-    const command = formatCliCommand(`${binName} completion --write-state`);
-    throw new CompletionCacheMissingError(
-      `Completion cache not found at ${cachePath}. Run \`${command}\` first.`,
-    );
-  }
+  await requireCompletionCache(cachePath, binName);
 
   if (shell === "powershell" && process.platform === "win32") {
     const { buffer } = await readRegularFile({ filePath: await fs.realpath(cachePath) });

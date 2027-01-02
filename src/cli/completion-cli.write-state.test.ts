@@ -203,6 +203,87 @@ describe("completion-cli write-state", () => {
     },
   );
 
+  it("rejects a directory at the cache path without changing the profile", async () => {
+    const shell = "bash";
+    const cachePath = resolveCompletionCachePath(shell, "openclaw");
+    const profilePath = resolveCompletionProfilePath(shell);
+    const original = "# existing shell settings\n";
+    await fs.mkdir(cachePath, { recursive: true });
+    await fs.writeFile(profilePath, original);
+
+    await expect(runCompletion(["--shell", shell, "--install"])).rejects.toThrow(
+      "Completion cache is not a file",
+    );
+    await expect(fs.readFile(profilePath, "utf8")).resolves.toBe(original);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "shows cache regeneration instructions for a symlink loop",
+    async () => {
+      const cachePath = resolveCompletionCachePath("bash", "openclaw");
+      await fs.mkdir(path.dirname(cachePath), { recursive: true });
+      await fs.symlink(path.basename(cachePath), cachePath);
+
+      const installation = runCompletion(["--shell", "bash", "--install"]);
+      await expect(installation).rejects.toThrow(
+        "Completion cache path has a symlink loop at " + cachePath,
+      );
+      await expect(installation).rejects.toThrow(
+        /Correct the link\. Run .*completion --write-state/,
+      );
+      expect((await fs.lstat(cachePath)).isSymbolicLink()).toBe(true);
+      await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    },
+  );
+
+  it("identifies the cache folder when a file blocks it", async () => {
+    const cacheDir = path.dirname(resolveCompletionCachePath("bash", "openclaw"));
+    await fs.writeFile(cacheDir, "# blocking entry\n");
+
+    await expect(runCompletion(["--shell", "bash", "--install"])).rejects.toThrow(
+      "Completion cache directory at " + cacheDir + " is blocked by a non-directory entry",
+    );
+    await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "rejects an unreadable cache before installing a profile hook",
+    async () => {
+      const { cachePath } = await seedCache("bash");
+      await fs.chmod(cachePath, 0o000);
+      try {
+        await expect(runCompletion(["--shell", "bash", "--install"])).rejects.toThrow(
+          "Cannot access completion cache at " + cachePath,
+        );
+        await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        await fs.chmod(cachePath, 0o640);
+      }
+    },
+  );
+
+  it("rejects a cache when its metadata is readable but opening it is denied", async () => {
+    const { cachePath } = await seedCache("bash");
+    const open = fs.open;
+    const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+    vi.spyOn(fs, "open").mockImplementation((target, flags, mode) =>
+      target === cachePath ? Promise.reject(denied) : open(target, flags, mode),
+    );
+
+    await expect(runCompletion(["--shell", "bash", "--install"])).rejects.toThrow(
+      "Cannot access completion cache at " + cachePath,
+    );
+    await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("preserves zsh completion when staged publication fails", async () => {
     const { cachePath, cacheDir } = await seedCache();
     publish.mockImplementationOnce(async (params) => {

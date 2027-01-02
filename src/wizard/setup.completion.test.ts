@@ -179,6 +179,29 @@ describe("setupWizardShellCompletion", () => {
     },
   );
 
+  it("finishes QuickStart completion with a recovery note when the Bash cache is a directory", async () => {
+    const home = tempDirs.make("openclaw-wizard-completion-home-");
+    const state = tempDirs.make("openclaw-wizard-completion-state-");
+    await withEnvAsync(
+      { HOME: home, USERPROFILE: home, SHELL: "/bin/bash", OPENCLAW_STATE_DIR: state },
+      async () => {
+        const cachePath = resolveCompletionCachePath("bash", "openclaw");
+        await fs.mkdir(cachePath, { recursive: true });
+        const prompter = createPrompter();
+
+        await setupWizardShellCompletion({ flow: "quickstart", prompter });
+
+        expect(prompter.note).toHaveBeenCalledExactlyOnceWith(
+          expect.stringMatching(/cache is not a file.*completion --write-state/),
+          "Shell completion",
+        );
+        await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      },
+    );
+  });
+
   it("shows a concrete PowerShell profile reload command after setup", async () => {
     await withEnvAsync({ HOME: "/Users/ada", XDG_CONFIG_HOME: undefined }, async () => {
       const prompter = createPrompter();
