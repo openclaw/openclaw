@@ -173,6 +173,13 @@ describe("transient outbox delivery recovery", () => {
       await vi.advanceTimersByTimeAsync(1);
       if (mode === "same ID reset" || mode === "reset") {
         expect(send).toHaveBeenCalledTimes(mode === "reset" ? 1 : 2);
+        if (mode === "same ID reset") {
+          expect(send.mock.calls[1]?.[0]).toMatchObject({
+            expectedSessionId: sessionId,
+            expectedLeafEntryId: "original",
+            idempotencyKey: requireRecord(send.mock.calls[0]?.[0], "first send").idempotencyKey,
+          });
+        }
         expect(host.chatQueue[0]).toMatchObject(
           mode === "reset"
             ? { sendState: "held" }
