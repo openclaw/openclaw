@@ -54,7 +54,8 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 export type PreparedTemporarySkills = {
   containerName: string;
   mountPlan: SandboxMountPlan;
-  reusableSource?: "created" | "inaccessible";
+  sourceInaccessible?: boolean;
+  verifyLiveSource?: (visible: (guestPath: string) => Promise<boolean>) => Promise<boolean>;
   sync: () => Promise<void>;
 };
 
@@ -218,13 +219,12 @@ export async function ensureSandboxWorkspaceLayout(
     prepareSandboxMountSources(mountSources(skillsDir), assertCurrent, guard?.stateOwnerPath);
   const namespace = params.dockerNamespace;
   let mountPlan: SandboxMountPlan | undefined;
-  let reusableSource: PreparedTemporarySkills["reusableSource"];
+  let sourceInaccessible = false;
   if (temporarySkills) {
     const prepareProtectedPlan = async (skillsDir: string) => {
       const directory = path.join(skillsDir, "skills");
-      let created: string[];
       try {
-        created = await prepareSources(skillsDir);
+        await prepareSources(skillsDir);
         if (reusableSkills) {
           await fs.access(directory, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
         }
@@ -232,7 +232,7 @@ export async function ensureSandboxWorkspaceLayout(
         const cause =
           error instanceof Error && hasErrnoCode(error, "path-alias") ? error.cause : error;
         if (reusableSkills && isStoragePermissionError(cause)) {
-          reusableSource = "inaccessible";
+          sourceInaccessible = true;
           assertCurrent?.();
           return undefined;
         }
@@ -255,14 +255,11 @@ export async function ensureSandboxWorkspaceLayout(
       if (reusableSkills) {
         const lock = await acquireTemporarySkillsLock(directory);
         if (!lock) {
-          reusableSource = "inaccessible";
+          sourceInaccessible = true;
           assertCurrent?.();
           return undefined;
         }
         reusableSkills.defer(lock.release);
-        if (created.includes(directory)) {
-          reusableSource = "created";
-        }
       }
       return plan;
     };
@@ -472,20 +469,22 @@ export async function ensureSandboxWorkspaceLayout(
   if (mountPlan && temporarySkills) {
     const owner = reusableSkills;
     const directory = path.join(skillsWorkspaceDir, "skills");
-    let admitted = false;
-    if (owner && reusableSource === "created") {
-      owner.defer(async () => {
-        if (!admitted) {
-          await fs.rmdir(directory);
-        }
-      });
-    }
     result.temporarySkills = {
       containerName: temporarySkills.containerName,
       mountPlan,
-      reusableSource,
+      sourceInaccessible,
+      verifyLiveSource: owner
+        ? async (visible) => {
+            assertCurrent?.();
+            const probe = await fs.mkdtemp(path.join(directory, ".openclaw-bind-"));
+            try {
+              return await visible(path.posix.join(guestSkillsDir, path.basename(probe)));
+            } finally {
+              await fs.rmdir(probe);
+            }
+          }
+        : undefined,
       sync: async () => {
-        admitted = true;
         if (owner) {
           const { prepareTemporarySkillsMount } =
             await import("../../skills/loading/workspace-skill-sync-files.js");

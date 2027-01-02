@@ -746,24 +746,21 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expectNoMutation();
   });
 
-  it("requires a stopped container to rebind a recreated skills directory at the same path", async () => {
+  it("checks the live bind even if a previous process recreated the source before exiting", async () => {
     prepareCreation(true);
     const sync = vi.fn(async () => {});
-    const temporarySkills = {
-      ...(await prepareTemporarySkills(sync)),
-      reusableSource: "created" as const,
-    };
+    const verifyLiveSource = vi.fn(async () => false);
+    const temporarySkills = { ...(await prepareTemporarySkills(sync)), verifyLiveSource };
     const first = await ensure({ temporarySkills });
+    expect(verifyLiveSource).not.toHaveBeenCalled();
     spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
     spawnState.calls.length = 0;
     sync.mockClear();
-
     await expect(ensure({ temporarySkills })).rejects.toThrow(
       /Sandbox mounts changed.*stop.*retry/,
     );
     expect(sync).not.toHaveBeenCalled();
     expectNoMutation();
-
     spawnState.inspectRunning = false;
     const restarted = await ensure({ temporarySkills });
     expect(restarted.containerId).toBe(first.containerId);
@@ -771,13 +768,42 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(calls("rm")).toHaveLength(0);
     expect(calls("create")).toHaveLength(0);
     expect(sync).toHaveBeenCalledOnce();
+    expect(verifyLiveSource).toHaveBeenCalledOnce();
   });
+
+  it.each(["disposable", "persistent", "writable"])(
+    "checks custody before replacing a stopped %s temporary sandbox with obsolete mounts",
+    async (kind) => {
+      const sync = vi.fn(async () => {});
+      const temporarySkills = await prepareTemporarySkills(sync);
+      prepareCreation();
+      spawnState.containerExists = true;
+      spawnState.readOnlyRoot = kind !== "writable";
+      spawnState.labelHash = "legacy-hash";
+      spawnState.mounts = JSON.stringify([mount("/previous", "/workspace")]);
+      using custody = vi.spyOn(
+        await import("./persistent-exec.js"),
+        "hasSandboxPersistentExecCustody",
+      );
+      custody.mockResolvedValue(kind === "persistent");
+      if (kind !== "disposable") {
+        await expect(ensure({ temporarySkills })).rejects.toThrow("Sandbox mounts changed");
+        expectNoMutation();
+        expect(sync).not.toHaveBeenCalled();
+        return;
+      }
+      await ensure({ temporarySkills });
+      expect(calls("rm")).toHaveLength(1);
+      expect(calls("create")).toHaveLength(1);
+      expect(sync).toHaveBeenCalledOnce();
+    },
+  );
 
   it("explains a private fallback without replacing a retained sandbox", async () => {
     const sync = vi.fn(async () => {});
     const temporarySkills = {
       ...(await prepareTemporarySkills(sync)),
-      reusableSource: "inaccessible" as const,
+      sourceInaccessible: true,
     };
     spawnState.mounts = JSON.stringify([mount("/previous", "/workspace")]);
     await expect(ensure({ temporarySkills })).rejects.toThrow(

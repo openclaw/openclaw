@@ -302,31 +302,27 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
-    if (
-      params.temporarySkills &&
-      (await compareSandboxMountPlan({
+    const compareMounts = async () => {
+      const mounts = await compareSandboxMountPlan({
         engine,
         containerName: containerId,
         plan: mountPlan,
         mounts: state.mounts,
-      })) !== "match"
-    ) {
-      if (params.temporarySkills.reusableSource === "inaccessible") {
+      });
+      if (mounts !== "match" && params.temporarySkills?.sourceInaccessible) {
         throw new Error(
           `Sandbox mounts changed for ${containerName}. The reusable skills directory is inaccessible and a private copy cannot replace its bind. Inspect the retained container and restore write access to the original source before retrying.`,
         );
       }
+      return mounts;
+    };
+    if (!hashMismatch && params.temporarySkills && (await compareMounts()) !== "match") {
       handleHotSandboxConfigMismatch({
         containerName,
         scope: params.cfg.scope,
         sessionKey: params.scopeKey,
         mountsChanged: true,
       });
-    }
-    if (running && params.temporarySkills?.reusableSource === "created") {
-      throw new Error(
-        `Sandbox mounts changed for ${containerName}. The running container still has a deleted skills directory mounted. Verify the container, save temporary files, then stop it when idle and retry without removing it.`,
-      );
     }
     if (hashMismatch) {
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;
@@ -345,21 +341,15 @@ async function ensureSandboxContainerLifecycle<T>(
       let isHot =
         preserveForNetworkPolicy ||
         persistent ||
+        (Boolean(params.temporarySkills) && (running || !readOnlyRoot)) ||
         (running &&
           (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
       if (isHot) {
         phases.mark("attempt.setup.sandbox.backend.mount_compare");
-        const mounts =
-          params.requireCurrentConfig || params.temporarySkills
-            ? "match"
-            : await compareSandboxMountPlan({
-                engine,
-                containerName: containerId,
-                plan: mountPlan,
-                mounts: state.mounts,
-              });
+        const mounts = params.requireCurrentConfig ? "match" : await compareMounts();
         if (
           mounts === "protected-mounts-added" &&
+          !params.temporarySkills &&
           !preserveForNetworkPolicy &&
           !persistent &&
           readOnlyRoot &&
@@ -399,6 +389,22 @@ async function ensureSandboxContainerLifecycle<T>(
   }
   if (params.temporarySkills) {
     params.assertCurrent?.();
+    if (running && params.temporarySkills.verifyLiveSource) {
+      const visible = await params.temporarySkills.verifyLiveSource(async (guestPath) => {
+        const result = await execContainer(
+          engine,
+          ["exec", containerId, "/bin/sh", "-c", 'test -d "$1"', "sh", guestPath],
+          { allowFailure: true, signal: AbortSignal.timeout(10_000) },
+        );
+        return result.code === 0;
+      });
+      if (!visible) {
+        throw new Error(
+          `Sandbox mounts changed for ${containerName}. The running container cannot see the current skills directory. Verify the container, save temporary files, then stop it when idle and retry without removing it.`,
+        );
+      }
+      params.assertCurrent?.();
+    }
     await params.temporarySkills.sync();
     params.assertCurrent?.();
   }
