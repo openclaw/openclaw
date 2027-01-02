@@ -150,6 +150,8 @@ const repositoryScriptEntries = [
   "apps/linux/scripts/test-stage-package.mjs!",
   "apps/linux/tests/packaged-runtime-smoke.mjs!",
   "apps/linux/tests/test-packaged-runtime-smoke.mjs!",
+  "apps/linux/tests/remote-connection-smoke.mjs!",
+  "apps/linux/tests/test-remote-connection-smoke.mjs!",
   // The Python onboarding driver installs this synthetic CLI by path.
   "apps/linux/tests/fixtures/onboarding-cli.mjs!",
   // The Linux onboarding proof builds its card fixture through Vite's --config option.

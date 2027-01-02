@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>OpenClaw - synthetic reconnect fixture</title>
+<style>
+body { margin: 0; background: #f6f7f8; color: #202326;
+       font: 18px sans-serif; }
+main { max-width: 900px; margin: 48px auto; padding: 0 32px; }
+h1 { font-size: 30px; margin-bottom: 8px; }
+h2 { font-size: 24px; overflow-wrap: anywhere; }
+p { color: #53585c; line-height: 1.5; }
+li { margin: 14px 0; }
+.pass { color: #176b3e; } .fail { color: #ab2028; }
+</style></head><body><main>
+<h1>OpenClaw</h1>
+<p>Synthetic Gateway fixture | Native WebKit | __FIXTURE_LABEL__</p>
+<h2 id="outcome">Waiting for native saved reconnect</h2>
+<ul id="checks"></ul>
+<p>Native connection and dashboard. No real Gateway or account is in use.</p>
+</main><script>
+(async () => {
+  const heading = document.getElementById("outcome");
+  try {
+    const auth = window.__OPENCLAW_NATIVE_CONTROL_AUTH__;
+    delete window.__OPENCLAW_NATIVE_CONTROL_AUTH__;
+    const response = await fetch("/fixture/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        page: __PAGE__,
+        nativeConnectAuth: auth?.nativeConnectAuth === true &&
+          typeof window.OpenClawNativeGatewayAuth?.postMessage === "function",
+        gatewayMatches: auth?.gatewayUrl === __GATEWAY_URL__,
+        phase: __PHASE__,
+        cleanUrl: location.search === "" && location.hash === ""
+      })
+    });
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    for (const [key, label] of Object.entries(__CHECK_LABELS__)) {
+      if (!(key in result.checks)) continue;
+      const item = document.createElement("li");
+      item.textContent = (result.checks[key] ? "PASS: " : "FAIL: ") + label;
+      item.className = result.checks[key] ? "pass" : "fail";
+      document.getElementById("checks").appendChild(item);
+    }
+    heading.textContent = result.heading;
+    heading.className = result.passed ? "pass" : "fail";
+  } catch {
+    heading.textContent = "FAIL: fixture verification unavailable (page __PAGE__)";
+    heading.className = "fail";
+  }
+})();
+</script></body></html>

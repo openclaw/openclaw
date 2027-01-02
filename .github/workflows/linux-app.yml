@@ -76,6 +76,7 @@ jobs:
             dbus-x11 \
             ffmpeg \
             file \
+            fonts-dejavu-core \
             gir1.2-atspi-2.0 \
             gnome-keyring \
             gstreamer1.0-libav \
@@ -85,6 +86,7 @@ jobs:
             imagemagick \
             inotify-tools \
             libatk-adaptor \
+            libatspi2.0-dev \
             libayatana-appindicator3-dev \
             libegl1 \
             libgles2 \
@@ -97,6 +99,7 @@ jobs:
             patchelf \
             unzip \
             pciutils \
+            pkg-config \
             procps \
             psmisc \
             python3-gi \
@@ -136,7 +139,8 @@ jobs:
             apps/linux/scripts/test-native-control-auth.mjs \
             apps/linux/scripts/test-runtime-boundary.mjs \
             apps/linux/scripts/test-stage-runtime.mjs \
-            apps/linux/scripts/test-stage-package.mjs
+            apps/linux/scripts/test-stage-package.mjs \
+            apps/linux/tests/test-remote-connection-smoke.mjs
 
       - name: Test packaged runtime ABI scanner
         run: node --test apps/linux/tests/test-packaged-runtime-smoke.mjs
@@ -216,6 +220,21 @@ jobs:
             apps/linux/src-tauri/target/debug/openclaw-desktop --local-start-failure \
             --artifacts-dir "${RUNNER_TEMP}/linux-gateway-switch/startup-failure" \
             2>&1 | tee "${RUNNER_TEMP}/linux-gateway-switch/startup-failure/run.log"
+          check_saved_reconnect() {
+            setsid xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
+              node apps/linux/tests/remote-connection-smoke.mjs \
+              apps/linux/src-tauri/target/debug/openclaw-desktop \
+              --artifacts-dir "${RUNNER_TEMP}/linux-gateway-switch/reconnect" \
+              --source "$1" --credential "$2" &
+            # The runner signals the entry shell. Interrupt this private display
+            # group and wait for the supervisor to finish recording the result.
+            local driver=$!
+            trap 'kill -INT -- "-$driver" 2>/dev/null || :; wait "$driver" || :; exit 1' INT TERM
+            wait "$driver"
+            trap - INT TERM
+          }
+          check_saved_reconnect file token
+          check_saved_reconnect env password
 
       - name: Upload native Gateway switching proof
         if: always() && steps.gateway-switch.outcome != 'skipped'

@@ -300,6 +300,39 @@ Gateway or account is used. Add `--artifacts-dir DIRECTORY` to retain native
 screenshots and JSON results
 outside the repository. Screenshot capture also requires ImageMagick.
 
+### Saved remote reconnect on Linux
+
+Run this check as a non-root user with WebKit sandboxing enabled. It starts a
+private desktop session and a loopback Gateway fixture. The native app starts
+twice with the same saved configuration. Only the test credential changes.
+Each launch has to finish native sign-in, display the current result and leave
+the saved SecretRef intact.
+
+Install the repository dependencies and the Linux build packages above. On
+Ubuntu, add `libatspi2.0-dev`, `pkg-config`, `at-spi2-core`, `libatk-adaptor`,
+`xvfb`, `xauth`, `dbus-x11`, `imagemagick` and `fonts-dejavu-core`. The
+driver builds its AT-SPI probe in the temporary home. Keep the OpenClaw CLI
+out of `/usr/bin` and `/bin`.
+
+```bash
+(cd apps/linux/src-tauri && cargo +stable build --locked --bin openclaw-desktop)
+proof=$(mktemp -d)
+xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
+  node apps/linux/tests/remote-connection-smoke.mjs \
+  apps/linux/src-tauri/target/debug/openclaw-desktop \
+  --artifacts-dir "$proof" --source file --credential token
+```
+
+Repeat with `--source env --credential password` for environment rotation.
+Use `--label before` or `--label after` to distinguish builds in the same
+directory. Both runs enforce the same checks. A rerun replaces the JSON report
+for that label, source and credential even on interruption. Inspect only the
+screenshots named in the current report. Invalid arguments or missing desktop
+prerequisites exit with status 2, and a failed check exits with status 1.
+The driver removes its temporary profile and uses
+only synthetic credentials. For a quick protocol check, run
+`node --test apps/linux/tests/test-remote-connection-smoke.mjs`.
+
 ### Inline browser live regression on Windows
 
 Start an isolated candidate app with a loopback WebView2 debugging endpoint and
