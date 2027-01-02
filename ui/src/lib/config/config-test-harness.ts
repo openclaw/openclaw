@@ -36,7 +36,7 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
       nextClient: GatewayBrowserClient = client,
       hello?: GatewayHelloOk | null,
       pluginCapabilities?: { generation?: number } | null,
-      phase: RuntimeConfigGatewaySnapshot["phase"] = connected ? "connected" : "reconnecting",
+      phase: ApplicationGatewayPhase = connected ? "connected" : "reconnecting",
     ) => {
       snapshot = {
         client: nextClient,
