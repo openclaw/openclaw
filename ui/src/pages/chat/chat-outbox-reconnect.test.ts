@@ -6,7 +6,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
-  recoverClosedRecordings,
+  findClosedRecordings,
   removeOutboxPayloads,
 } from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
@@ -17,6 +17,7 @@ import {
   storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { recoverClosedRecordings } from "../../lib/chat/recording-recovery.runtime.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -406,12 +407,18 @@ it.each(["anchor", "later"])(
   },
 );
 
-function recoverInFreshTab(host: ChatHost) {
+async function recoverInFreshTab(host: ChatHost) {
   vi.stubGlobal("IDBKeyRange", IDBKeyRange);
   const admission = captureChatOutboxAdmission(host, host.sessionKey);
-  return recoverClosedRecordings(
+  const selection = await findClosedRecordings(
     { gatewayOwner: admission.gatewayOwner, recoveryScope: admission.owner! },
     admission.scope,
+  );
+  if (!selection) {
+    return [];
+  }
+  return recoverClosedRecordings(
+    selection,
     () => true,
     () => false,
     () => false,

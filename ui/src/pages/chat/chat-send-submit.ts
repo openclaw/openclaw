@@ -265,11 +265,12 @@ async function submitChat(
     return false;
   }
   const submittedLeaf = click ? click.leaf : host.chatDisplayedLeafEntryId;
-  const recordingRunId = host.connected
-    ? click
-      ? click.activeRunId
-      : recordingRunAtClick(host)
-    : null;
+  const recordingRunId =
+    host.connected && recordingTarget(attachmentsToSend)
+      ? click
+        ? click.activeRunId
+        : recordingRunAtClick(host)
+      : null;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId =
     recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
