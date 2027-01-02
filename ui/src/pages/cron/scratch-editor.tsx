@@ -59,6 +59,7 @@ export function CronScratchEditor(props: Props) {
       const gateway = props.gateway;
       return gateway &&
         gateway === page.gateway &&
+        !page.snapshot?.accessLost &&
         readGatewayOperatorAccess(page.snapshot).canAdmin
         ? { gateway, jobId: props.jobId, owner: gatewayPresentationScope(gateway).key }
         : null;
