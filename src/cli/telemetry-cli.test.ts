@@ -29,7 +29,10 @@ vi.mock("../infra/telemetry.js", () => ({
   buildTelemetryUserAgent: mocks.buildTelemetryUserAgent,
   resolveTelemetryStatus: mocks.resolveTelemetryStatus,
 }));
-vi.mock("../runtime.js", () => ({ defaultRuntime: mocks.defaultRuntime }));
+vi.mock("../runtime.js", () => ({
+  defaultRuntime: mocks.defaultRuntime,
+  ExitError: class ExitError extends Error {},
+}));
 
 const config: OpenClawConfig = {
   telemetry: { enabled: true, consentedAt: "2026-08-23T00:00:00.000Z" },
@@ -240,6 +243,65 @@ describe("telemetry cli", () => {
       );
     },
   );
+
+  it.each([
+    { command: "on", enabled: true },
+    { command: "off", enabled: false },
+  ])("honors --json when turning feature statistics $command", async ({ command, enabled }) => {
+    const originalConfig: OpenClawConfig = {
+      telemetry: { enabled: !enabled, consentedAt: "2025-01-01T00:00:00.000Z" },
+    };
+    mocks.transformConfigFileWithRetry.mockImplementationOnce(
+      async (options: { transform: (current: OpenClawConfig) => { nextConfig: OpenClawConfig } }) =>
+        options.transform(originalConfig),
+    );
+
+    await runTelemetryCli([command, "--json"]);
+
+    const result = await mocks.transformConfigFileWithRetry.mock.results[0]?.value;
+    expect(result.nextConfig).toMatchObject({
+      telemetry: { enabled, consentedAt: expect.any(String) },
+    });
+    expect(mocks.defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(
+      { ok: true, enabled },
+      0,
+    );
+    expect(mocks.defaultRuntime.log).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { command: "on", enabled: true },
+    { command: "off", enabled: false },
+  ])(
+    "keeps plain output without --json when turning feature statistics $command",
+    async ({ command, enabled }) => {
+      const originalConfig: OpenClawConfig = {
+        telemetry: { enabled: !enabled, consentedAt: "2025-01-01T00:00:00.000Z" },
+      };
+      mocks.transformConfigFileWithRetry.mockImplementationOnce(
+        async (options: {
+          transform: (current: OpenClawConfig) => { nextConfig: OpenClawConfig };
+        }) => options.transform(originalConfig),
+      );
+
+      await runTelemetryCli([command]);
+
+      expect(mocks.runtimeLogs).toContain(
+        `Anonymous feature stats ${enabled ? "enabled" : "disabled"}.`,
+      );
+      expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not emit a JSON success result when the config write fails", async () => {
+    mocks.transformConfigFileWithRetry.mockRejectedValueOnce(new Error("config write failed"));
+
+    await expect(runTelemetryCli(["off", "--json"])).rejects.toThrow("__exit__:1");
+
+    expect(mocks.defaultRuntime.error).toHaveBeenCalled();
+    expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect(mocks.defaultRuntime.log).not.toHaveBeenCalled();
+  });
 
   it.each([
     { name: "parent help", args: [], mustThrow: false },
