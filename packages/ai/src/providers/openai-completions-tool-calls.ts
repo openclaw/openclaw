@@ -46,11 +46,6 @@ function execCommandHasBareFramingCloseTag(command: string): boolean {
   });
 }
 
-/**
- * Approximates shell quote segmentation (single/double quotes and backslash
- * escapes); it does not parse full shell lexing. An unterminated trailing
- * quote is treated as unquoted so its text stays checked.
- */
 function splitShellQuoteSegments(command: string): Array<{ quoted: boolean; text: string }> {
   const segments: Array<{ quoted: boolean; text: string }> = [];
   let current = "";
@@ -86,7 +81,6 @@ function splitShellQuoteSegments(command: string): Array<{ quoted: boolean; text
     current += char;
   }
   if (current) {
-    // An unterminated trailing quote never forms a quoted segment.
     segments.push({ quoted: false, text: current });
   }
   return segments;
