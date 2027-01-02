@@ -10,6 +10,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
+import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { stripTtsDirectivesForTextDelivery } from "../../tts/payload-directives.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
@@ -52,12 +53,22 @@ export async function finalizeAcpTurnOutput(params: {
     channelId: params.ttsChannel,
     accountId: params.ttsAccountId,
   });
+  const deferredBlockFacts = hasAccumulatedBlockText
+    ? extractTtsDirectiveFacts(accumulatedBlockTtsText).facts
+    : undefined;
+  const speechEligible = autoMode !== "off" && !(autoMode === "inbound" && !params.inboundAudio);
+  const taggedBlockSpeech = autoMode === "tagged" && Boolean(deferredBlockFacts);
+  const speechOnlyAllModeBlock =
+    ttsMode === "all" &&
+    speechEligible &&
+    Boolean(deferredBlockFacts?.text?.trim()) &&
+    !cleanDeferredFinalText(accumulatedBlockTtsText).trim();
   const canAttemptFinalTts =
-    ttsMode === "final" &&
     hasAccumulatedBlockText &&
-    autoMode !== "off" &&
-    !(autoMode === "inbound" && !params.inboundAudio);
-  const shouldDeferVisibleTextForTts = params.shouldDeferVisibleTextForTts && canAttemptFinalTts;
+    speechEligible &&
+    (ttsMode === "final" || taggedBlockSpeech || speechOnlyAllModeBlock);
+  const shouldDeferVisibleTextForTts =
+    params.shouldDeferVisibleTextForTts && ttsMode === "final" && canAttemptFinalTts;
   const accumulatedVisibleBlockText = shouldDeferVisibleTextForTts
     ? cleanDeferredFinalText(accumulatedBlockTtsText)
     : params.delivery.getAccumulatedVisibleBlockText();
@@ -103,7 +114,9 @@ export async function finalizeAcpTurnOutput(params: {
             trustedLocalMedia: true,
           },
           accumulatedBlockTtsText,
-          shouldDeferVisibleTextForTts ? undefined : { visibleTextAlreadyDelivered: true },
+          shouldDeferVisibleTextForTts || !params.delivery.hasDeliveredVisibleText()
+            ? undefined
+            : { visibleTextAlreadyDelivered: true },
         );
         const delivered = await params.delivery.deliver("final", finalTtsPayload, {
           transcriptSource: { kind: "blocks" },
@@ -124,6 +137,7 @@ export async function finalizeAcpTurnOutput(params: {
       logVerbose(`dispatch-acp: accumulated ACP block TTS failed: ${formatErrorMessage(err)}`);
     }
   } else if (
+    !speechEligible &&
     hasAccumulatedBlockText &&
     !queuedFinal &&
     !params.delivery.hasPendingFinalTtsMedia() &&

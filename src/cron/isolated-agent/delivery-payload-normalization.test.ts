@@ -7,6 +7,7 @@ import {
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import { SPEECH_OFF_ONLY_FALLBACK_TEXT } from "../../tts/payload-directives.js";
 import {
   clearRuntimeConfigSnapshot,
   createMockSpeechProvider,
@@ -264,9 +265,7 @@ it("uses a neutral visible fallback for speech-only scheduled announcements when
   expect(synthesizeMock).not.toHaveBeenCalled();
   for (const result of [rawResult, canonicalResult]) {
     expect(result).toHaveLength(1);
-    expect(result[0]?.text?.trim()).toBeTruthy();
-    expect(result[0]?.text).not.toContain("[[tts:text]]");
-    expect(result[0]?.text).not.toContain("Three orders are due today.");
+    expect(result[0]?.text).toBe(SPEECH_OFF_ONLY_FALLBACK_TEXT);
   }
 });
 

@@ -19,6 +19,7 @@ import { extractTtsDirectiveFacts } from "./directive-facts.js";
 import { resolveTtsDirectiveFacts } from "./directives.js";
 import {
   applySpeechOffVisibleFallback,
+  splitReplyPayloadResponsePrefix,
   stripTtsDirectivesForTextDelivery,
 } from "./payload-directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
@@ -151,6 +152,7 @@ export async function maybeApplyTtsToPayloadCore(
       payload: params.payload,
       channel: params.channel,
       kind: params.kind,
+      textOnly: params.textOnly,
     });
   }
   const activeProvider = await resolveTtsProviderAsync(config, prefsPath);
@@ -162,24 +164,34 @@ export async function maybeApplyTtsToPayloadCore(
     providerConfigs: config.providerConfigs,
     preferredProviderId: activeProvider,
   };
+  const { prefix: responsePrefix, body: unprefixedText } = splitReplyPayloadResponsePrefix(
+    params.payload,
+    text,
+  );
   const extracted =
     ttsMetadata?.tts || ttsMetadata?.ttsDirectivesParsed
       ? undefined
-      : extractTtsDirectiveFacts(text);
+      : extractTtsDirectiveFacts(unprefixedText);
   const effectiveFacts = extracted ? extracted.facts : ttsMetadata?.tts;
   const directives = {
-    cleanedText: extracted ? extracted.cleanedText : text,
+    cleanedText: extracted ? extracted.cleanedText : unprefixedText,
     ...resolveTtsDirectiveFacts(effectiveFacts, config.modelOverrides, directiveOptions),
   };
   if (directives.warnings.length > 0) {
     logVerbose(`TTS: ignored ${directives.warnings.length} directive override(s)`);
   }
 
-  const visibleText = extracted?.facts
+  const visibleBody = extracted?.facts
     ? trimTextPreservingCode(directives.cleanedText, "both")
     : directives.cleanedText.trim();
+  const visibleText =
+    visibleBody.length > 0
+      ? responsePrefix
+        ? `${responsePrefix}${visibleBody}`
+        : visibleBody
+      : "";
   const explicitTtsText = directives.ttsText?.trim() || "";
-  const ttsText = explicitTtsText || visibleText;
+  const ttsText = explicitTtsText || visibleBody;
   const hadSpeechOnlyText = Boolean(effectiveFacts?.text?.trim());
 
   const nextPayload =

@@ -15,7 +15,6 @@ import {
   cleanDeferredFinalText,
   mergeDeferredFinalText,
 } from "../../tts/captioned-final.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   copyReplyPayloadMetadata,
@@ -208,7 +207,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       payload,
     );
   };
-  const cleanDeferredFinalDirectives = await shouldCleanTtsDirectiveText(captionedFinalTtsContext);
   type BlockDelivery = { outcome: ReplyDispatchDeliveryOutcome; pending?: boolean };
   const blockDeliveryOutcomes = new Map<string, Array<Promise<BlockDelivery>>>();
   const recordBlockOutcome = (payload: ReplyPayload, outcome: Promise<BlockDelivery>) => {
@@ -366,9 +364,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         })
       : payload;
     const deferredVisibleText = shouldAttachDeferredText
-      ? cleanDeferredFinalDirectives
-        ? cleanDeferredFinalText(deferredRawText)
-        : deferredRawText
+      ? cleanDeferredFinalText(deferredRawText)
       : undefined;
     let appliedTtsPayload = payload;
     if (!options.skipTts && payload.isReasoning !== true && payload.isCommentary !== true) {

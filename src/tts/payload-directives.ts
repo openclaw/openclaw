@@ -14,12 +14,36 @@ import { extractTtsDirectiveFacts } from "./directive-facts.js";
 export const SPEECH_OFF_ONLY_FALLBACK_TEXT =
   "Audio reply omitted because speech is not enabled for this reply.";
 
+export function splitReplyPayloadResponsePrefix(
+  payload: ReplyPayload,
+  text: string,
+): { prefix?: string; body: string } {
+  const prefix = getReplyPayloadMetadata(payload)?.responsePrefix;
+  if (!prefix) {
+    return { body: text };
+  }
+  if (text.startsWith(prefix)) {
+    return { prefix, body: text.slice(prefix.length) };
+  }
+  const trimmedPrefix = prefix.trimEnd();
+  if (trimmedPrefix && text.trim() === trimmedPrefix) {
+    return { prefix, body: "" };
+  }
+  return { body: text };
+}
+
 function hasVisibleReplyContent(payload: ReplyPayload, channel?: string): boolean {
   const channelId = payload.channelData ? normalizeMessageChannel(channel) : null;
   const hasChannelData = channelId
     ? getChannelPlugin(channelId)?.messaging?.hasStructuredReplyPayload?.({ payload })
     : undefined;
-  return hasReplyPayloadContent(payload, { trimText: true, hasChannelData });
+  const textWithoutPrefix =
+    typeof payload.text === "string"
+      ? splitReplyPayloadResponsePrefix(payload, payload.text).body
+      : payload.text;
+  const contentPayload =
+    textWithoutPrefix === payload.text ? payload : { ...payload, text: textWithoutPrefix };
+  return hasReplyPayloadContent(contentPayload, { trimText: true, hasChannelData });
 }
 
 export function applySpeechOffVisibleFallback(params: {
@@ -36,9 +60,10 @@ export function applySpeechOffVisibleFallback(params: {
   ) {
     return params.payload;
   }
+  const prefix = getReplyPayloadMetadata(params.payload)?.responsePrefix;
   const fallback = copyReplyPayloadMetadata(params.payload, {
     ...params.payload,
-    text: SPEECH_OFF_ONLY_FALLBACK_TEXT,
+    text: prefix ? `${prefix}${SPEECH_OFF_ONLY_FALLBACK_TEXT}` : SPEECH_OFF_ONLY_FALLBACK_TEXT,
   });
   return setReplyPayloadMetadata(fallback, { ttsTextFallback: true });
 }
@@ -47,6 +72,7 @@ export function stripTtsDirectivesForTextDelivery(params: {
   payload: ReplyPayload;
   channel?: string;
   kind?: "tool" | "block" | "final";
+  textOnly?: boolean;
 }): ReplyPayload {
   const { payload } = params;
   if (isReplyPayloadStatusNotice(payload) || payload.isReasoning || payload.isCommentary) {
@@ -60,13 +86,15 @@ export function stripTtsDirectivesForTextDelivery(params: {
   let nextPayload = payload;
   let hadSpeechOnlyText = Boolean(metadata?.tts?.text?.trim());
   if (!metadata?.tts && !metadata?.ttsDirectivesParsed && typeof payload.text === "string") {
-    const extracted = extractTtsDirectiveFacts(payload.text);
+    const { prefix, body } = splitReplyPayloadResponsePrefix(payload, payload.text);
+    const extracted = extractTtsDirectiveFacts(body);
     if (!extracted.facts) {
       return payload;
     }
     hadSpeechOnlyText = Boolean(extracted.facts.text?.trim());
-    const visibleText = trimTextPreservingCode(extracted.cleanedText, "both");
-    const nextText = visibleText.length > 0 ? visibleText : undefined;
+    const visibleBody = trimTextPreservingCode(extracted.cleanedText, "both");
+    const nextText =
+      visibleBody.length > 0 ? (prefix ? `${prefix}${visibleBody}` : visibleBody) : undefined;
     nextPayload =
       nextText === payload.text
         ? payload
@@ -74,8 +102,20 @@ export function stripTtsDirectivesForTextDelivery(params: {
             ...payload,
             text: nextText,
           });
+  } else if (
+    hadSpeechOnlyText &&
+    typeof payload.text === "string" &&
+    !splitReplyPayloadResponsePrefix(payload, payload.text).body.trim()
+  ) {
+    nextPayload = copyReplyPayloadMetadata(payload, {
+      ...payload,
+      text: undefined,
+    });
   }
 
+  if (params.textOnly) {
+    return nextPayload;
+  }
   return applySpeechOffVisibleFallback({
     payload: nextPayload,
     channel: params.channel,

@@ -1,7 +1,12 @@
-import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
+import {
+  hasOutboundReplyContent,
+  resolveSendableOutboundReplyParts,
+} from "openclaw/plugin-sdk/reply-payload";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { trimTextPreservingCode } from "../../shared/text/trim-code-text.js";
 import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
 import { appendTtsBlockSource } from "../../tts/directive-facts.js";
+import { splitReplyPayloadResponsePrefix } from "../../tts/payload-directives.js";
 import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
@@ -79,30 +84,51 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         !independentDurableBlock &&
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
-      if (payload.text && contributesToFinalReply) {
+      const hasBlockMedia = resolveSendableOutboundReplyParts(payload).hasMedia;
+      const hasBlockNonTextContent = Boolean(
+        hasBlockMedia || payload.presentation || payload.interactive || payload.channelData,
+      );
+      if (contributesToFinalReply && hasBlockNonTextContent) {
+        state.progressState.hasStreamedBlockNonTextContent = true;
+        if (hasBlockMedia) {
+          state.progressState.hasStreamedBlockMedia = true;
+        }
+      }
+      const { prefix: blockPrefix, body: rawBlockBody } =
+        typeof payload.text === "string"
+          ? splitReplyPayloadResponsePrefix(payload, payload.text)
+          : { prefix: undefined, body: undefined };
+      if (rawBlockBody && contributesToFinalReply) {
         if (state.progressState.accumulatedBlockText.length > 0) {
           state.progressState.accumulatedBlockText += "\n";
         }
-        state.progressState.accumulatedBlockText += payload.text;
-        state.progressState.accumulatedBlockTtsText = appendTtsBlockSource(
-          state.progressState.accumulatedBlockTtsText,
-          payload.text,
-          cleanBlockTtsDirectiveText,
-        );
+        state.progressState.accumulatedBlockText += rawBlockBody;
+        if (!hasBlockMedia || deferFinalTtsText) {
+          state.progressState.accumulatedBlockTtsText = appendTtsBlockSource(
+            state.progressState.accumulatedBlockTtsText,
+            rawBlockBody,
+            cleanBlockTtsDirectiveText,
+          );
+        }
       }
       let source: BlockReplySource | undefined;
       let cleanedPayload = payload;
-      if (payload.text && cleanBlockTtsDirectiveText && contributesToFinalReply) {
+      if (rawBlockBody && cleanBlockTtsDirectiveText && contributesToFinalReply) {
         if (!deferFinalTtsText) {
           source = pendingBlockSource ?? createBlockReplySource();
         }
-        const text = cleanBlockTtsDirectiveText.push(payload.text);
+        const cleanedBody = cleanBlockTtsDirectiveText.push(rawBlockBody);
         const buffered = cleanBlockTtsDirectiveText.hasBufferedDirectiveText();
         source?.setComplete(!buffered);
         pendingBlockSource = buffered ? source : undefined;
+        const cleanedText = cleanedBody.trim()
+          ? blockPrefix
+            ? `${blockPrefix}${trimTextPreservingCode(cleanedBody, "start")}`
+            : cleanedBody
+          : undefined;
         cleanedPayload = copyReplyPayloadMetadata(payload, {
           ...payload,
-          text: text.trim() ? text : undefined,
+          text: cleanedText,
         });
         setReplyPayloadMetadata(cleanedPayload, { ttsDirectivesParsed: true });
       }
@@ -212,7 +238,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             return;
           }
           const tail = buildCaptionedFinalTextFallback(cleanedPayload);
-          tail.text = text;
+          tail.text = blockPrefix ? `${blockPrefix}${trimTextPreservingCode(text, "start")}` : text;
           source?.setComplete(true);
           await sendWithSource(tail, true);
         };

@@ -202,9 +202,3 @@ async function shouldAttemptConfiguredTtsPayload(
   );
   return (prefsAuto ?? resolveTtsAutoModeFromPrefs({ tts: raw }) ?? "off") !== "off";
 }
-
-export async function shouldCleanTtsDirectiveText(
-  _params: Parameters<typeof shouldAttemptTtsPayload>[0],
-): Promise<boolean> {
-  return true;
-}

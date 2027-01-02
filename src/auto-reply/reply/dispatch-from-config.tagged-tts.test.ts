@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { SPEECH_OFF_ONLY_FALLBACK_TEXT } from "../../tts/payload-directives.js";
 import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
@@ -107,9 +108,8 @@ it.each([
 );
 
 it.each([true, false])(
-  "does not replay all-mode block speech (directive parsing: %s)",
+  "does not replay all-mode block speech (modelOverrides: %s)",
   async (enabled) => {
-    vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockResolvedValue(enabled);
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({
         Provider: "telegram",
@@ -138,9 +138,6 @@ async function useRealTtsConfigGates() {
   ttsMocks.normalizeTtsAutoMode.mockImplementation(actualTtsConfig.normalizeTtsAutoMode);
   vi.spyOn(ttsConfig, "shouldAttemptTtsPayload").mockImplementation(
     actualTtsConfig.shouldAttemptTtsPayload,
-  );
-  vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockImplementation(
-    actualTtsConfig.shouldCleanTtsDirectiveText,
   );
 }
 
@@ -202,10 +199,9 @@ it("uses a neutral visible fallback when a final reply is speech-only and speech
   await dispatcher.waitForIdle();
 
   expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
-  const texts = delivered.flatMap((payload) => (payload.text ? [payload.text] : []));
-  expect(texts).toHaveLength(1);
-  expect(texts[0]).not.toContain("[[tts:text]]");
-  expect(texts[0]).not.toContain("Three orders are due today.");
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+    SPEECH_OFF_ONLY_FALLBACK_TEXT,
+  ]);
 });
 
 it("keeps code-quoted tts tags intact when speech is off", async () => {
@@ -278,10 +274,9 @@ it("delivers a neutral fallback when streamed blocks are speech-only and speech 
   await dispatcher.waitForIdle();
 
   expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
-  const texts = delivered.flatMap((payload) => (payload.text ? [payload.text] : []));
-  expect(texts).toHaveLength(1);
-  expect(texts[0]).not.toContain("[[tts:text]]");
-  expect(texts[0]).not.toContain("Three orders are due today.");
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+    SPEECH_OFF_ONLY_FALLBACK_TEXT,
+  ]);
 });
 
 it("delivers a neutral fallback for streamed speech-only blocks when speech is off in all mode", async () => {
@@ -307,10 +302,9 @@ it("delivers a neutral fallback for streamed speech-only blocks when speech is o
   await dispatcher.waitForIdle();
 
   expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
-  const texts = delivered.flatMap((payload) => (payload.text ? [payload.text] : []));
-  expect(texts).toHaveLength(1);
-  expect(texts[0]).not.toContain("[[tts:text]]");
-  expect(texts[0]).not.toContain("Three orders are due today.");
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+    SPEECH_OFF_ONLY_FALLBACK_TEXT,
+  ]);
 });
 
 it("delivers a neutral fallback when auto is always with modelOverrides disabled on a speech-only reply", async () => {
@@ -332,8 +326,124 @@ it("delivers a neutral fallback when auto is always with modelOverrides disabled
   await dispatcher.waitForIdle();
 
   expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
-  const texts = delivered.flatMap((payload) => (payload.text ? [payload.text] : []));
-  expect(texts).toHaveLength(1);
-  expect(texts[0]).not.toContain("[[tts:text]]");
-  expect(texts[0]).not.toContain("Three orders are due today.");
+  expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+    SPEECH_OFF_ONLY_FALLBACK_TEXT,
+  ]);
 });
+
+it.each([
+  { label: "final reply", streamed: false },
+  { label: "streamed block reply", streamed: true },
+])(
+  "ignores configured responsePrefix when checking speech-only content ($label)",
+  async ({ streamed }) => {
+    await useRealTtsConfigGates();
+    sessionStoreMocks.currentEntry = { ttsAuto: "off" };
+    const prefixedDelivered: ReplyPayload[] = [];
+    const prefixedDispatcher = createReplyDispatcher({
+      responsePrefix: "[Bot]",
+      deliver: async (payload) => {
+        prefixedDelivered.push(payload);
+      },
+    });
+
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "telegram",
+        Surface: "telegram",
+        SessionKey: "agent:main:telegram:direct:123",
+      }),
+      cfg: {
+        messages: { responsePrefix: "[Bot]" },
+        tts: { auto: "tagged", mode: "all", provider: "openai" },
+      },
+      dispatcher: prefixedDispatcher,
+      replyResolver: async (_ctx, opts) => {
+        if (streamed) {
+          await opts?.onBlockReply?.({
+            text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+          });
+          return undefined;
+        }
+        return { text: "[[tts:text]]Three orders are due today.[[/tts:text]]" };
+      },
+    });
+    prefixedDispatcher.markComplete();
+    await prefixedDispatcher.waitForIdle();
+
+    expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+    expect(prefixedDelivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+      `[Bot] ${SPEECH_OFF_ONLY_FALLBACK_TEXT}`,
+    ]);
+  },
+);
+
+it("preserves responsePrefix cleanly on mixed replies when speech is off", async () => {
+  await useRealTtsConfigGates();
+  sessionStoreMocks.currentEntry = { ttsAuto: "off" };
+  const prefixedDelivered: ReplyPayload[] = [];
+  const prefixedDispatcher = createReplyDispatcher({
+    responsePrefix: "[Bot]",
+    deliver: async (payload) => {
+      prefixedDelivered.push(payload);
+    },
+  });
+
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({
+      Provider: "telegram",
+      Surface: "telegram",
+      SessionKey: "agent:main:telegram:direct:123",
+    }),
+    cfg: {
+      messages: { responsePrefix: "[Bot]" },
+      tts: { auto: "tagged", provider: "openai" },
+    },
+    dispatcher: prefixedDispatcher,
+    replyResolver: async () => ({
+      text: "[[tts:text]]Three orders are due today.[[/tts:text]]\nDone.",
+    }),
+  });
+  prefixedDispatcher.markComplete();
+  await prefixedDispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+  expect(prefixedDelivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+    "[Bot] Done.",
+  ]);
+});
+
+it.each(["always", "off"] as const)(
+  "preserves media exclusion during streamed all-mode finalization (auto: %s)",
+  async (auto) => {
+    await useRealTtsConfigGates();
+    const imageUrl = "https://example.com/report.png";
+
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "telegram",
+        Surface: "telegram",
+        SessionKey: "agent:main:telegram:direct:123",
+      }),
+      cfg: { tts: { auto, mode: "all", provider: "openai" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        await opts?.onBlockReply?.({
+          text: "[[tts:text]]Three orders are due today.[[/tts:text]]",
+          mediaUrl: imageUrl,
+        });
+        return undefined;
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+    expect(delivered).toEqual([
+      expect.objectContaining({
+        mediaUrl: imageUrl,
+      }),
+    ]);
+    expect(delivered[0]?.text).toBeUndefined();
+  },
+);

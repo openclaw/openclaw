@@ -213,8 +213,8 @@ vi.mock("../../tts/captioned-final-eligibility.js", async () => {
 
 vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
-  resolveTtsSettingsSnapshot: () => ({
-    autoMode: "always",
+  resolveTtsSettingsSnapshot: (params?: { cfg?: OpenClawConfig; sessionAuto?: string }) => ({
+    autoMode: params?.sessionAuto ?? params?.cfg?.tts?.auto ?? "always",
   }),
 }));
 
@@ -2001,6 +2001,51 @@ describe("tryDispatchAcpReplyCore", () => {
     });
     expect(dispatcherCall(dispatcher.sendFinalReply).text).toBe("Private ACP speech.");
     expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+  });
+
+  it("synthesizes tagged speech-only ACP replies in all mode instead of emitting a speech-disabled notice", async () => {
+    const mediaUrl = "/tmp/openclaw-media/acp-tagged-all.ogg";
+    ttsMocks.maybeApplyTtsToPayload.mockResolvedValueOnce({
+      mediaUrl,
+      audioAsVoice: true,
+      spokenText: "Three orders are due today.",
+    });
+    mockVisibleTextTurn("[[tts:text]]Three orders are due today.[[/tts:text]]");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "tagged", mode: "all" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "final",
+        payload: { text: "[[tts:text]]Three orders are due today.[[/tts:text]]" },
+      }),
+    );
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+    expect(dispatcherCall(dispatcher.sendFinalReply)).toMatchObject({
+      mediaUrl,
+      audioAsVoice: true,
+    });
+    expect(dispatcherCall(dispatcher.sendFinalReply).text).toBeUndefined();
+  });
+
+  it("emits the neutral speech-off notice for speech-only ACP replies in all mode when speech is off", async () => {
+    mockVisibleTextTurn("[[tts:text]]Three orders are due today.[[/tts:text]]");
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "reply",
+      cfg: liveConfig({ auto: "off", mode: "all" }),
+      dispatcher,
+      ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+    });
+    expect(ttsMocks.maybeApplyTtsToPayload).not.toHaveBeenCalled();
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+    expect(dispatcherCall(dispatcher.sendFinalReply).text).toBe(
+      "Audio reply omitted because speech is not enabled for this reply.",
+    );
   });
 
   const notSent = new PlatformMessageNotDispatchedError("offline", { cause: undefined });

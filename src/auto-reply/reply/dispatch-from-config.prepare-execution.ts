@@ -8,7 +8,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
@@ -84,19 +83,12 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     accumulatedBlockTtsText: "",
     acceptedReplyPayload: false,
     channelTransformSuppressed: false,
+    hasStreamedBlockMedia: false,
+    hasStreamedBlockNonTextContent: false,
     pendingDirectBlockReplyDelivery: Promise.resolve(),
     progressCallbackStartTail: Promise.resolve(),
   };
-  const cleanBlockTtsDirectiveText = (await shouldCleanTtsDirectiveText({
-    cfg,
-    preparedTtsPreferences: state.preparedTtsPreferences,
-    ttsAuto: state.sessionTtsAuto,
-    agentId: state.sessionAgentId,
-    channelId: state.deliveryChannel,
-    accountId: state.replyRoute.accountId,
-  }))
-    ? createTtsDirectiveTextStreamCleaner()
-    : undefined;
+  const cleanBlockTtsDirectiveText = createTtsDirectiveTextStreamCleaner();
 
   const resolveToolDeliveryPayload = async (
     payload: ReplyPayload,
