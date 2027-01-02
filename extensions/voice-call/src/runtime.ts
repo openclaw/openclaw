@@ -222,7 +222,7 @@ export async function createVoiceCallRuntime(params: {
   ttsRuntime?: TelephonyTtsRuntime;
   logger?: PluginLogger;
   deliveryRuntime?: Pick<OpenClawPluginApi["runtime"], "gateway" | "subagent">;
-  runInServiceContext?: <T>(run: () => T) => T;
+  runInServiceContext?: <T>(run: () => T) => T | Promise<Awaited<T>>;
   whenPublished?: () => Promise<void>;
 }): Promise<VoiceCallRuntime> {
   params.scheduler.signal.throwIfAborted();

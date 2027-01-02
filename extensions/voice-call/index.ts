@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
@@ -28,6 +27,7 @@ import {
   VoiceCallCommandInputError,
 } from "./src/command-service.js";
 import { resolveVoiceCallConfig, validateProviderConfig } from "./src/config.js";
+import { scheduleServiceDelivery } from "./src/service-delivery-context.js";
 import { TELEPHONY_DEFAULT_TTS_TIMEOUT_MS } from "./src/telephony-tts.js";
 import { voiceCallOperationFields, VoiceCallToolSchema } from "./src/tool-schema.js";
 
@@ -50,7 +50,7 @@ const VOICE_CALL_RUNTIME_COORDINATOR_KEY = Symbol.for("openclaw.voice-call.runti
 
 type VoiceCallRuntimeRegistration = {
   scheduler?: PluginServiceSchedulerV1;
-  runInServiceContext?: <T>(run: () => T) => T;
+  runInServiceContext?: <T>(run: () => T) => T | Promise<Awaited<T>>;
   serviceHealth?: Parameters<
     Parameters<OpenClawPluginApi["registerService"]>[0]["start"]
   >[0]["serviceHealth"];
@@ -601,8 +601,8 @@ export default definePluginEntry({
           return;
         }
         runtimeRegistration.scheduler = ctx.scheduler;
-        const serviceContext = AsyncLocalStorage.snapshot();
-        runtimeRegistration.runInServiceContext = (run) => serviceContext(run);
+        runtimeRegistration.runInServiceContext = (run) =>
+          scheduleServiceDelivery(ctx.scheduler, run);
         runtimeRegistration.serviceHealth = ctx.serviceHealth;
         publicationWait = new AbortController();
         runtimeCoordinator.current = runtimeRegistration;

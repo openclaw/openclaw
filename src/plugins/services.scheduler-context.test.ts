@@ -20,6 +20,8 @@ import {
   readOnlyWorkerScope,
 } from "../infra/sqlite-readonly-worker-context.js";
 import { createAuthRateLimiter } from "../plugin-sdk/webhook-ingress.js";
+import { enqueueCommandInLane } from "../process/command-queue.js";
+import { runWithGatewayRootWorkAdmissionForTest } from "../process/gateway-work-admission.test-helpers.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -149,12 +151,14 @@ it.each([undefined, false])(
     const clock = createGatewaySchedulerClock();
     const scheduler = createTestGatewayScheduler(clock.clock);
     let ticks = 0;
+    let owner: PluginServiceSchedulerV1 | undefined;
     registry.services.push(
       createServiceRegistration(
         {
           apiVersion: 2,
           id: record.id,
           start({ scheduler: serviceScheduler }) {
+            owner = serviceScheduler;
             serviceScheduler.schedule({
               id: "ordinary-tick",
               delayMs: 1,
@@ -173,8 +177,24 @@ it.each([undefined, false])(
       await clock.advanceBy(1);
       expect(ticks).toBe(1);
       instance.quiesce();
+      assert.ok(owner);
+      let entered = false;
+      const job = owner.schedule({
+        id: "refused-delivery",
+        delayMs: 0,
+        run: () => {
+          entered = true;
+        },
+      });
       await clock.advanceBy(1);
       expect(ticks).toBe(1);
+      expect(entered).toBe(false);
+      expect(job.dispatchFailure?.aborted).toBe(true);
+      expect(owner.signal.aborted).toBe(false);
+      instance.resume();
+      await clock.advanceBy(1);
+      expect(ticks).toBe(2);
+      expect(entered).toBe(false);
     } finally {
       await services.stop();
       await scheduler.stop();
@@ -359,13 +379,9 @@ it("keeps standalone scheduled services free of an unbound Gateway resolver", as
   const scheduler = createTestGatewayScheduler(clock.clock);
   const resourceHost = new LegacyPluginSdkResourceHost();
   resourceHost.bindScheduler(scheduler);
-  let opened = false;
-  registry.services.push({
-    id: "standalone",
-    pluginId: "standalone",
-    source: "synthetic",
-    origin: "workspace",
-    service: {
+  let serviceSnapshot: ReturnType<typeof AsyncLocalStorage.snapshot> | undefined;
+  registry.services.push(
+    createServiceRegistration({
       apiVersion: 2,
       id: "standalone",
       start({ scheduler: serviceScheduler }) {
@@ -374,22 +390,24 @@ it("keeps standalone scheduled services free of an unbound Gateway resolver", as
           delayMs: 1,
           run: () => {
             expect(getBoundLegacyPluginSdkResourceHost()).toBe(resourceHost);
-            const limiter = createAuthRateLimiter();
-            limiter.dispose();
-            opened = true;
+            createAuthRateLimiter().dispose();
+            serviceSnapshot = AsyncLocalStorage.snapshot();
           },
         });
       },
-    },
-  });
+    }),
+  );
   const readers = createSqliteReadOnlyWorkerScope();
-  const services = await resourceHost.run(() =>
-    readers.run(() => startPluginServices({ registry, config: {}, scheduler })),
+  const services = await runWithGatewayRootWorkAdmissionForTest(() =>
+    resourceHost.run(() =>
+      readers.run(() => startPluginServices({ registry, config: {}, scheduler })),
+    ),
   );
   await readers.close();
   try {
     await clock.advanceBy(1);
-    expect(opened).toBe(true);
+    assert.ok(serviceSnapshot);
+    await serviceSnapshot(() => enqueueCommandInLane("service", async () => {}));
   } finally {
     await services.stop();
     await scheduler.stop();
