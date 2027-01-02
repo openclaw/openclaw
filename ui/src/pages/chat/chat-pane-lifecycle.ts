@@ -658,7 +658,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           this.applySessionHandoff(nextSessionKey, handoff);
         }
       }
-      this.offerKeptDraftRewind();
     }
     if (changes.sessionKey || changes.inputRegion) {
       this.syncActiveBindings();

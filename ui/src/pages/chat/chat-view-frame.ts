@@ -35,6 +35,7 @@ import {
   replaceQueuedInput,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
+import type { ChatRewindNotice } from "./chat-rewind-recovery.ts";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -131,6 +132,7 @@ export type ChatProps = Omit<
     readProviderReview?: () => ChatProviderReviewOwner | undefined;
     error: string | null;
     errorDetail?: unknown;
+    rewindNotice?: ChatRewindNotice;
     diskSpace?: SessionPlacementDiskSpace;
     workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
     inlineApproval?: ExecApprovalRequest | null;

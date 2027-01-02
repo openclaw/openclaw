@@ -9,6 +9,7 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import type { ChatRunError } from "../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
+import type { ChatRewindNotice } from "./chat-rewind-recovery.ts";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import type { ParticipantApprovalNotice } from "./session-approval-projection.ts";
@@ -45,6 +46,7 @@ export type ChatViewNoticesProps = {
   workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
   error?: string | null;
   errorDetail?: unknown;
+  rewindNotice?: ChatRewindNotice;
   onDismissError?: () => void;
 };
 
@@ -112,7 +114,8 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
         when={
           (props.diskSpace && props.diskSpace.status !== "ok") ||
           props.workerRuntimeInstall ||
-          props.error
+          props.error ||
+          props.rewindNotice
         }
       >
         <ChatLazyBoundary>

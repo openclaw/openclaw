@@ -591,7 +591,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       this.resumeTranscriptReads();
       this.consumeSessionHandoff(this.sessionKey);
       this.activateComposerPresentation();
-      this.offerKeptDraftRewind();
       this.syncActiveBindings();
       const state = this.state;
       if (state) {

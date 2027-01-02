@@ -17,6 +17,8 @@ import { findChatSubmissionMessage } from "../../lib/chat/history-message-identi
 import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
+import type { ToastOptions } from "../../lib/toast.ts";
+import type { ChatRewindNotice } from "./chat-rewind-recovery.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type {
   ChatComposerNoticesProps,
@@ -320,6 +322,31 @@ function ChatErrorNotice(props: {
   );
 }
 
+function RewindNotice(props: { notice: ChatRewindNotice }) {
+  const toast = createMemo((): ToastOptions => {
+    const notice = props.notice;
+    return notice.status === "pending"
+      ? { message: t("chat.rewindInProgress"), severity: "progress" }
+      : {
+          message: t("chat.rewindDraftKept"),
+          severity: "info",
+          actionLabel: t("chat.rewindAddToDraft"),
+          onAction: notice.onAddToDraft,
+        };
+  });
+  const onDismiss = () => {
+    const notice = props.notice;
+    return notice.status === "kept"
+      ? (reason: "action" | "dismiss") => {
+          if (reason === "dismiss") {
+            notice.onDismiss();
+          }
+        }
+      : undefined;
+  };
+  return <ToastNotice class="chat-rewind-notice" toast={toast()} onDismiss={onDismiss()} />;
+}
+
 export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
   return (
     <>
@@ -334,6 +361,7 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
           />
         )}
       </Show>
+      <Show when={props.rewindNotice}>{(notice) => <RewindNotice notice={notice()} />}</Show>
     </>
   );
 }

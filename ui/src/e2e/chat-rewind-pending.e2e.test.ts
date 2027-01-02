@@ -21,7 +21,16 @@ const ONE_PIXEL_PNG_B64 =
 const earlierText = "Compare these two synthetic charts.";
 const firstText = "Start a synthetic conversation.";
 const rewoundSession = "agent:main:rewound-chat";
-const otherSession = "agent:main:other-chat";
+const otherSessions = ["second", "third", "fourth"].map((name) => `agent:main:${name}-chat`);
+const otherSession = otherSessions[0]!;
+
+const isUncovered = (target: Locator) =>
+  target.evaluate((element) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    return [0.1, 0.5, 0.9].every((share) =>
+      element.contains(document.elementFromPoint(left + width * share, top + height / 2)),
+    );
+  });
 
 async function openChatWithHeldRewind(page: Page) {
   const prefix = [
@@ -44,12 +53,12 @@ async function openChatWithHeldRewind(page: Page) {
     ],
     methodResponses: {
       "sessions.list": {
-        count: 2,
+        count: 1 + otherSessions.length,
         defaults: { contextTokens: null, model: "gpt-5.5", modelProvider: "openai" },
         path: "",
         sessions: [
           { key: rewoundSession, kind: "direct", updatedAt: 2 },
-          { key: otherSession, kind: "direct", updatedAt: 1 },
+          ...otherSessions.map((key) => ({ key, kind: "direct", updatedAt: 1 })),
         ],
         ts: Date.now(),
       },
@@ -78,7 +87,7 @@ async function openChatWithHeldRewind(page: Page) {
     offer: page.getByRole("button", { name: "Add to draft", exact: true }),
     progress: page.getByText("Rewinding…", { exact: true }),
     rewind,
-    finish: async () => {
+    finish: async (messageShown = true) => {
       await gateway.setHistoryMessages(prefix);
       await gateway.resolveDeferred("sessions.rewind", {
         editorText: earlierText,
@@ -89,7 +98,9 @@ async function openChatWithHeldRewind(page: Page) {
           data: ONE_PIXEL_PNG_B64,
         })),
       });
-      await expect.poll(() => message.count()).toBe(0);
+      if (messageShown) {
+        await expect.poll(() => message.count()).toBe(0);
+      }
     },
   };
 }
@@ -156,6 +167,87 @@ suite.define(() => {
       await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
       await expect.poll(() => chat.images.count()).toBe(2);
       await expect.poll(() => chat.offer.count()).toBe(0);
+    });
+  });
+
+  it.each(["rejected", "restored"] as const)(
+    "replaces a visible offer while a later slow rewind runs: %s",
+    async (later) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const chat = await openChatWithHeldRewind(page);
+        await chat.composer.fill("N");
+        await chat.finish();
+        await chat.offer.waitFor();
+        await chat.gateway.deferNext("sessions.rewind");
+        await chat.rewind(chat.firstMessage);
+        await chat.progress.waitFor();
+        await expect.poll(() => chat.offer.count()).toBe(0);
+        if (later === "restored") {
+          await chat.gateway.resolveDeferred("sessions.rewind", { editorText: firstText });
+          await expect.poll(() => chat.composer.inputValue()).toBe(firstText);
+          await expect.poll(() => chat.progress.count()).toBe(0);
+          expect(await chat.offer.count()).toBe(0);
+          return;
+        }
+        await chat.gateway.rejectDeferred("sessions.rewind", {
+          code: "UNAVAILABLE",
+          message: "Synthetic rewind failure.",
+        });
+        await chat.offer.waitFor();
+        const error = page.getByText("Synthetic rewind failure.");
+        for (const viewport of [
+          { width: 1280, height: 800 },
+          { width: 390, height: 844 },
+        ]) {
+          await page.setViewportSize(viewport);
+          await expect.poll(() => isUncovered(error)).toBe(true);
+          await expect.poll(() => isUncovered(chat.offer)).toBe(true);
+        }
+        await chat.offer.click();
+        await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+        await expect.poll(() => chat.images.count()).toBe(2);
+      });
+    },
+  );
+
+  it.each(["before", "after"] as const)(
+    "keeps the offer when the rewind finishes %s visiting three other chats",
+    async (finished) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const chat = await openChatWithHeldRewind(page);
+        await chat.composer.fill("N");
+        if (finished === "before") {
+          await chat.finish();
+          await chat.offer.waitFor();
+        }
+        const original = await page
+          .locator('openclaw-chat-pane[aria-hidden="false"]')
+          .elementHandle();
+        for (const session of otherSessions) {
+          await navigateToControlUiSession(page, session);
+          await expect.poll(() => chat.composer.inputValue()).toBe("");
+          await expect.poll(() => chat.offer.count()).toBe(0);
+        }
+        await expect.poll(() => original!.evaluate((pane) => pane.isConnected)).toBe(false);
+        await navigateToControlUiSession(page, rewoundSession);
+        await expect.poll(() => chat.composer.inputValue()).toBe("N");
+        if (finished === "after") {
+          await chat.finish(false);
+        }
+        await chat.offer.click();
+        await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+        await expect.poll(() => chat.images.count()).toBe(2);
+      });
+    },
+  );
+
+  it("keeps trailing spaces in the draft when adding the message", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const chat = await openChatWithHeldRewind(page);
+      await chat.composer.fill("A hard break  ");
+      await chat.finish();
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`A hard break  \n\n${earlierText}`);
     });
   });
 

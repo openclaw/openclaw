@@ -52,7 +52,9 @@ import {
 } from "./chat-pane-shared.ts";
 import { ChatPaneSnapshotHydration } from "./chat-pane-snapshot-hydration.ts";
 import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
+import { type ChatRewindNotice, rewindRecoveriesForPane } from "./chat-rewind-recovery.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
+import type { ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -63,13 +65,10 @@ import {
   transcriptEndDistance,
 } from "./components/chat-transcript-scroll-events.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
-import { appendPastedTextToDraft } from "./pasted-text-card.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 const COMPACT_FILL_RELEASE_MS = 2_000;
-// Most rewinds finish sooner, so a notice would only flash.
-const REWIND_PROGRESS_DELAY_MS = 500;
 const TRANSCRIPT_RETRY_DELAY_MS = 10_000;
 const TRANSCRIPT_RETRY_MAX_DELAY_MS = 300_000;
 
@@ -81,16 +80,11 @@ type OlderRead = {
   released: boolean;
 };
 
-type KeptDraftRewind = { result: SessionsRewindResult; isCurrent: () => boolean };
-
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   private quietRun?: QuietRunProbe;
   #activeOlder?: OlderRead;
   #transcriptRetry?: AbortController;
   #transcriptRetryDelayMs = TRANSCRIPT_RETRY_DELAY_MS;
-  #keptDraftRewind?: KeptDraftRewind;
-  #keptDraftOffer?: { rewind: KeptDraftRewind; controller: AbortController; signal: AbortSignal };
-  #pendingRewinds = 0;
   #historyViewportFillAttempted = false;
   #olderReadByReader = false;
   readonly #historyInput = new TranscriptHistoryInput();
@@ -676,116 +670,45 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!state) {
       return false;
     }
-    const { client, sessionKey } = state;
-    const { agentId } = scopedAgentParamsForSession(state, sessionKey);
-    const settled = new AbortController();
-    const progressSignal = AbortSignal.any([
-      this.headerSessionDraftAbortController.signal,
-      settled.signal,
-    ]);
-    const progress = setTimeout(
-      () =>
-        showToast({
-          message: t("chat.rewindInProgress"),
-          dedupeKey: this.#rewindToastKey,
-          severity: "progress",
-          durationMs: null,
-          dismissible: false,
-          signal: progressSignal,
-        }),
-      REWIND_PROGRESS_DELAY_MS,
+    const recovery = rewindRecoveriesForPane(this.context, this.paneId).begin(
+      state,
+      scopedAgentParamsForSession(state, state.sessionKey).agentId,
     );
-    this.#pendingRewinds += 1;
-    const settle = () => {
-      if (!settled.signal.aborted) {
-        clearTimeout(progress);
-        settled.abort();
-        this.#pendingRewinds -= 1;
-      }
-    };
     try {
       const result = await rewindChatHistory(
         state,
         entryId,
         this.chatState.attachmentReads,
         () => this.showIncompleteEditorRestore(),
-        (kept) => {
-          settle();
-          this.#keptDraftRewind = {
-            result: kept,
-            isCurrent: () =>
-              this.state === state &&
-              state.client === client &&
-              visibleSessionMatches(state, sessionKey, agentId),
-          };
-          this.offerKeptDraftRewind();
-        },
+        recovery.keep,
       );
       if (result) {
-        this.#keptDraftRewind = undefined;
+        recovery.keep(undefined);
       }
       return Boolean(result);
     } finally {
-      settle();
-      this.offerKeptDraftRewind();
+      recovery.settle();
     }
   }
 
-  // Split chats can each have a rewind notice, so one must not replace another's.
-  get #rewindToastKey(): string {
-    return `chat-rewind:${this.presentationId}`;
-  }
-
-  // Leaving the chat hides the offer without losing it. A newer rewind decides whether it returns.
-  protected offerKeptDraftRewind(): void {
-    const rewind = this.#keptDraftRewind;
-    const offered = rewind?.isCurrent() && this.presented && this.#pendingRewinds === 0;
-    const shown = this.#keptDraftOffer;
-    if (offered && shown && shown.rewind === rewind && !shown.signal.aborted) {
-      return;
-    }
-    shown?.controller.abort();
-    this.#keptDraftOffer = undefined;
-    if (!rewind || !offered) {
-      return;
-    }
-    const controller = new AbortController();
-    const signal = AbortSignal.any([
-      this.headerSessionDraftAbortController.signal,
-      controller.signal,
-    ]);
-    this.#keptDraftOffer = { rewind, controller, signal };
-    showToast({
-      message: t("chat.rewindDraftKept"),
-      dedupeKey: this.#rewindToastKey,
-      severity: "info",
-      actionLabel: t("chat.rewindAddToDraft"),
-      durationMs: null,
-      signal,
-      onAction: () => this.addRewindToDraft(rewind),
-      onDismiss: (reason) => {
-        if (reason === "dismiss" && !signal.aborted && this.#keptDraftRewind === rewind) {
-          this.#keptDraftRewind = undefined;
-        }
-      },
-    });
-  }
-
-  private addRewindToDraft(rewind: KeptDraftRewind): void {
-    const state = this.state;
-    if (!state || this.#keptDraftRewind !== rewind || !rewind.isCurrent()) {
-      return;
-    }
-    this.#keptDraftRewind = undefined;
-    const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(
-      rewind.result,
+  protected readRewindNotice(state: ChatPageHost): ChatRewindNotice | undefined {
+    return rewindRecoveriesForPane(this.context, this.paneId).notice(state, (result) =>
+      this.addRewindToDraft(result),
     );
+  }
+
+  private addRewindToDraft(result: SessionsRewindResult): void {
+    const state = this.state;
+    if (!state) {
+      return;
+    }
+    const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(result);
     this.chatState
       .attachmentInputProps(state)
       .onAttachmentsChange([...state.chatAttachments, ...attachments]);
     if (draft) {
       state.handleChatDraftChange(
-        appendPastedTextToDraft(state.chatMessage, draft),
+        state.chatMessage.trim() ? `${state.chatMessage}\n\n${draft}` : draft,
         state.chatMentions,
       );
     }
