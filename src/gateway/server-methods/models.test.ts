@@ -8,6 +8,7 @@ import {
 } from "../../agents/auth-profiles.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { configForProviders } from "../../agents/model-auth.fixtures.test-support.js";
+import * as visibilityPolicy from "../../agents/model-visibility-policy.js";
 import type { PreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { materializePreparedModelCatalog } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -626,6 +627,73 @@ describe("models.list", () => {
     expect(loadGatewayModelCatalog).toHaveBeenCalledWith(
       expect.objectContaining({ refreshFullCatalog: testCase.expected }),
     );
+  });
+
+  it("answers requests that arrive during an explicit refresh before its reply", async () => {
+    const { createModelVisibilityPolicy } = visibilityPolicy;
+    const list = async (refresh: boolean) => {
+      const order: string[] = [];
+      const reach = (step: string) => {
+        order.push(step);
+        setImmediate(() => setImmediate(() => setImmediate(() => order.push("request"))));
+      };
+      using policy = vi.spyOn(visibilityPolicy, "createModelVisibilityPolicy");
+      policy.mockImplementation((params) => {
+        reach("policy");
+        return createModelVisibilityPolicy(params);
+      });
+      const loadGatewayModelCatalog = async () => {
+        reach("catalog");
+        return [EXPECTED_DEMO_IDENTITY];
+      };
+      const { request, respond } = requestModelsList({ refresh, loadGatewayModelCatalog });
+      respond.mockImplementation((ok: boolean) => order.push(ok ? "reply" : "error"));
+      await request;
+      return order;
+    };
+    await list(false);
+    expect(await list(false)).toEqual(["catalog", "policy", "reply"]);
+    expect(await list(true)).toEqual(["catalog", "request", "policy", "request", "reply"]);
+  });
+
+  const rows = (id: string) => [{ ...EXPECTED_DEMO_IDENTITY, id }];
+  const listed = { models: [{ id: "new" }] };
+  const status = { pendingProviders: ["demo-provider"] };
+  const outcome = { providerOutcomes: [{ provider: "demo-provider", status: "unavailable" }] };
+  it.each([
+    { stop: 1, change: "owner", next: {}, reply: listed },
+    { stop: 2, change: "owner", next: {}, reply: listed },
+    { stop: 2, change: "rows", next: { entries: rows("new") }, reply: listed },
+    { stop: 2, change: "status", next: status, reply: status },
+    { stop: 2, change: "outcome", next: { entries: rows("old"), ...outcome }, reply: outcome },
+  ])("lists the $change published at stop $stop and discovers once", async (testCase) => {
+    let config: OpenClawConfig = {};
+    let published: object | undefined;
+    const publishAt = (stop: number) =>
+      stop === testCase.stop &&
+      setImmediate(() => {
+        config = testCase.change === "owner" ? {} : config;
+        published = testCase.next;
+      });
+    const { createModelVisibilityPolicy } = visibilityPolicy;
+    using policy = vi.spyOn(visibilityPolicy, "createModelVisibilityPolicy");
+    policy.mockImplementationOnce((params) => {
+      publishAt(2);
+      return createModelVisibilityPolicy(params);
+    });
+    const discover = vi.fn(() => {
+      publishAt(1);
+      return "old";
+    });
+    const respond = await listModels({
+      view: "all",
+      refresh: true,
+      getRuntimeConfig: () => config,
+      readPublished: () => published,
+      loadGatewayModelCatalog: async (params) => rows(params?.readOnly ? "new" : discover()),
+    });
+    expect(respond.mock.calls[0]).toMatchObject([true, testCase.reply, undefined]);
+    expect(discover).toHaveBeenCalledOnce();
   });
 
   it("does not advertise a subscription route after deferred auth observes logout", async () => {

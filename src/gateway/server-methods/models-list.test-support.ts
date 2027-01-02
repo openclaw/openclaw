@@ -28,6 +28,8 @@ export function requestModelsList(params: {
   sessionKey?: string;
   agentId?: string;
   runtimeConfig?: OpenClawConfig;
+  getRuntimeConfig?: () => OpenClawConfig;
+  readPublished?: () => Partial<PreparedGatewayModelCatalogSnapshot> | undefined;
   metadataSnapshot?: PluginMetadataSnapshot;
   loadGatewayModelCatalog: (params?: {
     agentId?: string;
@@ -48,7 +50,7 @@ export function requestModelsList(params: {
 }) {
   const respond = vi.fn();
   const runtimeConfig = params.runtimeConfig ?? {};
-  const getRuntimeConfig = () => runtimeConfig;
+  const getRuntimeConfig = params.getRuntimeConfig ?? (() => runtimeConfig);
   const resolveOwnerFacts = () => {
     const config = getRuntimeConfig();
     const agentId = params.agentId ?? resolveDefaultAgentId(config);
@@ -97,7 +99,7 @@ export function requestModelsList(params: {
     },
     readPrepared: async () => {
       if (published && published.config === getRuntimeConfig()) {
-        return published;
+        return { ...published, ...params.readPublished?.() };
       }
       published = params.publishedCatalog
         ? {

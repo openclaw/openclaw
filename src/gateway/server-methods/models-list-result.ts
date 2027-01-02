@@ -102,12 +102,20 @@ type PreparedModelsListResult = {
   listingRenewalAt?: number;
   read: () => ModelsListResult;
   isCurrent: () => boolean;
+  isPublished?: () => Promise<boolean>;
 };
 
 export async function buildModelsListResult(
   params: BuildModelsListResultParams,
 ): Promise<ModelsListResult> {
-  const prepared = await prepareModelsListResult(params);
+  let prepared = await prepareModelsListResult(params);
+  if (params.yieldToPendingRequests) {
+    await params.yieldToPendingRequests();
+    if (!(await prepared.isPublished?.()) || !prepared.isCurrent()) {
+      const published = { ...params.params, refresh: false, preparedOnly: true };
+      prepared = await prepareModelsListResult({ ...params, params: published });
+    }
+  }
   if (!prepared.isCurrent()) {
     throw new PreparedModelRuntimePublicationSupersededError(
       "Model catalog changed while preparing this result. Retry the request.",
@@ -156,12 +164,15 @@ export async function prepareModelsListResult({
       refreshFullCatalog: params.waitForCatalogRefresh ? "wait" : true,
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
+    await params.yieldToPendingRequests?.();
     await withCurrentReadAuthority(authority, () => {});
   }
-  const ownerSnapshot =
+  const readPublished = () =>
     source.kind === "gateway" && !usedPreloadedCatalog
-      ? await readModelsListCatalog(source.context, initialAgentId, authority)
+      ? readModelsListCatalog(source.context, initialAgentId, authority)
       : undefined;
+  const reading = readPublished();
+  const ownerSnapshot = reading && (await reading);
   await withCurrentReadAuthority(authority, () => {});
   if (!publishedOwner && !usedPreloadedCatalog && !ownerSnapshot) {
     throw new PreparedModelRuntimeOwnerNotPublishedError(
@@ -181,6 +192,9 @@ export async function prepareModelsListResult({
   if (!snapshot) {
     throw new Error("Model catalog omitted its published snapshot");
   }
+  const status = (c?: typeof snapshot) => JSON.stringify([c?.pendingProviders, c?.refreshFailures]);
+  const isPublished = async (now = readPublished()) =>
+    (await now)?.entries === snapshot.entries && status(await now) === status(snapshot);
   const sourceOwner = publishedOwner ?? ownerSnapshot;
   const cfg = captureRuntimeConfig(sourceOwner?.config ?? initialConfig);
   const agentId = sourceOwner?.agentId ?? initialAgentId;
@@ -695,6 +709,7 @@ export async function prepareModelsListResult({
       );
       const projectPublic = createPublicProjector(inventoryProjector, inventory);
       return {
+        isPublished,
         isCurrent: () => isCurrent() && inventoryProjector.isCurrent(),
         read: () => ({
           models: entries.flatMap(({ entry, host }) => {
@@ -789,6 +804,7 @@ export async function prepareModelsListResult({
     );
 
     return {
+      isPublished,
       listingRenewalAt: selectedListings?.listingRenewalAt,
       isCurrent: () => isCurrent() && projector.isCurrent(),
       read: () => {

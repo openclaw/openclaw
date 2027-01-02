@@ -44,6 +44,8 @@ export type BuildModelsListResultParams = {
   bindAccountLinks?: PreparedModelsListRequest["bindAccountLinks"];
   params: ModelsListParams;
   waitForCatalogRefresh?: true;
+  /** Three turns: with two, WebSocket requests were still left waiting. */
+  yieldToPendingRequests?: () => Promise<void>;
   includeManualSelection?: boolean;
   preloadedCatalog?: {
     agentId: string;
