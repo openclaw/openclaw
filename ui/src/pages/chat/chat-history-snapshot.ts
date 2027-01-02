@@ -162,6 +162,7 @@ export function commitCurrentChatHistorySnapshot(
   deltaCursor?: string | null,
   sessionInfo?: GatewaySessionRow,
   historyState?: ChatHistoryState | null,
+  continuedFrom?: ChatHistoryPagination,
 ): void {
   if (deltaCursor !== undefined) {
     setChatHistoryCursor(state, deltaCursor ?? undefined);
@@ -205,5 +206,6 @@ export function commitCurrentChatHistorySnapshot(
       pagination: state.chatHistoryPagination,
       sessionId: state.currentSessionId ?? null,
     },
+    continuedFrom,
   );
 }

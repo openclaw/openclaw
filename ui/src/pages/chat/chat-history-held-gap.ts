@@ -510,7 +510,12 @@ export function compactOpeningOverlapsSavedHistory(state: ChatState, result: Cha
   return overlaps(messages) && !(result.boundedTail && messages.some(clips));
 }
 
-type HeldTail = { messages: unknown[]; pagination: ChatHistoryPagination; retainedBoundary?: true };
+type HeldTail = {
+  messages: unknown[];
+  pagination: ChatHistoryPagination;
+  retainedBoundary?: true;
+  continuedFrom?: ChatHistoryPagination;
+};
 
 const tailQueues = new WeakMap<() => boolean, object[]>();
 
@@ -765,13 +770,18 @@ function reconcileHistoryTail(
     return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
   });
   const reconciled = { messages, pagination: options.nextPagination };
-  if (!options.nextPagination.hasMore) {
+  if (!options.nextPagination.hasMore && !messages.some(pendingTailEntry)) {
     return reconciled;
   }
   const previousTotal = options.previousPagination.totalMessages;
   const nextTotal = options.nextPagination.totalMessages;
   if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
     return reconciled;
+  }
+  if (!options.nextPagination.hasMore) {
+    return (findHistoryTailEdge(previousMessages, messages, false)?.overlap ?? -1) >= 0
+      ? { ...reconciled, continuedFrom: options.previousPagination }
+      : reconciled;
   }
   const matched = findHistoryTailEdge(messages, previousMessages, options.sameLeaf);
   if (!matched) {
@@ -881,7 +891,13 @@ function reconcileHistoryTail(
         reconcileNativeToolPreambles(state, state.chatRunId);
       }
       state.chatHistoryPagination = joined.pagination;
-      commitCurrentChatHistorySnapshot(state, undefined, getAcceptedChatHistorySession(state));
+      commitCurrentChatHistorySnapshot(
+        state,
+        undefined,
+        getAcceptedChatHistorySession(state),
+        undefined,
+        joined.continuedFrom,
+      );
       const marked = retained.filter(pendingTailEntry);
       const queue = tailQueues.get(current);
       if (queue) {
@@ -916,6 +932,7 @@ function reconcileHistoryTail(
   const resume = (row: unknown) => (pendingTailEntry(row) ? row : boundedHistoryRow(row));
   return {
     retainedBoundary: true,
+    continuedFrom: options.previousPagination,
     messages: [...(boundedTail ? prefix.map(resume) : prefix), ...messages],
     pagination: {
       ...options.previousPagination,

@@ -451,7 +451,20 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
-  it.each(["absent", "empty", "drop", "memory", "disk", "disk first", "manual", "echo"])(
+  const promptOpenings = [
+    "absent",
+    "empty",
+    "drop",
+    "twice",
+    "whole",
+    "regressed",
+    "memory",
+    "disk",
+    "disk first",
+    "manual",
+    "echo",
+  ];
+  it.each(promptOpenings)(
     "reopens the readable prompt without skipping the missing answer (%s)",
     async (initial) => {
       installTranscriptDomMocks();
@@ -460,7 +473,9 @@ describe("stored chat snapshot hydration", () => {
       const sessionId = "saved-session";
       const manual = initial === "manual" || initial === "echo";
       const replacement = initial === "memory" || initial === "disk" || initial === "disk first";
-      const interrupted = initial === "drop" || manual || replacement;
+      const regressed = initial === "regressed";
+      const twice = initial === "twice" || initial === "whole" || regressed;
+      const interrupted = initial === "drop" || twice || manual || replacement;
       const prompt = {
         ...row(interrupted ? 3 : 2, "Readable prompt".padEnd(4096, "p")),
         role: "user",
@@ -485,7 +500,14 @@ describe("stored chat snapshot hydration", () => {
       const complete = interrupted ? [answer, prompt] : [prompt, answer];
       const held = createDeferred<ChatHistoryResult>();
       const resumed = createDeferred<ChatHistoryResult>();
-      const newest = row(4, "A newer reply");
+      const newest = twice
+        ? { ...row(4, "Second readable prompt"), role: "user" }
+        : row(4, "A newer reply");
+      const whole = regressed
+        ? [row(1), warning]
+        : initial === "whole"
+          ? [row(1), ...opening, newest]
+          : undefined;
       const later = Array.from({ length: 10 }, (_, i) => row(i + 4));
       let recovered = false;
       const lookup = vi.fn((_id: unknown) => (recovered ? resumed.promise : held.promise));
@@ -529,9 +551,10 @@ describe("stored chat snapshot hydration", () => {
           if (interrupted && recovered) {
             return {
               ...page,
-              messages: [prompt, newest],
-              totalMessages: 4,
-              olderCursor: "older-3",
+              messages: whole ?? [prompt, newest],
+              totalMessages: whole?.length ?? 4,
+              hasMore: !whole,
+              olderCursor: whole ? undefined : "older-3",
               boundedTail: true,
               deltaCursor: "advanced",
             };
@@ -669,6 +692,29 @@ describe("stored chat snapshot hydration", () => {
               .toBeUndefined();
             await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
             expect(lookup).toHaveBeenLastCalledWith("entry-2");
+            if (twice) {
+              if (!regressed) {
+                expect(reopened.chatMessages.at(-1)).toEqual(newest);
+              }
+              reopened.connected = false;
+              retireChatHistoryRead(reopened, true);
+              restoredStore.disconnect();
+              await restoredStore.whenIdle();
+              const second = await read();
+              expect(second?.deltaCursor).toBeUndefined();
+              expect(second?.historyState).toBeUndefined();
+              if (regressed) {
+                expect(second).toEqual(saved);
+                return;
+              }
+              expect(second).toMatchObject({
+                messages: whole ?? [...opening, newest],
+                pagination: whole
+                  ? { hasMore: false, totalMessages: 4 }
+                  : { olderCursor: "older-2", nextOffset: 3, totalMessages: 4 },
+              });
+              return;
+            }
             resumed.resolve({ sessionId, messages: [answer] });
             await vi.waitUntil(() => !chatHistoryRequests(reopened).historyRead);
             await restoredStore.flush();

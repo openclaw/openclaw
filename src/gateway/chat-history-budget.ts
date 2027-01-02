@@ -155,6 +155,7 @@ export function buildOversizedHistoryPlaceholder(message?: unknown): Record<stri
 
 export function replaceOversizedChatHistoryMessages(params: {
   byteCounter?: ReturnType<typeof createChatHistoryByteCounter>;
+  buildPlaceholder?: typeof buildOversizedHistoryPlaceholder;
   messages: unknown[];
   maxSingleMessageBytes: number;
 }): { messages: unknown[]; replacedCount: number } {
@@ -166,7 +167,7 @@ export function replaceOversizedChatHistoryMessages(params: {
       return message;
     }
     replacedCount += 1;
-    const placeholder = buildOversizedHistoryPlaceholder(message);
+    const placeholder = (params.buildPlaceholder ?? buildOversizedHistoryPlaceholder)(message);
     return byteCounter.messageBytes(placeholder) <= maxSingleMessageBytes
       ? placeholder
       : buildChatHistoryUnavailableSentinel();

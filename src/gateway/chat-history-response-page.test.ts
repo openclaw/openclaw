@@ -71,10 +71,11 @@ it.each([
   ]);
 });
 
-it("keeps a stopped reply out of the answer slot on a clipped older page", () => {
+it("keeps progress and the stopped reply phase on a clipped older page", () => {
+  const note = { ...answer, content: "Checking", openclawStreamFallback: { itemId: "progress" } };
   const stopped = { ...answer, stopReason: "timeout", content: "x".repeat(132_000) };
   const page = prepareChatHistoryResponsePage(
-    { messages: [stopped] },
+    { messages: [note, stopped] },
     {
       entry: undefined,
       maxHistoryBytes: 256 * 1024,
@@ -82,7 +83,8 @@ it("keeps a stopped reply out of the answer slot on a clipped older page", () =>
       messageId: undefined,
     },
   );
-  expect(page.messages).toMatchObject([{ ...answerReference, phase: "commentary" }]);
+  expect(page.messages).toMatchObject([note, { ...answerReference, phase: "commentary" }]);
+  expect(page.messagesBytes).toBe(Buffer.byteLength(JSON.stringify(page.messages)));
 });
 
 it("makes room for the answer by clipping the whole saved progress entry once", () => {

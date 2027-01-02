@@ -663,6 +663,20 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   const savedPrompt = { role: "user", content: [text("p".repeat(10_040) + "done")] };
   await save([savedPrompt]);
   const { page: promptPage } = await subscribe({ limit: 1, maxBytes: 4500 });
+  assert(typeof promptPage.olderCursor === "string" && typeof projected.olderCursor === "string");
+  const { payload: backscroll } = await rpcReq<Page>(search.ws, "chat.history", {
+    sessionKey: key,
+    cursor: promptPage.olderCursor,
+    limit: 1,
+    maxBytes: request.maxBytes,
+  });
+  expect(backscroll).toMatchObject({
+    olderCursor: projected.olderCursor,
+    messages: [
+      restoredGroup[0],
+      { __openclaw: { id: projectedId, reason: "oversized", truncated: true } },
+    ],
+  });
   const promptId = readChatHistoryMessageId(promptPage.messages[0]);
   assert(promptId && typeof promptPage.deltaCursor === "string");
   const promptHost = makeChatHost({ sessionKey: key, requestHandlers: {} });

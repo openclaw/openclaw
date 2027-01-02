@@ -566,6 +566,7 @@ export function cacheChatSessionSnapshot(
   host: ChatMessageCacheHost,
   target: ChatMessageCacheTarget,
   incomingSnapshot: ChatSessionSnapshot,
+  continuedFrom?: ChatHistoryPagination,
 ): void {
   const sanitized = incomingSnapshot.messages.map(removePrivateCommandDisplay);
   const incoming = sanitized.some((message, index) => message !== incomingSnapshot.messages[index])
@@ -587,6 +588,9 @@ export function cacheChatSessionSnapshot(
     } else if (retained?.messages.length) {
       if (!retained.deltaCursor) {
         const rows = retained.messages.map(boundedHistoryRow);
+        if (readable && continuedFrom === retained.pagination && rows.some(pendingTailEntry)) {
+          return saveRows(incoming, keepFull(incoming.messages, retained.messages));
+        }
         const messages = keepFull(rows, incoming.messages);
         if (messages.some((row, index) => row !== rows[index])) {
           saveRows(retained, messages);

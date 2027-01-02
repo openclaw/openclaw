@@ -801,12 +801,13 @@ export async function hydrateChatHistory(
         applyStream,
         observedRunActivity,
       );
-    const commitSnapshot = () =>
+    const commitSnapshot = (continuedFrom?: tail.ChatHistoryPagination) =>
       commitCurrentChatHistorySnapshot(
         state,
         response.deltaCursor ?? null,
         response.sessionInfo,
         historyState,
+        continuedFrom,
       );
     const applySessionIdentity = (
       sessionId: string | null,
@@ -975,7 +976,7 @@ export async function hydrateChatHistory(
     delete requests.windowReset;
     applySessionIdentity(nextSessionId, historyProjection);
     applyInputs();
-    commitSnapshot();
+    commitSnapshot(reconciledHistory?.continuedFrom);
     if (
       state.reconnectResumeSessionId &&
       state.reconnectResumeSessionId !== state.currentSessionId

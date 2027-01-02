@@ -163,10 +163,11 @@ function selectChatHistoryResponsePage(
     const original = normalized.slice(group.start, group.end);
     const clipGroup =
       group.cost > maxCost ||
-      ((boundedTail || includeAssistantPhase) &&
+      (boundedTail &&
         original.some((row) => byteCounter.messageBytes(row) > maxSingleMessageBytes));
     const messages = replaceOversizedChatHistoryMessages({
       byteCounter,
+      buildPlaceholder: placeholder,
       messages: clipGroup
         ? [
             placeholder(
