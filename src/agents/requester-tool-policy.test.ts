@@ -1,9 +1,14 @@
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
+import type { ChannelGroupContext } from "../channels/plugins/types.core.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import { mergeSessionOrigin } from "../config/sessions/metadata-projection.js";
+import { deriveSessionOrigin } from "../config/sessions/metadata.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import {
   consumeSubagentCompletionToolHandoff,
   registerSubagentCompletionToolHandoff,
@@ -27,6 +32,15 @@ const codex = await loadBundledPluginFacade<{
   CODEX_NATIVE_TOOL_REQUIREMENTS: readonly string[];
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
+const discord = await loadBundledPluginFacade<{
+  resolveDiscordGroupToolPolicy: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
+}>({ pluginId: "discord", artifactBasename: "api.js" });
+const { msteamsPlugin } = await loadBundledPluginFacade<{
+  msteamsPlugin: Pick<ChannelPlugin, "groups">;
+}>({ pluginId: "msteams", artifactBasename: "api.js" });
+const slack = await loadBundledPluginFacade<{
+  resolveSlackGroupToolPolicy: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
+}>({ pluginId: "slack", artifactBasename: "api.js" });
 
 const ownerOrigin = { sessionKey: "agent:main:subagent:older", messageProvider: "webchat" };
 
@@ -528,6 +542,266 @@ describe("resolveRequesterToolPolicies", () => {
       expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!row.denied);
     },
   );
+
+  const expectRoomRule = async (params: {
+    provider: string;
+    groups: ChannelPlugin["groups"];
+    room: string;
+    space: string;
+    channels: OpenClawConfig["channels"];
+    denied: boolean;
+  }) => {
+    const { provider, groups, room } = params;
+    const plugin = { ...createChannelTestPluginBase({ id: provider }), groups };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: provider, source: "test", plugin }]));
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const target = `channel:${room.split(":").slice(4).join(":")}`;
+    await writeSession(room, {
+      space: params.space,
+      delivery: {
+        kind: "external",
+        route: { channel: provider, target: { to: target } },
+        context: { channel: provider, to: target },
+        origin: { provider, chatType: "channel", accountId: "default" },
+      },
+    });
+    const policies = await resolvePolicy({
+      config: config({ channels: params.channels }),
+      sessionKey: room,
+      requesterOrigin: {
+        sessionKey: room,
+        messageProvider: "webchat",
+        chatType: "direct",
+        senderId: "bob",
+      },
+    });
+    expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!params.denied);
+  };
+  const noSearch = { tools: { deny: ["web_search"] } };
+  const search = { tools: { allow: ["web_search"] } };
+  type DiscordLimits = {
+    tools?: GroupToolPolicyConfig;
+    toolsBySender?: Record<string, GroupToolPolicyConfig>;
+  };
+  it.each<{
+    where: string;
+    helper?: boolean;
+    thread?: string;
+    name?: string;
+    server: DiscordLimits;
+    channels: Record<string, DiscordLimits>;
+    denied: boolean;
+  }>([
+    { where: "a channel", server: noSearch, channels: {}, denied: true },
+    { where: "a helper chat", helper: true, server: noSearch, channels: {}, denied: true },
+    {
+      where: "a channel with its own rule",
+      server: noSearch,
+      channels: { "777": search },
+      denied: false,
+    },
+    {
+      where: "a channel named in the config",
+      server: noSearch,
+      channels: { ops: search },
+      denied: false,
+    },
+    {
+      where: "a channel, for a person with an exception",
+      server: { ...noSearch, toolsBySender: { "id:bob": {} } },
+      channels: {},
+      denied: false,
+    },
+    { where: "a thread", thread: "777", server: noSearch, channels: {}, denied: true },
+    {
+      where: "a thread whose channel allows it",
+      thread: "777",
+      server: noSearch,
+      channels: { "777": search },
+      denied: false,
+    },
+    {
+      where: "a thread whose channel blocks it",
+      thread: "777",
+      server: {},
+      channels: { "777": noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread with its own rule",
+      thread: "777",
+      server: {},
+      channels: { "555": search, "777": noSearch },
+      denied: false,
+    },
+    {
+      where: "a thread whose channel is only named in the config",
+      thread: "777",
+      server: noSearch,
+      channels: { ops: search },
+      denied: false,
+    },
+    {
+      where: "a thread whose channel is blocked by name",
+      thread: "777",
+      server: search,
+      channels: { ops: noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread named like another channel's rule",
+      thread: "777",
+      server: {},
+      channels: { plans: noSearch },
+      denied: false,
+    },
+    {
+      where: "a channel with a shortened name in the config",
+      name: "café",
+      server: {},
+      channels: { caf: noSearch },
+      denied: true,
+    },
+    {
+      where: "a channel with an underscore in its name",
+      name: "ops_team",
+      server: {},
+      channels: { ops_team: noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread whose channel's name is no longer known",
+      thread: "777",
+      name: "",
+      server: noSearch,
+      channels: { ops: search },
+      denied: true,
+    },
+    {
+      where: "a thread of a channel with a shortened name in the config",
+      thread: "777",
+      name: "café",
+      server: {},
+      channels: { caf: noSearch },
+      denied: true,
+    },
+    {
+      where: "a thread saved without its channel",
+      thread: "",
+      server: noSearch,
+      channels: {},
+      denied: false,
+    },
+  ])("applies a Discord server's rules to web chat in $where", async (row) => {
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: { resolveToolPolicy: discord.resolveDiscordGroupToolPolicy },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const id = row.thread === undefined ? "777" : "555";
+    const channelName = row.name ?? "ops";
+    const room = `agent:main:discord:channel:${id}`;
+    const context = {
+      Provider: "discord",
+      OriginatingChannel: "discord",
+      ChatType: "channel",
+      AccountId: "default",
+      ...(row.thread === undefined
+        ? {}
+        : {
+            MessageThreadId: id,
+            ThreadParentId: row.thread || undefined,
+          }),
+    };
+    const before = deriveSessionOrigin({
+      ...context,
+      GroupPolicyChannel: row.thread === "" ? undefined : "ops",
+    });
+    const origin = mergeSessionOrigin(
+      before,
+      deriveSessionOrigin({
+        ...context,
+        GroupPolicyChannel: row.thread === "" ? undefined : channelName,
+      }),
+    )!;
+    await writeSession(room, {
+      space: "900",
+      groupChannel: row.thread === undefined ? `#${channelName.replaceAll("_", "-")}` : "#plans",
+      delivery: {
+        kind: "external",
+        route: { channel: "discord", target: { to: `channel:${id}` } },
+        context: { channel: "discord", to: `channel:${id}` },
+        origin,
+      },
+    });
+    const sessionKey = row.helper ? "agent:main:subagent:older" : room;
+    if (row.helper) {
+      await writeSession(sessionKey, { spawnedBy: room });
+    }
+    const cfg = config({
+      channels: { discord: { guilds: { "900": { ...row.server, channels: row.channels } } } },
+    });
+    const policies = await resolvePolicy({
+      config: cfg,
+      sessionKey,
+      requesterOrigin: {
+        sessionKey,
+        messageProvider: "webchat",
+        chatType: "direct",
+        senderId: "bob",
+      },
+    });
+    expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!row.denied);
+    if (row.thread !== "") {
+      const inDiscord = discord.resolveDiscordGroupToolPolicy({
+        cfg,
+        accountId: "default",
+        groupId: id,
+        groupParentId: row.thread,
+        groupChannel: channelName,
+        groupSpace: "900",
+        senderId: "bob",
+      });
+      expect(isToolAllowedByPolicyName("web_search", inDiscord)).toBe(!row.denied);
+    }
+  });
+
+  it.each([
+    { team: noSearch, channel: search, denied: false },
+    { team: noSearch, channel: undefined, denied: true },
+  ])("applies a team's rules to web chat in Teams (denied: $denied)", async (row) => {
+    const channel = "19:channel@thread.tacv2";
+    const groups = msteamsPlugin.groups;
+    await expectRoomRule({
+      provider: "msteams",
+      groups,
+      room: `agent:main:msteams:channel:${channel}`,
+      space: "team-1",
+      channels: {
+        msteams: {
+          teams: {
+            "team-1": { ...row.team, channels: row.channel ? { [channel]: row.channel } : {} },
+          },
+        },
+      },
+      denied: row.denied,
+    });
+  });
+
+  it.each([
+    { everywhere: noSearch, channel: search, denied: false },
+    { everywhere: search, channel: noSearch, denied: true },
+  ])("applies a Slack channel's own rule to web chat (denied: $denied)", async (row) => {
+    await expectRoomRule({
+      provider: "slack",
+      groups: { resolveToolPolicy: slack.resolveSlackGroupToolPolicy },
+      room: "agent:main:slack:channel:c0123456789",
+      space: "T0123456789",
+      channels: { slack: { channels: { "*": row.everywhere, C0123456789: row.channel } } },
+      denied: row.denied,
+    });
+  });
 
   it.each([
     { chatType: "direct" as const, denied: false },
