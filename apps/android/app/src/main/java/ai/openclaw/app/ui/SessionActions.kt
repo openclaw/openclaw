@@ -6,6 +6,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SessionSnooze
+import ai.openclaw.app.chat.isPinnable
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.ui.design.ClawPrimaryButton
@@ -75,6 +76,7 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -102,6 +104,15 @@ internal data class SessionActionTarget(
   val gatewayStableId: String?,
   val key: String,
   val ownerAgentId: String?,
+  val placement: SessionPlacement? = null,
+)
+
+/** Where a filed chat was shown, so that a move is refused once someone else has moved it. */
+internal data class SessionPlacement(
+  val sessionId: String?,
+  val parentKey: String?,
+  val category: String?,
+  val hiddenParentAt: Long?,
 )
 
 internal class SessionArchiveUndo(
@@ -175,6 +186,12 @@ internal class SessionActions(
     sheet = next
   }
 
+  /** Naming a folder takes a while, so the move stays tied to the place shown before. */
+  fun showNewFolder(session: ChatSessionEntry) {
+    target = target?.copy(placement = session.placement())
+    show(SessionSheet.NewFolder)
+  }
+
   fun back() {
     sheet = trail.lastOrNull()
     trail = trail.dropLast(1)
@@ -206,6 +223,45 @@ internal class SessionActions(
 
 internal fun ChatSessionEntry.patch(): ChatSessionPatch = ChatSessionPatch(key = key, ownerAgentId = ownerAgentId)
 
+internal fun ChatSessionEntry.placement(): SessionPlacement? {
+  if (sidebarParentKey == null && sidebarParentHidden != true) return null
+  val folder = category?.takeIf(String::isNotBlank)
+  return SessionPlacement(
+    sessionId = sessionId,
+    parentKey = sidebarParentKey,
+    category = folder,
+    // Changes with every message, so only the move out of the hidden parent depends on it, as in the web.
+    hiddenParentAt = updatedAtMs.takeIf { sidebarParentHidden == true && folder == null },
+  )
+}
+
+internal fun ChatSessionEntry.folderPatch(
+  folder: String?,
+  placement: SessionPlacement?,
+): ChatSessionPatch =
+  patch().copy(
+    category = folder,
+    clearCategory = folder == null,
+    expectedSessionId = placement?.sessionId,
+    expectedSidebarParentKey = placement?.parentKey,
+    expectedSidebarParentHiddenAt = placement?.hiddenParentAt,
+    expectedCategory = placement?.category,
+  )
+
+internal fun SessionActionTarget.toSavedState(): List<String> =
+  listOf(gatewayStableId.orEmpty(), key, ownerAgentId.orEmpty()) +
+    placement?.let { listOf(it.sessionId.orEmpty(), it.parentKey.orEmpty(), it.category.orEmpty(), it.hiddenParentAt?.toString().orEmpty()) }.orEmpty()
+
+internal fun sessionActionTargetFromSavedState(saved: List<String>): SessionActionTarget {
+  fun text(index: Int) = saved[index].ifEmpty { null }
+  return SessionActionTarget(
+    gatewayStableId = text(0),
+    key = saved[1],
+    ownerAgentId = text(2),
+    placement = if (saved.size > 3) SessionPlacement(text(3), text(4), text(5), saved[6].toLongOrNull()) else null,
+  )
+}
+
 @Composable
 internal fun rememberSessionActions(viewModel: MainViewModel): SessionActions {
   val scope = rememberCoroutineScope()
@@ -216,13 +272,13 @@ internal fun rememberSessionActions(viewModel: MainViewModel): SessionActions {
       save = { actions ->
         val target = actions.target
         val sheet = actions.sheet
-        if (target == null || sheet == null) arrayListOf() else arrayListOf(sheet.name, target.gatewayStableId.orEmpty(), target.key, target.ownerAgentId.orEmpty())
+        if (target == null || sheet == null) arrayListOf() else ArrayList(listOf(sheet.name) + target.toSavedState())
       },
       restore = { saved ->
         if (saved.isEmpty()) {
           SessionActions(scope, gateway, patch)
         } else {
-          SessionActions(scope, gateway, patch, SessionSheet.valueOf(saved[0]), SessionActionTarget(saved[1].ifEmpty { null }, saved[2], saved[3].ifEmpty { null }))
+          SessionActions(scope, gateway, patch, SessionSheet.valueOf(saved[0]), sessionActionTargetFromSavedState(saved.drop(1)))
         }
       },
     )
@@ -284,7 +340,9 @@ internal fun SessionActionsHost(
   val initialName = if (sheet == SessionSheet.Rename) session.label ?: sessionTitle else ""
   var name by rememberSaveable(sheet, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(initialName, TextRange(0, initialName.length))) }
   val trimmedName = name.text.trim()
-  val nameValid = trimmedName.isNotEmpty() || (sheet == SessionSheet.Rename && !session.label.isNullOrBlank())
+  val nameValid =
+    !sessionNameTooLong(name.text) &&
+      (trimmedName.isNotEmpty() || (sheet == SessionSheet.Rename && !session.label.isNullOrBlank()))
   var wakeAt by rememberSaveable(sheet) { mutableStateOf("") }
   val chosenWakeMs =
     wakeAt.takeIf(String::isNotEmpty)?.let {
@@ -299,7 +357,7 @@ internal fun SessionActionsHost(
       actions.commit(session.patch().copy(label = trimmedName.takeIf(String::isNotEmpty), clearLabel = trimmedName.isEmpty()))
     } else {
       if (actions.ownsGateway) viewModel.addChatSessionGroup(trimmedName)
-      actions.commit(session.patch().copy(category = trimmedName))
+      actions.commit(session.folderPatch(trimmedName, target.placement))
     }
   }
   ClawSheet(
@@ -446,6 +504,8 @@ private fun SessionMenuRows(
     when {
       nextPinned != null -> null
       savedPinAccess == PersonalSessionPinAccess.Unsupported -> nativeString("Update the Gateway to change personal session pins.")
+      session.sidebarParentHidden == true -> nativeString("This chat can't be pinned while its parent is hidden.")
+      !session.isPinnable() -> nativeString("Pin the parent chat instead.")
       else -> nativeString("Personal pins are read-only here.")
     }
   ActionRow(
@@ -541,25 +601,30 @@ private fun SessionNameField(
 ) {
   val focus = remember { FocusRequester() }
   val shape = RoundedCornerShape(14.dp)
+  val problem = nativeString("Use 512 characters or fewer.").takeIf { sessionNameTooLong(value.text) }
   LaunchedEffect(Unit) { focus.requestFocus() }
   Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Text(label, style = ClawTheme.type.label, color = ClawTheme.colors.textMuted)
     BasicTextField(
       value = value,
-      onValueChange = { next -> if (next.text.length <= 100) onValueChange(next) },
+      onValueChange = onValueChange,
       modifier =
         Modifier
           .fillMaxWidth()
           .focusRequester(focus)
-          .border(1.dp, ClawTheme.colors.border, shape)
+          .border(1.dp, if (problem == null) ClawTheme.colors.border else ClawTheme.colors.danger, shape)
           .padding(horizontal = 16.dp, vertical = 12.dp)
-          .semantics { contentDescription = label },
+          .semantics {
+            contentDescription = label
+            if (problem != null) error(problem)
+          },
       textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
       singleLine = true,
       cursorBrush = SolidColor(ClawTheme.colors.accent),
       keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
       keyboardActions = KeyboardActions(onDone = { onDone() }),
     )
+    if (problem != null) Text(problem, style = ClawTheme.type.label, color = ClawTheme.colors.danger)
   }
 }
 
@@ -581,13 +646,13 @@ private fun SessionFolderRows(
   folders.forEach { folder ->
     val checked = folder.equals(current, ignoreCase = true)
     ActionRow(folder, R.drawable.ic_symbol_folder, checked = checked) {
-      if (checked) actions.dismiss() else actions.commit(session.patch().copy(category = folder))
+      if (checked) actions.dismiss() else actions.commit(session.folderPatch(folder, session.placement()))
     }
   }
   ActionRow(nativeString("No folder"), R.drawable.ic_symbol_folder_off, checked = current == null) {
-    if (current == null) actions.dismiss() else actions.commit(session.patch().copy(clearCategory = true))
+    if (current == null) actions.dismiss() else actions.commit(session.folderPatch(null, session.placement()))
   }
-  ActionRow(nativeString("New folder"), R.drawable.ic_symbol_add) { actions.show(SessionSheet.NewFolder) }
+  ActionRow(nativeString("New folder"), R.drawable.ic_symbol_add) { actions.showNewFolder(session) }
 }
 
 @Composable

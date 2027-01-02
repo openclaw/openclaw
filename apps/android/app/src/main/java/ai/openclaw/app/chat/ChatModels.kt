@@ -4,6 +4,7 @@ import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.gateway.Question
 import ai.openclaw.app.gateway.SessionObserverDigest
 import ai.openclaw.app.gateway.isInboundMediaSource
+import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -594,6 +595,9 @@ data class ChatSessionEntry(
   val parentSessionKey: String? = null,
   /** The Gateway keeps this row at the top level of navigation despite its parent link. */
   val sidebarRoot: Boolean? = null,
+  val sidebarParentKey: String? = null,
+  /** The chat is filed under a parent this account can't see, so the Gateway leaves out its key. */
+  val sidebarParentHidden: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
   val device: ChatSessionDevice? = null,
@@ -629,6 +633,16 @@ data class ChatSessionEntry(
   fun isSnoozed(nowMs: Long): Boolean = localSnoozeWakeMs?.let { it > nowMs } == true
 }
 
+/** Same rule as isPinnableSessionEntry in the Gateway, which refuses to pin child sessions. */
+internal fun ChatSessionEntry.isPinnable(): Boolean {
+  val agentId = resolveAgentIdFromMainSessionKey(key)
+  if (key.removePrefix("agent:$agentId:").startsWith("subagent:") || sidebarParentHidden == true) return false
+  if (sidebarRoot == true) return true
+  if (sidebarParentKey != null || !spawnedBy.isNullOrBlank()) return false
+  val parentKey = parentSessionKey?.trim().orEmpty()
+  return parentKey.isEmpty() || parentKey == "agent:$agentId:main"
+}
+
 // Match Gateway precedence: terminal status wins; only missing live flags use historical status.
 internal fun isSessionRunActive(
   hasActiveRun: Boolean?,
@@ -644,10 +658,16 @@ internal data class ChatSessionPatch(
   val key: String,
   val ownerAgentId: String? = null,
   val expectedSessionId: String? = null,
+  val expectedSidebarParentKey: String? = null,
+  /** Stands in for [expectedSidebarParentKey] when the parent is hidden: the chat's `updatedAt` as last shown. */
+  val expectedSidebarParentHiddenAt: Long? = null,
+  /** With a parent expectation, null means the chat must still be ungrouped. */
+  val expectedCategory: String? = null,
   val label: String? = null,
   val clearLabel: Boolean = false,
   val category: String? = null,
   val clearCategory: Boolean = false,
+  val sidebarRoot: Boolean? = null,
   /** Handset-clock wake time; the controller converts it with the connection's Gateway clock sample. */
   val snoozedUntil: Long? = null,
   val clearSnooze: Boolean = false,

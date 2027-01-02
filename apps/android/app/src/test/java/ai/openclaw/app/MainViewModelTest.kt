@@ -1,9 +1,14 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatReplyTarget
+import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.chat.ChatAttachmentSource
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
@@ -13,8 +18,14 @@ import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,8 +38,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -81,6 +94,102 @@ class MainViewModelTest {
     } finally {
       models.clear()
       runtimes.forEach(::closeNodeRuntimeTestFixture)
+    }
+  }
+
+  @Test
+  fun failedSessionPatchShowsAMessage() {
+    val (viewModel, prefs) = createViewModel()
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val models = ViewModelStore().apply { put("patch", viewModel) }
+    val runtime = NodeRuntime(app, prefs, initialForeground = false, initialReconnectSuppressed = true)
+    try {
+      ReflectionHelpers.getField<MutableStateFlow<NodeRuntime?>>(viewModel, "runtimeRef").value = runtime
+      ShadowToast.reset()
+
+      drainWithMainLooper {
+        withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+      }
+
+      assertEquals("Could not update this chat. Reconnect and try again.", ShadowToast.getTextOfLatestToast())
+
+      val display = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
+      display.value = display.value.copy(isConnected = true)
+      assertTrue(waitUntil { viewModel.isConnected.value })
+      val controller = ReflectionHelpers.getField<ChatController>(runtime, "chat")
+      for ((rejection, message) in listOf(
+        ErrorShape("INVALID_REQUEST", "changed", GatewayErrorDetails(code = null, canRetryWithDeviceToken = false, recommendedNextStep = null, reason = "session-changed")) to
+          "Could not update this chat. Open its menu and try again.",
+        ErrorShape(
+          "INVALID_REQUEST",
+          "session is read-only for this connection",
+          GatewayErrorDetails(code = "SESSION_PARTICIPATION_REQUIRED", canRetryWithDeviceToken = false, recommendedNextStep = null),
+        ) to "You don't have permission to change this chat.",
+        ErrorShape("FORBIDDEN", "missing scope") to "You don't have permission to change this chat.",
+        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this chat. Open its menu and try again.",
+      )) {
+        val request: suspend (String, String?) -> String = { _, _ -> throw GatewayRequestRejected(rejection) }
+        ReflectionHelpers.setField(controller, "requestGateway", request)
+        drainWithMainLooper {
+          withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+        }
+        assertEquals(message, ShadowToast.getTextOfLatestToast())
+      }
+
+      for ((rejection, message) in listOf(
+        "session not found" to "Could not update this chat. Open its menu and try again.",
+        "label already in use: Kitchen" to "Could not rename this chat. Try a different name.",
+      )) {
+        val requested = CopyOnWriteArrayList<String>()
+        val refuse: suspend (String, String?) -> String = { method, _ ->
+          requested += method
+          throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", rejection))
+        }
+        ReflectionHelpers.setField(controller, "requestGateway", refuse)
+        drainWithMainLooper {
+          withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", label = "Kitchen")) }
+        }
+        assertEquals(message, ShadowToast.getTextOfLatestToast())
+        assertTrue(waitUntil { "sessions.list" in requested })
+      }
+
+      val patchSent = CompletableDeferred<Unit>()
+      val refusal = CompletableDeferred<Unit>()
+      val late: suspend (String, String?) -> String = { method, _ ->
+        if (method == "sessions.patch") {
+          patchSent.complete(Unit)
+          refusal.await()
+          throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "late refusal"))
+        }
+        """{"sessions":[]}"""
+      }
+      ReflectionHelpers.setField(controller, "requestGateway", late)
+      ShadowToast.reset()
+      val patch = CoroutineScope(Dispatchers.Main).launch { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+      assertTrue(waitUntil { patchSent.isCompleted })
+      controller.switchSession("agent:garden:main")
+      refusal.complete(Unit)
+      assertTrue(waitUntil { patch.isCompleted })
+      assertEquals(0, ShadowToast.shownToastCount())
+      assertFalse(
+        controller.errorText.value
+          .orEmpty()
+          .contains("late refusal"),
+      )
+
+      ShadowToast.reset()
+      drainWithMainLooper {
+        withContext(Dispatchers.Main) {
+          launch {
+            cancel()
+            viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work"))
+          }
+        }
+      }
+      assertEquals(0, ShadowToast.shownToastCount())
+    } finally {
+      models.clear()
+      closeNodeRuntimeTestFixture(runtime)
     }
   }
 

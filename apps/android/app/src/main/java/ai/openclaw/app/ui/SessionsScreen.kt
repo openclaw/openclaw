@@ -546,6 +546,11 @@ private fun SessionDeleteDialog(
   )
 }
 
+/** The Gateway's limit for chat and group names, which it also applies after trimming. */
+private const val SESSION_NAME_MAX_LENGTH = 512
+
+internal fun sessionNameTooLong(name: String): Boolean = name.trim().length > SESSION_NAME_MAX_LENGTH
+
 @Composable
 private fun SessionTextDialog(
   title: String,
@@ -556,6 +561,7 @@ private fun SessionTextDialog(
   onConfirm: (String) -> Unit,
 ) {
   var value by rememberSaveable(stateKey) { mutableStateOf(initialValue) }
+  val tooLong = sessionNameTooLong(value)
   AppAlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(title) },
@@ -565,10 +571,17 @@ private fun SessionTextDialog(
         onValueChange = { value = it },
         singleLine = true,
         label = { Text(nativeString("Group name")) },
+        isError = tooLong,
+        supportingText =
+          if (tooLong) {
+            { Text(nativeString("Use 512 characters or fewer.")) }
+          } else {
+            null
+          },
       )
     },
     confirmButton = {
-      TextButton(onClick = { onConfirm(value) }, enabled = value.isNotBlank()) {
+      TextButton(onClick = { onConfirm(value) }, enabled = value.isNotBlank() && !tooLong) {
         Text(confirmLabel)
       }
     },

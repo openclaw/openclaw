@@ -4,6 +4,7 @@ import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.SessionSnooze
+import ai.openclaw.app.chat.isPinnable
 import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPlainIconButton
@@ -342,14 +343,15 @@ private fun SessionMenuItem(
   )
 }
 
-/** Snooze hides a saved pin from the roster rank; it does not remove the preference. */
+/** Snoozing or filing a chat hides its saved pin from the roster rank; it does not remove the preference. */
 internal fun PersonalSessionPinAccess.nextSessionPin(
   session: ChatSessionEntry,
   nowMs: Long,
 ): Boolean? =
   when {
     this !is PersonalSessionPinAccess.Verified || !canEdit(session.sharingRole) -> null
-    !session.isSnoozed(nowMs) -> session.pinned != true
+    !session.isSnoozed(nowMs) && session.pinned == true -> false
+    !session.isSnoozed(nowMs) && session.isPinnable() -> true
     session.key in savedKeys -> false
     else -> null
   }

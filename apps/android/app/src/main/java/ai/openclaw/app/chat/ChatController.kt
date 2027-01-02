@@ -10,6 +10,7 @@ import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.boolean
 import ai.openclaw.app.gateway.ChatSendAck
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayHelloSummary
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -427,10 +428,54 @@ class ChatController internal constructor(
     val authoritative: Boolean,
   )
 
+  /** Live placement events that arrived while a history or roster read was in flight. */
+  private class PlacementEvents {
+    private val events = mutableMapOf<String, ChatSessionEntry>()
+    private val filedKeys = mutableSetOf<String>()
+
+    fun observe(event: ChatSessionEntry) {
+      events[event.key] = event
+      if (event.isFiled) filedKeys += event.key
+    }
+
+    fun clear() {
+      events.clear()
+      filedKeys.clear()
+    }
+
+    /** Keeps the [live] placement if [read] was sampled before the event, or if either Gateway time is missing. */
+    fun reconcile(
+      read: ChatSessionEntry,
+      live: ChatSessionEntry?,
+    ): ChatSessionEntry {
+      val event = events[read.key] ?: return read
+      if (live?.key != read.key) return read
+      val eventAt = event.snapshotAtMs
+      val readAt = read.snapshotAtMs
+      if (eventAt != null && readAt != null && readAt > eventAt) return read
+      return read.copy(
+        category = live.category,
+        sidebarRoot = live.sidebarRoot,
+        sidebarParentKey = live.sidebarParentKey,
+        sidebarParentHidden = live.sidebarParentHidden,
+        // Guards a move out of a hidden parent, so it must belong to the same row as the placement.
+        updatedAtMs = live.updatedAtMs ?: read.updatedAtMs,
+        // Leaving a parent asks for a new roster. A read from before or during the stay can still have an old pin.
+        pinned =
+          if (!live.isFiled && (read.isFiled || read.key in filedKeys)) {
+            live.pinned
+          } else {
+            effectivePin(event.pinned ?: read.pinned, live.sidebarParentKey, live.sidebarParentHidden)
+          },
+      )
+    }
+  }
+
   private class HistoryRead(
     val isCurrent: () -> Boolean,
   ) {
     var list: SessionListSample? = null
+    val placementEvents = PlacementEvents()
   }
 
   private fun ChatSessionEntry.withGatewayClock(offsetMs: Long?): ChatSessionEntry =
@@ -479,6 +524,7 @@ class ChatController internal constructor(
   ) {
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
     val historyUpdates = mutableListOf<Pair<Long, ChatSessionEntry>>()
+    val placementEvents = PlacementEvents()
     var observedSession: Pair<Long, ChatSessionEntry>? = null
 
     fun reconcileSelected(sample: SessionListSample): ChatSessionEntry {
@@ -1078,6 +1124,9 @@ class ChatController internal constructor(
   private val historyRequestSequence = AtomicLong(0)
   private val settingsPublicationGeneration = AtomicLong(0)
   private val sessionsRequestSequence = AtomicLong(0)
+
+  // Events for an agent that is not selected are dropped, so a roster read must not span a switch away and back.
+  private val rosterAgentGeneration = AtomicLong(0)
 
   // Every live history path awaits this gateway/session readiness. Per-gateway locking keeps
   // rapid agent switches from letting an older lookup refresh before the new session is ready.
@@ -1714,10 +1763,21 @@ class ChatController internal constructor(
       }
     }
 
-  internal suspend fun patchSession(request: ChatSessionPatch): Boolean =
+  /** Captures the selected Gateway and agent so a late result can't reach the next selection. */
+  internal fun captureCurrentAgent(): () -> Boolean {
+    val gatewayScope = currentCacheScope()
+    val agentId = resolveAgentIdForSessionKey(_sessionKey.value)
+    return { gatewayScope == currentCacheScope() && agentId == resolveAgentIdForSessionKey(_sessionKey.value) }
+  }
+
+  internal suspend fun patchSession(
+    request: ChatSessionPatch,
+    onRejected: (ErrorShape) -> Unit = {},
+  ): Boolean =
     with(request) {
       val sessionKey = key.trim().takeIf { it.isNotEmpty() } ?: return@with false
       val requestCacheScope = currentCacheScope()
+      val ownsCurrentAgent = captureCurrentAgent()
       val capturedOwnerAgentId =
         normalizeSessionSelectionOwner(sessionKey, ownerAgentId)
           ?: if (sessionKey == _sessionKey.value) resolveAgentIdForSessionKey(sessionKey) else null
@@ -1737,6 +1797,7 @@ class ChatController internal constructor(
           ).forEach { (key, value) ->
             if (value != null) put(key, value)
           }
+          if (sidebarRoot != null) put("sidebarRoot", JsonPrimitive(sidebarRoot))
           if (pinned != null) put("pinned", JsonPrimitive(pinned))
           if (archived != null) put("archived", JsonPrimitive(archived))
           if (unread != null) put("unread", JsonPrimitive(unread))
@@ -1747,7 +1808,7 @@ class ChatController internal constructor(
         return@with false
       }
       val lifecycleSessionId = expectedSessionId?.trim()?.takeIf { it.isNotEmpty() }
-      if ((archived != null || snoozedUntil != null || clearSnooze) && lifecycleSessionId == null) {
+      if ((archived != null || sidebarRoot != null || snoozedUntil != null || clearSnooze) && lifecycleSessionId == null) {
         updateErrorText("Session lifecycle action requires a durable session identity.")
         return@with false
       }
@@ -1757,6 +1818,13 @@ class ChatController internal constructor(
             put("key", JsonPrimitive(sessionKey))
             capturedOwnerAgentId?.let { put("agentId", JsonPrimitive(it)) }
             lifecycleSessionId?.let { put("expectedSessionId", JsonPrimitive(it)) }
+            val expectedSidebarParent =
+              expectedSidebarParentKey?.let(::JsonPrimitive)
+                ?: expectedSidebarParentHiddenAt?.let { buildJsonObject { put("hiddenAt", JsonPrimitive(it)) } }
+            if (expectedSidebarParent != null) put("expectedSidebarParentKey", expectedSidebarParent)
+            if (expectedSidebarParent != null || expectedCategory != null) {
+              put("expectedCategory", expectedCategory?.let(::JsonPrimitive) ?: JsonNull)
+            }
             patch.forEach { (key, value) -> put(key, value) }
             if (unreadExpectation != null) {
               val marker = unreadExpectation.markedUnreadAt
@@ -1815,12 +1883,21 @@ class ChatController internal constructor(
           val pushRead = personalPinPushRead
           if (pushRead != null && pushRead !== pushBefore && !pushRead.isCancelled && pushRead.await()) return@with true
         } else {
-          requestGateway("sessions.patch", params.toString())
+          try {
+            requestGateway("sessions.patch", params.toString())
+          } catch (err: GatewayRequestRejected) {
+            // Gateways that cannot group a filed chat in place need it moved to the top level; the expected placement still applies.
+            val groupsFiledChat = category != null && lifecycleSessionId != null && "expectedSidebarParentKey" in params && expectedCategory == null
+            val needsTopLevel = groupsFiledChat && sidebarRoot == null && err.gatewayError.message.startsWith("Chat placement changed.")
+            if (!needsTopLevel || requestCacheScope != currentCacheScope()) throw err
+            requestGateway("sessions.patch", JsonObject(params + ("sidebarRoot" to JsonPrimitive(true))).toString())
+          }
         }
         fetchSessionsForCurrentWindow()
         true
       } catch (err: Throwable) {
-        updateErrorText(err.message)
+        (err as? GatewayRequestRejected)?.let { onRejected(it.gatewayError) }
+        synchronized(gatewayScopeApplyLock) { if (ownsCurrentAgent()) updateErrorText(err.message) }
         false
       }
     }
@@ -3898,7 +3975,10 @@ class ChatController internal constructor(
         val previousAgent = resolveAgentIdForSessionKey(_sessionKey.value)
         _sessionKey.value = key
         _sessionOwnerAgentId.value = owner
-        if (previousAgent != resolveAgentIdForSessionKey(key)) clearSessionWindowWake()
+        if (previousAgent != resolveAgentIdForSessionKey(key)) {
+          rosterAgentGeneration.incrementAndGet()
+          clearSessionWindowWake()
+        }
         pendingHealthRefresh = if (refreshHealth) HealthRefresh(generation, force = true, refreshSessions = refreshSessions) else null
         retireSessionSettingsLanes { settingsKey, lane ->
           lane.reconciliation?.pending?.isCompleted == true &&
@@ -6213,7 +6293,8 @@ class ChatController internal constructor(
         ) {
           return@publishGatewayState
         }
-        publishSessions(_sessions.value.map { if (it === current) current.copy(pinned = pin) else it }, invalidateBrowser = false)
+        val shownPin = effectivePin(pin, current.sidebarParentKey, current.sidebarParentHidden)
+        publishSessions(_sessions.value.map { if (it === current) current.copy(pinned = shownPin) else it }, invalidateBrowser = false)
       }
     }
   }
@@ -6246,10 +6327,12 @@ class ChatController internal constructor(
         // authoritative session events and restore stale picker state.
         waitForPendingSessionSettings(requestCacheScope)
         if (!requestOwnerIsCurrent() || requestSequence != sessionsRequestSequence.get()) return false
+        val agentGeneration = rosterAgentGeneration.get()
         val (settingsRevision, historyAtRequest) =
           synchronized(gatewayScopeApplyLock) {
             refresh.settingsSnapshots.clear()
             refresh.historyUpdates.clear()
+            refresh.placementEvents.clear()
             refresh.observedSession = null
             settingsMutationRevision(requestCacheScope) to historyRequestSequence.get()
           }
@@ -6270,16 +6353,17 @@ class ChatController internal constructor(
         val parsed = parseSessions(res, offset ?: 0)
         val result = parsed.sessions.mapTo(mutableListOf()) { session -> session.copy(ownerAgentId = requestAgentId) }
         var retainedSessionKey: String? = null
-        var settingsChanged = false
+        var readAgain = false
 
         fun publishRoster(): List<ChatSessionEntry>? =
           publishGatewayState(wakeLease, { requestOwnerIsCurrent() && requestSequence == sessionsRequestSequence.get() }) {
             if (
+              agentGeneration != rosterAgentGeneration.get() ||
               settingsRevision != settingsMutationRevision(requestCacheScope) ||
               pendingSettingsMutations.any { (key, lane) -> key.gatewayScope == requestCacheScope && !lane.tail.isCompleted } ||
               refresh.hasConflictingSettings(result)
             ) {
-              settingsChanged = true
+              readAgain = true
               null
             } else {
               val activeSessionKey = _sessionKey.value
@@ -6307,6 +6391,9 @@ class ChatController internal constructor(
                 }
                 rememberSelectedManualTitle(winner.row, activeSessionKey, requestAgentId)
               }
+              // After the history merge above, which may carry an older placement than the event.
+              val liveSessions = _sessions.value.associateBy { it.key }
+              result.replaceAll { refresh.placementEvents.reconcile(it, liveSessions[it.key]) }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
               // Keep an off-page selection for navigation, not as part of the Gateway-ranked prefix.
               val selected =
@@ -6354,7 +6441,7 @@ class ChatController internal constructor(
           }
 
         val appliedSessions = historyPublicationMutex.withLock { publishRoster() }
-        if (settingsChanged) continue
+        if (readAgain) continue
         if (appliedSessions == null) return false
         unreadPatchSessionKey?.let { trackedKey ->
           acknowledgeUnreadIfNeeded(
@@ -6774,9 +6861,12 @@ class ChatController internal constructor(
     wake: SessionWakeDeadline? = null,
     wakeRequestOwner: SessionRosterOwner? = null,
     wakeLease: GatewaySession.RequestLease? = null,
+    isCurrent: () -> Boolean = { true },
   ): Boolean =
     sessionRosterLoadMutex.withLock {
+      // Owner first: a later switch then fails the owner checks below.
       val owner = currentRosterOwner()
+      if (!isCurrent()) return@withLock false
       if (wake != null) {
         synchronized(gatewayScopeApplyLock) {
           if (wake.isRetry && retryWake?.deadline === wake && (wakeOwner != owner || wakeLease?.isCurrent() != true)) clearSessionWindowWake()
@@ -6834,8 +6924,8 @@ class ChatController internal constructor(
     scope.launch { fetchSessionsForCurrentWindow(wake = wake, wakeRequestOwner = owner, wakeLease = lease) }
   }
 
-  internal fun refreshSessionsForCurrentWindow() {
-    scope.launch { fetchSessionsForCurrentWindow() }
+  internal fun refreshSessionsForCurrentWindow(isCurrent: () -> Boolean = { true }) {
+    scope.launch { fetchSessionsForCurrentWindow(isCurrent = isCurrent) }
   }
 
   private suspend fun pollHealthIfNeeded(
@@ -8580,6 +8670,13 @@ class ChatController internal constructor(
     val applied =
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
+        if ("sidebarRoot" in eventObject || "category" in eventObject || "sidebarParentKey" in eventObject) {
+          val gatewayScope = currentCacheScope()
+          activeHistoryReads.values.forEach { it.placementEvents.observe(entry) }
+          activeSessionReads.forEach { read ->
+            if (read.gatewayScope == gatewayScope && read.ownerAgentId == eventOwner) read.placementEvents.observe(entry)
+          }
+        }
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
           replaceRunActivity = authoritativeSessionSettings && (isFullSessionSnapshot(payload) || isFullSessionSnapshot(eventObject)),
@@ -8609,7 +8706,9 @@ class ChatController internal constructor(
   private fun isFullSessionSnapshot(value: JsonObject): Boolean = "permissionMode" in value && "permissionModePending" in value
 
   private fun eventSessionObject(payload: JsonObject): JsonObject? =
-    payload["session"].asObjectOrNull()
+    payload["session"].asObjectOrNull()?.let { session ->
+      JsonObject(session + payload.filterKeys { it == "category" || it == "sidebarParentKey" })
+    }
       ?: payload.takeIf {
         it["key"].asStringOrNull() != null ||
           // Full flattened snapshots carry both fields; identity-only invalidations
@@ -8620,7 +8719,7 @@ class ChatController internal constructor(
   // The gateway sends explicit JSON null for cleared display metadata on session
   // events; the merge must apply those clears instead of preserving stale values.
   private fun parseExplicitSessionClears(obj: JsonObject): Set<String> =
-    listOf("label", "autoLabel", "displayName", "subject", "category")
+    listOf("label", "autoLabel", "displayName", "subject", "category", "sidebarParentKey")
       .filterTo(mutableSetOf()) { obj[it] is JsonNull }
 
   private fun isLocallyOwnedRun(runId: String): Boolean = synchronized(pendingRuns) { runId in pendingRuns } || unresolvedRepliesByRunId.containsKey(runId)
@@ -10435,7 +10534,10 @@ class ChatController internal constructor(
       hasActiveRunMetadata = "hasActiveRun" in obj || "activeRunIds" in obj,
       hasActiveRunIdsMetadata = "activeRunIds" in obj,
       parentSessionKey = obj["parentSessionKey"].asStringOrNull()?.trim(),
-      sidebarRoot = obj["sidebarRoot"].asBooleanOrNull(),
+      sidebarRoot = if (obj["sidebarParentHidden"].asBooleanOrNull() == true) true else obj["sidebarRoot"].asBooleanOrNull(),
+      sidebarParentKey = obj.nonBlankString("sidebarParentKey"),
+      // Only sent when true, so a row that carries its placement without it clears the flag.
+      sidebarParentHidden = obj["sidebarParentHidden"].asBooleanOrNull() ?: false.takeIf { "sidebarRoot" in obj },
       worktreeId = obj["worktree"].asObjectOrNull()?.nonBlankString("id"),
       hasWorktreeMetadata = "worktree" in obj,
       device = parseChatSessionDevice(obj["placement"].asObjectOrNull()),
@@ -10678,9 +10780,11 @@ class ChatController internal constructor(
       history.sessionInfo.takeIf { includeSessionInfo }?.copy(hasSessionUsageMetadata = true)
         ?: thinkingLevel?.let { ChatSessionEntry(key = history.sessionKey, updatedAtMs = null, thinkingLevel = it) }
         ?: return null
-    val entry = info.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel)
+    val read = activeHistoryReads[sequence]
+    val placed = read?.placementEvents?.reconcile(info, currentSelectedSession()) ?: info
+    val entry = placed.copy(ownerAgentId = ownerAgentId, thinkingLevel = thinkingLevel ?: info.thinkingLevel)
     val hasSessionInfo = includeSessionInfo && history.sessionInfo != null
-    val list = activeHistoryReads[sequence]?.list?.takeIf { hasSessionInfo && it.row.key == entry.key }
+    val list = read?.list?.takeIf { hasSessionInfo && it.row.key == entry.key }
     if (list != null && !list.acceptsHistory(entry, sequence)) return currentSelectedSession()
     if (hasSessionInfo) {
       val gatewayScope = currentCacheScope()
@@ -10737,7 +10841,15 @@ class ChatController internal constructor(
           displayName = if ("displayName" in clearedFields) null else applied.displayName,
           subject = if ("subject" in clearedFields) null else applied.subject,
           category = if ("category" in clearedFields) null else applied.category,
+          sidebarParentKey = if ("sidebarParentKey" in clearedFields) null else applied.sidebarParentKey,
         )
+    }
+    if (entry.pinned == null && existing?.isFiled == true && !applied.isFiled &&
+      gatewayAdvertisesCapability(PERSONAL_SESSION_PINS_CAPABILITY) == true
+    ) {
+      // The event leaves out the personal pin. The chat stays unpinned until the roster has the current pin and the order.
+      if (applied.key == _sessionKey.value) retainedPinRead?.cancel()
+      refreshSessionsForCurrentWindow(captureCurrentAgent())
     }
     publishSessions(
       if (index >= 0) current.toMutableList().also { it[index] = applied } else listOf(applied) + current,
@@ -11877,6 +11989,18 @@ private fun mergeChatSessionSettings(
       },
   )
 
+private val ChatSessionEntry.isFiled: Boolean get() = sidebarParentKey != null || sidebarParentHidden == true
+
+/**
+ * The Gateway never ranks a filed chat as pinned, but its events leave out personal pins.
+ * Without this, a pin from before the move would keep the chat under "Pinned".
+ */
+private fun effectivePin(
+  pinned: Boolean?,
+  sidebarParentKey: String?,
+  sidebarParentHidden: Boolean?,
+): Boolean? = if (sidebarParentKey != null || sidebarParentHidden == true) pinned?.let { false } else pinned
+
 internal fun mergeChatSessionEntry(
   existing: ChatSessionEntry,
   next: ChatSessionEntry,
@@ -11904,6 +12028,9 @@ internal fun mergeChatSessionEntry(
       activeRunIds = activeRunIds,
       status = if (next.hasRunMetadata) next.status else existing.status,
     )
+  // Full rows always have sidebarRoot and leave out a missing group and a missing or hidden parent.
+  val sidebarParentKey = if (next.sidebarRoot != null) next.sidebarParentKey else existing.sidebarParentKey
+  val sidebarParentHidden = next.sidebarParentHidden ?: existing.sidebarParentHidden
   return mergeChatSessionSettings(existing, settings, authoritativeSessionSettings).copy(
     // Partial events may omit identity; retain the last observed occurrence until
     // an authoritative event supplies the replacement session ID.
@@ -11923,11 +12050,11 @@ internal fun mergeChatSessionEntry(
     displayName = next.displayName ?: existing.displayName,
     label = next.label ?: existing.label,
     autoLabel = next.autoLabel ?: existing.autoLabel,
-    category = next.category ?: existing.category,
+    category = if (next.sidebarRoot != null) next.category else next.category ?: existing.category,
     // Omitted metadata preserves the tint; explicit null from another client clears it.
     color = if (next.hasColorMetadata) next.color else existing.color,
     hasColorMetadata = existing.hasColorMetadata || next.hasColorMetadata,
-    pinned = next.pinned ?: existing.pinned,
+    pinned = effectivePin(next.pinned ?: existing.pinned, sidebarParentKey, sidebarParentHidden),
     archived = next.archived ?: existing.archived,
     worktreeState = next.worktreeState ?: existing.worktreeState,
     sharingRole = if (next.hasSharingRoleMetadata) next.sharingRole else existing.sharingRole,
@@ -12004,6 +12131,8 @@ internal fun mergeChatSessionEntry(
       },
     parentSessionKey = next.parentSessionKey ?: existing.parentSessionKey,
     sidebarRoot = next.sidebarRoot ?: existing.sidebarRoot,
+    sidebarParentKey = sidebarParentKey,
+    sidebarParentHidden = sidebarParentHidden,
     worktreeId = if (next.hasWorktreeMetadata) next.worktreeId else existing.worktreeId,
     hasWorktreeMetadata = next.hasWorktreeMetadata || existing.hasWorktreeMetadata,
     device = if (next.hasDeviceMetadata) next.device else existing.device,

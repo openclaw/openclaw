@@ -4,6 +4,8 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.ui.folderPatch
+import ai.openclaw.app.ui.placement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,6 +18,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -430,13 +433,35 @@ class ChatControllerCommandControlsTest {
           key = "main",
           ownerAgentId = "owner-a",
           expectedSessionId = "session-main",
+          expectedSidebarParentKey = "agent:main:project",
           clearLabel = true,
           clearCategory = true,
+          sidebarRoot = true,
           archived = false,
           unread = true,
         ),
       )
+      controller.patchSession(
+        ChatSessionPatch(key = "main", category = "Work", expectedSidebarParentKey = "agent:main:project", expectedCategory = "Home"),
+      )
+      controller.patchSession(
+        ChatSessionPatch(key = "main", category = "Work", sidebarRoot = true, expectedSessionId = "session-main", expectedSidebarParentHiddenAt = 42),
+      )
+      controller.patchSession(ChatSessionPatch(key = "main", category = "Work", expectedSessionId = "session-main", expectedCategory = "Home"))
       controller.deleteSession("main", ownerAgentId = "main")
+
+      val hiddenRegroup = requests.last { it.first == "sessions.patch" }.second.orEmpty()
+      assertTrue(hiddenRegroup.contains("\"expectedCategory\":\"Home\""))
+      assertFalse(hiddenRegroup.contains("expectedSidebarParentKey"))
+
+      val hidden = requests.filter { it.first == "sessions.patch" }[2].second.orEmpty()
+      assertTrue(hidden.contains("\"expectedSidebarParentKey\":{\"hiddenAt\":42}"))
+      assertTrue(hidden.contains("\"expectedCategory\":null"))
+
+      val regroup = requests.filter { it.first == "sessions.patch" }[1].second.orEmpty()
+      assertTrue(regroup.contains("\"category\":\"Work\""))
+      assertTrue(regroup.contains("\"expectedCategory\":\"Home\""))
+      assertFalse(regroup.contains("sidebarRoot"))
 
       val patch = requests.first { it.first == "sessions.patch" }.second.orEmpty()
       assertTrue(patch.contains("\"key\":\"main\""))
@@ -444,6 +469,9 @@ class ChatControllerCommandControlsTest {
       assertTrue(patch.contains("\"expectedSessionId\":\"session-main\""))
       assertTrue(patch.contains("\"label\":null"))
       assertTrue(patch.contains("\"category\":null"))
+      assertTrue(patch.contains("\"sidebarRoot\":true"))
+      assertTrue(patch.contains("\"expectedSidebarParentKey\":\"agent:main:project\""))
+      assertTrue(patch.contains("\"expectedCategory\":null"))
       assertFalse(patch.contains("\"pinned\""))
       assertTrue(patch.contains("\"archived\":false"))
       assertTrue(patch.contains("\"unread\":true"))
@@ -451,7 +479,60 @@ class ChatControllerCommandControlsTest {
       val delete = requests.first { it.first == "sessions.delete" }.second.orEmpty()
       assertTrue(delete.contains("\"key\":\"main\""))
       assertTrue(delete.contains("\"deleteTranscript\":true"))
-      assertEquals(2, requests.count { it.first == "sessions.list" })
+      assertEquals(5, requests.count { it.first == "sessions.list" })
+    }
+
+  @Test
+  fun groupingAFiledChatPromotesItOnlyWhenTheGatewayRequiresIt() =
+    runTest {
+      val placementRefusal = "Chat placement changed. Refresh before moving it to a group."
+      val movedRefusal = "Session agent:main:tiles changed before patch. Retry."
+      var refusals = emptyList<String?>()
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list", """{"sessions":[]}""")
+          respond("sessions.patch") {
+            val refusal = refusals.first()
+            refusals = refusals.drop(1)
+            if (refusal != null) throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", refusal))
+            "{}"
+          }
+        }
+      val filed =
+        ChatSessionPatch(
+          key = "agent:main:tiles",
+          category = "Work",
+          expectedSessionId = "session-tiles",
+          expectedSidebarParentKey = "agent:main:kitchen",
+        )
+      val hidden = filed.copy(expectedSidebarParentKey = null, expectedSidebarParentHiddenAt = 42)
+
+      suspend fun send(
+        patch: ChatSessionPatch,
+        vararg answers: String?,
+      ): Triple<Boolean, List<JsonObject>, List<String>> {
+        refusals = answers.toList()
+        requests.clear()
+        val reported = mutableListOf<String>()
+        val saved = controller.patchSession(patch) { reported += it.message }
+        assertEquals(emptyList<String?>(), refusals)
+        return Triple(saved, requests.filter { it.first == "sessions.patch" }.map { json.parseToJsonElement(it.second!!).jsonObject }, reported)
+      }
+
+      for (patch in listOf(filed, hidden)) {
+        val (kept, direct) = send(patch, null)
+        assertTrue(kept)
+        assertFalse("sidebarRoot" in direct.single())
+
+        val (promoted, sent, reported) = send(patch, placementRefusal, null)
+        assertTrue(promoted)
+        assertEquals(JsonObject(direct.single() + ("sidebarRoot" to JsonPrimitive(true))), sent.last())
+        assertEquals(emptyList<String>(), reported)
+      }
+
+      assertEquals(listOf(movedRefusal), send(filed, placementRefusal, movedRefusal).third)
+      assertEquals(listOf(movedRefusal), send(filed, movedRefusal).third)
+      assertEquals(listOf(placementRefusal), send(filed.copy(expectedCategory = "Home"), placementRefusal).third)
     }
 
   @Test
@@ -797,6 +878,526 @@ class ChatControllerCommandControlsTest {
       assertEquals(null, merged.displayName)
       assertEquals(null, merged.category)
       assertEquals(null, merged.color)
+    }
+
+  @Test
+  fun sessionEventsMoveAndClearSidebarPlacement() =
+    runTest {
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list", """{"sessions":[{"key":"main","category":"Work","sidebarRoot":false}]}""")
+        }
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+
+      fun placement() =
+        controller.sessions.value
+          .single()
+          .let { listOf(it.category, it.sidebarParentKey, it.sidebarRoot) }
+
+      fun event(
+        placement: String,
+        row: String,
+      ) {
+        controller.handleGatewayEvent(
+          "sessions.changed",
+          """{"sessionKey":"main",$placement"session":{"key":"main","agentId":"main"$row}}""",
+        )
+        advanceUntilIdle()
+      }
+
+      assertEquals(listOf("Work", null, false), placement())
+      event("", "")
+      assertEquals(listOf("Work", null, false), placement())
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false""")
+      assertEquals(listOf(null, null, false), placement())
+      event(""""category":null,"sidebarParentKey":"agent:main:project",""", ""","sidebarRoot":false,"sidebarParentKey":"agent:main:project"""")
+      assertEquals(listOf(null, "agent:main:project", false), placement())
+      event("", "")
+      assertEquals(listOf(null, "agent:main:project", false), placement())
+      event(""""category":null,"sidebarParentKey":"agent:main:other",""", ""","sidebarRoot":false,"sidebarParentKey":"agent:main:other"""")
+      assertEquals(listOf(null, "agent:main:other", false), placement())
+      // History rows have no envelope that clears the old parent or group.
+      event("", ""","category":"Home","sidebarRoot":false,"sidebarParentKey":"agent:main:other"""")
+      event("", "")
+      assertEquals(listOf("Home", "agent:main:other", false), placement())
+      event("", ""","sidebarRoot":true""")
+      assertEquals(listOf(null, null, true), placement())
+      event("", ""","sidebarRoot":false,"sidebarParentKey":"agent:main:other"""")
+      assertEquals(listOf(null, "agent:main:other", false), placement())
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false,"sidebarParentHidden":true""")
+      assertEquals(listOf(null, null, true), placement())
+      assertEquals(
+        true,
+        controller.sessions.value
+          .single()
+          .sidebarParentHidden,
+      )
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false""")
+      assertEquals(listOf(null, null, false), placement())
+      assertEquals(
+        false,
+        controller.sessions.value
+          .single()
+          .sidebarParentHidden,
+      )
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":true""")
+      assertEquals(listOf(null, null, true), placement())
+    }
+
+  @Test
+  fun historyAndLiveEventsKeepTheNewerPlacement() =
+    runTest {
+      val parent = """"sidebarParentKey":"agent:main:parent","sidebarRoot":false"""
+      val work = """"category":"Work","sidebarRoot":true"""
+      val home = """"sidebarRoot":true"""
+      var offline = false
+      var history = ""
+      var release = CompletableDeferred(Unit)
+
+      fun row(
+        placement: String,
+        at: Int?,
+      ) = """{"key":"main","agentId":"main","sessionId":"session-main",${at?.let { "\"snapshotAt\":$it," }.orEmpty()}$placement}"""
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            check(!offline) { "offline" }
+            """{"sessions":[${row(parent, 1)}]}"""
+          }
+          respond("health", "{}")
+          respond("chat.history") {
+            release.await()
+            """{"sessionId":"session-main","messages":[],"sessionInfo":$history}"""
+          }
+        }
+
+      fun placement(): Triple<String?, String?, Boolean?> {
+        val session = controller.sessions.value.single()
+        return Triple(session.category, session.sidebarParentKey, session.sidebarRoot)
+      }
+
+      suspend fun eventDuringHistory(
+        event: String,
+        answer: String,
+      ) {
+        release = CompletableDeferred()
+        history = answer
+        controller.refresh()
+        runCurrent()
+        controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"main","agentId":"main","session":$event}""")
+        runCurrent()
+        release.complete(Unit)
+        advanceUntilIdle()
+      }
+      history = row(parent, 1)
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+      val filed = Triple(null, "agent:main:parent", false)
+      assertEquals(filed, placement())
+      offline = true
+
+      eventDuringHistory(event = row(work, 3), answer = row(parent, 2))
+      assertEquals(Triple("Work", null, true), placement())
+      eventDuringHistory(event = row(parent, 5), answer = row(work, 4))
+      assertEquals(filed, placement())
+      eventDuringHistory(event = row(work, 6), answer = row(parent, 5))
+      assertEquals(Triple("Work", null, true), placement())
+
+      eventDuringHistory(event = row(work, 7), answer = row(home, 8))
+      assertEquals(Triple(null, null, true), placement())
+      eventDuringHistory(event = row(home, 9), answer = row(parent, 10))
+      assertEquals(filed, placement())
+
+      eventDuringHistory(event = row(work, null), answer = row(parent, null))
+      assertEquals(Triple("Work", null, true), placement())
+    }
+
+  @Test
+  fun rosterAndLiveEventsKeepTheNewerPlacement() =
+    runTest {
+      val kitchen = """"sidebarParentKey":"agent:main:kitchen","sidebarRoot":false"""
+      val garden = """"sidebarParentKey":"agent:main:garden","sidebarRoot":false"""
+      val work = """"category":"Work","sidebarRoot":true"""
+      var roster = ""
+      var history = "null"
+      var offline = false
+      var release = CompletableDeferred(Unit)
+
+      fun row(
+        key: String,
+        placement: String,
+        at: Int?,
+      ) = """{"key":"$key","agentId":"main","sessionId":"session-$key",${at?.let { "\"snapshotAt\":$it," }.orEmpty()}$placement}"""
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            check(!offline) { "offline" }
+            val answer = roster
+            release.await()
+            """{"sessions":[$answer]}"""
+          }
+          respond("health", "{}")
+          respond("chat.history") { """{"sessionId":"session-main","messages":[],"sessionInfo":$history}""" }
+        }
+
+      fun placement(key: String): Triple<String?, String?, Boolean?> {
+        val session = controller.sessions.value.single { it.key == key }
+        return Triple(session.category, session.sidebarParentKey, session.sidebarRoot)
+      }
+      roster = listOf("main", "agent:main:tiles").joinToString { row(it, kitchen, 1) }
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+
+      for (key in listOf("main", "agent:main:tiles")) {
+        val other = if (key == "main") "agent:main:tiles" else "main"
+
+        suspend fun eventDuringRoster(
+          event: String,
+          eventAt: Int?,
+          answer: String,
+          answerAt: Int?,
+        ): Triple<String?, String?, Boolean?> {
+          release = CompletableDeferred()
+          roster = listOf(row(key, answer, answerAt), row(other, kitchen, answerAt)).joinToString()
+          controller.refreshSessions(limit = 50)
+          runCurrent()
+          controller.handleGatewayEvent(
+            "sessions.changed",
+            """{"reason":"patch","sessionKey":"$key","agentId":"main","session":${row(key, event, eventAt)}}""",
+          )
+          runCurrent()
+          release.complete(Unit)
+          advanceUntilIdle()
+          assertEquals(Triple(null, "agent:main:kitchen", false), placement(other))
+          return placement(key)
+        }
+
+        assertEquals(Triple(null, "agent:main:garden", false), eventDuringRoster(garden, 3, kitchen, 2))
+        assertEquals(Triple("Work", null, true), eventDuringRoster(work, 5, garden, 4))
+        assertEquals(Triple(null, "agent:main:kitchen", false), eventDuringRoster(work, 6, kitchen, 7))
+        assertEquals(Triple(null, "agent:main:garden", false), eventDuringRoster(garden, null, kitchen, null))
+      }
+
+      release = CompletableDeferred()
+      roster = listOf(row("main", kitchen, 12), row("agent:main:tiles", kitchen, 12)).joinToString()
+      history = row("main", work, 13)
+      controller.refreshSessions(limit = 50)
+      runCurrent()
+      offline = true
+      controller.handleGatewayEvent("sessions.changed", """{"reason":"compact","compacted":true,"sessionKey":"main","agentId":"main"}""")
+      runCurrent()
+      assertEquals(Triple("Work", null, true), placement("main"))
+      controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"main","agentId":"main","session":${row("main", garden, 15)}}""")
+      runCurrent()
+      release.complete(Unit)
+      advanceUntilIdle()
+      assertEquals(Triple(null, "agent:main:kitchen", false), placement("agent:main:tiles"))
+      assertEquals(Triple(null, "agent:main:garden", false), placement("main"))
+    }
+
+  @Test
+  fun lateRosterKeepsTheGuardOfAHiddenParent() =
+    runTest {
+      fun tiles(
+        placement: String,
+        at: Int,
+      ) = """{"key":"agent:main:tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement,"sidebarRoot":false}"""
+      var release = CompletableDeferred(Unit)
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            release.await()
+            """{"sessions":[${tiles(""""sidebarParentKey":"agent:main:kitchen"""", 100)}]}"""
+          }
+          respond("sessions.patch", "{}")
+          respond("health", "{}")
+          respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+        }
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+
+      release = CompletableDeferred()
+      controller.refreshSessions(limit = 50)
+      runCurrent()
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","sessionKey":"agent:main:tiles","agentId":"main","session":${tiles(""""sidebarParentHidden":true""", 200)}}""",
+      )
+      runCurrent()
+      release.complete(Unit)
+      advanceUntilIdle()
+
+      val filed = controller.sessions.value.single { it.key == "agent:main:tiles" }
+      assertEquals(true, filed.sidebarParentHidden)
+      controller.patchSession(filed.folderPatch("Work", filed.placement()))
+      advanceUntilIdle()
+      val patch = json.parseToJsonElement(requests.single { it.first == "sessions.patch" }.second.orEmpty()).jsonObject
+      assertEquals("""{"hiddenAt":200}""", patch["expectedSidebarParentKey"].toString())
+    }
+
+  @Test
+  fun aPinnedChatFiledInTheWebLeavesThePinsBeforeAndAfterAHeldRoster() =
+    runTest {
+      fun tiles(
+        placement: String,
+        at: Int,
+      ) = """{"key":"agent:main:tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
+      val root = """"sidebarRoot":true"""
+      for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
+        var release = CompletableDeferred(Unit)
+        var roster = tiles("""$root,"pinned":true""", 100)
+        val (controller, _) =
+          chatControllerTestSetup {
+            respond("sessions.list") {
+              val response = """{"sessions":[$roster]}"""
+              release.await()
+              response
+            }
+            respond("health", "{}")
+            respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+          }
+
+        fun chat() = controller.sessions.value.single { it.key == "agent:main:tiles" }
+
+        // The Gateway leaves personal pins out of its events.
+        fun changed(row: String) {
+          controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"agent:main:tiles","agentId":"main","session":$row}""")
+        }
+        controller.handleGatewayEvent("health", null)
+        controller.load("main")
+        controller.refreshSessions(limit = 50)
+        advanceUntilIdle()
+        assertEquals(true, chat().pinned)
+
+        changed(tiles("""$root,"category":"Work"""", 150))
+        runCurrent()
+        assertEquals(true, chat().pinned)
+
+        release = CompletableDeferred()
+        controller.refreshSessions(limit = 50)
+        runCurrent()
+        changed(tiles(filed, 200))
+        runCurrent()
+        assertEquals(false, chat().pinned)
+
+        roster = tiles("""$filed,"pinned":false""", 300)
+        release.complete(Unit)
+        release = CompletableDeferred()
+        runCurrent()
+        assertEquals(false, chat().pinned)
+        assertTrue(chat().sidebarParentKey != null || chat().sidebarParentHidden == true)
+
+        release.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(false, chat().pinned)
+      }
+    }
+
+  @Test
+  fun thePinReturnsWithTheRosterAfterTheMoveBackToTheTopLevel() =
+    runTest {
+      val tiles = "agent:main:tiles"
+
+      fun row(
+        placement: String,
+        at: Int,
+      ) = """{"key":"$tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
+      val root = """"sidebarRoot":true,"sidebarParentKey":null"""
+      for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
+        for (pinnedInRoster in listOf(true, false)) {
+          var release = CompletableDeferred(Unit)
+          var roster = row("""$filed,"pinned":false""", 100)
+          val (controller, _) =
+            chatControllerTestSetup {
+              gatewayAdvertisesCapability = { it == PERSONAL_SESSION_PINS_CAPABILITY }
+              respond("sessions.list") {
+                val response = """{"sessions":[$roster]}"""
+                release.await()
+                response
+              }
+              respond("health", "{}")
+              respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+            }
+
+          fun chat() = controller.sessions.value.single { it.key == tiles }
+
+          controller.handleGatewayEvent("health", null)
+          controller.load("main")
+          controller.refreshSessions(limit = 50)
+          advanceUntilIdle()
+          assertEquals(false, chat().pinned)
+
+          val held = CompletableDeferred<Unit>()
+          release = held
+          controller.refreshSessions(limit = 50)
+          runCurrent()
+          roster = """{"key":"agent:main:garden","agentId":"main","updatedAt":1,"pinned":true},""" + row("""$root,"pinned":$pinnedInRoster""", 300)
+          controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"$tiles","agentId":"main","session":${row(root, 200)}}""")
+          runCurrent()
+          assertEquals(null, chat().sidebarParentKey)
+          assertEquals(false, chat().pinned)
+
+          release = CompletableDeferred()
+          held.complete(Unit)
+          runCurrent()
+          assertEquals(null, chat().sidebarParentKey)
+          assertEquals(false, chat().pinned)
+
+          // The move itself asks for the next roster, which has the current pin and the saved order.
+          release.complete(Unit)
+          advanceUntilIdle()
+          assertEquals(pinnedInRoster, chat().pinned)
+          val pins = controller.sessions.value.filter { it.pinned == true }
+          assertEquals(listOfNotNull("agent:main:garden", tiles.takeIf { pinnedInRoster }), pins.map { it.key })
+        }
+      }
+    }
+
+  @Test
+  fun aRosterHeldSinceBeforeAStayInAParentDoesNotRestoreARemovedPin() =
+    runTest {
+      val tiles = "agent:main:tiles"
+
+      fun row(
+        placement: String,
+        at: Int,
+      ) = """{"key":"$tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"updatedAt":$at,$placement}"""
+      val root = """"sidebarRoot":true,"sidebarParentKey":null"""
+      for (filed in listOf(""""sidebarRoot":false,"sidebarParentKey":"agent:main:kitchen"""", """"sidebarRoot":false,"sidebarParentHidden":true""")) {
+        for (stillPinned in listOf(false, true)) {
+          var release = CompletableDeferred(Unit)
+          var roster = row("""$root,"pinned":true""", 100)
+          val (controller, _) =
+            chatControllerTestSetup {
+              gatewayAdvertisesCapability = { it == PERSONAL_SESSION_PINS_CAPABILITY }
+              respond("sessions.list") {
+                val response = """{"sessions":[$roster]}"""
+                release.await()
+                response
+              }
+              respond("health", "{}")
+              respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+            }
+
+          fun chat() = controller.sessions.value.single { it.key == tiles }
+
+          fun changed(row: String) {
+            controller.handleGatewayEvent("sessions.changed", """{"reason":"patch","sessionKey":"$tiles","agentId":"main","session":$row}""")
+          }
+          controller.handleGatewayEvent("health", null)
+          controller.load("main")
+          controller.refreshSessions(limit = 50)
+          advanceUntilIdle()
+          assertEquals(true, chat().pinned)
+
+          val held = CompletableDeferred<Unit>()
+          release = held
+          controller.refreshSessions(limit = 50)
+          runCurrent()
+          changed(row(filed, 200))
+          runCurrent()
+          changed(row(root, 300))
+          runCurrent()
+          assertEquals(false, chat().pinned)
+
+          roster = row("""$root,"pinned":$stillPinned""", 400)
+          release = CompletableDeferred()
+          held.complete(Unit)
+          runCurrent()
+          assertEquals(false, chat().pinned)
+
+          release.complete(Unit)
+          advanceUntilIdle()
+          assertEquals(stillPinned, chat().pinned)
+        }
+      }
+    }
+
+  @Test
+  fun heldRosterIsReadAgainAfterSwitchingAgentsAndBack() =
+    runTest {
+      fun tiles(
+        parent: String,
+        at: Int,
+      ) = """{"key":"agent:main:tiles","agentId":"main","sessionId":"session-tiles","snapshotAt":$at,"sidebarParentKey":"agent:main:$parent","sidebarRoot":false}"""
+      var roster = tiles("kitchen", 1)
+      val release = CompletableDeferred<Unit>()
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            val answer = roster
+            release.await()
+            """{"sessions":[$answer]}"""
+          }
+          respond("health", "{}")
+          respond("chat.history", """{"sessionId":"session-main","messages":[]}""")
+        }
+      controller.handleGatewayEvent("health", null)
+      controller.load("agent:main:main")
+      controller.refreshSessions(limit = 50)
+      runCurrent()
+      val parents = mutableListOf<String?>()
+      backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+        controller.sessions.collect { sessions -> sessions.find { it.key == "agent:main:tiles" }?.let { parents += it.sidebarParentKey } }
+      }
+
+      controller.switchSession("agent:garden:main")
+      runCurrent()
+      roster = tiles("paint", 2)
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","sessionKey":"agent:main:tiles","agentId":"main","session":$roster}""",
+      )
+      controller.switchSession("agent:main:main")
+      runCurrent()
+      release.complete(Unit)
+      advanceUntilIdle()
+
+      assertEquals(listOf<String?>("agent:main:paint"), parents.distinct())
+    }
+
+  @Test
+  fun historyClearsAGroupAfterAMissedEvent() =
+    runTest {
+      var placement = """"category":"Work","sidebarRoot":false"""
+      val (controller) =
+        chatControllerTestSetup {
+          respond("sessions.list") {
+            check("category" in placement) { "offline" }
+            """{"sessions":[{"key":"main","agentId":"main","sessionId":"session-main",$placement}]}"""
+          }
+          respond("health", "{}")
+          respond("chat.history") {
+            """{"sessionId":"session-main","messages":[],"sessionInfo":{"key":"main","agentId":"main","sessionId":"session-main",$placement}}"""
+          }
+        }
+      controller.handleGatewayEvent("health", null)
+      controller.load("main")
+      controller.refreshSessions(limit = 50)
+      advanceUntilIdle()
+      assertEquals(
+        "Work",
+        controller.sessions.value
+          .single()
+          .category,
+      )
+
+      placement = """"sidebarRoot":false"""
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(
+        null,
+        controller.sessions.value
+          .single()
+          .category,
+      )
     }
 
   @Test

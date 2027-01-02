@@ -264,6 +264,27 @@ class ChatControllerSessionActionsTest {
     }
 
   @Test
+  fun queuedRefreshIsDroppedOnceItsAgentIsNoLongerSelected() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val firstList = CompletableDeferred<Unit>()
+      gateway.respond("sessions.list") {
+        firstList.await()
+        """{"sessions":[]}"""
+      }
+      val controller = controller(this, gateway)
+      var selected = true
+      controller.refreshSessions(limit = 7)
+      runCurrent()
+      controller.refreshSessionsForCurrentWindow { selected }
+      runCurrent()
+      selected = false
+      firstList.complete(Unit)
+      runCurrent()
+      assertEquals(1, gateway.calls.count { it.method == "sessions.list" })
+    }
+
+  @Test
   fun deletingAnArchivedRowInvalidatesItsSeparateListWithoutEvictingActiveDrawerRows() =
     runTest {
       val gateway = ScriptedGateway(json)

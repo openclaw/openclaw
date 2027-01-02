@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneOffset
@@ -117,6 +118,34 @@ class SessionsScreenGroupingTest {
     assertEquals(listOf("active", "sleeping", "expired"), keys(SessionFilter.Recent, time = nowMs + 1_000))
     assertEquals(emptyList<String>(), keys(SessionFilter.Snoozed, time = nowMs + 1_000))
     assertEquals(listOf("active", "sleeping", "expired", "archived"), keys(SessionFilter.Recent, current = "archived", time = nowMs + 1_000))
+  }
+
+  @Test
+  fun onlyTopLevelSessionsOfferPinAndEveryPinnedOneOffersUnpin() {
+    val writable = PersonalSessionPinAccess.Verified(ownSessionsOnly = false)
+    val root = ChatSessionEntry(key = "agent:main:chat", updatedAtMs = 1, sidebarRoot = true)
+    val child = root.copy(sidebarRoot = false)
+    val pinnable =
+      listOf(
+        root,
+        root.copy(parentSessionKey = "agent:main:other"),
+        child,
+        child.copy(parentSessionKey = "agent:main:main"),
+        root.copy(key = "agent:subagent:chat"),
+      )
+    val refused =
+      listOf(
+        child.copy(sidebarParentKey = "agent:main:parent"),
+        child.copy(sidebarParentKey = "agent:main:parent", category = "Work"),
+        root.copy(sidebarParentHidden = true),
+        child.copy(spawnedBy = "agent:main:main"),
+        child.copy(parentSessionKey = "agent:main:other"),
+        root.copy(key = "agent:main:subagent:one"),
+      )
+    assertEquals(pinnable.map { true }, pinnable.map { writable.nextSessionPin(it, nowMs = 0) })
+    assertEquals(refused.map { null }, refused.map { writable.nextSessionPin(it, nowMs = 0) })
+    assertEquals(refused.map { false }, refused.map { writable.nextSessionPin(it.copy(pinned = true), nowMs = 0) })
+    assertEquals(refused.map { false }, refused.map { writable.copy(savedKeys = setOf(it.key)).nextSessionPin(it, nowMs = 0) })
   }
 
   @Test
@@ -293,6 +322,94 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
+  fun groupingAPlacedChatSendsItsExpectedPlacement() {
+    val chat = session("agent:ops:dashboard:chat").copy(sessionId = "session-chat")
+    val loose = chat.let { it.folderPatch("Work", it.placement()) }
+    val removed = chat.copy(category = "Work").let { it.folderPatch(null, it.placement()) }
+    val placed = chat.copy(sidebarParentKey = "agent:ops:dashboard:project").let { it.folderPatch("Work", it.placement()) }
+
+    assertEquals(ChatSessionPatch(key = chat.key, ownerAgentId = chat.ownerAgentId, category = "Work"), loose)
+    assertEquals(ChatSessionPatch(key = chat.key, ownerAgentId = chat.ownerAgentId, clearCategory = true), removed)
+    assertEquals(
+      loose.copy(expectedSessionId = "session-chat", expectedSidebarParentKey = "agent:ops:dashboard:project"),
+      placed,
+    )
+  }
+
+  @Test
+  fun changingTheGroupOfAPlacedChatKeepsItsParent() {
+    val chat =
+      session("agent:ops:dashboard:chat")
+        .copy(sessionId = "session-chat", sidebarParentKey = "agent:ops:dashboard:project", category = "Home")
+
+    val moved =
+      ChatSessionPatch(
+        key = chat.key,
+        ownerAgentId = chat.ownerAgentId,
+        category = "Work",
+        expectedSessionId = "session-chat",
+        expectedSidebarParentKey = "agent:ops:dashboard:project",
+        expectedCategory = "Home",
+      )
+
+    assertEquals(moved, chat.let { it.folderPatch("Work", it.placement()) })
+    assertEquals(moved.copy(category = null, clearCategory = true), chat.let { it.folderPatch(null, it.placement()) })
+  }
+
+  @Test
+  fun groupingAChatWithAHiddenParentNamesTheRowInsteadOfTheParent() {
+    val hidden = session("agent:ops:dashboard:chat").copy(sessionId = "session-chat", updatedAtMs = 42, sidebarRoot = true, sidebarParentHidden = true)
+    val grouped =
+      ChatSessionPatch(
+        key = hidden.key,
+        ownerAgentId = hidden.ownerAgentId,
+        category = "Work",
+        expectedSessionId = "session-chat",
+        expectedSidebarParentHiddenAt = 42,
+      )
+
+    assertEquals(grouped, hidden.let { it.folderPatch("Work", it.placement()) })
+    assertEquals(
+      grouped.copy(expectedCategory = "Home", expectedSidebarParentHiddenAt = null),
+      hidden.copy(category = "Home").let { it.folderPatch("Work", it.placement()) },
+    )
+  }
+
+  @Test
+  fun aNewFolderKeepsThePlaceShownBeforeNaming() {
+    val shown =
+      session("agent:ops:dashboard:chat")
+        .copy(sessionId = "session-chat", sidebarParentKey = "agent:ops:dashboard:project", category = "Home")
+    val moved = shown.copy(sidebarParentKey = "agent:ops:dashboard:other", category = null)
+    val patches = mutableListOf<ChatSessionPatch>()
+    val actions = SessionActions(CoroutineScope(Dispatchers.Unconfined), { "gateway-a" }, { patches.add(it) })
+
+    actions.openMenu(shown)
+    actions.show(SessionSheet.Folder)
+    actions.showNewFolder(shown)
+    val target = sessionActionTargetFromSavedState(requireNotNull(actions.target).toSavedState())
+    assertEquals(actions.target, target)
+    actions.commit(moved.folderPatch("Work", target.placement))
+
+    assertEquals(listOf(shown.folderPatch("Work", shown.placement())), patches)
+  }
+
+  @Test
+  fun savedActionTargetsKeepMissingValues() {
+    val plain = SessionActionTarget(null, "agent:main:device", null)
+    val hidden = SessionActionTarget("gateway-a", "custom", "agent-a", SessionPlacement("session-a", null, null, 42))
+
+    assertEquals(plain, sessionActionTargetFromSavedState(plain.toSavedState()))
+    assertEquals(hidden, sessionActionTargetFromSavedState(hidden.toSavedState()))
+  }
+
+  @Test
+  fun namesAreLimitedToWhatTheGatewayAccepts() {
+    assertEquals(false, sessionNameTooLong(" ${"x".repeat(512)} "))
+    assertEquals(true, sessionNameTooLong("x".repeat(513)))
+  }
+
+  @Test
   fun groupsPinnedThenAlphabeticalCategoriesThenUngrouped() {
     val sections =
       groupSessionEntries(
@@ -398,6 +515,27 @@ class SessionsScreenGroupingTest {
       assertEquals(0, sections[1].entries.single().depth)
       assertEquals(chat, sections[1].entries.single().session)
     }
+  }
+
+  @Test
+  fun placedChatsNestWhereTheyWereFiledRegardlessOfTheirOrigin() {
+    val origin = session("agent:ops:dashboard:origin")
+    val project = session("agent:ops:dashboard:project")
+    val chat =
+      session("agent:ops:dashboard:chat", parentSessionKey = origin.key).copy(
+        createdVia = "operator",
+        spawnDepth = 0,
+        sidebarRoot = false,
+      )
+
+    fun parentOf(child: ChatSessionEntry) = sessionParentLinks(listOf(origin, project, child))[child.key]
+
+    assertNull(parentOf(chat))
+    assertEquals(origin.key, parentOf(chat.copy(sidebarParentKey = origin.key)))
+    val placed = chat.copy(sidebarParentKey = project.key)
+    assertEquals(project.key, parentOf(placed))
+    assertNull(parentOf(placed.copy(sidebarRoot = true)))
+    assertNull(parentOf(placed.copy(createdVia = null, sidebarParentKey = "agent:ops:dashboard:unloaded")))
   }
 
   @Test

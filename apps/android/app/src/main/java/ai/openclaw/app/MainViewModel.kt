@@ -58,6 +58,7 @@ import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.runCatchingCancellable
 import ai.openclaw.app.gateway.BrowserProfilesUnavailableException
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayMediaDownload
 import ai.openclaw.app.gateway.GatewayMediaKind
@@ -128,6 +129,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2110,7 +2112,24 @@ class MainViewModel internal constructor(
     archived: Boolean = false,
   ): Unit = ensureRuntime().chat.refreshSessions(limit = limit, archived = archived)
 
-  internal suspend fun patchChatSession(patch: ChatSessionPatch): Boolean = ensureRuntime().chat.patchSession(patch)
+  internal suspend fun patchChatSession(patch: ChatSessionPatch): Boolean {
+    var rejection: ErrorShape? = null
+    val chat = ensureRuntime().chat
+    val ownsCurrentAgent = chat.captureCurrentAgent()
+    if (chat.patchSession(patch) { rejection = it }) return true
+    currentCoroutineContext().ensureActive()
+    if (!ownsCurrentAgent()) return false
+    chat.refreshSessionsForCurrentWindow(ownsCurrentAgent)
+    val message =
+      when {
+        !isConnected.value -> nativeString("Could not update this chat. Reconnect and try again.")
+        rejection?.code == "FORBIDDEN" || rejection?.details?.code == "SESSION_PARTICIPATION_REQUIRED" -> nativeString("You don't have permission to change this chat.")
+        patch.label != null && rejection?.message?.startsWith("label already in use") == true -> nativeString("Could not rename this chat. Try a different name.")
+        else -> nativeString("Could not update this chat. Open its menu and try again.")
+      }
+    Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
+    return false
+  }
 
   suspend fun deleteChatSession(
     key: String,
