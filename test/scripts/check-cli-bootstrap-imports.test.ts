@@ -270,6 +270,15 @@ describe("check-cli-bootstrap-imports", () => {
     expectWorkerErrors(root, [importError("worker-chunk-start", "./worker-chunk-lazy.mjs")]);
   });
 
+  it("discards partial worker imports on a later syntax error", () => {
+    const rootDir = workerFixture({ "worker.mjs": 'import "partial"; const broken = ;' });
+    expect(workerErrors({ rootDir })).toEqual([
+      expect.stringContaining(
+        "Worker deploy artifact dist/worker/worker.mjs is not parseable JavaScript:",
+      ),
+    ]);
+  });
+
   it("rejects worker package imports and dependency manifests", () => {
     const root = workerFixture({
       "worker.mjs": [
