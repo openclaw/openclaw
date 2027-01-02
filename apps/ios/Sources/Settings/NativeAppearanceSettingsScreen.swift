@@ -241,7 +241,7 @@ struct NativeAppearanceSettingsScreen: View {
                 Toggle(isOn: $appearance.useThemeFonts) {
                     Text("Use theme fonts").font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.accentFill)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("Appearance.UseThemeFonts")
                 .appearanceRow()
                 Divider().padding(.leading, 16)
