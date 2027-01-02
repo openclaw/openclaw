@@ -57,6 +57,53 @@ struct GatewayHostingTests {
             stateDirectory: state))
     }
 
+    @Test func `the app's release served by the launcher permits hosting changes`() throws {
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: state) }
+        let release = state.appendingPathComponent("git-install/releases/build/openclaw")
+        let sibling = state.appendingPathComponent("git-install/other/build/openclaw")
+        let bun = state.appendingPathComponent("runtime/service/bun").path
+        func cli(_ package: URL, bun: String = bun) -> GatewayLaunchAgentManager.InstalledServiceCLI {
+            .init(
+                prefix: [bun, "--no-install", package.appendingPathComponent("openclaw.mjs").path],
+                sqliteLibrary: nil)
+        }
+        func available(_ cli: GatewayLaunchAgentManager.InstalledServiceCLI) -> Bool {
+            GatewayHosting.canChangeHosting(
+                hasService: true,
+                installedCLI: cli,
+                retainedCLI: nil,
+                hasRetainedMetadata: false,
+                stateDirectory: state)
+        }
+        func mark(_ package: URL, owner: String) throws {
+            try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+            try Data(#"{"schemaVersion":1,"owner":"\#(owner)","displayName":"OpenClaw","updateHint":"Update OpenClaw"}"#
+                .utf8).write(to: package.appendingPathComponent("openclaw-install-owner.json"))
+        }
+        let seeded = BundledRuntime(root: state.appendingPathComponent("runtime/build"))
+        for file in [seeded.packageRoot.appendingPathComponent("openclaw.mjs"), seeded.sqliteLibrary] {
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: file)
+        }
+        try FileManager.default.createDirectory(at: release, withIntermediateDirectories: true)
+        #expect(!available(cli(release)))
+        try mark(release, owner: "desktop-app")
+        #expect(!available(cli(release)))
+        try mark(sibling, owner: "macos-app")
+        #expect(!available(cli(sibling)))
+        try mark(release, owner: "macos-app")
+        #expect(available(cli(release)))
+        #expect(!available(cli(release, bun: "/opt/bun")))
+        // The hosting change reads the seeded package the release was cloned from.
+        #expect(GatewayHosting.seededPackageCLI(cli(release), stateDirectory: state) == .init(
+            prefix: cli(seeded.packageRoot).prefix, sqliteLibrary: seeded.sqliteLibrary.path))
+        // Without that seed a failed change could not restore the service, so the switch stays unavailable.
+        try FileManager.default.removeItem(at: seeded.sqliteLibrary)
+        #expect(!available(cli(release)))
+    }
+
     struct Fixture: Sendable {
         let stored: String?
         let bundled: Bool
