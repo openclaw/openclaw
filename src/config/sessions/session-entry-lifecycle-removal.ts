@@ -9,6 +9,10 @@ type SessionEntryRemovalExpectation = Pick<
   expectedSessionId?: string | null;
 };
 
+export function sessionEntryDeletionPreconditions(entry: SessionEntry) {
+  return { expectedSessionId: entry.sessionId ?? null, expectedUpdatedAt: entry.updatedAt };
+}
+
 export function shouldRemoveSessionEntry(
   entry: SessionEntry | undefined,
   removal: SessionEntryRemovalExpectation,

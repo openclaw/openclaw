@@ -36,6 +36,7 @@ import {
   updateSessionLastRouteInScope,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntryKeySelection } from "../config/sessions/session-entry-key-selection.js";
+import { sessionEntryDeletionPreconditions } from "../config/sessions/session-entry-lifecycle-removal.js";
 import {
   assertSessionEntryPatchAuthority,
   type SessionEntryPatchAuthority,
@@ -160,6 +161,7 @@ type DeleteSessionEntryParams = SessionStoreReadParams & {
   backupDir?: string;
   expectedSessionId?: string | null;
   expectedUpdatedAt?: number;
+  inspectedEntry?: SessionEntry;
 };
 
 type SessionLifecycleArtifactsCleanupParams = {
@@ -543,6 +545,9 @@ export async function upsertSessionEntry(params: UpsertSessionEntryParams): Prom
 }
 
 export async function deleteSessionEntry(params: DeleteSessionEntryParams): Promise<boolean> {
+  const preconditions = params.inspectedEntry
+    ? sessionEntryDeletionPreconditions(params.inspectedEntry)
+    : params;
   const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
   const storePath =
     params.storePath ??
@@ -557,11 +562,11 @@ export async function deleteSessionEntry(params: DeleteSessionEntryParams): Prom
     ...(agentId !== undefined ? { agentId } : {}),
     ...(params.env !== undefined ? { env: params.env } : {}),
     archiveTranscript: params.archiveTranscript ?? false,
-    ...(params.expectedSessionId !== undefined
-      ? { expectedSessionId: params.expectedSessionId }
+    ...(preconditions.expectedSessionId !== undefined
+      ? { expectedSessionId: preconditions.expectedSessionId }
       : {}),
-    ...(params.expectedUpdatedAt !== undefined
-      ? { expectedUpdatedAt: params.expectedUpdatedAt }
+    ...(preconditions.expectedUpdatedAt !== undefined
+      ? { expectedUpdatedAt: preconditions.expectedUpdatedAt }
       : {}),
     storePath,
     target: {
