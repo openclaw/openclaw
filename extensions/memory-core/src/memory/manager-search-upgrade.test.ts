@@ -48,6 +48,17 @@ const stableMultimodal = {
   maxFileBytes: 20 * 1024 * 1024,
 };
 type VersionKey = keyof typeof versions;
+async function waitForBackgroundRebuild(
+  manager: Awaited<ReturnType<typeof fixture.getFreshManager>>,
+) {
+  await vi.waitFor(
+    async () => {
+      await manager.search("alpha", { lexicalOnly: true });
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+    },
+    { timeout: 30_000, interval: 50 },
+  );
+}
 async function closeManager(manager: Awaited<ReturnType<typeof fixture.getFreshManager>>) {
   await manager.close();
   await closeAllMemorySearchManagers();
@@ -296,6 +307,7 @@ it("rebuilds unchanged version 6 content on the first default search", async () 
   const manager = await fixture.getFreshManager(cfg, "default");
   expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(6);
   expect(await manager.search("alpha", { lexicalOnly: true })).toEqual(alphaResult);
+  await waitForBackgroundRebuild(manager);
   expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
   expect(withDatabase(dbPath, readMeta).chunkingVersion).toBe(MEMORY_CHUNKING_VERSION);
   await closeManager(manager);
@@ -518,6 +530,58 @@ it("serves only in-scope notes while a changed folder scope rebuilds", async () 
   }
 });
 
+it.each([false, true])(
+  "hides out-of-scope notes when folders change with an older index format (rebuildFails=%s)",
+  async (rebuildFails) => {
+    const folder = (name: string) => path.join(fixture.paths.workspace, "notes", name);
+    for (const name of ["kept", "removed", "excluded"]) {
+      await fs.mkdir(folder(name), { recursive: true });
+      await fs.writeFile(path.join(folder(name), "entry.md"), `Alpha ${name} note.`);
+    }
+    const settings = { multimodal: stableMultimodal, vectorEnabled: false };
+    await publishIndex(
+      fixture.createConfig({
+        ...settings,
+        extraPaths: [folder("kept"), folder("removed"), folder("excluded")],
+      }),
+      "chunkingVersion",
+    );
+    await fs.writeFile(path.join(folder("kept"), "entry.md"), "Alpha kept note, revised.");
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    provider.beforeEmbedBatch = () => {
+      started.resolve();
+      return release.promise;
+    };
+    provider.embedBatchPermanentFailure = rebuildFails ? new Error("rebuild unavailable") : null;
+    try {
+      const manager = await fixture.getFreshManager(
+        fixture.createConfig({
+          ...settings,
+          extraPaths: [folder("kept"), folder("excluded")],
+          excludePaths: ["notes/excluded/**"],
+        }),
+        "default",
+      );
+      let settled = false;
+      const search = manager.search("alpha").finally(() => {
+        settled = true;
+      });
+      await Promise.race([started.promise, search]);
+      expect(settled).toBe(false);
+      release.resolve();
+      expect((await search).map((result) => result.path).toSorted()).toEqual(
+        rebuildFails ? [] : ["memory/2026-01-12.md", "notes/kept/entry.md"],
+      );
+      await closeManager(manager);
+    } finally {
+      release.resolve();
+      provider.beforeEmbedBatch = null;
+      provider.embedBatchPermanentFailure = null;
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   "serves indexed notes when an added folder has an unreadable subfolder",
   async () => {
@@ -644,6 +708,90 @@ it
       }
     } finally {
       await fs.chmod(unreadable, 0o755);
+    }
+  },
+);
+
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["folder", "file"] as const)(
+  "warns about an unreadable %s after a background version 6 upgrade",
+  async (kind) => {
+    const shared = path.join(fixture.paths.workspace, "shared");
+    const locked = path.join(shared, kind === "folder" ? "locked" : "locked.md");
+    await fs.mkdir(shared, { recursive: true });
+    await fs.writeFile(path.join(shared, "entry.md"), "Alpha shared note.");
+    const cfg = fixture.createConfig({
+      multimodal: stableMultimodal,
+      vectorEnabled: false,
+      extraPaths: [shared],
+    });
+    await publishIndex(cfg, "chunkingVersion", 6 - MEMORY_CHUNKING_VERSION);
+    if (kind === "folder") {
+      await fs.mkdir(locked);
+    } else {
+      await fs.writeFile(locked, "Alpha locked note.");
+    }
+    await fs.chmod(locked, 0o000);
+    try {
+      const manager = await fixture.getFreshManager(cfg, "default");
+      try {
+        const search = () => searchMemoryForCli({ cfg, manager, agentId: "main", query: "alpha" });
+        expect((await search()).results).not.toEqual([]);
+        await waitForBackgroundRebuild(manager);
+        await vi.waitFor(
+          async () =>
+            expect((await search()).warning).toContain(
+              `memory ${kind} "${path.relative(fixture.paths.workspace, locked)}" (EACCES) cannot be read`,
+            ),
+          { timeout: 10_000, interval: 50 },
+        );
+      } finally {
+        await closeManager(manager);
+      }
+    } finally {
+      await fs.chmod(locked, 0o755);
+    }
+  },
+);
+
+it.each([
+  { failures: 1, expected: { enabled: true, failures: 0 } },
+  {
+    failures: 1000,
+    expected: { enabled: false, failures: 2, lastError: "provider runtime batch failed" },
+  },
+])(
+  "keeps the batch state after a background version 6 upgrade ($failures failing calls)",
+  async ({ failures, expected }) => {
+    const cfg = fixture.createConfig({
+      provider: "batch-test",
+      batchEnabled: true,
+      vectorEnabled: false,
+    });
+    await publishIndex(cfg, "chunkingVersion", 6 - MEMORY_CHUNKING_VERSION);
+    for (const name of ["one", "two", "three"]) {
+      await fs.writeFile(
+        path.join(fixture.paths.workspace, "memory", `${name}.md`),
+        `Alpha offline note ${name}.`,
+      );
+    }
+    provider.providerRuntimeBatchCalls.length = 0;
+    provider.providerRuntimeBatchFailuresRemaining = failures;
+    const manager = await fixture.getFreshManager(cfg, "default");
+    try {
+      expect(await manager.search("alpha")).not.toEqual([]);
+      await waitForBackgroundRebuild(manager);
+      await vi.waitFor(
+        () => {
+          expect(provider.providerRuntimeBatchCalls.length).toBeGreaterThan(1);
+          expect(manager.status().dirty).toBe(false);
+          expect(manager.status().batch).toMatchObject(expected);
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+    } finally {
+      await closeManager(manager);
     }
   },
 );

@@ -396,13 +396,15 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey &&
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
+      const deferFormatUpgrade = this.canDeferFormatUpgrade(indexIdentity, indexState.meta);
       const repairInBackground =
-        this.purpose === "default" &&
-        this.sources.has("memory") &&
-        isScopeOnlyMismatch(indexIdentity);
+        deferFormatUpgrade ||
+        (this.purpose === "default" &&
+          this.sources.has("memory") &&
+          isScopeOnlyMismatch(indexIdentity));
       if (repairInBackground) {
         this.recordAutomaticRebuild();
-        this.requestIndexRecovery();
+        this.requestIndexRecovery(deferFormatUpgrade);
       } else if (shouldRepairIdentity || shouldUpgradeProviderKey) {
         await releaseReadGeneration();
         if (shouldRepairIdentity) {
@@ -422,15 +424,8 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       }
       const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
-      const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
-        state.status === "mismatched" &&
-        state.owner === "openclaw" &&
-        state.versionOrder === "older" &&
-        (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
-        this.fts.enabled &&
-        this.fts.available;
       if (repairedIndexIdentity.status !== "valid" && !isScopeOnlyMismatch(repairedIndexIdentity)) {
-        if (!formatUpgradePendingKeywordOnly(repairedIndexIdentity)) {
+        if (!this.isKeywordCompatibleFormatUpgrade(repairedIndexIdentity)) {
           return [];
         }
         log.warn(
@@ -447,7 +442,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         if (
           leasedIdentity.status === "valid" ||
           isScopeOnlyMismatch(leasedIdentity) ||
-          formatUpgradePendingKeywordOnly(leasedIdentity)
+          this.isKeywordCompatibleFormatUpgrade(leasedIdentity)
         ) {
           break;
         }
@@ -491,10 +486,10 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
 
       const keywordOnly =
         embeddingBootstrapKeywordOnly ||
-        formatUpgradePendingKeywordOnly(effectiveIdentity) ||
+        this.isKeywordCompatibleFormatUpgrade(effectiveIdentity) ||
         !this.provider ||
         opts?.lexicalOnly;
-      if (formatUpgradePendingKeywordOnly(effectiveIdentity)) {
+      if (this.isKeywordCompatibleFormatUpgrade(effectiveIdentity)) {
         opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
       }
       const loadKeywordResults = async () => {

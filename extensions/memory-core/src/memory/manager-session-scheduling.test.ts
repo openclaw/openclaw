@@ -188,6 +188,192 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toHaveLength(4);
   });
 
+  it.each([
+    { name: "keeps the failure delay", queued: true },
+    { name: "keeps the recovery request", queued: false },
+  ])("$name when a recovery timer fires early", async ({ queued }) => {
+    if (queued) {
+      await append("queued");
+    }
+    harness["sessionsDirty"] = true;
+    const start = performance.now();
+    harness["sessionRetryAt"] = queued ? start + 60_000 : 0;
+    harness["fullReindexRetryBackoff"].retryAt = start + 30_000;
+    harness["requestIndexRecovery"]();
+    await vi.advanceTimersByTimeAsync(29_999);
+    const now = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() - 0.5);
+    await vi.advanceTimersByTimeAsync(1);
+    clock.mockRestore();
+    await harness.waitForSessionSync();
+    expect(harness.syncCalls).toEqual([]);
+
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toHaveLength(1);
+  });
+
+  it("rebuilds an unchanged sessions-only index only after a search requests it", async () => {
+    await append("unchanged");
+    await advanceSessionTime(30_000);
+    harness.syncCalls.length = 0;
+    harness["sessionsDirty"] = false;
+    harness["markSessionStartupCatchupDirtyFiles"] = async () => [];
+    harness.formatUpgradePending = true;
+    await advanceSessionTime(900_000);
+    expect(harness.syncCalls).toEqual([]);
+
+    harness["requestIndexRecovery"](true);
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    harness["sessionsDirty"] = false;
+    await advanceSessionTime(300_000);
+    expect(harness.syncCalls).toHaveLength(2);
+
+    harness["sessionsDirty"] = false;
+    harness.formatUpgradePending = false;
+    await advanceSessionTime(300_000);
+    harness.formatUpgradePending = true;
+    await advanceSessionTime(900_000);
+    expect(harness.syncCalls).toHaveLength(2);
+  });
+
+  it("reports a rebuild only while a full pass is due or running", async () => {
+    const active = () => harness["isIndexRebuildActive"]();
+    const passes: Array<{ reason?: string; active: boolean }> = [];
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockImplementation(async ({ reason }) => {
+      passes.push({ reason, active: active() });
+    });
+    await append("small");
+    await advanceSessionTime(30_000);
+    expect(passes).toEqual([{ reason: "session-delta", active: false }]);
+
+    harness["fullReindexRetryBackoff"].retryAt = performance.now() + 30_000;
+    harness["requestIndexRecovery"]();
+    expect(active()).toBe(false);
+    await advanceSessionTime(30_001);
+    expect(passes.slice(1)).toEqual([{ reason: "reconcile", active: true }]);
+    expect(active()).toBe(false);
+
+    harness["fullReindexRetryBackoff"].retryAt = 0;
+    harness["requestIndexRecovery"]();
+    expect(active()).toBe(true);
+    sync.mockRestore();
+  });
+
+  it.each(["recovery", "update"])(
+    "rebuilds after a search lands during an unchanged %s pass",
+    async (pass) => {
+      harness["sessionsDirty"] = false;
+      harness.formatUpgradePending = true;
+      harness["markSessionStartupCatchupDirtyFiles"] = async () => [];
+      const gate = Promise.withResolvers<void>();
+      const entered = vi.fn(() => gate.promise);
+      if (pass === "recovery") {
+        harness["markSessionStartupCatchupDirtyFiles"] = async () => {
+          await entered();
+          return [];
+        };
+        await vi.advanceTimersByTimeAsync(300_000);
+      } else {
+        await append("small");
+        vi.spyOn(
+          harness as unknown as { syncBackground: () => Promise<void> },
+          "syncBackground",
+        ).mockImplementationOnce(async () => {
+          await entered();
+          harness["sessionsDirty"] = false;
+        });
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(entered).toHaveBeenCalledOnce();
+      harness["requestIndexRecovery"](true);
+      expect(harness["isIndexRebuildActive"]()).toBe(true);
+      gate.resolve();
+      await advanceSessionTime(1);
+      expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+      harness["sessionsDirty"] = false;
+      harness.formatUpgradePending = false;
+      await advanceSessionTime(900_000);
+      expect(harness.syncCalls).toHaveLength(1);
+    },
+  );
+
+  it("lets a search retry when the rebuild backoff ends", async () => {
+    await append("delayed");
+    const start = performance.now();
+    harness["sessionRetryAt"] = start + 900_000;
+    harness["fullReindexRetryBackoff"].retryAt = start + 120_000;
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(119_999);
+    expect(harness.syncCalls).toEqual([]);
+    await advanceSessionTime(2);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+  });
+
+  it("starts a requested upgrade at the retry deadline during a turn", async () => {
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockRejectedValueOnce(new Error("provider outage"));
+    await append("failed");
+    await advanceSessionTime(30_000);
+    expect(sync).toHaveBeenCalledOnce();
+
+    activity.listener?.(true);
+    harness.formatUpgradePending = true;
+    harness["requestIndexRecovery"](true);
+    await advanceSessionTime(59_999);
+    expect(harness.syncCalls).toEqual([]);
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    sync.mockRestore();
+  });
+
+  it("retries a requested upgrade on time when the running pass fails during a turn", async () => {
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockImplementationOnce(async () => {
+      activity.listener?.(true);
+      harness["requestIndexRecovery"](true);
+      throw new Error("provider outage");
+    });
+    harness.formatUpgradePending = true;
+    harness["sessionFullSyncPending"] = true;
+    await append("startup");
+    await advanceSessionTime(30_000);
+    expect(sync).toHaveBeenCalledOnce();
+
+    await advanceSessionTime(59_999);
+    expect(harness.syncCalls).toEqual([]);
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+    sync.mockRestore();
+  });
+
+  it("waits for the next recovery pass when a requested upgrade fails without a retry time", async () => {
+    harness["sources"].clear();
+    harness["sources"].add("memory");
+    harness.formatUpgradePending = true;
+    const sync = vi.spyOn(
+      harness as unknown as { sync: (params: { reason?: string }) => Promise<void> },
+      "sync",
+    );
+    sync.mockRejectedValue(new Error("provider outage"));
+    harness["requestIndexRecovery"](true);
+    await advanceSessionTime(299_999);
+    expect(sync).toHaveBeenCalledOnce();
+    await advanceSessionTime(2);
+    expect(sync).toHaveBeenCalledTimes(2);
+    sync.mockRestore();
+  });
+
   it("lets a search restart the rebuild after automatic retries stop", async () => {
     await append("stopped");
     harness["sessionRetryAt"] = Infinity;

@@ -40,6 +40,9 @@ export abstract class MemorySyncTestHarness extends MemoryManagerSyncOps {
     }
   }
 
+  formatUpgradePending = false;
+  protected hasPendingFormatUpgrade = async () => this.formatUpgradePending;
+
   protected async syncPublishedIndexInBackground(params: { reason: string }): Promise<void> {
     await this.sync(params);
   }

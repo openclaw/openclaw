@@ -375,8 +375,21 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               await manager.adoptPublishedFallbackProviderIfMatched();
             });
           }
+          manager.reportedUnreadableDirectories = this.reportedUnreadableDirectories;
           manager.reportedUnreadableFiles = this.reportedUnreadableFiles;
-          await manager.syncBackground(syncParams);
+          const batchFailure = this.batchFailure;
+          manager.batchFailure = batchFailure;
+          try {
+            await manager.syncBackground(syncParams);
+          } finally {
+            if (manager.batchFailure !== batchFailure) {
+              this.batchFailure = manager.batchFailure;
+              this.batch.enabled =
+                this.resolveBatchConfig().enabled &&
+                this.batchFailure.count < this.batchFailureLimit;
+            }
+          }
+          this.reportedUnreadableDirectories = manager.reportedUnreadableDirectories;
           this.reportedUnreadableFiles = manager.reportedUnreadableFiles;
         },
         abortManager: (manager) => manager.beginClosing(),
@@ -701,6 +714,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         providerState: this.providerLifecycle,
         providerUnavailableReason: this.providerUnavailableReason,
         indexIdentity: this.indexIdentityState,
+        indexRebuildActive:
+          this.canDeferFormatUpgrade(this.indexIdentityState, this.database.facts.meta) &&
+          this.isIndexRebuildActive(),
         unreadableMemoryFolders: Array.from(
           this.reportedUnreadableDirectories,
           ([folderPath, code]) => ({ path: folderPath, ...(code ? { code } : {}) }),

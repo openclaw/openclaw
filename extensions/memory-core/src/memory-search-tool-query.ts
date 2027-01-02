@@ -64,7 +64,7 @@ export async function executeMemorySearchToolQuery(params: {
   visibility: MemorySearchToolVisibility;
   signal: AbortSignal;
   deadlineControl?: MemorySearchDeadlineControl;
-  onRebuildNotice?: (readWarning: () => string | undefined) => void;
+  onRebuildNotice?: (readWarning: ReturnType<typeof captureMemoryRebuildNotice>) => void;
   onPartialResults?: (
     result: Awaited<ReturnType<typeof finalizeMemorySearchToolQuery>> | null,
   ) => void;

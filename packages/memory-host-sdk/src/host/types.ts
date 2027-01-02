@@ -308,6 +308,9 @@ export function resolveMemoryIndexIdentityDiagnostic(
   return undefined;
 }
 
+const EMBEDDING_REBUILD_COST_DISCLOSURE =
+  "Rebuilding may call the configured embedding provider and can incur provider cost.";
+
 export function formatMemoryIndexRebuildGuidance(
   status: Partial<Pick<MemoryProviderStatus, "provider" | "requestedProvider">>,
   agentId?: string,
@@ -317,7 +320,7 @@ export function formatMemoryIndexRebuildGuidance(
   const disclosure =
     configuredProvider === "none"
       ? "Rebuilding uses keyword indexing only and does not call an embedding provider."
-      : "Rebuilding may call the configured embedding provider and can incur provider cost.";
+      : EMBEDDING_REBUILD_COST_DISCLOSURE;
   return `${command}. If this Gateway is running, it must be stopped first and started again afterward. ${disclosure}`;
 }
 
@@ -381,6 +384,14 @@ export function resolveMemorySearchStaleness(
 ): { stale: true; warning: string; action: string } | null {
   const diagnostic = resolveMemoryIndexIdentityDiagnostic(status);
   if (diagnostic) {
+    if (status.custom?.indexRebuildActive === true) {
+      const lastFailure = status.lastSyncError?.trim();
+      return {
+        stale: true,
+        warning: `Memory index rebuild is in progress. Results use the last published index and may be incomplete. ${lastFailure ? `The previous attempt failed: ${lastFailure}. ` : ""}${EMBEDDING_REBUILD_COST_DISCLOSURE}`,
+        action: "Retry the search after the rebuild finishes.",
+      };
+    }
     return resolveMemoryIndexSearchDiagnostic(diagnostic, status, agentId).staleness;
   }
   const reason = status.lastSyncError?.trim();

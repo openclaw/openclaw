@@ -16,6 +16,7 @@ export type MemoryIndexIdentityState =
     })
   | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> & {
       versionOrder: "older" | "newer";
+      configurationChanged?: true;
     });
 
 export type MemoryIndexMeta = {
@@ -444,6 +445,10 @@ export function resolveMemoryIndexIdentityState(
         ? olderFormat === "chunking_version"
           ? { chunkingVersionOnly: true }
           : { lexicalCompatible: true }
+        : {}),
+      ...(olderFormat === "chunking_version" &&
+      resolveConfigurationIndexIdentityState(params, meta).status !== "valid"
+        ? { configurationChanged: true }
         : {}),
     };
   }

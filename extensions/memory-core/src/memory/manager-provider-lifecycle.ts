@@ -205,6 +205,16 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
 
     const currentIdentity = this.refreshIndexIdentityDirty({ providerKeyKnown: true, indexState });
     let activeFailure = failure;
+    if (this.canDeferFormatUpgrade(currentIdentity, indexState.meta)) {
+      onDebug?.({
+        backend: "builtin",
+        embeddingBootstrap: {
+          ...failure,
+          reason: "Embedding provider retry is pending until the memory index rebuild finishes.",
+        },
+      });
+      return true;
+    }
     if (currentIdentity.status !== "valid") {
       try {
         await this.syncAdmitted({ reason: "embedding-bootstrap-recovery", force: true });
@@ -230,6 +240,48 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     activeFailure = this.embeddingBootstrapFailure ?? activeFailure;
     onDebug?.({ backend: "builtin", embeddingBootstrap: activeFailure });
     return true;
+  }
+
+  protected isKeywordCompatibleFormatUpgrade(state: MemoryIndexIdentityState): boolean {
+    return (
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      state.versionOrder === "older" &&
+      (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
+      this.fts.enabled &&
+      this.fts.available
+    );
+  }
+
+  private isSemanticChunkingUpgrade(
+    state: MemoryIndexIdentityState,
+    meta: MemoryRetrievalIndexState["meta"],
+  ): boolean {
+    return (
+      this.purpose === "default" &&
+      meta?.model !== "fts-only" &&
+      state.status === "mismatched" &&
+      state.code === "chunking_version" &&
+      this.isKeywordCompatibleFormatUpgrade(state)
+    );
+  }
+
+  protected canDeferFormatUpgrade(
+    state: MemoryIndexIdentityState,
+    meta: MemoryRetrievalIndexState["meta"],
+  ): boolean {
+    return (
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      !state.configurationChanged &&
+      this.isSemanticChunkingUpgrade(state, meta)
+    );
+  }
+
+  protected async hasPendingFormatUpgrade(): Promise<boolean> {
+    await this.publishedDatabase.refreshFacts();
+    const state = this.refreshIndexIdentityDirty({ providerKeyKnown: this.providerInitialized });
+    return this.isSemanticChunkingUpgrade(state, this.database.facts.meta);
   }
 
   protected refreshEmbeddingBootstrapFailure(failure: MemoryEmbeddingBootstrapDebug) {

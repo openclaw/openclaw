@@ -210,7 +210,7 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
     return;
   }
 
-  let readRebuildWarning: () => string | undefined = () => undefined;
+  let readRebuildWarning: (latest?: MemoryProviderStatus) => string | undefined = () => undefined;
   try {
     if (assertCurrent) {
       assertCurrent();
@@ -230,21 +230,29 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
       return;
     }
     const { captureMemoryRebuildNotice } = loadBundledPluginPublicArtifactModuleSync<{
-      captureMemoryRebuildNotice: (status: MemoryProviderStatus) => () => string | undefined;
+      captureMemoryRebuildNotice: (
+        status: MemoryProviderStatus,
+      ) => (latest?: MemoryProviderStatus) => string | undefined;
     }>({ dirName: "memory-core", artifactBasename: "search-api.js" });
     readRebuildWarning = captureMemoryRebuildNotice(
       await readMemorySearchManagerStatus(manager, { includeCounts: false }),
     );
-    const results = await manager.search(searchQuery, searchOptions);
+    let keywordOnly = false;
+    const results = await manager.search(searchQuery, {
+      ...searchOptions,
+      onDebug: (debug) => {
+        keywordOnly = debug.effectiveMode === "keyword-only";
+      },
+    });
     const status = await readMemorySearchManagerStatus(manager, { includeCounts: false });
     const staleness = resolveMemorySearchStaleness(status, agentId);
-    const warning = [staleness?.warning, readRebuildWarning()]
+    const warning = [staleness?.warning, readRebuildWarning(status)]
       .filter((message): message is string => typeof message === "string")
       .join(" ");
     const payload: MemorySearchResponse = {
       agentId,
       provider: status.provider,
-      searchMode: resolveSearchMode(status),
+      searchMode: keywordOnly ? "fts-only" : resolveSearchMode(status),
       results,
       ...staleness,
       ...(warning ? { warning } : {}),

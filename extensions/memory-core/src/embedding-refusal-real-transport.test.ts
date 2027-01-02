@@ -1,8 +1,12 @@
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { json } from "node:stream/consumers";
-import { readMemorySearchManagerStatus } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  MEMORY_CHUNKING_VERSION,
+  readMemorySearchManagerStatus,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -11,6 +15,7 @@ import {
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
+import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
 import "./memory/test-runtime-mocks.js";
 import { isolateMemoryManagerTestConfig } from "./memory/test-config-helpers.js";
 import { resetMemoryCoreStateForTests } from "./test-helpers.js";
@@ -172,4 +177,51 @@ it("does not remember an authorization failure", async () => {
 
   expect(endpoint.statuses).toContain(401);
   expect((await readRecordedStatus(cfg)).refusal).toBeUndefined();
+});
+
+it("keeps keyword results after upgrading a keyword-only index for a refusing endpoint", async () => {
+  const endpoint = await startChatEndpoint(401);
+  const cfg = implicitConfig(endpoint.baseUrl);
+  const open = async () => {
+    const { manager } = await getMemorySearchManager({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg,
+      agentId: "main",
+    });
+    return manager!;
+  };
+  const seeded = await open();
+  await vi.waitFor(async () => expect(await seeded.search("zebra")).toEqual(hit.results), {
+    timeout: 60_000,
+    interval: 100,
+  });
+  const dbPath = (await readMemorySearchManagerStatus(seeded)).dbPath!;
+  await closeAllMemorySearchManagers();
+  using db = new DatabaseSync(dbPath);
+  const meta = () => {
+    const row = db
+      .prepare("SELECT value FROM memory_index_meta WHERE key = 'memory_index_meta_v1'")
+      .get();
+    return JSON.parse(String(row?.value)) as { model: string; chunkingVersion: number };
+  };
+  expect(meta()).toMatchObject({ model: "fts-only", chunkingVersion: MEMORY_CHUNKING_VERSION });
+  db.exec(
+    "UPDATE memory_index_meta SET value = json_set(value, '$.chunkingVersion', 0) WHERE key = 'memory_index_meta_v1'",
+  );
+
+  endpoint.setMode(404);
+  const manager = await open();
+  await vi.waitFor(
+    async () => {
+      await manager.search("zebra");
+      expect(meta()).toMatchObject({
+        model: "fts-only",
+        chunkingVersion: MEMORY_CHUNKING_VERSION,
+      });
+    },
+    { timeout: 60_000, interval: 100 },
+  );
+  for (let repeat = 0; repeat < 3; repeat += 1) {
+    expect(await manager.search("zebra")).toEqual(hit.results);
+  }
 });

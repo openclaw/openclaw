@@ -100,6 +100,29 @@ describe("memory reindex state", () => {
     }
   });
 
+  it("reports configuration changes that come with a format upgrade", () => {
+    const older = (overrides: Parameters<typeof identity>[0] = {}) =>
+      identity({
+        meta: createMeta({ chunkingVersion: MEMORY_CHUNKING_VERSION - 1, vectorDims: 768 }),
+        ...overrides,
+      });
+    const { provider } = createIdentityParams();
+    expect(older()).not.toHaveProperty("configurationChanged");
+    for (const change of [
+      { provider: { ...provider!, model: "other-model" } },
+      { provider: { ...provider!, id: "other-provider" } },
+      { providerKey: "other-settings" },
+      { provider: { ...provider!, dimensions: 256 } },
+      { provider: null },
+    ]) {
+      expect(older(change)).toMatchObject({
+        code: "chunking_version",
+        chunkingVersionOnly: true,
+        configurationChanged: true,
+      });
+    }
+  });
+
   it("rebuilds an index only for a changed or previously unknown weight digest in the same settings", () => {
     const provider = { id: "local", model: "https://models.example/model.gguf" };
     const key = (weightsSha256?: string, dimensions = 768) =>
@@ -122,6 +145,23 @@ describe("memory reindex state", () => {
     expect(compare(key(first), key())).toMatchObject({ code: "embedding_weights" });
     expect(compare(`${key()}:other`, key())).toMatchObject({ code: "provider_settings" });
     expect(compare(key(first, 256))).toMatchObject({ code: "provider_settings" });
+    const upgraded = (published: string) =>
+      identity({
+        provider,
+        providerKey: key(second),
+        meta: createMeta({
+          provider: provider.id,
+          model: provider.model,
+          providerKey: published,
+          chunkingVersion: MEMORY_CHUNKING_VERSION - 1,
+        }),
+      });
+    expect(upgraded(key(first))).toMatchObject({
+      code: "chunking_version",
+      chunkingVersionOnly: true,
+      configurationChanged: true,
+    });
+    expect(upgraded(key(second))).not.toHaveProperty("configurationChanged");
   });
 
   it.each<[string, Partial<MemoryIndexMeta>, boolean]>([

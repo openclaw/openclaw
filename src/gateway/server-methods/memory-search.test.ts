@@ -414,6 +414,30 @@ describe("memory.search gateway method", () => {
     expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "omits manual rebuild advice only while a rebuild runs (active=%s)",
+    async (active) => {
+      const cfg = createConfig(testState.workspaceDir);
+      const manager = createStubManager();
+      const notice = { sequence: 0, warning: "" };
+      manager.status.mockReturnValue({
+        backend: "builtin",
+        provider: "none",
+        dirty: false,
+        custom: { automaticRebuildNotice: notice, indexRebuildActive: active },
+      });
+      manager.search.mockImplementation(async () => {
+        notice.sequence += 1;
+        notice.warning = "To rebuild manually, run the index command.";
+        return [];
+      });
+      getActiveMemorySearchManagerCore.mockResolvedValue({ manager });
+      const respond = await invokeMemorySearch({ query: "alpha" }, cfg);
+      const payload = respond.mock.calls[0]?.[1] as { warning?: string };
+      expect(payload.warning).toBe(active ? undefined : notice.warning);
+    },
+  );
+
   it("keeps automatic rebuild disclosure when subsequent retrieval fails", async () => {
     const cfg = createConfig(testState.workspaceDir);
     const manager = createStubManager();
@@ -450,10 +474,13 @@ describe("memory.search gateway method", () => {
 
     await invokeMemorySearch({ query: "lantern", maxResults: requested, minScore: 0.42 }, cfg);
 
-    expect(manager.search).toHaveBeenCalledWith("lantern", {
-      maxResults: expected,
-      minScore: 0.42,
-    });
+    expect(manager.search).toHaveBeenCalledWith(
+      "lantern",
+      expect.objectContaining({
+        maxResults: expected,
+        minScore: 0.42,
+      }),
+    );
     expect(manager.close).not.toHaveBeenCalled();
   });
 
@@ -575,6 +602,33 @@ describe("memory.search gateway method", () => {
       },
       undefined,
     );
+  });
+
+  it("reports keyword mode when a hybrid index serves only keyword hits", async () => {
+    const manager = createStubManager();
+    manager.status.mockReturnValue({
+      backend: "builtin",
+      provider: "local",
+      dirty: false,
+      custom: { searchMode: "hybrid" },
+    });
+    getActiveMemorySearchManagerCore.mockResolvedValue({ manager });
+    const cfg = createConfig(testState.workspaceDir);
+    const searchMode = async () =>
+      (await invokeMemorySearch({ query: "lantern" }, cfg)).mock.calls[0]?.[1]?.searchMode;
+
+    expect(await searchMode()).toBe("hybrid");
+    manager.search.mockImplementation(async (_query, opts) => {
+      opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
+      return [];
+    });
+    expect(await searchMode()).toBe("fts-only");
+    manager.search.mockImplementation(async (_query, opts) => {
+      opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
+      opts?.onDebug?.({ backend: "builtin" });
+      return [];
+    });
+    expect(await searchMode()).toBe("hybrid");
   });
 
   it("returns unavailable when no memory manager is configured", async () => {

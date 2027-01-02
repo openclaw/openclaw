@@ -54,7 +54,9 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionFullSyncPending = false;
   private sessionRetryAttempt = 0;
   private sessionRetryAt = 0;
+  private sessionFullSyncActive = false;
   private sessionIndexRetryRequested = false;
+  protected abstract hasPendingFormatUpgrade(): Promise<boolean>;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
     this.cliSignal?.throwIfAborted();
@@ -427,18 +429,27 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     this.scheduleSessionIndexPass();
   }
 
-  protected requestIndexRecovery(): void {
-    if (this.sessionBackgroundIndexing) {
+  protected requestIndexRecovery(formatUpgrade = false): void {
+    this.formatUpgradeRequested ||= formatUpgrade;
+    if (this.sessionFullSyncActive) {
       return;
     }
-    if (this.sessionRetryAt === Infinity) {
-      this.sessionRetryAt = this.fullReindexRetryBackoff.retryAt;
+    if (this.sessionRetryAt === Infinity || this.fullReindexRetryBackoff.retryAt > 0) {
+      this.sessionRetryAt = Math.min(this.sessionRetryAt, this.fullReindexRetryBackoff.retryAt);
     }
     this.sessionRecoveryAt = Math.min(
       this.sessionRecoveryAt,
       Math.max(performance.now(), this.fullReindexRetryBackoff.retryAt),
     );
     this.runInBackgroundContext(() => this.scheduleSessionIndexPass());
+  }
+
+  protected isIndexRebuildActive(): boolean {
+    return (
+      this.sessionFullSyncActive ||
+      (!this.syncOutcomes.lastError &&
+        performance.now() >= Math.max(this.sessionRecoveryAt, this.sessionRetryAt))
+    );
   }
 
   private scheduleSessionIndexPass(): void {
@@ -467,6 +478,10 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (this.closing || this.closed) {
           return;
         }
+        if (performance.now() < deadline) {
+          this.scheduleSessionIndexPass();
+          return;
+        }
         const failed = (err: unknown) => {
           log.warn(`memory session update failed: ${formatErrorMessage(err)}`);
         };
@@ -488,6 +503,9 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (recovery) {
       this.sessionRecoveryAt = performance.now() + SESSION_MAX_DEFERRAL_MS;
       if (performance.now() < this.sessionRetryAt) {
+        if (this.formatUpgradeRequested) {
+          this.sessionRecoveryAt = Math.min(this.sessionRecoveryAt, this.sessionRetryAt);
+        }
         this.scheduleSessionIndexPass();
         return;
       }
@@ -523,6 +541,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     if (fullSync || pending.length > 0 || pendingTargets.length > 0) {
       this.sessionsDirty ||= !recovery;
       this.sessionBackgroundIndexing = true;
+      this.sessionFullSyncActive = fullSync;
       this.sessionIndexRetryRequested = false;
       let completed = false;
       let interrupted = false;
@@ -530,6 +549,10 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
+          if (this.formatUpgradeRequested) {
+            this.formatUpgradeRequested = await this.hasPendingFormatUpgrade();
+            this.sessionsDirty ||= this.formatUpgradeRequested && !this.dirty;
+          }
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });
           }
@@ -545,6 +568,12 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           !(recovery && (this.memoryFullRetryDirty || this.sessionsFullRetryDirty));
       } catch (error) {
         if (!(error instanceof MemoryBackgroundRebuildInterruptedError)) {
+          if (recovery && this.formatUpgradeRequested) {
+            this.markFailedFullReindexRetry({
+              memory: this.sources.has("memory"),
+              sessions: this.sources.has("sessions"),
+            });
+          }
           throw error;
         }
         interrupted = true;
@@ -574,7 +603,16 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
             }
           }
         }
+        if (this.formatUpgradeRequested) {
+          const retryAt = Math.max(this.sessionRetryAt, this.fullReindexRetryBackoff.retryAt);
+          if (interrupted || this.reindexProgress?.yielded) {
+            this.sessionRecoveryAt = performance.now();
+          } else if (!completed && retryAt > performance.now()) {
+            this.sessionRecoveryAt = Math.min(this.sessionRecoveryAt, retryAt);
+          }
+        }
         this.sessionBackgroundIndexing = false;
+        this.sessionFullSyncActive = false;
         this.scheduleSessionIndexPass();
       }
     }
