@@ -364,14 +364,18 @@ describe("read-only maintainer queue", () => {
     const h = harness(102, 11);
     assert.equal((await h.read()).protectedNumbers.length, 10);
     blockCi(h.rows.get(101), now);
-    const proof = entry(102, true);
-    h.rows.set(102, proof);
-    proof.timeline[0].label.name = proof.pr.labels[0].name =
-      "status: needs maintainer proof decision";
-    proof.comments[0].body = proof.comments[0].body
-      .replace("verdict:pass", "verdict:needs-human")
-      .replace(" -->", " handoff=needs_maintainer_proof_decision hold=proof findings=0 -->")
-      .replace("state:ready", "state:blocked");
+    for (const [number, label, handoff, hold] of [
+      [102, "status: needs maintainer proof decision", "needs_maintainer_proof_decision", "proof"],
+      [103, "status: ⏳ waiting on maintainer", "waiting_on_maintainer", "maintainer_decision"],
+    ]) {
+      const item = entry(number, true);
+      h.rows.set(number, item);
+      item.timeline[0].label.name = item.pr.labels[0].name = label;
+      item.comments[0].body = item.comments[0].body
+        .replace("verdict:pass", "verdict:needs-human")
+        .replace(" -->", ` handoff=${handoff} hold=${hold} findings=0 -->`)
+        .replace("state:ready", "state:blocked");
+    }
     const [first, last] = await scan(h);
     assert.partialDeepStrictEqual(first, {
       scanned: 100,
@@ -384,8 +388,8 @@ describe("read-only maintainer queue", () => {
       [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     );
     assert.partialDeepStrictEqual(last, {
-      scanned: 102,
-      totalOpen: 102,
+      scanned: 103,
+      totalOpen: 103,
       complete: true,
       after: "100",
       next: null,
@@ -395,6 +399,7 @@ describe("read-only maintainer queue", () => {
       [
         [101, "authorize CI"],
         [102, "proof decision"],
+        [103, "maintainer decision"],
       ],
     );
     assert.partialDeepStrictEqual(last.rows[0], {
@@ -497,6 +502,13 @@ describe("read-only maintainer queue", () => {
       });
     }
     assert.deepEqual((await scan(h))[0].rows, []);
+    const handback = { actor: sweeper, label: { name: "status: ⏳ waiting on author" } };
+    h.rows
+      .get(2)
+      .timeline.push(
+        { ...handback, event: "labeled", created_at: "2026-12-18T00:00:00Z" },
+        { ...handback, event: "unlabeled", created_at: "2026-12-31T00:00:00Z" },
+      );
     for (const item of h.rows.values()) {
       item.reviews.push({
         ...item.reviews[0],
@@ -550,6 +562,12 @@ describe("read-only maintainer queue", () => {
     assert.equal(partial.rows[0].deferral, null);
     assert.deepEqual(partial.gaps, [{ number: 1, reason: "deferral" }]);
     repos.getCollaboratorPermissionLevel = permission;
+    for (const event of ["reopened", "ready_for_review"]) {
+      const timeline = h.rows.get(1).timeline;
+      timeline.push({ event, actor: author, created_at: "2027-01-03T00:00:00Z" });
+      assert.partialDeepStrictEqual(await row("2027-01-04T00:00:00Z"), { days: 1, deferral: null });
+      timeline.pop();
+    }
     decision.updated_at = "2027-01-02T01:00:00Z";
     assert.equal((await row()).deferral, null);
   });

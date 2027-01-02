@@ -230,7 +230,7 @@ function reviewAssignment(line, version, state, decision) {
   const ownership =
     REVIEW_STATUS.get(verdict.incoming) ??
     (decision && verdict.hold === "maintainer_decision" ? "legacy" : "unassigned");
-  return { ownership, handback, prior, assignmentStart };
+  return { ownership, handback, prior, assignmentStart, hold: verdict.hold };
 }
 
 function reviewMarker(snapshot) {
@@ -1261,6 +1261,11 @@ export function verifiedMaintainerWait(snapshot, now) {
     return { state: "not-ready" };
   }
   if (ci.task || since < handoff.since) {
+    for (const request of snapshot.changeRequests) {
+      if (request.resumed) {
+        since = Math.max(since, request.until);
+      }
+    }
     const current = marker?.head === pr.head.sha ? marker : null;
     const returned = Math.max(
       labelTime(snapshot, AUTHOR_STATUSES, "labeled"),
@@ -1276,18 +1281,23 @@ export function verifiedMaintainerWait(snapshot, now) {
         return { state: "not-ready" };
       }
     }
-    for (const request of snapshot.changeRequests) {
-      if (request.resumed && request.until > since) {
-        since = request.until;
-      }
-    }
   }
   if (!since || since < time(pr.created_at) || since > now || ci.since > now || marker?.at > now) {
     return { state: "unknown" };
   }
+  for (const event of snapshot.timeline) {
+    if (event.event === "reopened" || event.event === "ready_for_review") {
+      const resumed = time(event.created_at);
+      if (!resumed || resumed > now) {
+        return { state: "unknown" };
+      }
+      since = Math.max(since, resumed);
+    }
+  }
   return {
     state: "ready",
-    task,
+    task:
+      task === "review" && marker?.hold === "maintainer_decision" ? "maintainer decision" : task,
     since,
     runId: ci.runId,
     commentId: handoff.task && marker?.commentId,
