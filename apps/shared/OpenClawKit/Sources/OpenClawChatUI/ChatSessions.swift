@@ -692,7 +692,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastActivityAt: Double?
     public var sessionId: String?
     #if os(iOS)
-    var lifecycleRevision: String?
+    public var lifecycleRevision: String?
     #endif
 
     public var parentSessionKey: String?
