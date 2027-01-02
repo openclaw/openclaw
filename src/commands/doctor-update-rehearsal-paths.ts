@@ -9,7 +9,7 @@ import {
 
 export function refuseRehearsal(detail: string): never {
   throw new Error(
-    `Legacy update rehearsal was refused: ${detail}. Run npx openclaw@latest update from a terminal for a protected update.`,
+    `Legacy update rehearsal was refused: ${detail}. Create a verified backup, then follow the manual update steps for your existing installation. Check recovery status before restarting the Gateway. See https://docs.openclaw.ai/cli/update/repair-and-recovery`,
   );
 }
 

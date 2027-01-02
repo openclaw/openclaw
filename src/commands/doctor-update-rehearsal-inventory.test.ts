@@ -219,7 +219,8 @@ it.each([
         : [{ path: declared, kind: "sqlite" }],
     );
     selection.entries = [{ pluginId: "test-plugin", migration: entry }];
-    await expect(f.invoke()).rejects.toThrow(
+    const refusal = f.invoke();
+    await expect(refusal).rejects.toThrow(
       mode === "malformed-declaration"
         ? /Invalid migration/
         : mode === "live-result-selector"
@@ -228,6 +229,15 @@ it.each([
             ? /missing/
             : /escapes|unsafe ownership or links/,
     );
+    if (mode === "live-result-selector") {
+      await expect(refusal).rejects.not.toThrow(/\bnpx\b/i);
+      await expect(refusal).rejects.toThrow(
+        /verified backup.*existing installation.*before restarting/i,
+      );
+      await expect(refusal).rejects.toThrow(
+        "https://docs.openclaw.ai/cli/update/repair-and-recovery",
+      );
+    }
     expect(f.launch).not.toHaveBeenCalled();
     expect(f.cleanup).toHaveBeenCalledOnce();
   });
