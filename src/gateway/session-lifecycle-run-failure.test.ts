@@ -249,6 +249,58 @@ describe("durable pre-reply run failure", () => {
     });
   });
 
+  it("keeps the local model refusal guidance in saved Chat", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const rawError = "Connection error: connect ECONNREFUSED 127.0.0.1:54999";
+      const failure = new FailoverError(rawError, {
+        reason: "timeout",
+        provider: "custom-local",
+        model: "demo-local",
+        code: "openclaw.local_model_connection_refused",
+        rawError,
+        requested: { provider: "custom-local", model: "demo-local" },
+        attempts: [
+          {
+            provider: "custom-local",
+            model: "demo-local",
+            reason: "timeout",
+            code: "openclaw.local_model_connection_refused",
+            error: rawError,
+            errorIsProviderDiagnostic: true,
+          },
+        ],
+      });
+      const failoverFacts = resolveReplyFailoverFacts(failure, failure.message);
+      const reply = buildExternalRunFailureReply(
+        { message: failure.message, error: failure },
+        { failoverFacts, shouldSurfaceToControlUi: true },
+      );
+      const { deliver, persisted } = terminalHarness(runId);
+      createAgentLifecycleTerminalBackstop({
+        runId,
+        sessionKey: target.sessionKey,
+        startedAt: 1_000,
+        getLifecycleGeneration: getAgentEventLifecycleGeneration,
+        resolveTerminationFields: () => ({}),
+        onTerminalEvent: deliver,
+      }).emit("error", failure, {
+        errorNotice: reply.text,
+        errorObservation: failoverFacts.requestedAttemptObservation,
+      });
+      await persisted();
+      const guidance =
+        "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.";
+      expect(reply.text).toBe(guidance);
+      const visible = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "local refusal notice" }),
+      );
+      expect(visible.at(-1)).toMatchObject({ openclawRunError: { runId, summary: guidance } });
+      expect(await reports()).toMatchObject([{ content: guidance, details: { runId } }]);
+    });
+  });
+
   it.each([
     { reason: "rate_limit", recoveries: ["choose_model"] },
     { reason: "server_error", recoveries: ["retry"] },
