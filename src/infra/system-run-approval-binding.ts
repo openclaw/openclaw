@@ -999,7 +999,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       const identity = {
         ...(launcher?.profileArgPattern ? { profile: launcher } : {}),
         executable: true as const,
-        literalArgv: !params.shellCommand,
+        literalArgv: !params.shellCommand || execution.rawExecutable === `./${segment.argv[0]}`,
         argv:
           execution === segment.resolution?.execution
             ? [...segment.argv]

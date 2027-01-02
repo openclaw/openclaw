@@ -36,6 +36,7 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeScript,
+  isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveShellPositionalCarrier,
 } from "./shell-inline-command.js";
@@ -170,6 +171,7 @@ async function commandSegmentFromStep(
     dispatchChain: chain,
     wrapperChain,
     shellWrapperExecutable,
+    shellInlineCommand,
   } = resolveExecWrapperTrustPlan(step.argv);
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const zshEquals = Boolean(assignment && step.zshEquals);
@@ -196,12 +198,16 @@ async function commandSegmentFromStep(
     : typeof selection === "string"
       ? selection
       : (selection?.index ?? null);
+  const positional =
+    shellInlineCommand && isDirectShellPositionalCarrierCommand(shellInlineCommand);
   const scriptIndex =
     programIndex ??
     (POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (assignment || step.text.includes("~"))
-      ? (resolvePosixShellScriptOperand(argv, shell)?.index ?? null)
+      ? positional
+        ? argv.findIndex((word, i) => word.startsWith("~/") && sourceAt(offset + i) === word)
+        : (resolvePosixShellScriptOperand(argv, shell)?.index ?? null)
       : null);
-  const index = typeof scriptIndex === "number" ? offset + scriptIndex : -1;
+  const index = typeof scriptIndex === "number" && scriptIndex >= 0 ? offset + scriptIndex : -1;
   const script = step.argv[index];
   const source = sourceAt(index);
   const home = context.unknownInheritedEnv || assignment?.home ? undefined : context.env?.HOME;
@@ -215,11 +221,9 @@ async function commandSegmentFromStep(
     !hasCommandPrelude(step) &&
     !(context.shellArgv && hasPosixShellStartupBeforeInlineCommand([...context.shellArgv]));
   const segment = homeScript
-    ? await commandSegmentFromArgv(
-        step.argv.with(index, home + script.slice(1)),
-        context,
-        step.argv,
-      )
+    ? await commandSegmentFromArgv(step.argv.with(index, home + script.slice(1)), context, {
+        sourceArgv: step.argv,
+      })
     : (mawkSegment ?? (await commandSegmentFromArgv(step.argv, context)));
   segment.raw = step.text;
   if (step.unresolvedHandler) {
@@ -242,17 +246,18 @@ async function commandSegmentFromStep(
     home &&
     path.isAbsolute(home) &&
     resolved === path.join(home, executable.slice(2));
-  const expansion = assignment
-    ? step.argv.findIndex((_, position) => {
-        const word = sourceAt(position);
-        if (!word) {
-          return hasUnquotedShellExpansionSource(step.text, zshEquals);
-        }
-        const resolvedHome =
-          (homeScript && position === index) || (homeExecutable && position === 0);
-        return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
-      })
-    : -1;
+  const expansion =
+    assignment || positional
+      ? step.argv.findIndex((_, position) => {
+          const word = sourceAt(position);
+          if (!word) {
+            return hasUnquotedShellExpansionSource(step.text, zshEquals);
+          }
+          const resolvedHome =
+            (homeScript && position === index) || (homeExecutable && position === 0);
+          return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
+        })
+      : -1;
   let blocked =
     (expansion >= 0 && expansion <= Math.max(offset, index)) ||
     (programIndex !== null &&
@@ -320,9 +325,10 @@ async function commandSegmentFromStep(
       (expansion !== -1 && assignment.kind !== "inert")
     ) {
       segment.shellBinding = "unverified";
-    } else if (expansion > 0) {
-      segment.firstExpansion = expansion;
     }
+  }
+  if (expansion > 0) {
+    segment.firstExpansion = expansion;
   }
   return segment;
 }
@@ -338,18 +344,18 @@ function isLoginShell(argv: readonly string[]): boolean {
 async function commandSegmentFromArgv(
   argv: string[],
   context: PlanningContext,
-  sourceArgv?: string[],
+  options?: { sourceArgv?: string[]; literalArgv?: boolean },
 ): Promise<ExecCommandSegment> {
   return {
     raw: argv.join(" "),
     argv,
-    sourceArgv,
+    sourceArgv: options?.sourceArgv,
     resolution: await resolveCommandResolutionFromArgv(
       argv,
       context.cwd,
       context.env,
       normalizePlanningPlatform(context.platform),
-      { preparedDispatch: context.preparedDispatch },
+      { preparedDispatch: context.preparedDispatch, literalArgv: options?.literalArgv },
     ),
   };
 }
@@ -566,13 +572,38 @@ function canInspectAssignment(explanation: CommandExplanation) {
   );
 }
 
-async function wrapperPayloadPlan(params: {
-  context: PlanningContext;
+async function inspectPositionalChild(segment: ExecCommandSegment, context: PlanningContext) {
+  if (segment.shellBinding || segment.inspection || !canUseWrapperShellInvocation(segment, true)) {
+    return;
+  }
+  const carrier = resolveShellPositionalCarrier(segment.argv, segment.firstExpansion);
+  if (!carrier) {
+    return;
+  }
+  const name = normalizeExecutableToken(carrier.executable);
+  if (
+    isDispatchWrapperExecutable(name) ||
+    POSIX_PARSEABLE_SHELL_WRAPPERS.has(name) ||
+    name === "find" ||
+    name === "xargs" ||
+    name.endsWith("-wrapper")
+  ) {
+    return;
+  }
+  const child = await commandSegmentFromArgv([carrier.executable, ...carrier.args], context, {
+    literalArgv: true,
+  });
+  child.firstExpansion = carrier.firstExpansion;
+  segment.inspection = [child];
+  segment.shellBinding = "parsed";
+}
+
+function wrapperPayloadPlan(params: {
   explanation: CommandExplanation;
   blockingRisk: ReturnType<typeof hasBlockingRisk>;
   topLevelSteps: CommandStepWithSegment[];
   nestedSteps: CommandStepWithSegment[];
-}): Promise<ExecAuthorizationGroup[] | null> {
+}): ExecAuthorizationGroup[] | null {
   const wrapper = params.topLevelSteps[0];
   if (
     !wrapper ||
@@ -607,32 +638,9 @@ async function wrapperPayloadPlan(params: {
   }
   if (
     isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
-    params.topLevelSteps.length !== 1
+    params.topLevelSteps.length !== 1 ||
+    isDirectShellPositionalCarrierCommand(wrapperRisk.payload)
   ) {
-    return null;
-  }
-  const carrier = resolveShellPositionalCarrier(wrapper.segment.argv);
-  if (carrier) {
-    const name = normalizeExecutableToken(carrier.executable);
-    if (
-      !wrapper.segment.shellBinding &&
-      !wrapper.segment.inspection &&
-      !isDispatchWrapperExecutable(name) &&
-      !POSIX_PARSEABLE_SHELL_WRAPPERS.has(name) &&
-      name !== "find" &&
-      name !== "xargs" &&
-      !name.endsWith("-wrapper")
-    ) {
-      const child = await commandSegmentFromArgv(
-        [carrier.executable, ...(carrier.args ?? [])],
-        params.context,
-      );
-      if (!carrier.args) {
-        child.firstExpansion = 1;
-      }
-      wrapper.segment.inspection = [child];
-      wrapper.segment.shellBinding = "parsed";
-    }
     return null;
   }
   const nestedStepsForWrapper = wrapper.step.id
@@ -753,6 +761,17 @@ async function planFromExplanation(params: {
         inspection.push(await commandSegmentFromStep(step, params.context));
       }
     }
+    const transport = params.context.shellArgv;
+    if (
+      transport &&
+      inspection.length === 0 &&
+      isDirectShellPositionalCarrierCommand(params.command) &&
+      extractBindableShellWrapperInlineCommand([...transport]) === params.command
+    ) {
+      inspection.push(
+        await commandSegmentFromArgv([...transport], params.context, { literalArgv: true }),
+      );
+    }
     return unanalyzablePlan({
       dialect: "posix-shell",
       command: params.command,
@@ -815,8 +834,14 @@ async function planFromExplanation(params: {
       }
     }
   }
-  const payloadPlan = await wrapperPayloadPlan({
-    context: params.context,
+  if (!blockingRisk) {
+    for (const { step, segment } of topLevelSteps) {
+      if (!step.assignment && !hasCommandPrelude(step)) {
+        await inspectPositionalChild(segment, params.context);
+      }
+    }
+  }
+  const payloadPlan = wrapperPayloadPlan({
     explanation: params.explanation,
     blockingRisk,
     topLevelSteps,
@@ -980,7 +1005,7 @@ export async function planExecAuthorization(params: {
                 cwd: params.cwd,
                 env: params.env,
               },
-              segment.sourceArgv,
+              { sourceArgv: segment.sourceArgv },
             )
           : segment,
     });

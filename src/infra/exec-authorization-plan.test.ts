@@ -28,6 +28,16 @@ it.each([
   expect(await planFor(command)).toMatchObject({ ok: false, dialect: "posix-shell", reason });
 });
 
+it("keeps the positional shell invocation available for strict inspection without granting it", async () => {
+  const command = "$0 $*";
+  const shellArgv = ["bash", "+c", "--", command, "python3", "-c", "print(1)"];
+  expect(await planShellAuthorization({ command, shellArgv })).toMatchObject({
+    ok: false,
+    inspection: [{ argv: shellArgv }],
+    groups: [],
+  });
+});
+
 it.each([
   direct('eval "$OPENCLAW_CMD"', ["eval", "$OPENCLAW_CMD"], ["eval"]),
   direct("FOO=$(id) bash -c 'echo ok'", ["bash", "-c", "echo ok"], ["command-substitution"]),

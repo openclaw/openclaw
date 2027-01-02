@@ -425,6 +425,19 @@ async function matchDispatch(
   return matches;
 }
 
+function effectiveSegment(segment: ExecCommandSegment, argv: string[]): ExecCommandSegment {
+  if (argv === segment.argv) {
+    return segment;
+  }
+  const offset = segment.argv.length - argv.length;
+  return {
+    ...segment,
+    argv,
+    firstExpansion:
+      segment.firstExpansion === undefined ? undefined : segment.firstExpansion - offset,
+  };
+}
+
 async function resolveSegmentAllowlistMatch(params: {
   segment: ExecCommandSegment;
   requireArguments?: boolean;
@@ -447,10 +460,7 @@ async function resolveSegmentAllowlistMatch(params: {
     return { effectiveArgv, inlineCommand: null, match: null, matches: [] };
   }
   const resolution = params.segment.resolution;
-  const allowlistSegment =
-    effectiveArgv === params.segment.argv
-      ? params.segment
-      : { ...params.segment, argv: effectiveArgv };
+  const allowlistSegment = effectiveSegment(params.segment, effectiveArgv);
   const executableResolution = resolvePolicyTargetResolution(resolution);
   const executionResolution = resolveExecutionTargetResolution(resolution);
   const rawExecutable = executableResolution?.rawExecutable ?? "";
@@ -1326,7 +1336,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
 
-  const carrier = resolveShellPositionalCarrier(argv);
+  const carrier = resolveShellPositionalCarrier(argv, params.segment.firstExpansion);
   if (
     !carrier ||
     !(await isTrustedSystemExecutable(argv[0] ?? "", params.segment.resolution?.execution))
@@ -1343,6 +1353,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     params.cwd,
     params.env,
     (params.platform ?? undefined) as NodeJS.Platform | undefined,
+    { literalArgv: true },
   );
   const candidatePath = resolveExecutionTargetCandidatePath(resolution, params.cwd);
   if (!candidatePath) {
@@ -1353,7 +1364,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   return {
     path: candidatePath,
     trustPath,
-    argv: [trustPath, ...(carrier.args ?? [])],
+    argv: [trustPath, ...carrier.args],
     durable: carrier.durable,
   };
 }
@@ -1450,7 +1461,7 @@ async function collectAllowAlwaysPatterns(
   if (trustPlan.policyBlocked) {
     return;
   }
-  const segment = { ...inputSegment, argv: trustPlan.argv };
+  const segment = effectiveSegment(inputSegment, trustPlan.argv);
 
   const candidatePath = await resolveExecutionTargetTrustPath(segment.resolution, params.cwd);
   if (!candidatePath) {

@@ -64,6 +64,10 @@ describe("command-analysis risks", () => {
     expectInlineEval(["sudo", "sh", "-lc", '$0 "$@"', ...find], "-exec");
     expectInlineEval(["command", ...trampoline, "-execdir", "id", "{}", ";"], "-execdir");
     expectInlineEval(["sh", "-lc", '$0 "$1" "$2"', ...find], "-exec");
+    expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c", "print(1)"]);
+    expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c print(1)"]);
+    expectNoInlineEval(["bash", "+c", "--", "$0 $*", "python3", "script.py"]);
+    expectNoInlineEval(["bash", "+c", "--", '$0 "$1"', "python3", "", "-c", "print(1)"]);
     expectNoInlineEval(["python3", "script.py"]);
   });
 

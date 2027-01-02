@@ -311,11 +311,7 @@ export function isDirectShellPositionalCarrierCommand(command: string): boolean 
   return positionalCarrier.test(trimShellBoundaryWhitespace(command));
 }
 
-function isSingleShellField(value: string): boolean {
-  return value.length > 0 && !/[ \t\n*?]|\[[^[]*\]/u.test(value);
-}
-
-export function resolveShellPositionalCarrier(argv: readonly string[]) {
+export function resolveShellPositionalCarrier(argv: readonly string[], firstExpansion = Infinity) {
   const { command, valueTokenIndex } = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
     allowCombinedC: true,
   });
@@ -327,7 +323,13 @@ export function resolveShellPositionalCarrier(argv: readonly string[]) {
   const forwarding = tail?.trim();
   const unquoted = forwarding === "$@" || forwarding === "${@}";
   const quoted = forwarding === '"$@"' || forwarding === '"${@}"';
-  const splits = !["zsh", "fish"].includes(normalizeExecutableToken(argv[0] ?? ""));
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  const splits = shell !== "zsh" && shell !== "fish";
+  const extended =
+    shell === "ksh" || (shell === "bash" && argv.slice(1, valueTokenIndex).includes("extglob"));
+  const stable = (value: string) =>
+    value.length > 0 &&
+    (!splits || (!/[ \t\n*?]|\[[^[]*\]/u.test(value) && !(extended && /[+@!]\(/u.test(value))));
   let index = valueTokenIndex + 1;
   let executable = argv[index] ?? "";
   if (splits && zero?.startsWith("$")) {
@@ -339,32 +341,44 @@ export function resolveShellPositionalCarrier(argv: readonly string[]) {
     }
     if (!executable && quoted) {
       executable = argv[++index] ?? "";
-    } else if (!isSingleShellField(executable)) {
+    } else if (!stable(executable)) {
       return null;
     }
   }
-  if (!executable || executable !== executable.trim()) {
+  if (firstExpansion <= index || !executable || executable !== executable.trim()) {
     return null;
   }
   const supplied = argv.slice(index + 1);
-  if (!forwarding) {
-    return { executable, args: [], durable: supplied.length === 0 };
-  }
-  const stable = splits ? isSingleShellField : Boolean;
-  if (quoted || unquoted) {
-    const args = quoted || supplied.every(stable) ? supplied : null;
-    return { executable, args, durable: args !== null && args.length > 0 };
-  }
   const args: string[] = [];
-  for (const field of forwarding.split(/[ \t]+/u)) {
-    const position = /[1-9]/u.exec(field)?.[0];
-    const value = position && (supplied[Number(position) - 1] ?? "");
-    if (value === undefined || (!field.startsWith('"') && !stable(value))) {
-      return { executable, args: null, durable: false };
+  let expansion: number | undefined;
+  const append = (position: number, literal: boolean) => {
+    const value = supplied[position - 1] ?? "";
+    if (index + position >= firstExpansion || (!literal && !stable(value))) {
+      expansion ??= args.length + 1;
     }
     args.push(value);
+  };
+  if (quoted || unquoted || forwarding === "$*" || forwarding === "${*}") {
+    for (let i = 1; i <= supplied.length; i++) {
+      append(i, quoted);
+    }
+  } else if (forwarding === '"$*"' || forwarding === '"${*}"') {
+    args.push(supplied.join(" "));
+    if (firstExpansion < argv.length) {
+      expansion = 1;
+    }
+  } else if (forwarding) {
+    for (const field of forwarding.split(/[ \t]+/u)) {
+      const position = /[1-9]/u.exec(field)?.[0];
+      if (!position) {
+        expansion ??= args.length + 1;
+        break;
+      }
+      append(Number(position), field.startsWith('"'));
+    }
   }
-  return { executable, args, durable: false };
+  const durable = expansion === undefined && (supplied.length ? quoted || unquoted : !forwarding);
+  return { executable, args, durable, firstExpansion: expansion };
 }
 
 function powerShellSwitchKey(token: string): string | undefined {

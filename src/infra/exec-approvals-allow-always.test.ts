@@ -1435,6 +1435,11 @@ it.skipIf(process.platform === "win32")(
     const summary = f.exe("summary");
     await f.reject(chain, saved);
     await f.expectAllowed(chain, [...saved, { pattern: summary }], true);
+    const both = await f.evaluate(complete + " && " + complete, saved);
+    expect(both.segments.map((step) => step.inspection?.[0]?.argv)).toEqual([
+      ["report", ...args],
+      ["report", ...args],
+    ]);
     for (const script of ['$0 "$1"', "$0 $@"]) {
       await f.reject(complete.replace('$0 "$@"', script), saved);
       const direct = await f.analyze(["bash", "+c", "--", script, "report", ...args]);
@@ -1444,6 +1449,8 @@ it.skipIf(process.platform === "win32")(
     const reordered = await f.evaluate("bash +c -- '$0 \"$2\"' report first second", saved);
     expectApprovalRequired(reordered);
     expect(reordered.segments[0]?.inspection?.[0]?.argv).toEqual(["report", "second"]);
+    const expanded = await f.evaluate("bash +c -- '$0 \"$2\"' report part* second", saved);
+    expect(expanded.segments[0]?.inspection?.[0]?.firstExpansion).toBe(1);
     await f.expectAllowed(
       "bash -c '$0 $@' '' ' report ' ok",
       [{ pattern: tool, argPattern: f.hash([tool, "ok"]) }],
@@ -1462,6 +1469,32 @@ it.skipIf(process.platform === "win32")(
       },
     ]);
     expect((await f.persist(complete)).entries).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "distinguishes outer and inner expansions from literal positional fields",
+  async () => {
+    const f = fixture();
+    f.env.PATH += ":/bin:/usr/bin";
+    const tool = f.exe("report");
+    const run = "bash +c -- '$0 \"$@\"' report";
+    const saved = [{ pattern: tool, argPattern: f.hash([tool, "part*", ""]) }];
+    await f.expectAllowed(run + " 'part*' ''", saved, true);
+    await f.reject(run + " part* ''", saved);
+    expect((await f.persist(run + " part* ''")).entries).toEqual([]);
+    const ext = "bash -O extglob +c -- ";
+    const pattern = [{ pattern: tool, argPattern: f.hash([tool, "@(a|b)"]) }];
+    await f.expectAllowed(ext + `'$0 "$@"' report '@(a|b)'`, pattern, true);
+    await f.reject(ext + "'$0 $@' report '@(a|b)'", pattern);
+    fs.mkdirSync(path.join(f.dir, "~"));
+    const literal = f.write("~/report", "", true);
+    const positional = `bash +c -- '"$0" "$@"' '~/report' ''`;
+    await f.expectAllowed(
+      positional,
+      [{ pattern: literal, argPattern: f.hash([literal, ""]) }],
+      true,
+    );
   },
 );
 
