@@ -42,6 +42,7 @@ import {
 import { readCliMcpReplay } from "../cli-runner/completion-mcp-startup.js";
 import { cliBackendLog } from "../cli-runner/log.js";
 import type { ClaudeCliForkHistory } from "../cli-runner/types.js";
+import { completionReactionSource } from "../subagents/announce/subagent-announce-handoff.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./claude-cli-project-dir.js";
 import type { AgentCommandOpts } from "./types.js";
 
@@ -526,7 +527,15 @@ export function resolveCompletionToolPolicy(params: {
       !completionRetainsRequesterTools &&
       !completionNeedsMessageDelivery);
   return {
-    completionRetainsRequesterTools,
+    cliCompletion: {
+      trustedInternalHandoff: completionRetainsRequesterTools
+        ? run.opts.trustedInternalHandoff
+        : undefined,
+      completionReactionSource:
+        completionNeedsMessageDelivery && !completionRetainsRequesterTools
+          ? completionReactionSource(run.opts.trustedInternalHandoff)
+          : undefined,
+    },
     runtimeToolsAllow,
     disableTools,
     cliMcpReplay: completionRetainsRequesterTools ? cliMcpReplay : undefined,

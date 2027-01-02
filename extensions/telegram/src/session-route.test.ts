@@ -206,6 +206,9 @@ describe("telegram session route", () => {
       threadId: expectedThread,
       parentConversationCandidates: ["-1001"],
     });
+    expect(conversation?.supportsObservedThreadReactions).toBe(
+      rawId.includes(":direct-topic:") ? undefined : true,
+    );
     const { id, threadId } = conversation!;
     expect(messaging.resolveSessionTarget!({ kind: "group", id, threadId })).toBe(target);
   });

@@ -12,6 +12,7 @@ import { hasProviderObservedTelegramThreadBinding } from "./message-cache-codec.
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
+import { resolveTelegramSendThreadSpec, type TelegramThreadSpec } from "./thread-spec.js";
 
 type ConversationReadInvocationOrigin = NonNullable<
   ChannelMessageActionContext["conversationReadOrigin"]
@@ -23,14 +24,14 @@ export type TelegramMessageMutationContext = {
   toolContext?: ChannelThreadingToolContext;
 };
 
-const TOPIC_BINDING_ERROR =
+export const TOPIC_BINDING_ERROR =
   "Delegated Telegram message mutation requires a provider-observed binding to the exact current topic and account.";
 const CONVERSATION_BINDING_ERROR =
   "Delegated Telegram conversation read requires the exact current chat and account.";
 
 type CurrentTelegramConversation = {
   matchesChat: boolean;
-  threadId?: number;
+  thread?: TelegramThreadSpec;
 };
 
 function resolveCurrentTelegramConversation(
@@ -44,16 +45,28 @@ function resolveCurrentTelegramConversation(
     (value): value is string => typeof value === "string" && Boolean(value.trim()),
   );
   const parsedTargets = targets.map((value) => parseTelegramTarget(value));
-  const threadIds = [
-    ...parsedTargets.map((target) => target.messageThreadId),
-    parseStrictPositiveInteger(toolContext.currentThreadTs),
-  ].filter((value): value is number => value !== undefined);
-  const threadId = threadIds[0];
+  const currentThreadId = parseStrictPositiveInteger(toolContext.currentThreadTs);
+  const threads = parsedTargets
+    .map((target) =>
+      resolveTelegramSendThreadSpec({
+        targetMessageThreadId: target.messageThreadId,
+        targetDirectMessagesTopicId: target.directMessagesTopicId,
+        chatType: target.chatType,
+      }),
+    )
+    .filter((thread) => thread !== undefined);
+  const thread =
+    threads[0] ??
+    resolveTelegramSendThreadSpec({
+      messageThreadId: currentThreadId,
+      chatType: parsedTargets[0]?.chatType,
+    });
   const matchesChat =
     targets.length > 0 &&
     parsedTargets.every((target) => target.chatId === chatId) &&
-    (threadId === undefined || threadIds.every((value) => value === threadId));
-  return { matchesChat, threadId };
+    (currentThreadId === undefined || thread?.id === currentThreadId) &&
+    threads.every((candidate) => candidate.scope === thread?.scope && candidate.id === thread.id);
+  return { matchesChat, thread };
 }
 
 function resolveMatchingTelegramRequesterAccount(params: {
@@ -93,7 +106,7 @@ export function resolveTelegramConversationReadChatId(params: {
     !resolveMatchingTelegramRequesterAccount(params) ||
     !currentConversation.matchesChat ||
     (target.messageThreadId !== undefined &&
-      target.messageThreadId !== currentConversation.threadId)
+      target.messageThreadId !== currentConversation.thread?.id)
   ) {
     throw new Error(CONVERSATION_BINDING_ERROR);
   }
@@ -103,6 +116,7 @@ export function resolveTelegramConversationReadChatId(params: {
 export async function resolveTelegramMessageMutationChatId(params: {
   chatId: string | number;
   messageId: number;
+  threadId?: number;
   cfg: OpenClawConfig;
   accountId?: string | null;
   context?: TelegramMessageMutationContext;
@@ -121,12 +135,21 @@ export async function resolveTelegramMessageMutationChatId(params: {
     throw new Error(TOPIC_BINDING_ERROR);
   }
 
-  const threadId = target.messageThreadId ?? currentConversation.threadId;
-  if (threadId === undefined) {
-    return target.chatId;
-  }
-  if (currentConversation.threadId !== threadId) {
+  const { thread } = currentConversation;
+  const requestedThread = resolveTelegramSendThreadSpec({
+    targetMessageThreadId: target.messageThreadId,
+    targetDirectMessagesTopicId: target.directMessagesTopicId,
+    chatType: target.chatType,
+  });
+  if (
+    (requestedThread &&
+      (requestedThread.scope !== thread?.scope || requestedThread.id !== thread.id)) ||
+    (params.threadId !== undefined && params.threadId !== thread?.id)
+  ) {
     throw new Error(TOPIC_BINDING_ERROR);
+  }
+  if (!thread) {
+    return target.chatId;
   }
 
   const currentMessageId = parseStrictPositiveInteger(
@@ -151,7 +174,7 @@ export async function resolveTelegramMessageMutationChatId(params: {
     chatId: target.chatId,
     messageId: String(params.messageId),
   });
-  if (!hasProviderObservedTelegramThreadBinding(cached, threadId)) {
+  if (!hasProviderObservedTelegramThreadBinding(cached, thread)) {
     throw new Error(TOPIC_BINDING_ERROR);
   }
   return target.chatId;

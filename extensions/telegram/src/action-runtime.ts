@@ -22,6 +22,7 @@ import {
 } from "openclaw/plugin-sdk/interactive-runtime";
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { createTelegramActionGate, resolveTelegramPollActionGateState } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
 import {
@@ -51,9 +52,14 @@ import { resolveTelegramInteractiveTextFallback } from "./interactive-fallback.j
 import {
   resolveTelegramConversationReadChatId,
   resolveTelegramMessageMutationChatId,
+  TOPIC_BINDING_ERROR,
   type TelegramMessageMutationContext,
 } from "./message-topic-binding.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import {
+  classifyTelegramReactionFailure,
+  isTelegramMisdirectedRequestError,
+} from "./network-errors.js";
 import { resolveTelegramPollVisibility } from "./poll-visibility.js";
 import { renderTelegramAccountProgressDraftPreview } from "./progress-draft-preview.js";
 import { resolveTelegramReactionLevel } from "./reaction-level.js";
@@ -75,6 +81,18 @@ import { normalizeTelegramOutboundTarget } from "./targets.js";
 import { resolveTelegramToken } from "./token.js";
 import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
 import { resolveTelegramTopicNameCacheScope, updateTopicName } from "./topic-name-cache.js";
+
+const reactionLog = createSubsystemLogger("telegram/reactions");
+
+const reactionFailureHints = {
+  permission_denied:
+    "Telegram denied the reaction. Check bot access and chat permissions. Do not retry.",
+  rate_limited: "Telegram rate-limited the reaction.",
+  api_rejected: "Telegram rejected the reaction request. Check the message and chat. Do not retry.",
+  server_error: "Telegram reported a server error while reacting.",
+  network_error: "A network error prevented confirmation of the Telegram reaction.",
+  reaction_failed: "The Telegram reaction was not confirmed.",
+};
 
 const TELEGRAM_EMOJI_LIST_LIMIT = 100;
 const TELEGRAM_REACTION_HINT_LIMIT = 20;
@@ -242,6 +260,7 @@ export async function handleTelegramAction(
       );
     }
     const chatId = readTelegramChatId(params);
+    const threadId = readTelegramThreadId(params);
     let explicitMessageId: number | undefined;
     try {
       explicitMessageId = readTelegramPositiveIntegerParam(params, "messageId");
@@ -285,6 +304,7 @@ export async function handleTelegramAction(
     };
     try {
       authorizedChatId = await resolveTelegramMessageMutationChatId({
+        threadId,
         chatId: chatId ?? "",
         messageId,
         cfg,
@@ -297,15 +317,23 @@ export async function handleTelegramAction(
         remove,
       });
     } catch (err) {
-      const isInvalid = String(err).includes("REACTION_INVALID");
-      return jsonResult({
-        ok: false,
-        reason: isInvalid ? "REACTION_INVALID" : "error",
-        emoji,
-        hint: isInvalid
+      if (err instanceof Error && err.message === TOPIC_BINDING_ERROR) {
+        reactionLog.warn("Telegram reaction failed: TOPIC_BINDING_ERROR");
+        return jsonResult({
+          ok: false,
+          reason: "TOPIC_BINDING_ERROR",
+          emoji,
+          hint: `${TOPIC_BINDING_ERROR} Do not retry.`,
+        });
+      }
+      const reason = classifyTelegramReactionFailure(err);
+      const hint =
+        reason === "REACTION_INVALID"
           ? `This reaction is unavailable.${await describeAllowedReactions()}`
-          : "Reaction failed. Do not retry.",
-      });
+          : reason === "network_error" && isTelegramMisdirectedRequestError(err)
+            ? "Telegram reported a misdirected request (421). Wait briefly before retrying the reaction."
+            : reactionFailureHints[reason];
+      return jsonResult({ ok: false, reason, emoji, hint });
     }
     const change = remove || isEmpty ? { removed: true } : { added: emoji };
     if (!reactionResult.ok) {

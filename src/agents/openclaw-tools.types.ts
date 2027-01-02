@@ -33,6 +33,9 @@ import type {
 import type { UserExcerptSource } from "./tools/user-message-excerpt.js";
 
 export type OpenClawSharedToolsOptions = {
+  completionReactionSource?: ReturnType<
+    typeof import("./subagents/announce/subagent-announce-handoff.js").completionReactionSource
+  >;
   requesterFastMode?: EmbeddedRunFastModeParam;
   spillOwner?: SpillOwner;
   isTurnTainted?: () => boolean;

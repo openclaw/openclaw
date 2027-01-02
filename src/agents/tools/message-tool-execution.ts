@@ -144,13 +144,13 @@ function* createMessageToolSteps(
   const supportsPromptReactions = supportsMessageToolPromptReactions(options, sessionEntry);
   const preparedMessageToolCatalog =
     options?.preparedMessageToolCatalog ?? getPreparedMessageToolCatalog();
-  const currentThreadTs =
+  const defaultThreadTs =
     options?.currentThreadTs ??
     (options?.agentThreadId != null
       ? stringifyRouteThreadId(options.agentThreadId)
       : inferredCurrentChannel.currentThreadTs);
-  const replyToMode = options?.replyToMode ?? (currentThreadTs ? "all" : undefined);
-  const agentAccountId =
+  const replyToMode = options?.replyToMode ?? (defaultThreadTs ? "all" : undefined);
+  const defaultAgentAccountId =
     resolveAgentAccountId(options?.agentAccountId) ?? inferredCurrentChannel.accountId;
   const sourceReplySinkDeliveryMode = resolveSourceReplySinkDeliveryMode(
     inferredCurrentChannel.currentChannelProvider,
@@ -274,6 +274,13 @@ function* createMessageToolSteps(
       if (runRequested && action !== "send") {
         throw new Error('run=true is supported only for action="send".');
       }
+      const requestedChannel = normalizeOptionalLowercaseString(params.channel);
+      using topicReaction =
+        action === "react" && options
+          ? turnAuthority.acquireTopicReaction(options, sessionEntry, requestedChannel)
+          : undefined;
+      const agentAccountId = topicReaction?.accountId ?? defaultAgentAccountId;
+      const currentThreadTs = topicReaction?.toolContext.currentThreadTs ?? defaultThreadTs;
       const {
         authorization: trustedTurnContext,
         currentPromptReaction,
@@ -284,20 +291,19 @@ function* createMessageToolSteps(
         assertDashboardReadCurrent,
         hasChannelTurnContext,
         gatewayTurnCapability,
-      } = turnAuthority.beginInvocation(action);
+      } = turnAuthority.beginInvocation(action, topicReaction?.token);
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
       const requestedAccountId = readToolStringParam(params, "accountId");
-      const effectiveCurrentChannel = await resolveEffectiveCurrentChannelContextForRequest(
-        options,
-        {
+      const effectiveCurrentChannel =
+        topicReaction?.toolContext ??
+        (await resolveEffectiveCurrentChannelContextForRequest(options, {
           config: rawConfig,
           action,
           params,
           accountId: requestedAccountId ?? agentAccountId,
           preparedMessageToolCatalog,
-        },
-      );
+        }));
       const decisions = createMessageToolDecisionRecorder({
         actionId: toolCallId,
         action,
@@ -311,7 +317,10 @@ function* createMessageToolSteps(
       const scopedGrant =
         scheduledRead ??
         (isScheduledMessageWriteAction(action) ? messageActionAuthorization.scheduled : undefined);
-      if (normalizeOptionalString(options?.messageActionTurnCapability) && !trustedTurnContext) {
+      if (
+        normalizeOptionalString(topicReaction?.token ?? options?.messageActionTurnCapability) &&
+        !trustedTurnContext
+      ) {
         decisions.recordTurnCapabilityInactive();
         throw new Error("message action turn capability is no longer active");
       }
@@ -337,6 +346,7 @@ function* createMessageToolSteps(
             currentMessageId: options.currentMessageId,
             currentAccountId: agentAccountId,
             trustedTurnContext,
+            boundTopicReaction: Boolean(topicReaction),
           }),
         );
       }
@@ -383,9 +393,9 @@ function* createMessageToolSteps(
       if (explicitTargetGuard) {
         decisions.runBoundary(() => explicitTargetGuard.require(params, action));
       }
-      const requestedChannel = normalizeOptionalLowercaseString(params.channel);
       const reactionChannel =
         requestedChannel ??
+        topicReaction?.toolContext.currentChannelProvider ??
         (currentPromptReaction ||
         parseAgentSessionKey(options?.agentSessionKey)?.rest.startsWith("dashboard:")
           ? "webchat"
@@ -559,11 +569,13 @@ function* createMessageToolSteps(
         });
       }
 
-      const toolContext = buildMessageToolThreadingContext(
-        effectiveCurrentChannel,
-        { currentThreadTs, replyToMode },
-        options,
-      );
+      const toolContext =
+        topicReaction?.toolContext ??
+        buildMessageToolThreadingContext(
+          effectiveCurrentChannel,
+          { currentThreadTs, replyToMode },
+          options,
+        );
       const sourceToolContext = toolContext && {
         ...toolContext,
         sameChannelThreadRequired: trustedTurnContext?.toolContext?.sameChannelThreadRequired,

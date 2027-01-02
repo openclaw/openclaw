@@ -212,6 +212,10 @@ export function isTelegramAuthenticationError(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code === 401 || code === 404);
 }
 
+export function isTelegramPermissionError(err: unknown): boolean {
+  return isTelegramAuthenticationError(err) || hasTelegramErrorCode(err, (code) => code === 403);
+}
+
 export function readTelegramRetryAfterMs(err: unknown): number | undefined {
   for (const candidate of collectTelegramErrorCandidates(err)) {
     if (!candidate || typeof candidate !== "object") {
@@ -322,6 +326,28 @@ export function isRecoverableTelegramNetworkError(err: unknown): boolean {
   }
 
   return false;
+}
+
+export function classifyTelegramReactionFailure(err: unknown) {
+  if (/REACTION_INVALID/i.test(formatErrorMessage(err))) {
+    return "REACTION_INVALID";
+  }
+  if (isTelegramPermissionError(err)) {
+    return "permission_denied";
+  }
+  if (isTelegramRateLimitError(err)) {
+    return "rate_limited";
+  }
+  if (hasTelegramErrorCode(err, (code) => code === 408) || isTelegramMisdirectedRequestError(err)) {
+    return "network_error";
+  }
+  if (isTelegramClientRejection(err)) {
+    return "api_rejected";
+  }
+  if (isTelegramServerError(err)) {
+    return "server_error";
+  }
+  return isRecoverableTelegramNetworkError(err) ? "network_error" : "reaction_failed";
 }
 
 export function isRetryableTelegramApiError(err: unknown): boolean {

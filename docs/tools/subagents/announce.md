@@ -41,7 +41,10 @@ If OpenClaw cannot tell, each one gets its own wake.
 
 A completion report does not carry the original person's permissions. When the
 completion turn can only use a restricted `message` tool, it can send the result,
-including photos and files, to the original conversation but nowhere else. See
+including photos and files, to the original conversation but nowhere else.
+If OpenClaw retained the original Telegram requester, the completion can also
+react to a message Telegram previously observed in the same account, chat, and
+forum topic. This does not grant permission to edit or delete messages. See
 [message tool access](/tools#configure-access-and-approvals).
 
 ### Child status in requester history

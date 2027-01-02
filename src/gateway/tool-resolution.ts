@@ -43,6 +43,7 @@ import { isToolAllowed } from "../agents/sandbox/tool-policy.js";
 import type { SandboxContext } from "../agents/sandbox/types.js";
 import { createScheduledMessageInvocationAdmission } from "../agents/scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
+import { completionReactionSource } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm-collector-capability.js";
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
 import { filterToolOperations, filterToolsByPolicy } from "../agents/tool-operation-policy.js";
@@ -479,6 +480,11 @@ export async function resolveGatewayScopedTools(
     gatewayCallerLocal: gatewayCaller.local,
     ...scheduledTools.toolOptions,
     sourceReplyOnly: params.sourceReplyOnly || sourceBoundCompletion,
+    completionReactionSource:
+      completionReactionSource(params.trustedInternalHandoff) ??
+      (surface === "loopback" && params.sourceReplyOnly
+        ? params.completionReactionSource
+        : undefined),
     agentTo: params.agentTo,
     agentThreadId: params.agentThreadId,
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,

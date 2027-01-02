@@ -319,21 +319,26 @@ export function consumeGatewaySubagentCompletionToolHandoff(
     inputProvenance,
     internalEvents: params.request.internalEvents,
   });
-  return params.providerOverride === undefined && params.modelOverride === undefined
-    ? consumeSubagentCompletionToolHandoff({
-        handoffId: params.client?.internal?.delegatedToolPolicyHandoffId,
-        sourceTool: inputProvenance?.sourceTool,
-        sourceSessionKey:
-          inputProvenance?.kind === "inter_session" &&
-          inputProvenance.sourceTool === "subagent_settle"
-            ? inputProvenance.sourceSessionKey
-            : completionEvent?.childSessionKey,
-        sourceSessionId: completionEvent?.childSessionId,
-        targetSessionKey: params.resolvedSessionKey,
-        targetSessionId: params.getAdmittedSessionId(),
-        idempotencyKey: params.request.idempotencyKey,
-        provider: resolvedRuntime.provider,
-        model: resolvedRuntime.model,
-      })
-    : undefined;
+  const handoff =
+    params.providerOverride === undefined && params.modelOverride === undefined
+      ? consumeSubagentCompletionToolHandoff({
+          handoffId: params.client?.internal?.delegatedToolPolicyHandoffId,
+          sourceTool: inputProvenance?.sourceTool,
+          sourceSessionKey:
+            inputProvenance?.kind === "inter_session" &&
+            inputProvenance.sourceTool === "subagent_settle"
+              ? inputProvenance.sourceSessionKey
+              : completionEvent?.childSessionKey,
+          sourceSessionId: completionEvent?.childSessionId,
+          targetSessionKey: params.resolvedSessionKey,
+          targetSessionId: params.getAdmittedSessionId(),
+          idempotencyKey: params.request.idempotencyKey,
+          provider: resolvedRuntime.provider,
+          model: resolvedRuntime.model,
+        })
+      : undefined;
+  const caller = params.client?.internal?.agentToolCaller;
+  return handoff && caller?.requesterOrigin && caller.sessionKey === handoff.targetSessionKey
+    ? { ...handoff, retainedRequesterOrigin: caller.requesterOrigin }
+    : handoff;
 }

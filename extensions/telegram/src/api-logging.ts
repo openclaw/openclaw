@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { classifyTelegramReactionFailure } from "./network-errors.js";
 
 type TelegramApiLoggingParams<T> = {
   operation: string;
@@ -60,9 +61,11 @@ export async function withTelegramApiErrorLogging<T>(
     if (!isTelegramSkippedUpdateError(err) && (!shouldLog || shouldLog(err))) {
       const transport = formatTelegramTransportDiagnostics(err);
       const errText =
-        err instanceof HttpError || transport
-          ? `network request failed${transport}`
-          : formatErrorMessage(err);
+        operation === "reaction" || operation === "setMessageReaction"
+          ? classifyTelegramReactionFailure(err)
+          : err instanceof HttpError || transport
+            ? `network request failed${transport}`
+            : formatErrorMessage(err);
       const log = runtime?.error ?? ((message: string) => fallbackLogger.error(message));
       log(`telegram ${operation} failed: ${errText}`);
     }

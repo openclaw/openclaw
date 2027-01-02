@@ -206,7 +206,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionEntry: params.sessionEntry,
   });
   const {
-    completionRetainsRequesterTools,
+    cliCompletion,
     runtimeToolsAllow: completionToolsAllow,
     disableTools,
     cliMcpReplay,
@@ -458,9 +458,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             modelProvider: params.providerOverride,
             requesterModel: { provider: params.providerOverride, model: params.modelOverride },
             provider: cliExecutionProvider,
-            trustedInternalHandoff: completionRetainsRequesterTools
-              ? params.opts.trustedInternalHandoff
-              : undefined,
+            ...cliCompletion,
             abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
             onExecutionStarted: waitsForLiveSlot ? assertSettlementCurrent : publishStart,
             onCommandStart: waitsForLiveSlot ? publishStart : undefined,

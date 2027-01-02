@@ -200,9 +200,12 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
     fixture.responseFor = () => providerMessage(-100123, "Reply in General");
     await sendMessageTelegram("-100123:topic:1", "Reply in General", sendOptions());
     expect(fixture.requests[0]!.fields).not.toHaveProperty("message_thread_id");
-    expect(hasProviderObservedTelegramThreadBinding(await getCached("902", "-100123"), 1)).toBe(
-      true,
-    );
+    expect(
+      hasProviderObservedTelegramThreadBinding(await getCached("902", "-100123"), {
+        scope: "forum",
+        id: 1,
+      }),
+    ).toBe(true);
     await sendTypingTelegram("-100123:topic:1", sendOptions());
     expect(fixture.requests[1]).toEqual({
       method: "sendChatAction",
@@ -280,9 +283,12 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
       },
     ]);
     expect(history.hasMore).toBe(false);
-    expect(hasProviderObservedTelegramThreadBinding(await getCached("902", -100123), 77)).toBe(
-      true,
-    );
+    expect(
+      hasProviderObservedTelegramThreadBinding(await getCached("902", -100123), {
+        scope: "forum",
+        id: 77,
+      }),
+    ).toBe(true);
   });
 
   it("keeps an edited non-forum reply-chain message in unthreaded group history", async () => {

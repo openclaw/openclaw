@@ -324,7 +324,11 @@ describe("Telegram registered action authority and input contracts", () => {
           await pending.catch(() => undefined);
           if (testCase.action === "react") {
             await expect(pending).resolves.toMatchObject({
-              details: { ok: false, reason: "error", hint: "Reaction failed. Do not retry." },
+              details: {
+                ok: false,
+                reason: "reaction_failed",
+                hint: "The Telegram reaction was not confirmed.",
+              },
             });
           } else {
             await expect(pending).rejects.toThrow("Telegram action owner retired");
@@ -389,7 +393,13 @@ describe("Telegram registered action authority and input contracts", () => {
         { ...trusted, toolContext: { ...trusted.toolContext, currentMessageId: "999" } },
       );
       if (action === "react") {
-        await expect(denied).resolves.toMatchObject({ details: { ok: false, reason: "error" } });
+        await expect(denied).resolves.toMatchObject({
+          details: {
+            ok: false,
+            reason: "TOPIC_BINDING_ERROR",
+            hint: expect.stringMatching(/provider-observed binding.*Do not retry.$/),
+          },
+        });
       } else {
         await expect(denied).rejects.toThrow(/provider-observed binding/);
       }
@@ -427,22 +437,29 @@ describe("Telegram registered action authority and input contracts", () => {
     );
   });
 
-  it.each(["77"])(
-    "binds a topicless reaction to trusted topic %s without borrowing another chat",
-    async (thread) => {
+  it.each([
+    ["telegram:-1001", "-1001", "-1002"],
+    ["telegram:-1001:topic:77", "-1001:topic:77", "-1001:direct-topic:77"],
+    ["telegram:-1001:direct-topic:77", "-1001:direct-topic:77", "-1001:topic:77"],
+    [
+      "telegram:-1001:direct-topic:77",
+      "telegram:-1001:direct-topic:77",
+      "telegram:-1001:direct-topic:88",
+    ],
+  ])(
+    "reacts to the current message in %s but not a different conversation",
+    async (currentChannelId, chatId, other) => {
       const context = {
         ...trusted,
-        toolContext: {
-          ...trusted.toolContext,
-          currentChannelId: "telegram:-1001",
-          currentThreadTs: thread,
-        },
+        toolContext: { ...trusted.toolContext, currentChannelId, currentThreadTs: "77" },
       };
-      await expect(
-        invoke("react", { chatId: "-1002", emoji: "👍" }, context),
-      ).resolves.toMatchObject({ details: { ok: false, reason: "error" } });
+      await expect(invoke("react", { chatId: other, emoji: "👍" }, context)).resolves.toMatchObject(
+        { details: { ok: false, reason: "TOPIC_BINDING_ERROR" } },
+      );
       expect(requests).toEqual([]);
-      await invoke("react", { chatId: "-1001", emoji: "👍" }, context);
+      await expect(invoke("react", { chatId, emoji: "👍" }, context)).resolves.toMatchObject({
+        details: { ok: true },
+      });
       expect(requests).toEqual([
         {
           method: "setMessageReaction",
@@ -536,6 +553,55 @@ describe("Telegram registered action authority and input contracts", () => {
     await expect(mutate(897)).rejects.toThrow(/provider-observed binding/);
     await expect(mutate(900, "work")).rejects.toThrow(/provider-observed binding/);
     expect(requests.map(({ fields }) => fields.message_id)).toEqual([900, 899]);
+
+    const react = (messageId: number, chatId = "-1001", accountId = "default", threadId = "77") =>
+      invoke(
+        "react",
+        { chatId, messageId, emoji: "👍", threadId },
+        {
+          ...trusted,
+          accountId,
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "-1001",
+            currentThreadTs: "77",
+          },
+        },
+      );
+    await expect(react(900)).resolves.toMatchObject({ details: { ok: true, added: "👍" } });
+    await expect(
+      invoke(
+        "react",
+        { chatId: "-1001:direct-topic:77", messageId: 900, emoji: "👍" },
+        {
+          ...trusted,
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "-1001:direct-topic:77",
+            currentThreadTs: "77",
+          },
+        },
+      ),
+    ).resolves.toMatchObject({ details: { ok: false, reason: "TOPIC_BINDING_ERROR" } });
+    for (const [messageId, chatId, accountId, threadId] of [
+      [898],
+      [897],
+      [901],
+      [900, "-1002"],
+      [900, "-1001:topic:88"],
+      [900, "-1001", "work"],
+      [900, "-1001", "default", "88"],
+    ] as const) {
+      await expect(react(messageId, chatId, accountId, threadId)).resolves.toMatchObject({
+        details: { ok: false, reason: "TOPIC_BINDING_ERROR" },
+      });
+    }
+    expect(requests.slice(2)).toEqual([
+      {
+        method: "setMessageReaction",
+        fields: { chat_id: "-1001", message_id: 900, reaction: [{ type: "emoji", emoji: "👍" }] },
+      },
+    ]);
   });
 
   it("reads a routed account owner's persisted send observation after restart", async () => {
@@ -587,6 +653,52 @@ describe("Telegram registered action authority and input contracts", () => {
     await invoke("react", { chatId: "123", messageId: 456, emoji: "👍" });
     expect(endpoints).toEqual(["/bot654321:default-kitt/setMessageReaction"]);
   });
+
+  it("rejects an invalid reaction thread before contacting Telegram", async () => {
+    await expect(
+      invoke("react", { chatId: "123", messageId: 456, threadId: 0, emoji: "👍" }),
+    ).rejects.toThrow("threadId must be a positive integer");
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    [401, "permission_denied", true],
+    [403, "permission_denied", true],
+    [404, "permission_denied", true],
+    [400, "api_rejected", true],
+    [408, "network_error", false],
+    [421, "network_error", false],
+    [503, "server_error", false],
+  ] as const)(
+    "classifies Telegram %i without exposing provider text",
+    async (code, reason, permanent) => {
+      const rejection = {
+        error_code: code,
+        description:
+          code === 408 ? "Request Timeout: private fixture detail" : "private fixture detail",
+      };
+      const retried = code === 408 || code === 421;
+      if (retried) {
+        fixture.handleRequest = (_method, _fields, response) => {
+          response.end(JSON.stringify({ ok: false, ...rejection }));
+          return true;
+        };
+      } else {
+        rejections.push(rejection);
+      }
+      const result = await invoke("react", { chatId: "123", messageId: 456, emoji: "👍" });
+      expect(result.details).toMatchObject({
+        ok: false,
+        reason,
+        hint: expect.stringContaining(code === 421 ? "Wait briefly before retrying" : "Telegram"),
+      });
+      expect(JSON.stringify(result.details).includes("Do not retry.")).toBe(permanent);
+      expect(JSON.stringify(result)).not.toContain("private fixture detail");
+      expect(requests.map(({ method }) => method)).toEqual(
+        Array.from({ length: retried ? 3 : 1 }, () => "setMessageReaction"),
+      );
+    },
+  );
 
   it("bounds rejected-reaction guidance while preferring portable alternatives", async () => {
     rejections.push("Bad Request: REACTION_INVALID");

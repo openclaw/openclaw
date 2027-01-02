@@ -125,6 +125,7 @@ export type RunCliAgentParams = Pick<
   extraSystemPromptStatic?: string;
   cliSessionBindingFacts?: CliSessionBindingFacts;
   cliMcpStartup?: CliMcpStartup;
+  completionReactionSource?: OpenClawSharedToolsOptions["completionReactionSource"];
   cliSessionId?: string;
   cliSessionBinding?: CliSessionBinding;
   /** Clear a stored binding only after preparation checked the child's transcript root. */

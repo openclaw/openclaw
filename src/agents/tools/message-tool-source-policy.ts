@@ -50,6 +50,21 @@ const SOURCE_REPLY_ONLY_ARG_NAMES = new Set([
   "final",
 ]);
 
+const SOURCE_REACTION_ARG_NAMES = new Set([
+  "action",
+  "channel",
+  "target",
+  "to",
+  "channelId",
+  "accountId",
+  "threadId",
+  "messageId",
+  "emoji",
+  "remove",
+  "dryRun",
+  "final",
+]);
+
 export function enforceSourceReplyOnlyTextDirectives(args: Record<string, unknown>): void {
   const text = readToolStringParam(args, "message", { trim: false });
   const caption = readToolStringParam(args, "caption", { trim: false }) ?? "";
@@ -110,14 +125,21 @@ export function enforceSourceReplyOnlyMessageAction(params: {
   currentMessageId?: string | number;
   currentAccountId?: string;
   trustedTurnContext?: AgentRuntimeMessageActionContext;
+  boundTopicReaction?: boolean;
 }): void {
-  if (params.action !== "send") {
+  const topicReaction =
+    params.action === "react" &&
+    params.boundTopicReaction &&
+    params.trustedTurnContext?.toolContext?.currentThreadTs &&
+    params.trustedTurnContext.requesterAccountId;
+  if (params.action !== "send" && !topicReaction) {
     throw sourceReplyPolicyError(
       `Completion source replies permit only action "send", not "${params.action}".`,
     );
   }
+  const allowed = topicReaction ? SOURCE_REACTION_ARG_NAMES : SOURCE_REPLY_ONLY_ARG_NAMES;
   for (const name of Object.keys(params.args)) {
-    if (!SOURCE_REPLY_ONLY_ARG_NAMES.has(name)) {
+    if (!allowed.has(name)) {
       throw sourceReplyPolicyError(`Completion source replies cannot use the "${name}" argument.`);
     }
   }
