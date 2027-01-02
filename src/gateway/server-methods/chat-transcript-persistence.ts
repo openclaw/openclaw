@@ -739,6 +739,7 @@ export async function persistAbortedPartial(params: {
 async function touchAssistantTranscriptSessionEntry(
   scope: SessionTranscriptWriteScope,
   readSource?: CapturedSessionEntryReadSource,
+  assertCurrent?: () => void,
 ): Promise<void> {
   if (!scope.storePath || !scope.sessionKey || !scope.sessionId) {
     return;
@@ -754,6 +755,11 @@ async function touchAssistantTranscriptSessionEntry(
     expected: { sessionId: scope.sessionId },
     patch: { updatedAt: transcriptMarkerUpdatedAt },
   };
+  const options = {
+    result: "none" as const,
+    skipMaintenance: true,
+    workerGuard: { assertMutationAllowed: assertCurrent },
+  };
   if (readSource) {
     await applySessionEntryTargetOperation(
       {
@@ -762,10 +768,10 @@ async function touchAssistantTranscriptSessionEntry(
         target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
       },
       operation,
-      { result: "none", skipMaintenance: true },
+      options,
     );
   } else {
-    await applySessionEntryOperation(target, operation, { result: "none", skipMaintenance: true });
+    await applySessionEntryOperation(target, operation, options);
   }
 }
 
@@ -975,7 +981,7 @@ export async function publishAssistantTranscriptRewrite(params: {
     return;
   }
   params.assertCurrent?.();
-  await touchAssistantTranscriptSessionEntry(params.scope, params.readSource);
+  await touchAssistantTranscriptSessionEntry(params.scope, params.readSource, params.assertCurrent);
   params.assertCurrent?.();
   await publishTranscriptUpdate(
     params.scope,

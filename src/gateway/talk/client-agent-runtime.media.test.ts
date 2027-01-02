@@ -1075,6 +1075,8 @@ it("still fails the Talk consult when media settlement fails after cancellation"
 
 it.each([
   "active control",
+  "activity Stop",
+  "activity access loss",
   "queued Stop",
   "queued access loss",
   "committed Stop",
@@ -1088,6 +1090,8 @@ it.each([
     const controller = new AbortController();
     let current = true;
     let started = false;
+    let activityBefore: number | undefined;
+    let revokeOnActivity = false;
     const updates: string[] = [];
     const unsubscribe = onInternalSessionTranscriptUpdate((update) => {
       if (started && update.messageId === "final") {
@@ -1104,6 +1108,14 @@ it.each([
         return attach({ ...params, blocks: blocks.slice(split) });
       }
       const write = attach(params);
+      if (phase === "active control" || phase.startsWith("activity")) {
+        await write;
+        const { entry } = await loadSessionEntryAsync("agent:main:main", { agentId: "main" });
+        assert(entry);
+        activityBefore = entry.updatedAt;
+        revokeOnActivity = phase !== "active control";
+        return write;
+      }
       if (phase.startsWith("committed")) {
         await write;
       }
@@ -1121,6 +1133,16 @@ it.each([
       const run = runMediaOnlyTalkConsult(state, media, {
         abortSignal: controller.signal,
         assertCurrent: () => {
+          if (revokeOnActivity) {
+            revokeOnActivity = false;
+            queueMicrotask(() => {
+              if (phase === "activity Stop") {
+                controller.abort();
+              } else {
+                current = false;
+              }
+            });
+          }
           if (!current) {
             throw new Error("Talk access withdrawn");
           }
@@ -1137,7 +1159,16 @@ it.each([
       expect(owned).toHaveLength(phase.startsWith("queued") ? 0 : 1);
       expect(updates).toEqual(phase === "active control" ? ["final"] : []);
       const sessionKey = "agent:main:main";
-      const { storePath } = await loadSessionEntryAsync(sessionKey, { agentId: "main" });
+      const { storePath, entry } = await loadSessionEntryAsync(sessionKey, { agentId: "main" });
+      if (phase === "active control" || phase.startsWith("activity")) {
+        assert(activityBefore !== undefined);
+        expect(entry?.sessionId).toBe("talk-media-session");
+        if (phase === "active control") {
+          expect(entry?.updatedAt).toBeGreaterThan(activityBefore);
+        } else {
+          expect(entry?.updatedAt).toBe(activityBefore);
+        }
+      }
       const row = loadTranscriptEventsSync({
         sessionKey,
         storePath,
