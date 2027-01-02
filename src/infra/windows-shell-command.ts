@@ -117,9 +117,13 @@ const POWERSHELL_FLAGS =
   /(?:-(?!c(?:ommand)?\b|-command\b)\w+(?:\s+(?!-)(?:"[^"]*(?:""[^"]*)*"|'[^']*(?:''[^']*)*'|\S+))?\s+)*/i
     .source;
 const POWERSHELL_INVOKE_PREFIX = `^(?:powershell|pwsh)(?:\\.exe)?\\s+${POWERSHELL_FLAGS}(?:-command|-c|--command)\\s+`;
-const POWERSHELL_INVOKE_PATTERNS = ['"', "'", ""].map((quote) => ({
+const POWERSHELL_INVOKE_PATTERNS = [
+  { quote: '"', body: '[^"]*(?:""[^"]*)*' },
+  { quote: "'", body: "[^']*(?:''[^']*)*" },
+  { quote: "", body: "[^\"']+" },
+].map(({ quote, body }) => ({
   quote,
-  pattern: new RegExp(`${POWERSHELL_INVOKE_PREFIX}${quote}(.+)${quote}$`, "is"),
+  pattern: new RegExp(`${POWERSHELL_INVOKE_PREFIX}${quote}(${body})${quote}$`, "is"),
 }));
 
 const POWERSHELL_CALL_OPERATOR = /^&\s+(.+)$/s;
@@ -171,6 +175,10 @@ function stripWindowsShellWrapperOnce(command: string): string {
   const psCallMatch = command.match(POWERSHELL_CALL_OPERATOR);
   if (psCallMatch?.[1]) {
     return psCallMatch[1];
+  }
+
+  if (findWindowsUnsupportedToken(command)) {
+    return command;
   }
 
   for (const { quote, pattern } of POWERSHELL_INVOKE_PATTERNS) {
