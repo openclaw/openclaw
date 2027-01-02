@@ -506,7 +506,10 @@ it.each([
     { path: "media://inbound/" + inboundId, contentType: "image/png" },
   ],
   [path.join("/tmp", "media", "inbound", inboundId), { contentType: "image/png" }],
-  [path.join(getMediaDir(), "inbound", "%"), { contentType: "image/png" }],
+  [
+    path.join(getMediaDir(), "inbound", "%"),
+    { path: "media://inbound/%25", contentType: "image/png" },
+  ],
 ])("projects only a valid managed inbound path: %s", (mediaPath, expected) => {
   expectSanitized(
     userRow("image", { media: [{ path: mediaPath, contentType: "image/png" }] }),
@@ -702,6 +705,20 @@ it.each([
   expect(sanitizeChatHistoryMessages(toolRows(block({ mcpConnect, extra: "drop" })))).toEqual(
     toolRows(block(shown ? { mcpConnect } : undefined)),
   );
+});
+
+it("keeps a node permission refusal so reopened chats can still explain it", () => {
+  const permissionMissing = {
+    capabilities: ["screenRecording"],
+    state: "denied",
+    nodeId: "node-1",
+    command: "screen.snapshot",
+    nodeName: "Workshop",
+  };
+  const block = (details: object) => toolResult("nodes", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(block({ permissionMissing, error: "drop" }))),
+  ).toEqual(toolRows(block({ permissionMissing })));
 });
 
 it("keeps the local exec destination through history projection but not for pending approval", () => {

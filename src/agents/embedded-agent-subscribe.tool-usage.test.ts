@@ -26,6 +26,7 @@ function recordingSink() {
     record: vi.fn(),
     bindTranscript: vi.fn(),
     takeAppend: vi.fn(),
+    rolledBack: vi.fn(),
     committed: vi.fn(),
     settle: vi.fn(async () => {}),
   } satisfies RunToolUsageRecorder;

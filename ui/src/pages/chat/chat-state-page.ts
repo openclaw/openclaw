@@ -29,7 +29,11 @@ import {
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
 } from "./chat-history-events.ts";
-import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  getChatHistoryLoadState,
+  setChatError,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
@@ -40,10 +44,12 @@ import { locateVisibleQueuedMessage, removeQueuedMessage } from "./chat-queue.ts
 import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
+  editGatewayQueuedMessage,
   moveQueuedChatMessage,
   resumeStoredChatOutboxes,
   retryQueuedChatMessage,
   steerQueuedChatMessage,
+  submitGatewayQueuedMessageEdit,
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -283,10 +289,19 @@ export function createPageState(
     context.connectionBootstrap.prioritizeReconnect(client, { host: state, runId });
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
-  state.refreshCurrentChat = () =>
-    refreshPageChat(state, {
-      historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
-    });
+  state.refreshCurrentChat = async (options) => {
+    const historyLoad = loadChatHistory(state, { supersedeInFlight: true, fresh: true });
+    await refreshPageChat(state, { awaitHistory: options?.awaitHistory, historyLoad });
+    if (!options?.awaitHistory) {
+      return undefined;
+    }
+    const history = await historyLoad;
+    const load = getChatHistoryLoadState(state);
+    if (load.phase === "failed") {
+      return { error: load.message };
+    }
+    return history?.sessionInfo && load.phase === "committed" ? ("refreshed" as const) : undefined;
+  };
   state.resetToolStream = () => resetToolStream(state);
   state.resetChatInputHistoryNavigation = () => cancelChatInputRecall(state);
   state.scrollToBottom = (options) => {
@@ -377,18 +392,26 @@ export function createPageState(
   state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id, { source: "user" });
   state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
-    if (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId)) {
+    if (
+      id.startsWith("pending-input:") ||
+      (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId))
+    ) {
       moveQueuedChatMessage(state, id, targetId);
     }
   };
-  state.editQueuedChatMessage = (id) => {
-    if (beginQueuedMessageEdit(state, id) === "unavailable") {
-      setChatError(state, QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
-    } else {
-      for (const key of ["lastError", "chatError"] as const) {
-        if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR) {
-          state[key] = null;
-        }
+  state.editQueuedChatMessage = (id, source) => {
+    const outcome =
+      id.startsWith("pending-input:") && !source
+        ? editGatewayQueuedMessage(state, id)
+        : beginQueuedMessageEdit(state, id, source);
+    const changed = t("chat.queue.editStatusChanged");
+    if (outcome !== "started") {
+      setChatError(state, outcome === "conflict" ? QUEUED_MESSAGE_EDIT_CONFLICT_ERROR : changed);
+      return;
+    }
+    for (const key of ["lastError", "chatError"] as const) {
+      if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR || state[key] === changed) {
+        state[key] = null;
       }
     }
   };
@@ -398,6 +421,10 @@ export function createPageState(
   state.submitQueuedChatMessageEdit = () => {
     const edit = activeQueuedMessageEdit(state);
     if (!edit) {
+      return;
+    }
+    if (edit.id.startsWith("pending-input:")) {
+      void submitGatewayQueuedMessageEdit(state, edit).catch(() => undefined);
       return;
     }
     void state

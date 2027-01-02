@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
@@ -22,7 +22,7 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
 } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
-import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../agents/reply-completion.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT, isSilentModelNotice } from "../../agents/reply-completion.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
@@ -37,6 +37,7 @@ import {
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
+import { endsResultRetries } from "./result-retry-policy.js";
 
 export type AgentLifecycleTerminalBackstop = {
   beginAttempt: () => void;
@@ -140,6 +141,10 @@ export function resolveDeferredLifecycleTerminal(
     };
   }
   const { error, stopReason } = result.meta;
+  const notice = error?.notice;
+  if (notice && isSilentModelNotice(notice)) {
+    return { error: notice, metadata: { ...metadata, errorNotice: notice, summaryAsTitle: true } };
+  }
   if (
     selectedError === undefined &&
     stopReason === "length" &&
@@ -164,6 +169,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
   startedAt?: number | null;
   getLifecycleGeneration: () => string;
   onTerminalEvent?: (event: Parameters<typeof emitAgentEvent>[0]) => void;
+  suppressErrorNotice?: boolean;
   resolveTerminationFields: (error?: unknown) => {
     aborted?: true;
     stopReason?: string;
@@ -403,7 +409,18 @@ export function createAgentLifecycleTerminalBackstop(params: {
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    const settled = { ...event, data: { ...event.data, executionSettled: true } };
+    const settled = {
+      ...event,
+      data: {
+        ...event.data,
+        executionSettled: true,
+        ...(params.suppressErrorNotice &&
+        event.data.phase === "error" &&
+        !endsResultRetries(asOptionalRecord(event.data.errorObservation)?.failoverReason)
+          ? { suppressErrorNotice: true }
+          : {}),
+      },
+    };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
   };

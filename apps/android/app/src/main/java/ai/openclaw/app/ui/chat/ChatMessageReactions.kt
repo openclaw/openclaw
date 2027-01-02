@@ -1,172 +1,221 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.isReactionEmoji
-import ai.openclaw.app.i18n.nativeStringResource
-import ai.openclaw.app.ui.AppModalBottomSheet
-import ai.openclaw.app.ui.design.ClawIconButton
-import ai.openclaw.app.ui.design.ClawPill
+import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.BorderStroke
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddReaction
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val quickReactions = listOf("👍", "❤️", "🎉", "👀", "🚀", "😂")
+private val quickReactions = listOf("👍", "❤️", "😂", "🎉", "👀")
 
-@Composable
-internal fun ChatMessageReactions(
-  reactions: List<ChatReactionSummary>,
-  viewerId: String?,
-  onReact: ((String, Boolean) -> Unit)?,
-  onAddReaction: (() -> Unit)?,
+/** Who reacted to one saved message. [onReact] is null when this person can only look. */
+internal data class ChatMessageReactionState(
+  val summaries: List<ChatReactionSummary>,
+  val viewerId: String?,
+  val onReact: ((emoji: String, remove: Boolean) -> Unit)?,
 ) {
-  if (reactions.isEmpty()) return
-  val you = nativeStringResource("You")
-  FlowRow(
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalArrangement = Arrangement.spacedBy(4.dp),
-    itemVerticalAlignment = Alignment.CenterVertically,
+  val people: List<ChatReactor>
+    get() = summaries.flatMap { summary -> summary.identities.map { ChatReactor(summary.emoji, it.label ?: it.id, own = it.id == viewerId) } }
+}
+
+internal data class ChatReactor(
+  val emoji: String,
+  val name: String,
+  val own: Boolean,
+)
+
+/** One small mark for all of a message's reactions. Tapping it shows who reacted. */
+@Composable
+internal fun ChatReactionMark(
+  reactions: ChatMessageReactionState,
+  onUserMessage: Boolean,
+  onClick: () -> Unit,
+) {
+  val colors = ClawTheme.colors
+  val you = nativeString("You")
+  val people = reactions.people.joinToString(", ") { "${if (it.own) you else it.name} ${it.emoji}" }
+  val description = nativeString("Reactions: \$people", people)
+  val count = reactions.summaries.sumOf { it.count }
+  val scale = LocalDensity.current.fontScale
+  Box(
+    modifier =
+      Modifier
+        .sizeIn(minWidth = ClawTheme.spacing.touchTarget, minHeight = ClawTheme.spacing.touchTarget)
+        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+        .semantics(mergeDescendants = true) { contentDescription = description },
+    contentAlignment = if (onUserMessage) Alignment.BottomEnd else Alignment.CenterStart,
   ) {
-    reactions.forEach { reaction ->
-      val own = reaction.identities.any { it.id == viewerId }
-      val names = reaction.identities.map { if (it.id == viewerId) you else it.label ?: it.id }.sortedByDescending { it == you }
-      val shown = names.take(3).joinToString(", ")
-      val reactorNames = if (names.size > 3) nativeStringResource("\$names and \$count others", shown, names.size - 3) else shown
-      val reactors = nativeStringResource("\$names reacted with \$emoji", reactorNames, reaction.emoji)
-      val description = nativeStringResource("\$emoji \$count. \$reactors", reaction.emoji, reaction.count, reactors)
-      ClawPill(
-        text = nativeStringResource("\$emoji \$count", reaction.emoji, reaction.count),
-        selected = own,
-        modifier =
-          Modifier.semantics {
-            contentDescription = description
-            selected = own
-          },
-        onClick = onReact?.let { react -> { react(reaction.emoji, own) } },
-      )
-    }
-    onAddReaction?.let {
-      ClawIconButton(Icons.Default.AddReaction, nativeStringResource("Add reaction"), it)
+    Row(
+      modifier =
+        Modifier
+          .then(if (onUserMessage) Modifier.background(colors.canvas, CircleShape).padding(2.dp) else Modifier)
+          .background(if (onUserMessage) colors.userMessageSurface else colors.text.copy(alpha = 0.06f).compositeOver(colors.canvas), CircleShape)
+          .sizeIn(minWidth = 30.dp * scale, minHeight = 24.dp * scale)
+          .padding(horizontal = 7.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      reactions.summaries.take(3).forEach { Text(it.emoji, style = TextStyle(fontSize = 13.5.sp, lineHeight = 13.5.sp)) }
+      if (count > 1) {
+        Text(count.toString(), Modifier.padding(start = 2.dp), style = ClawTheme.type.captionSmall.copy(fontWeight = FontWeight.Medium), color = colors.textMuted)
+      }
     }
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Each person has one reaction, so choosing another emoji replaces theirs. */
 @Composable
 internal fun ChatReactionPicker(
-  reactions: List<ChatReactionSummary>,
-  viewerId: String?,
-  onDismiss: () -> Unit,
-  onSelect: (String, Boolean) -> Unit,
+  reactions: ChatMessageReactionState,
+  onDone: () -> Unit,
 ) {
-  var custom by remember { mutableStateOf(false) }
-  var value by remember { mutableStateOf(TextFieldValue()) }
-  var invalid by remember { mutableStateOf(false) }
-  val focusRequester = remember { FocusRequester() }
-  val activeEmoji = reactions.filter { reaction -> reaction.identities.any { it.id == viewerId } }.map { it.emoji }.toSet()
-  val select: (String) -> Unit = { emoji -> onSelect(emoji, emoji in activeEmoji) }
-  val applyCustom: () -> Unit = {
-    if (value.composition == null) {
-      val emoji = value.text.trim()
-      if (isReactionEmoji(emoji)) select(emoji) else invalid = emoji.isNotEmpty()
+  val own = reactions.people.filter { it.own }.map { it.emoji }
+  val react = reactions.onReact
+  if (react != null) {
+    val select = { emoji: String ->
+      react(emoji, emoji in own)
+      onDone()
     }
-  }
-  LaunchedEffect(custom) {
-    if (custom) focusRequester.requestFocus()
-  }
-  AppModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    containerColor = ClawTheme.colors.surface,
-    contentColor = ClawTheme.colors.text,
-  ) {
-    Column(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState())
-          .padding(horizontal = 20.dp)
-          .padding(bottom = 24.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+    FlowRow(
+      modifier = Modifier.padding(start = 12.dp, top = 2.dp, end = 12.dp, bottom = 8.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-      Text(if (custom) nativeStringResource("Add reaction") else nativeStringResource("Quick reactions"), style = ClawTheme.type.title)
-      if (custom) {
-        TextButton(onClick = {
-          custom = false
-          value = TextFieldValue()
-          invalid = false
-        }) { Text(nativeStringResource("Back to quick reactions")) }
-        OutlinedTextField(
-          value = value,
-          onValueChange = { next ->
-            value = next
-            invalid = false
-            // Commit the IME's completed emoji, never an intermediate composition.
-            val emoji = next.text.trim()
-            if (next.composition == null && isReactionEmoji(emoji)) select(emoji)
-          },
-          modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-          label = { Text(nativeStringResource("Emoji")) },
-          placeholder = { Text(nativeStringResource("Any emoji")) },
-          supportingText = { Text(if (invalid) nativeStringResource("Reactions are a single emoji.") else nativeStringResource("Type or paste an emoji.")) },
-          isError = invalid,
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-          keyboardActions = KeyboardActions(onDone = { applyCustom() }),
-        )
-        TextButton(onClick = applyCustom, modifier = Modifier.align(Alignment.End)) { Text(nativeStringResource("Add reaction")) }
-      } else {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          quickReactions.forEach { emoji ->
-            val own = emoji in activeEmoji
-            Surface(
-              onClick = { select(emoji) },
-              modifier = Modifier.size(48.dp).semantics { selected = own },
-              shape = CircleShape,
-              color = if (own) ClawTheme.colors.accentSoft else ClawTheme.colors.surfaceRaised,
-              border = BorderStroke(1.dp, if (own) ClawTheme.colors.accent else ClawTheme.colors.border),
-            ) {
-              Box(contentAlignment = Alignment.Center) { Text(emoji, fontSize = 26.sp) }
-            }
-          }
-        }
-        TextButton(onClick = { custom = true }) { Text(nativeStringResource("More…")) }
-      }
+      quickReactions.forEach { emoji -> QuickReaction(emoji, chosen = emoji in own) { select(emoji) } }
     }
+    CustomReaction(select)
+  }
+  val you = nativeString("You")
+  reactions.people.sortedBy { it.own }.forEach { person ->
+    val remove = nativeString("Remove your reaction")
+    ClawRow(
+      title = if (person.own) you else person.name,
+      leading = { Text(person.emoji, style = ClawTheme.type.body) },
+      trailing =
+        if (person.own && react != null) {
+          { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_close), contentDescription = remove, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted) }
+        } else {
+          null
+        },
+      horizontalPadding = 16.dp,
+      onClick =
+        if (person.own && react != null) {
+          {
+            react(person.emoji, true)
+            onDone()
+          }
+        } else {
+          null
+        },
+    )
+  }
+}
+
+@Composable
+private fun QuickReaction(
+  emoji: String,
+  chosen: Boolean,
+  onClick: () -> Unit,
+) {
+  val description = if (chosen) nativeString("Remove \$emoji", emoji) else nativeString("React with \$emoji", emoji)
+  Box(
+    modifier =
+      Modifier
+        .size(ClawTheme.spacing.touchTarget)
+        .clip(CircleShape)
+        .then(if (chosen) Modifier.background(ClawTheme.colors.accentSoft) else Modifier)
+        .clickable(role = Role.Button, onClick = onClick)
+        .semantics {
+          contentDescription = description
+          selected = chosen
+        },
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(emoji, style = TextStyle(fontSize = 24.sp))
+  }
+}
+
+@Composable
+private fun CustomReaction(onSelect: (String) -> Unit) {
+  val context = LocalContext.current
+  var value by remember { mutableStateOf(TextFieldValue()) }
+  val submit = {
+    val emoji = value.text.trim()
+    if (isReactionEmoji(emoji)) onSelect(emoji) else Toast.makeText(context, nativeString("Choose one emoji"), Toast.LENGTH_SHORT).show()
+  }
+  Row(
+    modifier =
+      Modifier
+        .padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp)
+        .fillMaxWidth()
+        .background(ClawTheme.colors.surfacePressed, CircleShape)
+        .padding(start = 16.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    BasicTextField(
+      value = value,
+      onValueChange = { next ->
+        value = next
+        // Commit the keyboard's completed emoji, never an intermediate composition.
+        val emoji = next.text.trim()
+        if (next.composition == null && isReactionEmoji(emoji)) onSelect(emoji)
+      },
+      modifier = Modifier.weight(1f).heightIn(min = ClawTheme.spacing.touchTarget),
+      textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
+      cursorBrush = SolidColor(ClawTheme.colors.accent),
+      singleLine = true,
+      keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+      keyboardActions = KeyboardActions(onDone = { submit() }),
+      decorationBox = { field ->
+        Box(contentAlignment = Alignment.CenterStart) {
+          if (value.text.isEmpty()) Text(nativeString("Other emoji"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+          field()
+        }
+      },
+    )
+    ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_add), nativeString("Add reaction"), submit)
   }
 }

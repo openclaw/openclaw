@@ -7,6 +7,7 @@ import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { subscribePluginSessionsChanged } from "../plugins/services.test-support.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
@@ -99,6 +100,7 @@ async function invokeSession(
           broadcastToConnIds,
           dedupe: new Map(),
           getSessionEventSubscriberConnIds: () => subscribedConnIds,
+          trackExecution: trackAsyncWork,
           loadGatewayModelCatalog: async () => ({ providers: [] }),
           loadGatewayModelCatalogSnapshot: () => mutationCatalogSnapshot([]),
         }),

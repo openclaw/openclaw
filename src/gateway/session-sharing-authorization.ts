@@ -138,19 +138,22 @@ export function prepareSessionMutationAuthorizationRequest(
     (params.method === "sessions.patch" || params.method === "sessions.patchMany") &&
     isRecord(patch) &&
     Object.hasOwn(patch, "sidebarParentKey");
+  const handsOver = movesSidebarSession && Object.hasOwn(patch, "reportsToParent");
   const requiresCommunicationAuthority =
     ["sessions.create", "sessions.patch", "sessions.patchMany"].includes(params.method) &&
     isRecord(patch) &&
     Object.hasOwn(patch, "communication");
   if (
-    requiresCommunicationAuthority &&
+    (requiresCommunicationAuthority || handsOver) &&
     (!params.client || isSyntheticGatewayCaller(params.client))
   ) {
     return {
       ok: false as const,
       error: errorShape(
         ErrorCodes.FORBIDDEN,
-        "Session communication settings require a direct human request.",
+        handsOver
+          ? "Only a person can hand over a chat."
+          : "Session communication settings require a direct human request.",
       ),
     };
   }

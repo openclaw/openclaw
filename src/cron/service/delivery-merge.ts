@@ -183,6 +183,25 @@ export function mergeCronDelivery(
         }
       }
       if (patchFd) {
+        if ("mode" in patchFd) {
+          const mode = normalizeOptionalString(patchFd.mode);
+          nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
+          if (
+            existingFd?.mode &&
+            nextFd.mode &&
+            existingFd.mode !== nextFd.mode &&
+            nextFd.to !== undefined
+          ) {
+            delete nextFd.to;
+          }
+          if (existingFd?.mode === "webhook" && nextFd.mode !== "webhook") {
+            for (const field of ["channel", "accountId"] as const) {
+              if (nextFd[field] !== undefined) {
+                delete nextFd[field];
+              }
+            }
+          }
+        }
         for (const field of ["channel", "to", "accountId"] as const) {
           if (field in patchFd) {
             nextFd[field] = normalizeOptionalString(patchFd[field]);
@@ -190,12 +209,11 @@ export function mergeCronDelivery(
         }
         if ("threadId" in patchFd) {
           nextFd.threadId = normalizeOptionalThreadValue(patchFd.threadId);
-        } else if (nextFd.to !== existingFd?.to) {
+        } else if (
+          nextFd.to !== existingFd?.to &&
+          (nextFd.threadId !== undefined || "to" in patchFd)
+        ) {
           delete nextFd.threadId;
-        }
-        if ("mode" in patchFd) {
-          const mode = normalizeOptionalString(patchFd.mode);
-          nextFd.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
         }
       }
       const hasFailureDestination =

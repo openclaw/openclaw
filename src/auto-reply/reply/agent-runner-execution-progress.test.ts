@@ -269,6 +269,42 @@ describe("executeAgentTurn: lifecycle progress", () => {
       await Promise.resolve();
     }
   });
+
+  it.each(["start", "update"])(
+    "observes rejected tool %s progress when typing throws synchronously",
+    async (phase) => {
+      const typingError = new Error("typing failed");
+      const typingSignals = createMockTypingSignaler();
+      vi.mocked(typingSignals.signalToolStart).mockImplementation(() => {
+        throw typingError;
+      });
+      const observedPhases: Array<string | undefined> = [];
+      const onToolStart = async (payload: { phase?: string }) => {
+        observedPhases.push(payload.phase);
+        throw new Error("tool progress failed");
+      };
+      const onUnhandled = vi.fn();
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+          await expect(params.onAgentEvent?.(toolStart("exec", {}, { phase }))).rejects.toBe(
+            typingError,
+          );
+          return finalResult();
+        });
+        const result = await executeTestTurn({ opts: { onToolStart }, typingSignals });
+        expect(result.kind).toBe("success");
+        expect(observedPhases).toEqual([phase]);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(onUnhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+
   it("starts presentation callbacks in source order while typing signals are slow", async () => {
     const callbackOrder: string[] = [];
     const record = (event: string) => () => {

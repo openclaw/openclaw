@@ -211,14 +211,18 @@ it.each([
   expect(resolve(options).approvalReviewerDeviceIds).toEqual(["device-reviewer"]);
 });
 
-it("forwards the run id and host-stamped input provenance to plugin tools", () => {
+it("forwards the run id, trigger, scheduled-run state, and host-stamped input provenance to plugin tools", () => {
   const inputProvenance = {
     kind: "internal_system" as const,
     sourceTool: "exec",
     runId: "owner-run",
   };
-  expect(resolve({ runId: "wake-run", inputProvenance })).toMatchObject({
+  expect(
+    resolve({ runId: "wake-run", runTrigger: "event", scheduledRun: true, inputProvenance }),
+  ).toMatchObject({
     runId: "wake-run",
+    runTrigger: "event",
+    scheduledRun: true,
     inputProvenance,
   });
 });

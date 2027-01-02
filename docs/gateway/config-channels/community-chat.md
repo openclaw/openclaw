@@ -101,7 +101,7 @@ Settings for Discord, Matrix, and IRC under `channels.*`. For behavior every cha
       execApprovals: {
         enabled: "auto", // true | false | "auto"
         approvers: ["987654321098765432"],
-        agentFilter: ["default"],
+        agentFilter: ["main"],
         sessionFilter: ["discord:"],
         target: "dm", // dm | channel | both
         cleanupAfterResolve: false,

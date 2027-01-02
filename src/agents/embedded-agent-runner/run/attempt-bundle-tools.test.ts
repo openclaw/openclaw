@@ -11,6 +11,8 @@ import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
 import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
+import { buildRequesterConnectCatalog } from "../../agent-bundle-mcp-requester-connect.js";
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
@@ -23,7 +25,11 @@ import {
 import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
-import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import {
+  createClientToolDefinition,
+  createMcpStubTool,
+  createStubTool,
+} from "../../test-helpers/agent-tool-stubs.js";
 import { delegatedWorker } from "../../test-helpers/delegated-worker.js";
 import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
@@ -103,6 +109,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         inheritedToolAllowlist,
         childToolPolicyCapture: {},
         additionalInheritedToolNamesRef: [],
+        sessionEventToolNamesRef: [],
         localModelLeanPreserveToolNames: [],
         runtimeCapabilityProfile: resolveConversationCapabilityProfile({}),
         toolsEnabled: true,
@@ -622,6 +629,161 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
       expect(inherited).not.toContain("github_publish");
     },
   );
+
+  it.each([
+    ["an unrestricted turn", undefined, [], undefined, ["server__read", "server__connect"]],
+    ["a turn limited to one tool", ["server__read"], [], undefined, ["server__read"]],
+    [
+      "a taken name",
+      undefined,
+      ["server__connect"],
+      undefined,
+      ["server__read", "server__connect-2"],
+    ],
+    ["a plugin's limit to other tools", undefined, [], ["exec"], []],
+    ["a plugin's limit to sign-in", undefined, [], ["server__connect"], ["server__connect"]],
+  ])("keeps sign-in for the next turn within %s", async (_case, allow, core, hook, expected) => {
+    const input = createInput([], core.map(createStubTool));
+    if (allow) {
+      setAllow(input, allow);
+    }
+    mockMcp([createMcpStubTool("server", "read")]);
+    mocks.acquireSessionMcpRuntime.mockResolvedValue({
+      runtime: {
+        requesterConnect: {
+          authorizedServerNames: ["server"],
+          catalog: buildRequesterConnectCatalog(["server"], new Map([["server", "server"]])),
+        },
+      },
+      releaseLease: () => {},
+    });
+    const result = await prepare(input);
+    const names = input.preparedToolBase.sessionEventToolNamesRef;
+    expect(names).toEqual([]);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.filter((tool) => !hook || hook.includes(tool.name)),
+      hook,
+    );
+    expect(names).toEqual(expected);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.map((tool) => gateAgentToolExecution(tool, "Not allowed")),
+      hook,
+    );
+    expect(names).not.toContain("server__read");
+  });
+
+  it.each([
+    ["no limit", undefined, [], ["exec", "message", "write", "notes", "web_search"]],
+    ["a limit", ["exec"], ["exec"], ["exec", "web_search"]],
+    [
+      "a limit with a forced reply tool",
+      ["exec"],
+      ["exec", "message"],
+      ["exec", "message", "web_search"],
+    ],
+    ["a limit to a plugin", ["notebook"], ["notes"], ["notes", "web_search"]],
+  ])("keeps built-in tools for the next turn within %s", async (_case, hook, live, expected) => {
+    const core = [
+      ...["exec", "message", "write"].map((name) => createStubTool(name)),
+      pluginTool("notes", "notebook"),
+    ];
+    const input = createInput([], core);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec", "message", "write", "notes", "web_search");
+    const result = await prepare(input);
+    for (let call = 0; call < 2; call += 1) {
+      result.settleSessionEventTools(
+        result.uncompactedEffectiveTools.filter((tool) => !hook || live.includes(tool.name)),
+        hook,
+      );
+      expect(names).toEqual(expected);
+    }
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(names).toEqual(["exec", "message", "write", "notes", "web_search"]);
+  });
+
+  it("limits a web search function tool like any other tool for the next turn", async () => {
+    const input = createInput([], [createStubTool("exec"), createStubTool("web_search")]);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec", "web_search");
+    const result = await prepare(input);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.filter((tool) => tool.name === "exec"),
+      ["exec"],
+    );
+    expect(names).toEqual(["exec"]);
+  });
+
+  it("keeps language server tools for the next turn within its limit", async () => {
+    mocks.createBundleLspToolRuntime.mockResolvedValue({
+      tools: [createStubTool("lsp_hover")],
+      sessions: [],
+      dispose: async () => {},
+    });
+    const input = createInput([], [createStubTool("exec")]);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec");
+    const result = await prepare(input);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(names).toEqual(["exec", "lsp_hover"]);
+    result.settleSessionEventTools(
+      result.uncompactedEffectiveTools.filter((tool) => tool.name === "exec"),
+      ["exec"],
+    );
+    expect(names).toEqual(["exec"]);
+  });
+
+  it("uses the tools rebuilt after a permission change for the next turn", async () => {
+    const core = [createStubTool("exec"), createStubTool("read")];
+    const input = createInput([], core);
+    const names = input.preparedToolBase.sessionEventToolNamesRef as string[];
+    names.push("exec", "read");
+    mockMcp([createMcpStubTool("server", "read")]);
+    const result = await prepare(input);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    core.push(createStubTool("write"));
+    names.splice(0, names.length, "exec", "read", "write");
+    result.refreshTools(() => {});
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(names).toEqual(["exec", "read", "write", "server__read"]);
+    result.settleSessionEventTools([], ["exec", "write"]);
+    expect(names).toEqual(["exec", "write"]);
+  });
+
+  it.each([
+    ["a shared server", ["team__crm"]],
+    ["another connected personal server", ["team", "team__crm"]],
+  ])("names sign-in like the next turn when %s has that name", async (_case, personal) => {
+    const team = buildRequesterConnectCatalog(["team"], new Map([["team", "team"]]));
+    const live = { ...team, tools: [{ ...team.tools[0]!, toolName: "crm__connect" }] };
+    const signIn = buildRequesterConnectCatalog(
+      personal,
+      new Map(personal.map((server) => [server, server])),
+    );
+    const next = buildBundleMcpToolsFromCatalog({
+      catalog: {
+        ...live,
+        servers: { ...signIn.servers, ...live.servers },
+        tools: [
+          ...live.tools,
+          ...signIn.tools.filter(({ serverName }) => serverName === "team__crm"),
+        ],
+      },
+    });
+    const input = createInput([], []);
+    mockMcp(buildBundleMcpToolsFromCatalog({ catalog: live }));
+    mocks.acquireSessionMcpRuntime.mockResolvedValue({
+      runtime: { requesterConnect: { authorizedServerNames: personal, catalog: signIn } },
+      releaseLease: () => {},
+    });
+    const result = await prepare(input);
+    result.settleSessionEventTools(result.uncompactedEffectiveTools);
+    expect(toolNames(next)).toEqual(["team__crm__connect", "team__crm__connect-2"]);
+    expect(input.preparedToolBase.sessionEventToolNamesRef).toEqual(
+      expect.arrayContaining(toolNames(next)),
+    );
+  });
 
   it("refreshes retained tools and capability captures from each schema projection", async () => {
     await withStateDirEnv("openclaw-bundle-tool-quarantine-", async () => {

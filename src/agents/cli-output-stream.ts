@@ -519,6 +519,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(coveredNativeReplies && { coveredNativeReplies }),
+        ...(params.onNativeReply && nativeReplies.endsAtTool && { endsAtTool: true as const }),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
@@ -555,6 +556,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
+        params.onNativeRepliesSettled?.();
         params.onCompletedReply?.(completedInterim, partIndex);
       }
       resetReplySegment();
@@ -627,7 +629,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       // The native row can arrive before its stop reason, including before a tool call.
       if (nativeId && sessionId && coveredThrough > previousEnd) {
-        params.onNativeReplyStreamed?.(nativeId, sessionId, coveredThrough);
+        const start = coveredThrough - nativeSource.length;
+        params.onNativeReplyStreamed?.(nativeId, sessionId, coveredThrough, start);
       }
     }
 
@@ -673,6 +676,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       };
       dispatchClaudeCliStreamingToolEvent({
         captureWebSearch: params.captureWebSearch,
+        onNativeToolResultCheckpoint: params.onNativeToolResultCheckpoint,
         backend,
         providerId,
         parsed,

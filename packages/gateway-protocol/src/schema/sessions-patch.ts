@@ -133,6 +133,7 @@ export const SessionPermissionNarrowingPatchFields = [
 
 export const SessionsPatchParamsSchema = closedObject({
   sidebarParentKey: Type.Optional(NonEmptyString),
+  reportsToParent: Type.Optional(Type.Literal(true)),
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),

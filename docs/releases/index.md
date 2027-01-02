@@ -14,6 +14,9 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.27" href="/releases/2026.12.27">
+    Start free with OpenRouter and get fixes for missed replies, voice calls, and scheduled jobs.
+  </Card>
   <Card title="v2026.12.26" href="/releases/2026.12.26">
     Fixes missing replies, stalled updates, unexpected model switches, and missed automations.
   </Card>

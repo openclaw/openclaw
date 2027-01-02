@@ -38,7 +38,7 @@ import {
   ChatSessionSharing,
   ChatSessionSharingPlaceholder,
 } from "./chat-session-sharing.solid.tsx";
-import { SideChatSwitcher } from "./side-chat-switcher.tsx";
+import { SideChatSwitcher } from "./side-chat-switcher-lazy.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 

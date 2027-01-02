@@ -5,9 +5,7 @@ metadata:
   name: small
   sources:
     - uri: https://github.com/openclaw/rfcs/commit/499bacec231c89d57ac8b278e8deb7ec5cc9bb1c
-      revision: 499bacec231c89d57ac8b278e8deb7ec5cc9bb1c
-    - uri: https://github.com/openclaw/openclaw/blob/b11c5018a75926e1c59ea4db7b7f03ec3fd0c0a4/src/agents/system-prompt-policy-sections.ts
-      revision: b11c5018a75926e1c59ea4db7b7f03ec3fd0c0a4
+      revision: 2026-12-02T15:50:24Z
 extends: openclaw/base
 appliesTo:
   runtimes: [embedded]

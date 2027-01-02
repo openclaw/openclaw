@@ -151,8 +151,14 @@ Options: `--url <url>`, `--token <token>`, `--timeout <ms>`, `--json`. Config is
 the `secrets.reload` RPC method, and the admin-scoped `secrets.store.*` methods for the store.
 
 Some secrets can fail while the reload succeeds. Check `warningCount`: an affected integration keeps its last
-value, or stays unavailable if its reference is new or changed. If the command returns an error, all previous
-values stay active.
+value, or stays unavailable if its reference is new or changed.
+
+If the Gateway rejects the reload, it tries to roll back its changes. Concurrent updates can remain active.
+Check the affected integration if another update overlapped the reload.
+
+If the CLI cannot verify the reply or loses the connection before receiving it, the reload
+outcome is unknown: check the affected integration on the target Gateway or ask its administrator to confirm the
+rotation before retrying.
 
 ## Audit
 

@@ -19,7 +19,6 @@ import {
 } from "./chat-composer-menu-inputs.ts";
 import {
   MenuSwitch,
-  renderBackRow,
   renderCapabilityMenuState,
   renderCapabilityToggleRow,
   menuDivider,
@@ -258,8 +257,6 @@ export function connectorItems(
     icon: <Icon name="settings" />,
   });
   return [
-    renderBackRow(t("chat.composer.menu.connectors")),
-    menuDivider("connectors-header"),
     {
       kind: "group",
       id: "connectors-list",

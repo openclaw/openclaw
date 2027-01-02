@@ -73,16 +73,11 @@ export async function buildDiscordNativeInteractionContext(params: {
   const conversationLabel = isDirectMessage
     ? (context.user.globalName ?? context.user.username)
     : channelId;
-  const { groupSystemPrompt, ownerAllowFrom, channelStructuredContext, toolPolicy } =
-    buildDiscordInboundAccessContext({
-      ...context,
-      accountId,
-      parentId: threadParentId,
-      channelTopic,
-      isGuild,
-      senderName: context.user.globalName ?? context.user.username,
-      senderUsername: context.user.username,
-    });
+  const { ownerAllowFrom, channelStructuredContext } = buildDiscordInboundAccessContext({
+    ...context,
+    channelTopic,
+    isGuild,
+  });
 
   const conversation = {
     kind: isDirectMessage
@@ -169,7 +164,6 @@ export async function buildDiscordNativeInteractionContext(params: {
     },
     message: { rawBody: context.prompt },
     access: {
-      toolPolicy,
       mentions: { canDetectMention: true, wasMentioned: true },
       commands: { authorized: context.commandAuthorized },
     },
@@ -179,7 +173,6 @@ export async function buildDiscordNativeInteractionContext(params: {
       authorized: context.commandAuthorized,
       body: context.prompt,
     },
-    supplemental: { groupSystemPrompt },
     extra: {
       CommandArgs: context.commandArgs,
       CommandTargetSessionKey: targets.commandTargetSessionKey,
@@ -187,10 +180,10 @@ export async function buildDiscordNativeInteractionContext(params: {
       GroupSubject: isGuild ? guildName : undefined,
       GroupChannel: groupChannel,
       GroupPolicyChannel: isThreadChannel
-        ? context.channelConfig?.matchSource === "parent"
-          ? context.channelConfig.matchKey
-          : channelContext.threadParentSlug && `#${channelContext.threadParentSlug}`
-        : undefined,
+        ? (channelContext.threadParentName ?? "")
+        : isGuild
+          ? channelContext.channelName
+          : undefined,
       ChannelStructuredContext: channelStructuredContext,
       OwnerAllowFrom: ownerAllowFrom,
     },

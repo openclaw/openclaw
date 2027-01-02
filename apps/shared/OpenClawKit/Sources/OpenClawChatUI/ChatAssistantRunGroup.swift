@@ -227,57 +227,22 @@ extension ChatTranscriptRow {
 }
 
 struct ChatAssistantRunFrame<Content: View>: View {
-    let showsAssistantAvatar: Bool
     var joinsAbove = false
     var joinsBelow = false
-    var hidesIcon = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        #if os(iOS)
-        HStack(alignment: .top, spacing: 8) {
-            if self.showsAssistantAvatar {
-                if self.joinsAbove || self.hidesIcon {
-                    ChatAssistantAvatar()
-                        .hidden()
-                        .frame(height: 0)
-                        .clipped()
-                        .accessibilityHidden(true)
-                } else {
-                    ChatAssistantAvatar()
-                        .padding(.top, 5)
-                }
-            }
-            VStack(alignment: .leading, spacing: 8, content: self.content)
-                .environment(\.openClawAssistantRunContent, true)
-                .padding(.top, self.joinsAbove ? 0 : 4)
-                .padding(.bottom, self.joinsBelow ? 0 : 4)
-                .focusable(false)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Include disclosure and action rows in the container's accessibility bounds.
-        .contentShape(.accessibility, Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-assistant-run")
-        .assistantSpeakerLabel(avatarHidden: !self.showsAssistantAvatar)
-        #else
-        HStack(alignment: .top, spacing: 8) {
-            if self.showsAssistantAvatar {
-                ChatAssistantAvatar()
-                    .padding(.top, 5)
-            }
-            VStack(alignment: .leading, spacing: 8, content: self.content)
-                .environment(\.openClawAssistantRunContent, true)
-                .padding(.vertical, 4)
-                .focusable(false)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Include disclosure and action rows in the container's accessibility bounds.
-        .contentShape(.accessibility, Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat-assistant-run")
-        .assistantSpeakerLabel(avatarHidden: !self.showsAssistantAvatar)
-        #endif
+        VStack(alignment: .leading, spacing: 8, content: self.content)
+            .environment(\.openClawAssistantRunContent, true)
+            .padding(.top, self.joinsAbove ? 0 : 4)
+            .padding(.bottom, self.joinsBelow ? 0 : 4)
+            .focusable(false)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Include disclosure and action rows in the container's accessibility bounds.
+            .contentShape(.accessibility, Rectangle())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat-assistant-run")
+            .assistantSpeakerLabel()
     }
 }
 
