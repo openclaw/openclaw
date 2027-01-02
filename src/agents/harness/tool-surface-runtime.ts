@@ -15,10 +15,12 @@ import {
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tools-allow-gate.js";
+import { resolveExecToolConfig, resolveModelExecCeilings } from "../lazy-exec-tool.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
 import { createParticipationToolGate } from "../participation-ceiling.js";
 import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
+import { projectEffectiveExecPolicy } from "../session-permission-exec-mode.js";
 import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
 import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
@@ -45,6 +47,7 @@ type PreparedToolSurface = Pick<
     "sessionPermissionPolicy" | "requireWorkspaceOnly"
   > & {
     preserveToolNames: Iterable<string>;
+    execOverrides?: Parameters<typeof projectEffectiveExecPolicy>[0]["overrides"];
     pinnedTools?: readonly { name: string }[];
   };
 
@@ -107,14 +110,12 @@ function resolveHiddenEditors(
   ) {
     return undefined;
   }
-  if (
-    !preferred.every((name) =>
-      tools.some(
-        (tool) =>
-          tool.name === name && !getPluginToolMeta(tool) && isAgentToolExecutionAvailable(tool),
-      ),
-    )
-  ) {
+  const available = (name: string) =>
+    tools.some(
+      (tool) =>
+        tool.name === name && !getPluginToolMeta(tool) && isAgentToolExecutionAvailable(tool),
+    );
+  if (!preferred.every(available) || (preference === "edit_write" && !available("exec"))) {
     return undefined;
   }
   const allow = [...preserveToolNames];
@@ -239,7 +240,24 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
         prepared?.pinnedTools,
         deferSelection,
       );
-    if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {
+    if (hiddenEditors?.size && plan.editorPreference === "edit_write") {
+      const agent = { cfg: params.config, agentId: params.agentId };
+      const exec = projectEffectiveExecPolicy({
+        base: resolveExecToolConfig(agent),
+        overrides: prepared?.execOverrides,
+        permissionPolicy: prepared?.sessionPermissionPolicy,
+        participationCeiling: pluginExecutionAuthority?.participationCeiling,
+        scheduledExecTarget: params.scheduledToolPolicy?.execTarget,
+        modelExecCeilings: resolveModelExecCeilings({
+          ...agent,
+          modelProvider: params.modelProvider,
+          modelId: params.modelId,
+        }),
+      });
+      if (exec.security === "deny" || exec.participationDenyMisses) {
+        hiddenEditors = undefined;
+      }
+    } else if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {
       const scope = prepareCoreToolPolicy({
         config: params.config,
         agentId: params.agentId,

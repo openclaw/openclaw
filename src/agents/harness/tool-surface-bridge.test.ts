@@ -22,6 +22,8 @@ import {
 } from "../agent-tool-availability.js";
 import { bindGatewayToolPolicyControl, copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
+import { createApplyPatchTool } from "../apply-patch.js";
+import { createMemoryPatchSandbox } from "../apply-patch.test-support.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
 import { resolvePromptBuildHookResult } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
@@ -471,10 +473,56 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     },
   );
 
+  it.each(["absent", "gated", "denied"] as const)(
+    "keeps move and delete callable with edit_write when exec is %s",
+    async (state) => {
+      const modelProfile = directoryProfileFixture("edit_write")({
+        providerId: "test",
+        canonicalModelId: "fixture",
+        runtime: "embedded",
+        task: "chat",
+      });
+      const runtime = rawRuntime({
+        runtimePlan: { modelProfile },
+        config: {
+          tools: {
+            codeMode: false,
+            toolSearch: false,
+            ...(state === "denied"
+              ? { exec: { mode: "deny" as const } }
+              : { deny: ["exec", "process"] }),
+          },
+        },
+      });
+      const memory = createMemoryPatchSandbox({ "obsolete.txt": "old\n", "draft.txt": "draft\n" });
+      const shell = createStubTool("exec");
+      if (state === "gated") {
+        markAgentToolExecutionUnavailable(shell);
+      }
+      const surface = runtime
+        .compactTools([
+          ...tools(["edit", "write"]),
+          createApplyPatchTool(memory.options),
+          ...(state === "absent" ? [] : [shell]),
+        ])
+        .promptToolPolicy.apply();
+      expect(surface.callableToolNames).toEqual(
+        expect.arrayContaining(["edit", "write", "apply_patch"]),
+      );
+      const patch = getTool(surface.tools, "apply_patch");
+      await patch.execute("move-delete", {
+        input:
+          "*** Begin Patch\n*** Delete File: obsolete.txt\n*** Update File: draft.txt\n*** Move to: final.txt\n@@\n-draft\n+final\n*** End Patch",
+      });
+      expect([...memory.files.keys()]).toEqual(["/sandbox/final.txt"]);
+      expect(memory.files.get("/sandbox/final.txt")?.toString()).toBe("final\n");
+    },
+  );
+
   it.each([
-    { editor: undefined, expected: ["read", "edit", "write", "apply_patch"] },
-    { editor: "apply_patch", expected: ["read", "apply_patch"] },
-    { editor: "edit_write", expected: ["read", "edit", "write"] },
+    { editor: undefined, expected: ["read", "edit", "write", "apply_patch", "exec"] },
+    { editor: "apply_patch", expected: ["read", "apply_patch", "exec"] },
+    { editor: "edit_write", expected: ["read", "edit", "write", "exec"] },
   ] as const)(
     "selects the available profile editor ($editor) before discovery",
     ({ editor, expected }) => {
@@ -486,7 +534,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       });
       const runtimePlan = { modelProfile };
       const config = { tools: { codeMode: false, toolSearch: false } } as const;
-      const all = ["read", "edit", "write", "apply_patch"];
+      const all = ["read", "edit", "write", "apply_patch", "exec"];
       const runtime = rawRuntime({ config, runtimePlan });
       expect(toolNames(runtime.compactTools(tools(all)).tools)).toEqual(expected);
       const search = rawRuntime({

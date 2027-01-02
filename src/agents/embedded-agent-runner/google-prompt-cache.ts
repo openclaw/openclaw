@@ -359,9 +359,7 @@ export async function prepareGooglePromptCacheStreamFn(
       const expiry = existingCachedContent ? readFutureExpireTime(target?.expireTime, now) : null;
       const requiresTierRefresh =
         Boolean(retryTarget) ||
-        (!configuredRetention &&
-          latestEntry?.status === "ready" &&
-          latestEntry.cacheRetention !== resolvedRetention);
+        (latestEntry?.status === "ready" && latestEntry.cacheRetention !== resolvedRetention);
       if (expiry && !requiresTierRefresh && expiry.timestamp - now > refreshWindowMs) {
         return existingCachedContent;
       }

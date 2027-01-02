@@ -275,11 +275,12 @@ describe("embedded attempt tool catalog", () => {
       );
       try {
         let pin: ReturnType<typeof parseToolSurfaceCheckpoint>;
-        const expected = editorPreference === "apply_patch" ? ["apply_patch"] : ["edit", "write"];
+        const expected =
+          editorPreference === "apply_patch" ? ["apply_patch", "exec"] : ["edit", "write", "exec"];
         const fallback = editorPreference === "apply_patch" ? "edit" : "apply_patch";
         for (const turn of [1, 2]) {
           await plan({
-            uncompactedTools: ["edit", "write", "apply_patch"].map(tool),
+            uncompactedTools: ["edit", "write", "apply_patch", "exec"].map(tool),
             editorPreference,
             toolSearch: false,
             allow: null,
@@ -316,7 +317,7 @@ describe("embedded attempt tool catalog", () => {
                 getDeferredEditors: () => catalog.deferredEditors,
               });
               expect(policy.apply(undefined).callableToolNames).toEqual(expected);
-              const advertised = ["edit", "write", "apply_patch"];
+              const advertised = ["edit", "write", "apply_patch", "exec"];
               expect(active).toEqual(advertised);
               expect(policy.apply([fallback]).callableToolNames).toEqual([fallback]);
               expect(active).toEqual(advertised);

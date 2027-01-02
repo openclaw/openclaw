@@ -669,44 +669,48 @@ describe("google prompt cache", () => {
     },
   );
 
-  it("shortens an existing long cache before reusing it for a short profile", async () => {
-    const now = 3_000_000;
-    const model = makeGoogleModel();
-    const sessionManager = replayStableGeminiCache();
-    const fetchMock = createCacheFetchMock({
-      name: "cachedContents/existing",
-      expireTime: new Date(now + 300_000).toISOString(),
-    });
-    vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
-    const { streamFn, getCapturedPayload } = createCapturingStreamFn();
-    const wrapped = expectDefined(
-      await prepareGooglePromptCacheStreamFn({
-        apiKey: "gemini-api-key",
-        model,
-        modelId: model.id,
-        provider: model.provider,
-        sessionManager,
-        streamFn,
-        resolveCachePreference: () => ({ retention: "short" }),
-      }),
-      "short profile wrapper",
-    );
-    await invoke(wrapped);
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(fetchUrl(fetchMock)).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/cachedContents/existing?updateMask=ttl",
-    );
-    expect(fetchInit(fetchMock)).toMatchObject({
-      method: "PATCH",
-      body: JSON.stringify({ ttl: "300s" }),
-    });
-    expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/existing");
-    expect(sessionManager.getEntries().at(-1)).toMatchObject({
-      data: { status: "ready", cacheRetention: "short" },
-    });
-    await invoke(wrapped);
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
+  it.each(["profile", "explicit"])(
+    "shortens an existing long cache before reuse for a short %s setting",
+    async (source) => {
+      const now = 3_000_000;
+      const model = makeGoogleModel();
+      const sessionManager = replayStableGeminiCache();
+      const fetchMock = createCacheFetchMock({
+        name: "cachedContents/existing",
+        expireTime: new Date(now + 300_000).toISOString(),
+      });
+      vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+      const { streamFn, getCapturedPayload } = createCapturingStreamFn();
+      const wrapped = expectDefined(
+        await prepareGooglePromptCacheStreamFn({
+          apiKey: "gemini-api-key",
+          model,
+          modelId: model.id,
+          provider: model.provider,
+          sessionManager,
+          streamFn,
+          extraParams: source === "explicit" ? { cacheRetention: "short" } : undefined,
+          resolveCachePreference: () => ({ retention: source === "explicit" ? "long" : "short" }),
+        }),
+        "short profile wrapper",
+      );
+      await invoke(wrapped);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchUrl(fetchMock)).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/cachedContents/existing?updateMask=ttl",
+      );
+      expect(fetchInit(fetchMock)).toMatchObject({
+        method: "PATCH",
+        body: JSON.stringify({ ttl: "300s" }),
+      });
+      expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/existing");
+      expect(sessionManager.getEntries().at(-1)).toMatchObject({
+        data: { status: "ready", cacheRetention: "short" },
+      });
+      await invoke(wrapped);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
 
   it("refreshes an about-to-expire cache entry instead of creating a new one", async () => {
     const now = 3_000_000;
