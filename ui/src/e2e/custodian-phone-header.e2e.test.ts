@@ -411,6 +411,80 @@ suite.define(() => {
     },
   );
 
+  it.each([
+    {
+      locale: "en",
+      start: "left",
+      label: "Continue",
+      description: "Choose this option to continue your setup. You can make further changes later.",
+    },
+    {
+      locale: "fa",
+      start: "right",
+      label: "ادامه",
+      description: "این توضیح فارسی در چند خط نمایش داده می‌شود و باید با عنوان گزینه هم‌تراز بماند.",
+    },
+    {
+      locale: "ar",
+      start: "right",
+      label: "متابعة",
+      description: "اختر هذا الخيار لمتابعة الإعداد الآن. يمكنك تعديل الإعدادات بعد الانتهاء.",
+    },
+  ] as const)(
+    "aligns the onboarding choice label and wrapped description to reading start in $locale",
+    async ({ locale, start, label, description }) => {
+      await suite.withPage(phone, async ({ page }) => {
+        await page.addInitScript(
+          (value) => localStorage.setItem("openclaw.i18n.locale", value),
+          locale,
+        );
+        await install(page, {
+          methodResponses: {
+            "openclaw.chat": {
+              sessionId: "custodian-option-direction",
+              reply: label,
+              action: "none",
+              question: {
+                id: "option-direction",
+                header: label,
+                question: label,
+                options: [
+                  { label, description, reply: "continue", recommended: true },
+                  { label: "Later", reply: "later" },
+                ],
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "custodian?onboarding=1");
+        await expect.poll(() => page.locator("html").getAttribute("lang")).toBe(locale);
+        await expect(page.locator("html").getAttribute("dir")).resolves.toBe(
+          start === "right" ? "rtl" : "ltr",
+        );
+        const choice = page.getByRole("radio").first();
+        const title = choice.locator("strong");
+        const copy = choice.locator(".option-card__description");
+        expect(await title.textContent()).toBe(label);
+        expect(await copy.textContent()).toBe(description);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const getOffsets = (locator: Locator) =>
+          locator.evaluate((element, edge) => {
+            const box = element.getBoundingClientRect();
+            const text = document.createRange();
+            text.selectNodeContents(element);
+            return Array.from(text.getClientRects())
+              .filter((line) => line.width > 0)
+              .map((line) => Math.abs(line[edge] - box[edge]));
+          }, start);
+        const titleOffsets = await getOffsets(title);
+        const copyOffsets = await getOffsets(copy);
+        expect(titleOffsets).toHaveLength(1);
+        expect(copyOffsets.length).toBeGreaterThan(1);
+        expect(Math.max(...titleOffsets, ...copyOffsets)).toBeLessThan(1);
+      });
+    },
+  );
+
   it("keeps setup mode's exit and History in the page", async () => {
     await suite.withPage(phone, async ({ page }) => {
       await install(page);
