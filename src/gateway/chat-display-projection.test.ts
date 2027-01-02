@@ -24,6 +24,18 @@ import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it.each(["thinking", "reasoning"])("distinguishes shortened %s from a shortened answer", (type) => {
+  const thought = { type, thinking: "x".repeat(256) };
+  const project = (answer: string) =>
+    projectChatDisplayMessage(
+      { role: "assistant", content: [thought, text(answer)] },
+      { maxChars: 64 },
+    );
+  const capped = { truncated: true, reason: "display-cap" };
+  expect(project("Done")).toMatchObject({ __openclaw: { ...capped, truncatedField: "activity" } });
+  expect(project("y".repeat(256))).toHaveProperty("__openclaw", capped);
+});
+
 it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
   const invocation = { toolCallId: "show-card", toolName: "show_connection" };
   const view = {
@@ -125,16 +137,76 @@ it("projects only the saved task destination and waiting state, not private repo
       runId: "internal",
       task: "PRIVATE_TASK",
       result: "PRIVATE_RESULT",
+      completions: [
+        {
+          runId: "child-run",
+          sessionKey: childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+          error: "PRIVATE_ERROR",
+        },
+      ],
     },
   };
   expect(projectStable([message])).toEqual([
-    { ...message, details: { waiting: false, childSessionKey } },
+    {
+      ...message,
+      details: {
+        waiting: false,
+        childSessionKey,
+        completions: [
+          {
+            runId: "child-run",
+            sessionKey: childSessionKey,
+            label: "Fix the parser",
+            outcome: "failed",
+          },
+        ],
+      },
+    },
   ]);
   const [waiting] = projectStable([
     { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
   ]);
   expect(waiting).toMatchObject({ details: { waiting: true } });
   expect(JSON.stringify(waiting)).not.toContain("agent:main:main");
+});
+
+it("hides saved helper updates that name no helper and keeps the rest", () => {
+  const sessionKey = "agent:main:subagent:parser";
+  const notice = (details: unknown, content = "Task update saved.") => ({
+    role: "custom",
+    customType: "subagent-completion-notice",
+    display: true,
+    content,
+    details,
+  });
+  const runId = "announce:subagent-status:child-run:1";
+  const hidden = [
+    notice({ runId, waiting: false }),
+    notice({ runId, waiting: false, childSessionKey: sessionKey }),
+    notice({ runId }, "Couldn't deliver the automatic follow-up. Its status is saved."),
+  ];
+  const visible = [
+    notice({ waiting: true }, "A task needs your input."),
+    notice(
+      { runId },
+      'Task "Parser" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+    ),
+    notice({
+      waiting: false,
+      completions: [{ runId: "child-run", sessionKey, label: "Parser", outcome: "update" }],
+    }),
+  ];
+  const question = { role: "user", content: "How is the parser going?" };
+  const projected = projectStable([question, ...hidden, ...visible]);
+  expect(projected.map((message) => message.content)).toEqual(
+    [question, ...visible].map((message) => message.content),
+  );
+  expect(projected.at(-1)).toMatchObject({ details: visible[2]!.details });
+  expect(projectChatDisplayMessages([visible[1]!], { maxChars: 10 })).toMatchObject([
+    { details: { waiting: true } },
+  ]);
 });
 
 it("preserves model-change labels without exposing other custom-message details", () => {
@@ -321,6 +393,29 @@ it("strips attachment capabilities even after another field changed", () => {
   );
 });
 
+it("removes Claude Code signatures from thinking blocks only", () => {
+  expectSanitized(
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date.", signature: "opaque" },
+        { type: "reasoning", text: "Check the time.", signature: "opaque", data: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date." },
+        { type: "reasoning", text: "Check the time." },
+        { type: "redacted_thinking" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+  );
+});
+
 it("normalizes context markers independently from assistant billing", () => {
   const usage = { input: 6, output: 77, cacheRead: 54_631, totalTokens: 54_714 };
   const marker = { state: "available", promptTokens: 27_378, totalTokens: 27_379 };
@@ -381,6 +476,28 @@ describe("transcript display metadata", () => {
         },
       ]),
     ).toEqual([userRow("Visible", metadata)]);
+
+    const note = "[media attached: media://inbound/photo.png (image/png)]";
+    const image = { type: "image", artifactId: "photo" };
+    const steer = (caption: string, prompt: string) => ({
+      ...userRow("", {
+        steerTargetRunId: "turn-1",
+        media: [{ path: "media://inbound/photo.png", contentType: "image/png" }],
+        modelPromptProjection: { version: 1, text: prompt },
+      }),
+      content: [text(caption), image],
+    });
+    const ambiguous = "[User sent media without caption]";
+    for (const [caption, prompt, shown] of [
+      [note, note, ""],
+      [note, `${note}\n${note}`, note],
+      [`${note}\n${note}`, `${note}\n${note}`, note],
+      [`${note}\n${ambiguous}`, `${note}\n${ambiguous}`, ambiguous],
+    ] as const) {
+      expect(projectStable([steer(caption, prompt)])).toMatchObject([
+        { content: [text(shown), image] },
+      ]);
+    }
   });
 
   it.each([
@@ -426,7 +543,10 @@ it.each([
     { path: "media://inbound/" + inboundId, contentType: "image/png" },
   ],
   [path.join("/tmp", "media", "inbound", inboundId), { contentType: "image/png" }],
-  [path.join(getMediaDir(), "inbound", "%"), { contentType: "image/png" }],
+  [
+    path.join(getMediaDir(), "inbound", "%"),
+    { path: "media://inbound/%25", contentType: "image/png" },
+  ],
 ])("projects only a valid managed inbound path: %s", (mediaPath, expected) => {
   expectSanitized(
     userRow("image", { media: [{ path: mediaPath, contentType: "image/png" }] }),
@@ -622,6 +742,20 @@ it.each([
   expect(sanitizeChatHistoryMessages(toolRows(block({ mcpConnect, extra: "drop" })))).toEqual(
     toolRows(block(shown ? { mcpConnect } : undefined)),
   );
+});
+
+it("keeps a node permission refusal so reopened chats can still explain it", () => {
+  const permissionMissing = {
+    capabilities: ["screenRecording"],
+    state: "denied",
+    nodeId: "node-1",
+    command: "screen.snapshot",
+    nodeName: "Workshop",
+  };
+  const block = (details: object) => toolResult("nodes", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(block({ permissionMissing, error: "drop" }))),
+  ).toEqual(toolRows(block({ permissionMissing })));
 });
 
 it("keeps the local exec destination through history projection but not for pending approval", () => {

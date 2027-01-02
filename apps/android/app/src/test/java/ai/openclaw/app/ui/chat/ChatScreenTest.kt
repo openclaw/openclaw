@@ -1,17 +1,11 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.PendingAssistantAutoSend
-import ai.openclaw.app.SessionCatalog
-import ai.openclaw.app.SessionCatalogEntry
-import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
-import ai.openclaw.app.chat.ChatPlanStep
-import ai.openclaw.app.chat.ChatPlanStepStatus
-import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatThinkingLevelOption
-import ai.openclaw.app.chat.SessionBranch
+import ai.openclaw.app.ui.FoldAwareMenuItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,24 +17,10 @@ import org.robolectric.annotation.Config
 
 class ChatScreenTest {
   @Test
-  fun thinkingGaugeSemanticsExposeEffortAndFastModeState() {
-    val options = listOf("off", "medium").map { ChatThinkingLevelOption(id = it, label = it) }
-
-    assertEquals(
-      "Medium, Fast mode: On",
-      chatThinkingChipStateDescription(fastMode = true, thinkingLevel = "medium", thinkingOptions = options),
-    )
-    assertEquals(
-      "High, Fast mode: Off",
-      chatThinkingChipStateDescription(fastMode = false, thinkingLevel = "high", thinkingOptions = emptyList()),
-    )
-  }
-
-  @Test
   fun richAssistantContentKeepsRoomWhileUserBubblesReserveATrailingGutter() {
     assertEquals(1f, chatBubbleWidthFraction(isUser = false), 0.0001f)
-    assertEquals(0.78f, chatBubbleWidthFraction(isUser = true), 0.0001f)
-    assertEquals(24, CHAT_BUBBLE_CORNER_RADIUS_DP)
+    assertEquals(0.82f, chatBubbleWidthFraction(isUser = true), 0.0001f)
+    assertEquals(0.68f, chatBubbleWidthFraction(isUser = true, wide = true), 0.0001f)
   }
 
   @Test
@@ -55,30 +35,6 @@ class ChatScreenTest {
       assertFalse(part.copy(mimeType = "video/mp4").isDetachedChatAttachment())
     }
     assertEquals(listOf(listOf(image, file), listOf(text), listOf(image)), chatMessageContentGroups(listOf(image, file, text, image)))
-  }
-
-  @Test
-  fun progressCardCompletionAndPausedPresentationFollowCurrentWork() {
-    val note = ChatProgressCard(revision = 1, updatedAt = 1L, markdown = "note", steps = emptyList())
-    val completed = note.copy(steps = listOf(ChatPlanStep("Done", ChatPlanStepStatus.Completed)))
-    val paused = note.copy(steps = listOf(ChatPlanStep("Waiting", ChatPlanStepStatus.InProgress)))
-
-    assertFalse(progressCardIsComplete(note, hasActiveRun = true))
-    assertTrue(progressCardIsComplete(note, hasActiveRun = false))
-    assertTrue(progressCardIsComplete(completed, hasActiveRun = true))
-    assertFalse(progressCardIsComplete(paused, hasActiveRun = false))
-
-    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = null))
-    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = null))
-    assertFalse(progressCardIsPaused(note, activeRunCount = 0, session = null))
-    assertFalse(progressCardIsPaused(completed, activeRunCount = 0, session = null))
-    val pending = note.copy(steps = listOf(ChatPlanStep("Later", ChatPlanStepStatus.Pending)))
-    assertFalse(progressCardIsPaused(pending, activeRunCount = 0, session = null))
-
-    val session = ChatSessionEntry(key = "agent:main:main", updatedAtMs = 2L, status = "done", startedAt = 2L, hasActiveSubagentRun = true)
-    assertFalse(progressCardIsPaused(paused, activeRunCount = 0, session = session))
-    assertTrue(progressCardIsPaused(paused, activeRunCount = 0, session = session.copy(hasActiveSubagentRun = false)))
-    assertFalse(progressCardIsPaused(paused, activeRunCount = 1, session = session.copy(hasActiveSubagentRun = false)))
   }
 
   @Test
@@ -108,13 +64,18 @@ class ChatScreenTest {
   }
 
   @Test
-  fun branchMessageCountUsesCountNeutralCopy() {
-    assertEquals("Messages: 1", branchMessageCountText(1))
-    assertEquals("Messages: 2", branchMessageCountText(2))
-    assertEquals(
-      "Messages: 2",
-      branchMetadataText(SessionBranch("leaf", "", 2, updatedAt = null, active = false)),
-    )
+  fun onlyArchivedChatsAndLostWorkspacesReplaceTheComposer() {
+    val session = ChatSessionEntry(key = "agent:main:dashboard:work", updatedAtMs = 1L)
+    assertNull(chatBlock(session))
+    assertEquals(ChatBlock.Archived, chatBlock(session.copy(archived = true, worktreeState = "unavailable")))
+    assertEquals(ChatBlock.WorkspaceUnavailable, chatBlock(session.copy(worktreeState = "unavailable")))
+    for (state in listOf("ready", "removed-snapshot", "removed-fresh")) assertNull(chatBlock(session.copy(worktreeState = state)))
+  }
+
+  @Test
+  fun branchMessageCountReadsAsASentence() {
+    assertEquals("1 message", branchMessageCountText(1))
+    assertEquals("2 messages", branchMessageCountText(2))
   }
 
   @Test
@@ -127,22 +88,6 @@ class ChatScreenTest {
       )
 
     assertFalse(shouldUseUserMessageDisclosure(isUser = true, content = mixedContent))
-  }
-
-  @Test
-  fun realtimeTalkLaunchRequestsPermissionBeforeSetupOrStart() {
-    assertEquals(
-      ChatRealtimeTalkLaunch.RequestPermission,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = false, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.ShowSetupMessage,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.StartTalk,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = false),
-    )
   }
 
   @Test
@@ -213,21 +158,21 @@ class ChatScreenTest {
   }
 
   @Test
-  fun healthyEmptyChatShowsStarterStateInsteadOfLoadingPlaceholder() {
-    assertFalse(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = true,
-        gatewayOffline = false,
-      ),
-    )
-    assertTrue(
-      showChatLoadingPlaceholder(
-        historyLoading = true,
-        healthOk = false,
-        gatewayOffline = false,
-      ),
-    )
+  fun healthyEmptyChatShowsStarterStateOnlyOnceItsHistoryLoaded() {
+    fun state(
+      loading: Boolean,
+      access: ChatHistoryAccess,
+      healthOk: Boolean = true,
+    ) = emptyChatState(historyLoading = loading, historyAccess = access, healthOk = healthOk, gatewayOffline = false)
+
+    assertEquals(EmptyChatState.Ready, state(loading = false, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Ready, state(loading = true, ChatHistoryAccess.Loaded))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.Loading, state(loading = true, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Unknown))
+    assertEquals(EmptyChatState.HistoryUnavailable, state(loading = false, ChatHistoryAccess.Refused, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Unknown, healthOk = false))
+    assertEquals(EmptyChatState.NotReady, state(loading = false, ChatHistoryAccess.Loaded, healthOk = false))
   }
 
   @Test
@@ -252,36 +197,33 @@ class ChatScreenTest {
   }
 
   @Test
-  fun headerProjectLabelComesOnlyFromTheMatchingCatalogSession() {
-    val matching =
-      SessionCatalogEntry(
-        catalogId = "codex",
-        hostId = "local",
-        threadId = "thread-1",
-        cwd = "/root/openclaw",
-        status = "idle",
-        archived = false,
-        sessionKey = "agent:main:thread-1",
-        canContinue = true,
+  fun openHeaderMenuKeepsRowLayoutSteadyWhileUpdatingLiveActions() {
+    var ran = ""
+    val staleContextIcon: @androidx.compose.runtime.Composable () -> Unit = {}
+    val liveContextIcon: @androidx.compose.runtime.Composable () -> Unit = {}
+    val opened =
+      listOf(
+        FoldAwareMenuItem("new-chat", "New chat", { ran = "stale" }, enabled = false),
+        FoldAwareMenuItem("pin", "Pin", { ran = "pin" }),
+        FoldAwareMenuItem("context", "Context", { ran = "ctx-stale" }, iconContent = staleContextIcon),
+        FoldAwareMenuItem("jump", "Jump to latest", { ran = "jump" }),
       )
-    val catalog =
-      SessionCatalog(
-        id = "codex",
-        label = "Codex",
-        hosts =
-          listOf(
-            SessionCatalogHost(
-              hostId = "local",
-              label = "Local",
-              connected = true,
-              sessions = listOf(matching),
-            ),
-          ),
+    val latest =
+      listOf(
+        FoldAwareMenuItem("new-chat", "New chat", { ran = "live" }, enabled = true),
+        FoldAwareMenuItem("pin", "Unpin", { ran = "unpin" }),
+        FoldAwareMenuItem("context", "Context", { ran = "ctx-live" }, iconContent = liveContextIcon),
+        FoldAwareMenuItem("archive", "Archive", {}),
       )
-
-    assertEquals("openclaw", chatHeaderProjectLabel("agent:main:thread-1", listOf(catalog)))
-    assertNull(chatHeaderProjectLabel("agent:main:other", listOf(catalog)))
-    assertNull(chatHeaderProjectLabel("", listOf(catalog)))
+    val stabilized = stabilizeChatHeaderMenuItems(opened, latest)
+    assertEquals(listOf("new-chat", "pin", "context", "jump"), stabilized.map { it.id })
+    assertEquals(listOf("New chat", "Pin", "Context", "Jump to latest"), stabilized.map { it.label })
+    assertEquals(listOf(true, false, true, false), stabilized.map { it.enabled })
+    assertEquals(liveContextIcon, stabilized[2].iconContent)
+    stabilized[0].onClick()
+    assertEquals("live", ran)
+    stabilized[1].onClick()
+    assertEquals("live", ran)
   }
 }
 

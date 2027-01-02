@@ -109,7 +109,7 @@ function SystemsSidebarContent(props: SystemsSidebarProps) {
     </Show>
   );
 }
-function SystemsInventory(props: { controller: Systems }) {
+export function SystemsInventory(props: { controller: Systems; inPage?: boolean }) {
   const menuId = createUniqueId();
   const controller = () => props.controller;
   const inventoryRead = createSystemsRead(() => controller().inventoryRead);
@@ -323,7 +323,10 @@ function SystemsInventory(props: { controller: Systems }) {
     </Show>
   );
   return (
-    <section class="systems-sidebar" aria-label={t("systems.inventory")}>
+    <section
+      class={["systems-sidebar", { "systems-sidebar--page": props.inPage }]}
+      aria-label={t("systems.inventory")}
+    >
       <div class="systems-filter">
         <span aria-hidden="true">
           <Icon name="search" />
@@ -381,15 +384,16 @@ function SystemsInventory(props: { controller: Systems }) {
         class="systems-sidebar__list"
         aria-busy={inventoryRead.pending() ? "true" : "false"}
       >
-        {inventoryRead.pending() && !controller().state.inventory ? (
-          <p class="systems-sidebar__empty" role="status">
-            {t("systems.loading")}
-          </p>
-        ) : null}
-        <Show when={controller().state.inventory !== null}>
+        <Show
+          when={
+            !props.inPage &&
+            (controller().state.inventory || inventoryRead.pending() || controller().connecting())
+          }
+        >
           <button
             class="systems-machine systems-machine--overview systems-focus"
             type="button"
+            disabled={!controller().state.inventory}
             aria-pressed={controller().state.selectedId === SYSTEMS_OVERVIEW_ID ? "true" : "false"}
             onClick={() => controller().select(SYSTEMS_OVERVIEW_ID)}
           >
@@ -398,7 +402,9 @@ function SystemsInventory(props: { controller: Systems }) {
             </span>
             <span class="systems-machine__text sidebar-recent-session__text">
               <span class="systems-machine__name text-ellipsis">{t("systems.overview")}</span>
-              <span class="systems-machine__meta text-ellipsis">{fleetSummary()}</span>
+              <span class="systems-machine__meta text-ellipsis" role="status">
+                {controller().state.inventory ? fleetSummary() : t("systems.loading")}
+              </span>
             </span>
           </button>
         </Show>

@@ -24,7 +24,11 @@ extension OpenClawChatViewModel {
         return "Default: \(defaultModelID)"
     }
 
-    func invalidateModelChoices() {
+    func invalidateModelChoices(awaitingRefresh: Bool = false) {
+        #if os(iOS)
+        self.refreshingConfirmedModel = false
+        self.isAwaitingModelCatalog = awaitingRefresh
+        #endif
         self.nextModelCatalogRequestID &+= 1
         self.presentationModelCatalogRequest?.task.cancel()
         self.presentationModelCatalogRequest = nil
@@ -64,7 +68,32 @@ extension OpenClawChatViewModel {
         return task
     }
 
+    #if os(iOS)
+    var showsSavedModelName: Bool {
+        !self.hasAppliedLiveSessions && !self.isAwaitingModelCatalog &&
+            self.selectedModelChoice(for: self.activeSessionEntry()) != nil
+    }
+
+    func restoreSavedModelName() {
+        guard !self.hasAppliedLiveSessions, !self.isAwaitingModelCatalog, !self.isUpdatingSessionSettings
+        else { return }
+        if self.modelChoices.isEmpty, let key = self.modelCatalogCacheKey,
+           let saved = ChatModelCatalogCache.load(key)
+        {
+            self.modelChoices = saved
+        }
+        guard !self.modelChoices.isEmpty else { return }
+        self.syncSelectedModel()
+        self.syncThinkingLevelOptions()
+    }
+    #endif
+
     func fetchModels(sessionSnapshot: SessionSnapshot? = nil) async {
+        #if os(iOS)
+        if let sessionSnapshot, !self.isCurrentSession(sessionSnapshot) { return }
+        self.presentationModelCatalogRequest?.task.cancel()
+        self.presentationModelCatalogRequest = nil
+        #endif
         self.nextModelCatalogRequestID &+= 1
         await self.fetchModels(
             session: sessionSnapshot ?? self.currentSessionSnapshot(),
@@ -72,6 +101,18 @@ extension OpenClawChatViewModel {
     }
 
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
+        #if os(iOS)
+        if self.isLoading, !self.refreshingConfirmedModel, self.isWaitingForComposerModelName,
+           requestID == self.nextModelCatalogRequestID
+        {
+            self.isAwaitingModelCatalog = true
+        }
+        defer {
+            if self.isAwaitingModelCatalog, requestID == self.nextModelCatalogRequestID {
+                self.isAwaitingModelCatalog = false
+            }
+        }
+        #endif
         let target = self.currentModelPatchTarget()
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
         // Show the last list this server sent at once; the answer below replaces it if it changed.
@@ -79,7 +120,9 @@ extension OpenClawChatViewModel {
         self.loadModelFavoritesIfNeeded()
         if self.modelChoices.isEmpty, let cacheKey, let cached = ChatModelCatalogCache.load(cacheKey) {
             self.modelChoices = cached
-            self.syncSelectedModel()
+            if self.inFlightSettingsPatchCountsByTarget[target] == nil {
+                self.syncSelectedModel()
+            }
             self.syncThinkingLevelOptions()
         }
         do {
@@ -139,18 +182,26 @@ extension OpenClawChatViewModel {
             return nil
         }
         guard self.isCurrentSession(session) else { return nil }
-        return OpenClawChatModelSignInContext(
-            agentID: context.agentID,
-            canRemoveSignIn: context.canRemoveSignIn,
-            canStartSignIn: context.canStartSignIn,
-            canSetAPIKey: context.canSetAPIKey,
-            canCheckConnection: context.canCheckConnection,
-            request: context.request,
-            isCurrent: { [weak self] in
-                guard let self, self.isCurrentSession(session) else { return false }
-                let current = await context.isCurrent()
-                return current && self.isCurrentSession(session)
-            })
+        return self.modelSignInContext(context, in: session)
+    }
+
+    private func modelSignInContext(
+        _ context: OpenClawChatModelSignInContext,
+        in session: SessionSnapshot) -> OpenClawChatModelSignInContext
+    {
+        var bound = context
+        bound.isCurrent = { [weak self] in
+            guard let self, self.isCurrentSession(session) else { return false }
+            let current = await context.isCurrent()
+            return current && self.isCurrentSession(session)
+        }
+        bound.reconnect = { [weak self] in
+            let next = await context.reconnect()
+            guard let self, self.isCurrentSession(session) else { return .replaced }
+            guard case let .ready(context) = next else { return next }
+            return .ready(self.modelSignInContext(context, in: session))
+        }
+        return bound
     }
 
     public func refreshModelSignIn() async {
@@ -206,7 +257,7 @@ extension OpenClawChatViewModel {
     var composerModelChoicesLocked: Bool {
         #if os(iOS)
         // A pick saves in the background: nothing waits for the previous save.
-        return !self.composerModelMutationAvailable || !self.showsModelPicker
+        return !self.composerModelMutationAvailable || !self.showsModelPicker || self.modelCatalogInvalidated
         #else
         return !self.composerModelMutationAvailable || self.isUpdatingSessionSettings
         #endif
@@ -252,6 +303,9 @@ extension OpenClawChatViewModel {
     }
 
     public var selectedModelUnavailableReason: OpenClawChatModelUnavailableReason? {
+        #if os(iOS)
+        if self.isWaitingForComposerModelName { return nil }
+        #endif
         guard self.modelAvailabilityIsSessionScoped,
               let selectedKey = self.selectedModelAvailabilityKey()
         else { return nil }
@@ -438,11 +492,16 @@ extension OpenClawChatViewModel {
     }
 
     #if os(iOS)
-    /// On first load, show a cached name immediately, but never paint a provisional raw ID.
-    /// An empty or failed catalog still gets the usual label, including on background refresh.
     var isWaitingForComposerModelName: Bool {
-        self.isLoading && !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
-            self.selectedModelChoice(for: self.currentSessionEntry()) == nil
+        if self.isAwaitingModelCatalog { return true }
+        guard self.isLoading || self.showsLatestRowsOnly else { return false }
+        if self.showsSavedModelName { return false }
+        let hasModelName = self.selectedModelChoice(for: self.activeSessionEntry()) != nil
+        guard self.hasCurrentSessionMetadata || self.historyModelMetadataGeneration == self.sessionMetadataGeneration
+        else {
+            return !self.refreshingConfirmedModel || !hasModelName
+        }
+        return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil && !hasModelName
     }
     #endif
 
@@ -482,9 +541,16 @@ extension OpenClawChatViewModel {
         guard let resolvedID else { return "Default" }
         #endif
         guard let choice = self.modelChoice(modelID: resolvedID, provider: nil) else {
-            return resolvedID.split(separator: "/").last.map(String.init) ?? resolvedID
+            #if os(iOS)
+            let ref = self.composerInlineModelRef
+            return ChatModelDisplayName.name(
+                ref?.modelID ?? resolvedID, provider: ref?.provider, choices: self.modelChoices)
+            #else
+            return ChatModelDisplayName.bareID(resolvedID)
+            #endif
         }
-        return Self.shortModelLabel(name: choice.name, provider: choice.provider, modelID: choice.modelID)
+        return Self.shortModelLabel(
+            name: choice.name, provider: choice.provider, modelID: choice.modelID, choices: self.modelChoices)
     }
 
     #if os(iOS)
@@ -503,14 +569,18 @@ extension OpenClawChatViewModel {
     }
     #endif
 
-    /// Catalog name without a repeated provider, like web `formatModelLabel`
-    /// (ui/src/pages/chat/components/chat-model-picker-options.ts:92-110, provider-icon-data.ts:174-180).
-    /// Catalog rows without a real name fall back to the bare model id.
-    nonisolated static func shortModelLabel(name: String, provider: String, modelID: String) -> String {
-        let bareID = modelID.split(separator: "/").last.map(String.init) ?? modelID
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != modelID, trimmed != bareID, trimmed != "\(provider)/\(bareID)" else {
-            return bareID
+    nonisolated static func shortModelLabel(
+        name: String,
+        provider: String,
+        modelID: String,
+        choices: [OpenClawChatModelChoice]) -> String
+    {
+        guard let trimmed = ChatModelDisplayName.catalogName(name, id: modelID, provider: provider) else {
+            #if os(iOS)
+            return ChatModelDisplayName.name(modelID, provider: provider, choices: choices)
+            #else
+            return ChatModelDisplayName.bareID(modelID)
+            #endif
         }
         let providerLabel = provider
             .split(whereSeparator: { $0 == "-" || $0 == "_" })

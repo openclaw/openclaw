@@ -106,6 +106,7 @@
       "cliDescription": "MiniMax API key"
     }
   ],
+  "providerUsageProfileTypes": { "minimax": ["api_key", "oauth"] },
   "contracts": {
     "speechProviders": ["minimax"],
     "mediaUnderstandingProviders": ["minimax", "minimax-portal"],

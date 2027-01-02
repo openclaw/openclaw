@@ -58,6 +58,99 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       progressText,
     });
   }
+  it.each(["redact", "cancel", "cancel-payload", "stale", "send-failure"] as const)(
+    "preserves question delivery policy for %s context",
+    async (scenario) => {
+      const context = "Decision detail: fixture-private-marker";
+      const question = "Should I continue?";
+      const final = "Finished: fixture-private-marker";
+      if (scenario === "redact" || scenario === "cancel-payload") {
+        installHook({
+          hookName: "reply_payload_sending",
+          handler: ({ payload }: PluginHookReplyPayloadSendingEvent) =>
+            scenario === "cancel-payload"
+              ? payload.text === context
+                ? { cancel: true }
+                : undefined
+              : {
+                  payload: {
+                    ...payload,
+                    text: payload.text?.replaceAll("fixture-private-marker", "filtered"),
+                  },
+                },
+        });
+      } else if (scenario === "cancel") {
+        installHook({
+          hookName: "message_sending",
+          handler: ({ content }: { content: string }) =>
+            content === context ? { cancel: true } : undefined,
+        });
+      } else if (scenario === "send-failure") {
+        http.respondToCall = (call) =>
+          call.method === "sendMessage" && call.fields.text === context
+            ? { error_code: 400, description: "Bad Request: explanation rejected" }
+            : undefined;
+      }
+      await produce(
+        async ({ dispatcher, replyOptions }) => {
+          await replyOptions?.onAssistantMessageStart?.();
+          await emitPreamble(replyOptions, context);
+          if (scenario === "stale") {
+            await tool(replyOptions, "read", "earlier-lookup");
+            await replyOptions?.onAssistantMessageStart?.();
+          }
+          dispatcher.sendToolResult({
+            text: question,
+            channelData: {
+              askUser: { questionId: "ask_0123456789abcdef0123456789abcdef" },
+              telegram: { buttons: [[{ text: "Continue", callback_data: "continue" }]] },
+            },
+          });
+          await dispatcher.waitForIdle();
+          dispatcher.sendFinalReply({ text: final });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+        { mode: "off", allowErrors: scenario === "send-failure" },
+      );
+      expect(http.texts()).toContain(question);
+      if (scenario === "redact") {
+        expect(JSON.stringify(acceptedCalls)).not.toContain("fixture-private-marker");
+        expect(http.texts()).toEqual(["Decision detail: filtered", question, "Finished: filtered"]);
+      } else {
+        expect(http.texts()).toEqual([question, final]);
+      }
+    },
+  );
+  it("keeps one question explanation when verbose progress owns commentary without previews", async () => {
+    const context = "Decision detail: continue with the proposal.";
+    const question = "Should I continue?";
+    const final = "Decision complete.";
+    installHook({
+      hookName: "reply_payload_sending",
+      handler: ({ payload }: PluginHookReplyPayloadSendingEvent) => ({ payload }),
+    });
+    await produce(
+      async ({ dispatcher, replyOptions }) => {
+        await replyOptions?.onVerboseProgressVisibilityAsync?.(async () => true);
+        await replyOptions?.onAssistantMessageStart?.();
+        await emitPreamble(replyOptions, context);
+        dispatcher.sendToolResult({ text: `💬 ${context}` });
+        await dispatcher.waitForIdle();
+        dispatcher.sendToolResult({
+          text: question,
+          channelData: {
+            askUser: { questionId: "ask_0123456789abcdef0123456789abcdef" },
+            telegram: { buttons: [[{ text: "Continue", callback_data: "continue" }]] },
+          },
+        });
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply({ text: final });
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+      { mode: "progress" },
+    );
+    expect(http.texts()).toEqual([expect.stringContaining(context), question, final]);
+  });
   function tool(
     options: Parameters<typeof emitToolStart>[0],
     name: string,
@@ -133,6 +226,52 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(http.texts()).toEqual([first + second, "Session ids resolved."]);
   });
 
+  it("accepts newer reply text while a visible draft edit is in flight", async () => {
+    const first = "This answer has enough text to show an initial preview.";
+    const second = `${first} Another sentence arrives.`;
+    const final = `${second} The answer is complete.`;
+    const editArrived = createDeferred<void>();
+    const releaseEdit = createDeferred<void>();
+    let previewId: number | undefined;
+    await runTurn(
+      async (options) => {
+        const onPartialReply = options?.onPartialReply;
+        if (!onPartialReply) {
+          throw new Error("Expected a partial reply callback");
+        }
+        await onPartialReply({ text: first });
+        await http.waitForMethod("sendMessage");
+        [previewId] = visibleMessages.keys();
+        expect(visibleMarkup.get(previewId!)).toMatchObject({
+          inline_keyboard: [[{ callback_data: "tgstop" }]],
+        });
+        http.holdNextCall = {
+          predicate: (call) => call.method === "editMessageText",
+          arrived: editArrived,
+          release: releaseEdit,
+        };
+        const part = Promise.resolve(onPartialReply({ text: second }));
+        let latestSettled = false;
+        let latest: Promise<unknown> | undefined;
+        try {
+          await editArrived.promise;
+          latest = Promise.resolve(onPartialReply({ text: final })).then(() => {
+            latestSettled = true;
+          });
+          await vi.waitFor(() => expect(latestSettled).toBe(true));
+        } finally {
+          releaseEdit.resolve();
+          await Promise.allSettled([part, latest]);
+        }
+      },
+      { finalReply: { text: final } },
+    );
+    expect(sends()).toHaveLength(1);
+    expect(http.texts()).toEqual([final]);
+    expect([...visibleMessages.keys()]).toEqual([previewId]);
+    expect(JSON.stringify(visibleMarkup.get(previewId!) ?? null)).not.toContain('"tgstop"');
+  });
+
   it("ends Stop on a moved message when the run fails before replacing it", async () => {
     let movedMessageId = 0;
     await dispatchProgressTurn(
@@ -155,6 +294,71 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(movedMessageId).toBeGreaterThan(0);
     expect(liveTelegramStopButtons.size).toBe(0);
   });
+
+  it.each(["final", "stop"] as const)(
+    "uses a single live partial preview across tools and commentary until %s",
+    async (outcome) => {
+      const abort = new AbortController();
+      const commentary = "I will review the findings before moving on to the next check.";
+      const final = "The review is complete. Both checks passed.";
+      let previewId = 0;
+      const expectSingleLivePreview = (text: string) => {
+        expect([...visibleMessages.keys()]).toEqual([previewId]);
+        expect(visibleMessages.get(previewId)).toContain(text);
+        expect([...visibleMarkup.entries()]).toEqual([
+          [previewId, { inline_keyboard: [[{ text: "⏹ Stop", callback_data: "tgstop" }]] }],
+        ]);
+        expect([...liveTelegramStopButtons]).toEqual([`default:123:${previewId}`]);
+      };
+      await runTurn(
+        async (options) => {
+          await tool(options, "exec", "first-tool", "start", { command: "printf first-check" });
+          await http.waitForContaining("first-check", "sendMessage");
+          previewId = [...visibleMessages.keys()][0]!;
+          await vi.waitFor(() => expectSingleLivePreview("first-check"));
+
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: commentary });
+          await http.waitForText(commentary);
+          await vi.waitFor(() => expectSingleLivePreview(commentary));
+
+          await tool(options, "exec", "second-tool", "start", { command: "printf next-check" });
+          await http.waitForContaining("next-check");
+          await vi.waitFor(() => expectSingleLivePreview("next-check"));
+          expect(sends()).toHaveLength(1);
+
+          if (outcome === "stop") {
+            abort.abort();
+            options?.onAgentRunTerminalOutcome?.("aborted");
+            return;
+          }
+          await options?.onAssistantMessageStart?.();
+          await options?.onPartialReply?.({ text: final });
+          await http.waitForText(final);
+          await vi.waitFor(() => expectSingleLivePreview(final));
+        },
+        {
+          toolProgress: true,
+          finalReply: { text: final },
+          turnAdoptionLifecycle: { abortSignal: abort.signal, onAdopted: () => undefined },
+        },
+      );
+      expect(sends()).toHaveLength(1);
+      expect([...visibleMessages.keys()]).toEqual([previewId]);
+      if (outcome === "final") {
+        expect(http.texts()).toEqual([final]);
+      } else {
+        expect(visibleMessages.get(previewId)).toContain("next-check");
+        expect(http.texts()).not.toContain(final);
+      }
+      expect([...visibleMarkup.values()]).not.toContainEqual(
+        expect.objectContaining({
+          inline_keyboard: [[expect.objectContaining({ callback_data: "tgstop" })]],
+        }),
+      );
+      expect(liveTelegramStopButtons.has(`default:123:${previewId}`)).toBe(false);
+    },
+  );
 
   it("keeps the same preview after one HTTP 502 edit failure", async () => {
     const initial = "The initial answer is visible while the remaining work completes.";

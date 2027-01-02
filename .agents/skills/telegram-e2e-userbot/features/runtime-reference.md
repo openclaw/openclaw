@@ -4,6 +4,15 @@ Read this file only for a non-default backend, manual driver operation, event
 interpretation, persistent fixtures, forum topics, or a failed run. The primary proof sequence stays in
 [`SKILL.md`](../SKILL.md).
 
+## Release candidates
+
+Run `scripts/user-driver.mjs` with Node. The dedicated release workflow runs
+the frozen candidate's CLI against the trusted checkout's skill. Candidates
+such as `v2026.12.27` check for `scripts/user-driver.py` and start it with
+`python3`. That entry point replaces itself with the adjacent Node driver.
+Only those frozen callers need Python. Remove the launcher and its workflow
+test once every supported candidate selects the Node driver directly.
+
 ## Published-driver topic-binding upgrade
 
 The npm Telegram lane's standalone `telegram-published-upgrade-bindings` selector
@@ -26,8 +35,8 @@ node .agents/skills/telegram-e2e-userbot/scripts/run-published-upgrade-user-e2e.
 Use the exact published version selected by the workflow. Before leasing, the
 command verifies the installed baseline, reads the candidate's build identity
 and nine reached runtime artifacts without executing package code, and prepares
-the pinned TDLib through the maintained loader. It uses existing Python 3 and
-the driver's standard-library implementation, without `uv` or a source build.
+the pinned TDLib through the skill's Node loader. The baseline and candidate
+use the same prepared driver and recorder.
 
 One maintained credential/run scope owns fixture setup, the proxy, recorder,
 mock provider, installed Gateway children, and updater. The published baseline
@@ -167,6 +176,10 @@ The direct driver also accepts `send --forum-topic-id <id>`. TDLib 1.8.71 uses
 `messageTopicThread`. Inspect `topicType` and `topicId` on both the sent message
 and the SUT reply. A reply in the general topic does not prove topic routing.
 
+If a send falls inside the recording window but readiness or a parent action
+uses up the remaining time, the recorder reports `not-sent` and stops the
+scenario. A send scheduled outside the window stays unsent.
+
 A send confirmation failure stops later scenario actions in both the recorder
 and Node runner. The uncertain send is never retried. Passive Telegram recording
 continues to the original deadline, preserving late updates and the failed
@@ -243,6 +256,18 @@ node "$TELEGRAM_E2E_SKILL_DIR/scripts/run-mock-sut-user-e2e.mjs" \
 
 ## Evidence model
 
+Use `record` with a chat, duration and record path. It keeps fresh updates
+for the selected chat that arrive during startup. The two-second allowance
+for older messages starts when the listener attaches. Recording duration
+and scheduled actions start when chat selection finishes. Direct sends, recording
+sends and timed text or photo sends work without a bot ID. Without a saved
+ID or `--sut-user-id`, events have `isSut: false` and bot totals stay empty.
+
+Set a numeric bot ID before recording clicks, replies to or from the bot,
+private peer checks or forwarding. For `wait` and `probe`, pass `--from-bot`
+or save the bot ID or username. The driver resolves a username to a private
+chat and matches replies by numeric sender ID.
+
 Each recognized event keeps its raw TDLib update in NDJSON. The summary adds a
 normalized timeline:
 
@@ -284,34 +309,61 @@ stops cleanup; a matching numeric projection cannot override that failure.
 
 ## Manual driver operation
 
-The routine runner supplies all state through one Convex lease. Use low-level
-commands only inside runner-owned credential state:
+The Mantis trusted harness checks TDLib before taking a lease. Install the
+copied skill's locked native packages once. The offline probe then runs from
+any working directory.
 
-```bash
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" doctor --json
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" status --json
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" chats --json
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" send --text '/status@{sut}'
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" transcript --limit 20
-uv run --no-project --no-config --python ">=3.12" python -B "$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.py" probe \
-  --text '@{sut} Reply exactly: USER-E2E-{run}' --expect USER-E2E-
+```sh
+(cd "$TELEGRAM_E2E_SKILL_DIR/runtime" && npm ci --include=optional --ignore-scripts --no-audit --no-fund)
+node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-tdlib.mjs" --json
 ```
 
-The leased credential supplies the group id, SUT token and identity, tester id,
-TDLib configuration, and authorized session. Credential state lives in a
-private runner directory. The restored credential's `driverEnv` confines HOME,
-temporary files, UV/Python caches, and TDLib downloads to its `runtime/` subtree.
-Pass that environment to manual commands too. The maintained UV invocation runs
-the standard-library driver with an existing Python 3.12+ interpreter; it does
-not create an inline-script virtual environment or download Python. That avoids
-the virtual-environment launcher's `realpath` access to shared temporary
-ancestors under filesystem confinement. Keep the confinement policy intact.
-Prepare TDLib before leasing and select that read-only binary with
-`TELEGRAM_USER_DRIVER_TDLIB_PATH` when using a confined live runner.
+The offline probe prints the selected library path and version. Mantis always
+checks the packaged library against the lock. Keep the runtime readable for
+the entire run. A successful probe confirms loading only.
 
-`TELEGRAM_USER_DRIVER_TDLIB_PATH` selects a deliberate custom TDLib build.
-`login --qr` is an owner-repair action for a session that cannot be restored; it
-is not a routine maintainer step.
+For a local build, set `TELEGRAM_USER_DRIVER_TDLIB_PATH` to a readable TDLib
+library before starting QA. Relative paths resolve from the launch directory.
+You can also save `tdlibPath` in your local driver config. The explicit path
+wins, followed by a supplied read-only host cache, the saved setting, an
+existing matching archive cache, and the packaged build. QA passes the path
+it verified to the worker before switching to a private HOME. A broker
+archive cannot select executable code. Restart the driver to change builds.
+
+Use low-level commands only with the restored credential's `driverEnv` and
+within its lease. The runner supplies the SUT bot, tester identity, encrypted
+TDLib database and test chat. It keeps HOME, temporary files, Node's compile
+cache and XDG state under the run's private `runtime/` directory. Keep that
+confinement intact.
+
+```bash
+driver="$TELEGRAM_E2E_SKILL_DIR/scripts/user-driver.mjs"
+node "$driver" doctor --json
+node "$driver" status --json
+node "$driver" chats --json
+node "$driver" transcript --limit 20
+```
+
+For an authorized test send, choose the action that matches the scenario.
+`probe` sends a message and waits for a matching reply. `wait` only observes.
+Set `marker` to the expected text. For photos, set `first` and `second` to
+fixture paths. Pass one `--photo` per image for a single photo or an album
+of up to ten.
+
+```bash
+node "$driver" send --text '/status@{sut}'
+node "$driver" probe --text '@{sut} Reply exactly USER-E2E-{run}' --expect USER-E2E-
+node "$driver" wait --expect "$marker" --timeout-ms 30000
+node "$driver" send --photo "$first" --photo "$second" --caption "$marker"
+```
+
+If the saved session is signed out, stop the proof and report the credential
+for repair. Only the credential owner should use `node "$driver" login --qr`
+outside a run, in a private interactive terminal with `qrencode` installed.
+Use the existing Test Server configuration and scan with the expected tester.
+If Telegram asks for a password, enter it at the hidden terminal prompt.
+Ctrl-C cancels the attempt. The driver verifies that identity before updating the saved display name.
+It does not create accounts or publish credentials.
 
 ## Retained-run recovery
 
@@ -346,6 +398,16 @@ Threaded Mode off, and removes confirmed run-owned forums, groups, and credentia
 state before releasing it. `release` handles a retained broker receipt only after
 credential state is gone. A rejected revalidation is a real authority stop; never
 use the saved session directly after it.
+
+Recovery probes the installed TDLib build or the operator’s explicit
+`TELEGRAM_USER_DRIVER_TDLIB_PATH`. It ignores paths in retained session settings.
+For an interrupted published upgrade, use the original private proof directory’s
+`tmp` as the temporary root. Keep the fixture and cleanup receipts beside it.
+Once the receipts confirm deletion of the owned forum or revocation of the run’s
+messages, `cleanup` can finish the broker release without repeating Telegram
+operations. The private lease receipt keeps the test user and bot IDs so the same
+owner can resume if local credential removal stops halfway. Missing or
+contradictory evidence keeps the lease for reconciliation.
 
 These commands are conveniences, not the limit of agent recovery. Adapt the
 harness under the revalidated lease when more inspection is needed. For an
@@ -414,7 +476,7 @@ not the model.
 - Uploaded QA artifacts are not private. Retain raw identities only in memory; export run-local labels and measured relationships. Export bounded, metadata-free trees only for marker-correlated synthetic fixtures, and counts/types only for unmatched observations.
 - Serve-mode observations stay within the selected chat and fetch incomplete content with `getFullRichMessage` using the observing account's chat/message pair before emitting a complete snapshot. Intervening updates remain queued; the response has no revision token, so this is not a revision-perfect historical snapshot. Raw recording and transcript normalization preserve the original partial content instead of fetching or relabeling it.
 - TDLib replays cached updates after connect; judge only events after the run's sent action.
-- The driver pins `@prebuilt-tdlib` `0.1008071.0`, which reports TDLib `1.8.71` (rich-message quotes need its `inputTextQuote.rich_texts`). A credential records the TDLib that created its session; readiness accepts that version or newer, since TDLib migrates a session database forward and each run uses a scratch copy.
+- The copied skill’s `runtime/package-lock.json` pins `@prebuilt-tdlib` `0.1008071.0` for the pre-lease probe and the driver's archive cache, which reports TDLib `1.8.71` (rich-message quotes need its `inputTextQuote.rich_texts`). A credential records the TDLib that created its session; readiness accepts that version or newer, since TDLib migrates a session database forward and each run uses a scratch copy.
 - TDLib 1.8.6 and later take the existing base64 database key in `setTdlibParameters`; re-encoding changes the key.
 - Credential readiness calls `https://api.telegram.org/bot<TOKEN>/test/<method>` directly; the standalone doctor never starts a local adapter. The full SUT still uses the loopback adapter because OpenClaw does not expose grammY's Test Server option. That adapter also owns scenario hold/reject controls; Gateway health checks and the mock provider still need local HTTP access. Do not bypass host egress policy to run them.
 - Broker calls time out after 15 seconds. A failed heartbeat fences the runner before later actions and stops an active probe.

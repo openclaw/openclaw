@@ -52,6 +52,7 @@ export type SessionEntryPatchCommit = SessionEntryPatchWriteIntent & {
   shouldCommitIf?: SessionEntryPatchGuard["shouldCommitIf"];
   conversation?: SessionEntryPatchGuard["conversation"];
   sources?: SessionSourcePredicate[];
+  sourceWriteKeys?: readonly string[];
   ensureIdentitySource?: Omit<SessionSourceTransactionGrant, "assertCurrent">;
 };
 

@@ -1,7 +1,7 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { withContainerEnvFile } from "../../infra/container-env-file.js";
 import { markOpenClawExecEnv } from "../../infra/openclaw-exec-env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveSandboxMemoryFlags } from "./config-contract.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { ensureContainerImage } from "./container-image.js";
@@ -17,13 +17,6 @@ import { validateSandboxSecurity } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 const log = createSubsystemLogger("docker");
-
-function normalizeDockerLimit(value?: string | number) {
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? String(value) : undefined;
-  }
-  return normalizeOptionalString(value);
-}
 
 function normalizeFiniteDockerNumber(value: unknown, min: number): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(min, value) : undefined;
@@ -138,11 +131,10 @@ export function buildSandboxCreateArgs(params: {
   if (pidsLimit !== undefined && pidsLimit > 0) {
     args.push("--pids-limit", String(pidsLimit));
   }
-  const memory = normalizeDockerLimit(params.cfg.memory);
+  const { memory, memorySwap } = resolveSandboxMemoryFlags(params.cfg);
   if (memory) {
     args.push("--memory", memory);
   }
-  const memorySwap = normalizeDockerLimit(params.cfg.memorySwap);
   if (memorySwap) {
     args.push("--memory-swap", memorySwap);
   }

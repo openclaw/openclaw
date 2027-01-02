@@ -2,7 +2,6 @@ import {
   runAgentHarnessAfterCompactionHook,
   runAgentHarnessBeforeCompactionHook,
   projectProgressCardChannelUpdate,
-  type AgentMessage,
   type AgentHarnessUserInputQuestion,
   type BeforeToolCallFailureDisposition,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -13,7 +12,6 @@ import {
   shouldClearTerminalPresentationForNativeItem,
 } from "./event-projector-items.js";
 import { CodexTurnProjection, type CodexAppServerToolTelemetry } from "./event-projector-result.js";
-import { buildCodexSteeringMessagesSnapshot } from "./event-projector-snapshot.js";
 import type { CodexToolProgressProjection } from "./event-projector-tool-progress.js";
 import {
   extractRawResponseItemText,
@@ -44,6 +42,14 @@ const RAW_TOOL_ITEM_PHASE: Record<string, "started" | "completed"> = {
   custom_tool_call_output: "completed",
   tool_search_output: "completed",
 };
+
+function isAnswerItem(item: JsonObject | CodexThreadItem): boolean {
+  return (
+    (item.type === "agentMessage" || readString(item, "role") === "assistant") &&
+    readString(item, "phase") !== "commentary" &&
+    readString(item, "delivery") !== "async"
+  );
+}
 
 export class CodexAppServerEventProjector extends CodexTurnProjection {
   private readonly compactionProgress = new Map<string, "open" | "closed">();
@@ -90,25 +96,6 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   recordMcpToolCallReceipt(notification: CodexPreparedServerNotification): void {
     if (!this.projectionClosed) {
       this.nativeToolLifecycleProjector.recordMcpToolCallReceipt(notification);
-    }
-  }
-
-  buildSteeringTranscriptPrefix(): AgentMessage[] {
-    return buildCodexSteeringMessagesSnapshot({
-      runParams: this.params,
-      turnId: this.turnId,
-      upstreamUserText: this.options.upstreamUserText,
-      completedItemIds: this.completedItemIds,
-      reasoningMessages: this.reasoningProjection.collectMessages(true),
-      assistantProjection: this.assistantProjection,
-      toolMessages: this.toolTranscriptProjection.transcriptMessages,
-    });
-  }
-
-  markSteeringTranscriptMessagePersisted(mirrorIdentity: string): void {
-    const prefix = `${this.turnId}:assistant:`;
-    if (mirrorIdentity.startsWith(prefix)) {
-      this.assistantProjection.markSteeringMessagePersisted(mirrorIdentity.slice(prefix.length));
     }
   }
 
@@ -169,6 +156,9 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       notification.method !== "item/autoApprovalReview/completed"
     ) {
       this.eventProjection.flushPendingGuardianWarning();
+    }
+    if (this.startsNewItem(notification.method, params.item)) {
+      this.saveAnswers();
     }
     this.diagnostics.recordNotification(notification, params);
     this.nativeToolLifecycleProjector.handleNotification(notification);
@@ -327,6 +317,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     arguments?: JsonValue;
     hideFromChannelProgress?: boolean;
   }): void {
+    this.saveAnswers();
     this.toolSearchEvidenceProjection?.recordDynamicToolCall(params);
     this.toolTranscriptProjection.recordToolCall({
       id: params.callId,
@@ -396,6 +387,25 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
 
   private isCompactionProjectionActive(): boolean {
     return !this.projectionClosed && !this.aborted && !this.options.runAbortSignal?.aborted;
+  }
+
+  private startsNewItem(method: string, item: JsonValue | undefined): boolean {
+    if (!isJsonObject(item)) {
+      return false;
+    }
+    const type = readString(item, "type") ?? "";
+    if (method === "rawResponseItem/completed") {
+      return type === "message" ? !isAnswerItem(item) : RAW_TOOL_ITEM_PHASE[type] === "started";
+    }
+    if (type === "agentMessage") {
+      return !isAnswerItem(item);
+    }
+    const itemId = readString(item, "id");
+    return (
+      (method === "item/started" || method === "item/completed") &&
+      itemId !== undefined &&
+      !this.observedItemIds.has(itemId)
+    );
   }
 
   private async handleItemStarted(params: JsonObject): Promise<void> {
@@ -612,11 +622,16 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     if (lastToolItem?.type !== "dynamicToolCall") {
       this.nativeToolLifecycleProjector.clearTerminalPresentationForNativeItem(lastToolItem);
     }
+    const later = new Set(turnItems.map(({ id }) => id));
     for (const item of turnItems) {
+      later.delete(item.id);
       if (!this.asyncDeliveryProjection.allows(item)) {
         continue;
       }
       this.diagnostics.warnUnknownItemStatus(item);
+      if (!isAnswerItem(item)) {
+        this.saveAnswers(false, later);
+      }
       await this.recordCompletedItemContent(item);
       if (this.projectionClosed) {
         return;

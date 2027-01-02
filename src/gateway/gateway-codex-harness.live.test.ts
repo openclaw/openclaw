@@ -59,6 +59,7 @@ import {
 } from "./gateway-cli-backend.live-helpers.js";
 import { requireSuccessfulNativeCommandCompactionEvidence } from "./gateway-codex-harness.command-evidence.live-helpers.js";
 import {
+  resolveNativeTakeoverModel,
   runNativeChildTakeoverProbe,
   verifyManagedCodexDelegation,
 } from "./gateway-codex-harness.delegation.live.test-support.js";
@@ -279,7 +280,10 @@ function resolveCodexHarnessThinkingLevel(raw: string | undefined): CodexHarness
   return normalized as CodexHarnessThinkingLevel;
 }
 
-function resolveCodexHarnessExpectedAppServerEffort(modelId: string): string | null {
+function resolveCodexHarnessExpectedAppServerEffort(
+  modelId: string,
+  probe: "ordinary" | "native" = "ordinary",
+): string | null | undefined {
   const configured = process.env.OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT;
   if (configured?.trim()) {
     const expected = resolveCodexHarnessThinkingLevel(configured);
@@ -287,6 +291,9 @@ function resolveCodexHarnessExpectedAppServerEffort(modelId: string): string | n
   }
   const supported = CODEX_HARNESS_SUPPORTED_EFFORTS.get(modelId);
   if (!supported) {
+    if (probe === "native") {
+      return undefined;
+    }
     throw new Error(`set OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT for unknown model ${modelId}`);
   }
   if (CODEX_HARNESS_THINKING === "off") {
@@ -347,6 +354,7 @@ async function subscribeCodexLiveDebugEvents(sessionKey: string): Promise<() => 
 }
 
 async function assertCodexHarnessSessionSelection(params: {
+  nativeTakeover?: boolean;
   client: GatewayClient;
   modelKey: string;
   preserveNativeTurnSettings?: boolean;
@@ -370,9 +378,11 @@ async function assertCodexHarnessSessionSelection(params: {
   expect(row?.modelProvider).toBe(expected.provider);
   expect(row?.model).toBe(expected.modelId);
   expect(row?.agentRuntime?.id).toBe("codex");
-  expect(row?.thinkingLevel).toBe(
-    params.preserveNativeTurnSettings ? undefined : CODEX_HARNESS_THINKING,
-  );
+  if (!params.nativeTakeover) {
+    expect(row?.thinkingLevel).toBe(
+      params.preserveNativeTurnSettings ? undefined : CODEX_HARNESS_THINKING,
+    );
+  }
 }
 
 async function readCodexHarnessSessionUsageFreshness(params: {
@@ -609,6 +619,28 @@ async function requestAgentText(params: {
   return text;
 }
 
+function assertCodexTurnStart(params: {
+  lifecycle: (Record<string, unknown> | undefined)[];
+  modelId: string;
+  sessionKey: string;
+  probe: "native" | "ordinary";
+  preserveNativeTurnSettings?: boolean;
+}) {
+  const start = params.lifecycle.find((data) => data?.phase === "turn_starting");
+  expect(start, `expected an actual Codex app-server turn for ${params.sessionKey}`).toBeDefined();
+  expect(start).toMatchObject({ model: params.modelId });
+  const expectedEffort = resolveCodexHarnessExpectedAppServerEffort(params.modelId, params.probe);
+  if (expectedEffort !== undefined) {
+    expect(start?.effort ?? null).toBe(expectedEffort);
+  }
+  expect(start?.collaborationEffort ?? null).toBe(
+    params.preserveNativeTurnSettings ? null : (start?.effort ?? null),
+  );
+  if (params.probe === "ordinary" && CODEX_HARNESS_FULL_CONTEXT) {
+    expect(start?.serviceTier).toBe("priority");
+  }
+}
+
 function recordCodexAttemptIdentity(params: {
   events: CapturedAgentEvent[];
   runId: string;
@@ -616,27 +648,16 @@ function recordCodexAttemptIdentity(params: {
   sessionKey: string;
 }): void {
   const events = params.events.filter((event) => event.runId === params.runId);
-  const turnStarting = events.find(
-    (event) =>
-      event.stream === "codex_app_server.lifecycle" && event.data?.phase === "turn_starting",
-  );
-  expect(
-    turnStarting,
-    `expected an actual Codex app-server turn for ${params.sessionKey}; events=${JSON.stringify(events)}`,
-  ).toBeDefined();
-  const expectedModel = parseModelKey(
-    process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
-  ).modelId;
-  expect(turnStarting?.data).toMatchObject({ model: expectedModel });
-  const actualEffort = turnStarting?.data?.effort;
-  const actualCollaborationEffort = turnStarting?.data?.collaborationEffort;
-  const expectedEffort = resolveCodexHarnessExpectedAppServerEffort(expectedModel);
-  expect(actualEffort ?? null).toBe(expectedEffort);
-  const expectedCollaborationEffort = params.preserveNativeTurnSettings ? null : expectedEffort;
-  expect(actualCollaborationEffort ?? null).toBe(expectedCollaborationEffort);
-  if (CODEX_HARNESS_FULL_CONTEXT) {
-    expect(turnStarting?.data?.serviceTier).toBe("priority");
-  }
+  assertCodexTurnStart({
+    lifecycle: events
+      .filter((event) => event.stream === "codex_app_server.lifecycle")
+      .map((event) => event.data),
+    modelId: parseModelKey(process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL)
+      .modelId,
+    sessionKey: params.sessionKey,
+    probe: "ordinary",
+    preserveNativeTurnSettings: params.preserveNativeTurnSettings,
+  });
   const threadReady = events.find(
     (event) =>
       event.stream === "codex_app_server.lifecycle" && event.data?.phase === "thread_ready",
@@ -1684,6 +1705,7 @@ async function verifyCodexSubagentProbe(params: {
     const probes = probeReplies.map((expectedReply, index) => ({ expectedReply, index }));
     const spawnResults = await Promise.all(
       probes.map(async (probe) => {
+        const label = `bridge-${randomUUID().slice(0, 8)}`;
         const invoked = await params.client.request<ToolsInvokeResult>(
           "tools.invoke",
           {
@@ -1691,6 +1713,7 @@ async function verifyCodexSubagentProbe(params: {
             sessionKey: params.sessionKey,
             args: {
               task: `Reply exactly ${probe.expectedReply} and nothing else.`,
+              label,
               agentId: "dev",
               thinking: CODEX_HARNESS_THINKING,
               mode: "run",
@@ -1708,7 +1731,7 @@ async function verifyCodexSubagentProbe(params: {
         if (!result) {
           throw new Error(`sessions_spawn returned no result: ${JSON.stringify(invoked)}`);
         }
-        return { expectedReply: probe.expectedReply, index: probe.index, result };
+        return { expectedReply: probe.expectedReply, index: probe.index, label, result };
       }),
     );
     for (const probe of spawnResults) {
@@ -1727,6 +1750,12 @@ async function verifyCodexSubagentProbe(params: {
           `subagent spawn did not return child/run identities: ${JSON.stringify(probe.result)}`,
         );
       }
+      expect(probe.result.label).toBe(probe.label);
+      const resolved = await params.client.request("sessions.resolve", {
+        label: probe.label,
+        spawnedBy: params.sessionKey,
+      });
+      expect(resolved).toMatchObject({ ok: true, key: probe.result.childSessionKey });
     }
     expect(new Set(spawnResults.map((probe) => probe.result.childSessionKey)).size).toBe(
       spawnResults.length,
@@ -2291,7 +2320,12 @@ describeLive("gateway live (Codex harness)", () => {
     "refuses takeover of a native child without displacing its parent or losing earlier results",
     () =>
       runNativeChildTakeoverProbe({
-        modelKey: process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
+        modelKey: resolveNativeTakeoverModel(
+          process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
+        ),
+        assertSessionSelection: (params) =>
+          assertCodexHarnessSessionSelection({ ...params, nativeTakeover: true }),
+        assertTurnStart: (params) => assertCodexTurnStart({ ...params, probe: "native" }),
         authMode: CODEX_HARNESS_AUTH_MODE,
         timeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
         thinking: CODEX_HARNESS_THINKING,
@@ -2924,6 +2958,48 @@ describeLive("gateway live (Codex harness)", () => {
 });
 
 describeDisabled("gateway live (Codex harness disabled)", () => {
+  it.each([undefined, "  ", "off", "high"])(
+    "handles unlisted takeover models with effort %s",
+    (configured) => {
+      vi.stubEnv("OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT", configured);
+      try {
+        const expected = resolveCodexHarnessExpectedAppServerEffort("other-v2", "native");
+        if (configured?.trim()) {
+          expect(expected).toBe(configured === "off" ? null : configured);
+        } else {
+          expect(expected).toBeUndefined();
+          expect(() => resolveCodexHarnessExpectedAppServerEffort("other-v2")).toThrow(
+            "EXPECTED_EFFORT",
+          );
+          expect(resolveCodexHarnessExpectedAppServerEffort("gpt-5.6-sol", "native")).toBe(
+            resolveCodexHarnessExpectedAppServerEffort("gpt-5.6-sol"),
+          );
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("requires matching collaboration effort even for an unlisted takeover model", () => {
+    vi.stubEnv("OPENCLAW_LIVE_CODEX_HARNESS_EXPECTED_EFFORT", undefined);
+    try {
+      const check = (collaborationEffort: string) =>
+        assertCodexTurnStart({
+          lifecycle: [
+            { phase: "turn_starting", model: "other-v2", effort: "low", collaborationEffort },
+          ],
+          modelId: "other-v2",
+          sessionKey: "parent",
+          probe: "native",
+        });
+      check("low");
+      expect(() => check("high")).toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("is opt-in", () => {
     expect(CODEX_HARNESS_LIVE).toBe(false);
   });

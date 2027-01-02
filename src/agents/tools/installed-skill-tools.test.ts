@@ -40,6 +40,27 @@ function skillTools(skills: InstalledSkill[]) {
     load: (id: string, name = "guide") => read.execute(id, { name }),
   };
 }
+
+it("reads a unique skill name case-insensitively and returns its canonical name", async () => {
+  const { load } = skillTools([skill({ name: "ls", reader: async () => "List files" })]);
+  expect((await load("upper", "LS")).details).toMatchObject({ name: "ls", content: "List files" });
+});
+
+it("prefers an exact skill name and rejects ambiguous case variants before reading", async () => {
+  const reader = vi.fn(async () => "Other instructions");
+  const exactReader = vi.fn(async () => "List files");
+  const { load } = skillTools([
+    skill({ name: "Ls", reader }),
+    skill({ name: "ls", reader: exactReader }),
+  ]);
+  await expect(load("ambiguous", "LS")).rejects.toThrow("is not available to this agent");
+  expect(reader).not.toHaveBeenCalled();
+  expect(exactReader).not.toHaveBeenCalled();
+  expect((await load("exact", "ls")).details).toMatchObject({ name: "ls", content: "List files" });
+  expect(exactReader).toHaveBeenCalledOnce();
+  expect(reader).not.toHaveBeenCalled();
+});
+
 it("requires the effective native read tool for body I/O and cached body matches", async () => {
   const reader = vi.fn(async () => "Private canary deployment instructions");
   const { tools, search, read, find } = skillTools([skill({ readSearchContent: reader })]);

@@ -1,5 +1,5 @@
 import { redo, undo } from "@codemirror/commands";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { EditorState, StateEffect, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createRoot } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -16,6 +16,7 @@ import {
 } from "../../lib/composer-input.ts";
 import { createReferenceComposerBinding } from "../../lib/reactive/composer-editor.ts";
 import "../../test-helpers/load-styles.ts";
+import "./components/composer-editor-references.ts";
 import { composerSkillExtension } from "./components/composer-editor-skills.ts";
 
 function fixture(value: string, person = false) {
@@ -72,6 +73,23 @@ it("reveals a fenced session reference when only its opening fence is removed", 
   f.view().dispatch({ changes: { from: fence.from, to: fence.to, insert: "Notes:" } });
   expect(session()?.textContent).toBe("Design notes");
 });
+
+it.each([
+  ["https//", "//", 0, ":"],
+  ["https:/x/", "x/", 1, ""],
+] as const)(
+  "keeps a corrected web address editable after fixing %s",
+  async (scheme, at, remove, insert) => {
+    const f = fixture(`@Alex ${scheme}example.org/?ref=$clawhub#notes`, true);
+    await expect.poll(f.chip).not.toBeNull();
+    const from = f.input.value.indexOf(at);
+    f.view().dispatch({ changes: { from, to: from + remove, insert } });
+    expect(f.view().contentDOM.textContent).toContain("https://example.org/?ref=$clawhub#notes");
+    expect(f.chip()).toBeNull();
+    const dollar = f.input.value.indexOf("$clawhub");
+    expect(readComposerEditor(f.input)?.isAtomicRange(dollar, dollar + 8)).toBe(false);
+  },
+);
 
 it("restores the selected draft text as soon as the rich composer regains focus", async () => {
   const f = fixture("Use $clawhub later");
@@ -274,21 +292,27 @@ it("reconciles unchanged native and rich drafts when the catalog arrives, rename
 it("keeps single-line prose edits local and reparses combined indentation", async () => {
   const f = fixture("$clawhub ");
   await expect.poll(f.chip).not.toBeNull();
-  const state = EditorState.create({
-    doc: "$clawhub " + "a".repeat(65_536),
-    extensions: composerSkillExtension(f.input),
-  });
-  const doc = state.doc;
-  const read = vi.spyOn(doc, "sliceString");
-  try {
-    expect(
-      state.update({ changes: { from: doc.length, insert: "x" }, userEvent: "input.type" }).state
-        .doc.length,
-    ).toBe(doc.length + 1);
-    expect(read.mock.calls.length).toBeLessThanOrEqual(8);
-    expect(read.mock.calls.every(([from, to]) => (to ?? doc.length) - from < 100)).toBe(true);
-  } finally {
-    read.mockRestore();
+  const word = "a".repeat(65_536);
+  for (const draft of [`$clawhub ${word}`, `$clawhub https://example.org/${word} today`]) {
+    const state = EditorState.create({
+      doc: draft,
+      extensions: composerSkillExtension(f.input),
+    });
+    const doc = state.doc;
+    const read = vi.spyOn(doc, "sliceString");
+    const stringify = vi.spyOn(Text.prototype, "toString");
+    try {
+      expect(
+        state.update({ changes: { from: doc.length, insert: "x" }, userEvent: "input.type" }).state
+          .doc.length,
+      ).toBe(doc.length + 1);
+      expect((stringify.mock.contexts as Text[]).some((text) => text.length >= 65_536)).toBe(false);
+      expect(read.mock.calls.length).toBeLessThanOrEqual(8);
+      expect(read.mock.calls.every(([from, to]) => (to ?? doc.length) - from < 100)).toBe(true);
+    } finally {
+      stringify.mockRestore();
+      read.mockRestore();
+    }
   }
   f.input.value = "Intro\n\n  $clawhub";
   syncComposerInput(f.input);

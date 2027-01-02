@@ -13,7 +13,10 @@ import {
   tryClaimSessionControllerTask,
   type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
-import { bindSessionControllerEntryTarget } from "../../../sessions/session-controller.state.js";
+import {
+  bindSessionControllerEntryTarget,
+  markReplyOperationExecutionStarted,
+} from "../../../sessions/session-controller.state.js";
 import { resetSessionControllerStateForTest } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createAgentDatabaseStartupObservation } from "../../../state/agent-database-startup-observation.js";
@@ -23,6 +26,7 @@ import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpe
 import { reserveSubagentCompletionControllerSource as reserveCompletion } from "../announce/subagent-announce-controller-source.js";
 import { captureExecRequestSubagentSelection } from "./subagent-control-scope.js";
 import {
+  getCarriedSubagentReply,
   hasSubagentControllerInput as hasInput,
   retireSubagentControllerInputs as retireInputs,
 } from "./subagent-controller-inputs.js";
@@ -160,6 +164,28 @@ it.each(["default", "custom", "memory"] as const)(
     });
   },
 );
+
+it("carries a command question until the requester starts reading it", () => {
+  const question = "Which branch?";
+  const entry = child({
+    pauseReason: "sessions_yield",
+    requesterSettleWake: { ...pendingWake(["child-a"]), pauseNotice: { acknowledgment: question } },
+  });
+  expect(getCarriedSubagentReply(entry)).toBe(question);
+  const input = reserve("subagent-completion:child-a:4");
+  expect(hasInput(entry)).toBe(true);
+  const operation = {} as NonNullable<NonNullable<SessionControllerInput["claim"]>["operation"]>;
+  input.claim = { operation } as NonNullable<SessionControllerInput["claim"]>;
+  try {
+    expect(getCarriedSubagentReply(entry)).toBe(question);
+    markReplyOperationExecutionStarted(operation);
+    expect(getCarriedSubagentReply(entry)).toBe("");
+  } finally {
+    input.claim = undefined;
+  }
+  expect(getCarriedSubagentReply({ ...entry, waitForMessage: true })).toBe("");
+  expect(getCarriedSubagentReply({ ...entry, pauseReason: undefined })).toBe("");
+});
 
 it("lets a restart resume claim the requester ahead of a competing child completion", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

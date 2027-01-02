@@ -2,6 +2,7 @@ import type {
   SessionContext as CoreSessionContext,
   SessionTreeEntry,
 } from "../../../packages/agent-core/src/harness/types.js";
+import type { SessionIdleSummary } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 export interface SessionHeader {
@@ -96,6 +97,7 @@ export type AppendPersistenceOptions = {
   config?: OpenClawConfig;
   idempotencyLookup?: "scan" | "scan-assistant" | "caller-checked";
   invalidateSerializedPrefixCache?: boolean;
+  idleSummary?: SessionIdleSummary;
 };
 
 export interface SessionTreeNode {

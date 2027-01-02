@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -11,6 +12,7 @@ import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { rebindDurableAcpSessionMetaAfterReset } from "../acp/runtime/session-meta-reset.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { clearAllCliSessions } from "../agents/cli-session.js";
+import { keepOwedNotes } from "../agents/prompt-cache-idle-summary-store.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { readRegistryWorktree } from "../agents/worktrees/registry-read.js";
@@ -44,6 +46,7 @@ import {
 } from "../config/sessions/session-entry-provenance.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { createSessionResetBoundaryId } from "../config/sessions/session-reset-boundary-event.js";
+import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
 import { logVerbose } from "../globals.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
@@ -136,6 +139,7 @@ export async function performGatewaySessionReset(
       resolved: { modelProvider?: string; model?: string };
       agentId: string;
       storePath: string;
+      repeated?: true;
     }
   | {
       ok: true;
@@ -262,6 +266,30 @@ async function performPreparedGatewaySessionReset({
   }
   if (isModelSelectionLocked(initialResetEntry)) {
     return invalidSessionRequest(MODEL_SELECTION_LOCKED_RESET_MESSAGE);
+  }
+  const requestBoundaryId = params.requestId && `reset:${sha256Hex(params.requestId)}`;
+  if (requestBoundaryId && initialResetEntry?.sessionId) {
+    const { onActivePath } = await readSessionTranscriptAnchorsAsync(
+      {
+        agentId: resetTarget.target.agentId,
+        sessionId: initialResetEntry.sessionId,
+        sessionKey: resetTarget.target.canonicalKey,
+        storePath: resetTarget.storePath,
+      },
+      { entryIds: [], activePathEntryId: requestBoundaryId },
+    );
+    assertReadAuthorized();
+    if (onActivePath) {
+      return {
+        ok: true,
+        key: resetTarget.target.canonicalKey,
+        entry: initialResetEntry,
+        resolved: {},
+        agentId: resetTarget.target.agentId,
+        storePath: resetTarget.storePath,
+        repeated: true,
+      };
+    }
   }
   const workerPlacementContext =
     params.workerPlacementContext ??
@@ -665,7 +693,9 @@ async function performPreparedGatewaySessionReset({
         let createdNewEntry = false;
         assertCompletionAuthorized?.();
         let resetBoundaryAppended = false;
-        const resetBoundaryId = entry ? createSessionResetBoundaryId() : undefined;
+        const resetBoundaryId = entry
+          ? requestBoundaryId || createSessionResetBoundaryId()
+          : undefined;
         let resetSkipped = false;
         let creationAuthorizationError: ReturnType<typeof errorShape> | undefined;
         let fastModeSelectionError: ReturnType<typeof missingScopeErrorShape> | undefined;
@@ -785,6 +815,7 @@ async function performPreparedGatewaySessionReset({
               groupActivationNeedsSystemIntro: currentEntry?.groupActivationNeedsSystemIntro,
               chatType: currentEntry?.chatType,
               compactionCount: 0,
+              idleSummary: currentEntry && keepOwedNotes(currentEntry),
               sendPolicy: currentEntry?.sendPolicy,
               queueMode: currentEntry?.queueMode,
               queueDebounceMs: currentEntry?.queueDebounceMs,

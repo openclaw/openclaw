@@ -42,11 +42,21 @@ it("bounds saved tool arguments before native replay without changing history", 
   expect(JSON.stringify(messages) === stored).toBe(true);
 });
 
+it("marks text delivered after native completion as buffered", async () => {
+  respond({ text: "Ready" });
+  const events = await Array.fromAsync(await run(model, context));
+  expect(events.find((event) => event.type === "text_delta")).toMatchObject({
+    delta: "Ready",
+    buffered: true,
+  });
+});
+
 it("returns a typed tool call with measured usage", async () => {
   respond({ toolCalls: [call], inputTokens: 3995, outputTokens: 18 });
   const stream = await run(model, context);
   const events = await Array.fromAsync(stream, (event) => {
     if (event.type === "toolcall_delta") {
+      expect(event).toMatchObject({ buffered: true });
       expect(event.partial.content[event.contentIndex]).toHaveProperty(
         "partialJson",
         JSON.stringify(call.arguments),

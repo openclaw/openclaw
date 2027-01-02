@@ -8,10 +8,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.chat-virtual-row:has(> .chat-retired-failure) {
-  --chat-virtual-row-minimum: 0px;
-}
-
 .chat-run-failure {
   display: flex;
   flex-direction: column;

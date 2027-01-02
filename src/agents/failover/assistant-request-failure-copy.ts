@@ -22,7 +22,7 @@ import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-li
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
-  API_KEY_EXPIRED_USER_TEXT,
+  formatApiKeyExpiredText,
   ASSISTANT_REQUEST_FAILURE_COPY,
   ERROR_DETAILS_HINT,
   ERROR_DETAILS_SEPARATOR,
@@ -33,6 +33,7 @@ import {
 import {
   formatRunFailurePresentationText,
   HISTORY_SUMMARY_FAILED_MESSAGE,
+  MODEL_SETTINGS_CHANGED_FAILURE_TEXT,
   RUNNER_OFFLINE_PRESENTATION,
 } from "../../shared/run-failure-notice.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
@@ -46,6 +47,7 @@ import {
   readValidationContent,
 } from "../embedded-agent-helpers/thinking-rejection.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import { failoverReasonFromClassification } from "./classification-rules.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
@@ -102,6 +104,7 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
 };
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
+  PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED: MODEL_SETTINGS_CHANGED_FAILURE_TEXT,
   codex_node_disconnected: "Codex execution node disconnected. Start a fresh attempt.",
   node_runner_update_required:
     "The device worker requires an update before it can host sessions. On the device, stop the node, run `openclaw update`, then start the node again, even if the update fails. If the update succeeds but the device is still refused, this Gateway may need a newer release than the device's update channel offers.",
@@ -116,10 +119,11 @@ export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`
 
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
+  provider?: string,
 ): string | undefined {
   if (failure === API_KEY_EXPIRED_ERROR_CODE) {
     // Keep the existing plain-channel and recorded-copy forms in sync.
-    return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
+    return formatApiKeyExpiredText(provider && resolveProviderDisplayName(provider));
   }
   return failure && renderClassifiedAssistantRequestFailureCopy({ code: failure });
 }
@@ -398,6 +402,35 @@ function readTimeoutWatchdogDetail(raw: string): string | undefined {
     : undefined;
 }
 
+/**
+ * Public pages a provider sends people to. A query string can identify the account, so it goes.
+ * The address must end there: a longer path is some other page and stays redacted.
+ */
+const PUBLIC_SETTINGS_ADDRESS =
+  /( claude\.ai\/settings\/usage |https:\/\/openrouter\.ai\/settings\/(?:credits|privacy)(?=[?\s"'\\]|[.,;:)]+(?:\s|$)|$))(?:\?[^\s"'\\]*)?/u;
+
+function addressSuffix(raw: string): string {
+  const address = PUBLIC_SETTINGS_ADDRESS.exec(raw)?.[1]?.trim();
+  return address ? ` at ${address}` : "";
+}
+
+/** OpenRouter answers 404 when account privacy settings exclude every endpoint for a model. */
+export function formatDataPolicyErrorCopy(raw: string): string | undefined {
+  if (!/\bno endpoints\b[^]*\bdata policy\b/i.test(raw)) {
+    return undefined;
+  }
+  return `Your privacy settings with this provider block this model. Change them${addressSuffix(raw) || " in your provider account"} and try again, or choose another model.`;
+}
+
+/** OpenRouter names its free daily quota by an internal key. */
+function formatFreeDailyLimitCopy(raw: string): string | undefined {
+  if (!/\bfree-models-per-day\b/i.test(raw)) {
+    return undefined;
+  }
+  const credits = /\bcredits\b/i.test(raw) ? `, add credits${addressSuffix(raw)}` : "";
+  return `You have used today's free requests. Try again after the daily limit resets${credits}, or connect another provider.`;
+}
+
 export function appendProviderErrorDetail(
   copy: string,
   raw: unknown,
@@ -420,6 +453,9 @@ export function appendProviderErrorDetail(
   ) {
     return copy;
   }
+  if (code === "openclaw.provider_headers_timeout") {
+    return copy.includes(raw) ? copy : `${copy}${ERROR_DETAILS_SEPARATOR}${raw}`;
+  }
   const genericTimeout =
     reason === "timeout" && /^(?:request|llm request)?\s*timed? out[.!]?$/iu.test(raw.trim());
   const watchdogDetail = reason === "timeout" ? readTimeoutWatchdogDetail(raw) : undefined;
@@ -432,10 +468,12 @@ export function appendProviderErrorDetail(
         : shared
           ? parseApiErrorInfo(raw)?.message
           : readProviderErrorMessage(raw, "detail");
-  return appendSanitizedErrorDetail(copy, message, shared);
+  const plain =
+    message && (formatDataPolicyErrorCopy(message) ?? formatFreeDailyLimitCopy(message));
+  return appendSanitizedErrorDetail(copy, plain || message, shared);
 }
 
-const CLAUDE_USAGE_ADDRESS = " claude.ai/settings/usage ";
+const CONTEXT_COMMAND_TEXT = " Use /context detail to reduce fixed context, ";
 
 function appendSanitizedErrorDetail(
   copy: string,
@@ -448,9 +486,13 @@ function appendSanitizedErrorDetail(
       : shared
         ? sanitizeSharedErrorMessage(message)
         : sanitizeProviderErrorMessage(message)
-            .split(CLAUDE_USAGE_ADDRESS)
-            .map(stripIdentifiers)
-            .join(CLAUDE_USAGE_ADDRESS);
+            .split(PUBLIC_SETTINGS_ADDRESS)
+            .map((part, index) =>
+              index % 2
+                ? part
+                : part.split(CONTEXT_COMMAND_TEXT).map(stripIdentifiers).join(CONTEXT_COMMAND_TEXT),
+            )
+            .join("");
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
     copy.includes(detail) ||
@@ -803,7 +845,6 @@ export function renderRecordedAssistantFailureCopy(
   }
   for (const copy of [
     MODEL_REQUEST_POLICY_DENIED_TEXT,
-    API_KEY_EXPIRED_USER_TEXT,
     MODEL_MEMORY_FAILURE_COPY,
     HISTORY_SUMMARY_FAILED_MESSAGE,
     ...ASSISTANT_REQUEST_FAILURE_COPY,

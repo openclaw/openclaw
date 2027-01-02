@@ -172,6 +172,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           assertNavigation,
           undefined,
           modelPromptProjection?.intent,
+          options?.idleSummary,
         );
         const assertCurrent = () => {
           this.assertTranscriptWriteActive();
@@ -470,7 +471,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       throw committed.viewFailure;
     }
     const needsReload =
-      committed.result?.adoptedMessageId ||
+      (committed.result?.adoptedMessageId && !committed.result.appended) ||
       committed.result?.reloadAfterAppend ||
       (committed.result?.effectiveParentId !== undefined &&
         committed.result.effectiveParentId !== entry.parentId);
@@ -521,8 +522,10 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     }) => void,
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
     if (persistenceResult?.adoptedMessageId) {
-      reload();
       canonicalEntry.id = persistenceResult.adoptedMessageId;
+    }
+    if (persistenceResult?.adoptedMessageId && !persistenceResult.appended) {
+      reload();
     } else if (
       persistenceResult?.reloadAfterAppend ||
       (persistenceResult?.effectiveParentId !== undefined &&
@@ -627,7 +630,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
   resolveCurrentTurnEntryId(
     isInterruptedTail?: (entry: SessionEntry) => boolean,
     options?: {
-      /** @deprecated Await openAsync and traverse the complete view without this option. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+      /** @deprecated Await openAsync and traverse the complete view without this option. Removal is pending until published plugins have migrated. */
       includeOmittedCustomMessages?: boolean;
     },
   ): string | null {
@@ -689,7 +692,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     );
   }
 
-  /** @deprecated Await appendMessageAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendMessageAsync. Removal is pending until published plugins have migrated. */
   appendMessage(
     message: Message | CustomMessage | BashExecutionMessage,
     options?: AppendPersistenceOptions,
@@ -736,7 +739,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     };
   }
 
-  /** @deprecated Await appendMessageWithTranscriptAnchorAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendMessageWithTranscriptAnchorAsync. Removal is pending until published plugins have migrated. */
   appendMessageWithTranscriptAnchor(
     message: Message | CustomMessage | BashExecutionMessage,
     options?: AppendPersistenceOptions,

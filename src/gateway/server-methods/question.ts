@@ -13,6 +13,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../../agents/embedded-agent-runner/run-state.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import {
   handleQuestionChannelRequested,
@@ -366,6 +367,9 @@ export function createQuestionHandlers(
             },
             sessionAccess,
             requesterRun: requester?.operationalRunInstance,
+            keepInRunSession:
+              requester &&
+              getAgentRunContext(requester.operationalRunInstance.runId)?.peerRunJoined,
             registerHumanInputWait:
               requester && isRequesterActive
                 ? (isPending: () => boolean) =>

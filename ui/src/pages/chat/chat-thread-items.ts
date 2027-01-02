@@ -296,9 +296,11 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
-  awaitingInjection?: true;
-  reconciling?: true;
+  reconciling?: true | "admission";
+  savedRecording?: ChatQueueItem["savedRecording"];
   error?: string;
+  sendNow?: true;
+  steeringRunId?: string;
   id: string;
   state:
     | "failed"
@@ -307,7 +309,8 @@ export function readPendingSendStatus(
     | "waiting-model"
     | "waiting-idle"
     | "submitting"
-    | "sending";
+    | "sending"
+    | "steering";
 } | null {
   const metadata = asRecord(asRecord(message)?.["__openclaw"]);
   const state = metadata?.state;
@@ -320,7 +323,8 @@ export function readPendingSendStatus(
       state !== "waiting-model" &&
       state !== "waiting-idle" &&
       state !== "submitting" &&
-      state !== "sending") ||
+      state !== "sending" &&
+      state !== "steering") ||
     typeof id !== "string"
   ) {
     return null;
@@ -328,8 +332,18 @@ export function readPendingSendStatus(
   return {
     id,
     state,
-    ...(metadata.awaitingInjection === true ? { awaitingInjection: true } : {}),
-    ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
+    ...(state === "steering" && metadata.sendNow === true ? { sendNow: true } : {}),
+    ...(state === "steering" && typeof metadata.steeringRunId === "string"
+      ? { steeringRunId: metadata.steeringRunId }
+      : {}),
+    ...(presentation === "footer" &&
+    (metadata.reconciling === true || metadata.reconciling === "admission")
+      ? { reconciling: metadata.reconciling }
+      : {}),
+    ...(state === "failed" &&
+    (metadata.savedRecording === "send" || metadata.savedRecording === "local")
+      ? { savedRecording: metadata.savedRecording }
+      : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
 }
@@ -358,7 +372,10 @@ export function sanitizeStreamText(text: string): string {
   return stripped.trim().length > 0 ? stripped : "";
 }
 
-export function queuedSendThreadMessage(item: ChatQueueItem) {
+export function queuedSendThreadMessage(item: ChatQueueItem, stateOverride?: "steering") {
+  const state =
+    stateOverride ??
+    (item.admissionPending && item.sendState === "sending" ? "submitting" : item.sendState);
   return buildLocalUserMessage({
     text: item.text,
     workContext: item.workContext,
@@ -367,17 +384,19 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
     attachments: item.attachments,
     createdAt: item.createdAt,
     runId: item.sendRunId ?? item.pendingRunId,
-    displayTargetRunId: item.displayTargetRunId,
     waitingForInjection: item.waitingForInjection,
     replyToId: item.replyToId,
     sender: item.sender,
     pending: {
-      id: item.id,
-      state: item.sendState,
-      error: item.sendError,
+      id: stateOverride ? (item.sendRunId ?? item.pendingRunId ?? item.id) : item.id,
+      state,
+      error: stateOverride ? undefined : item.sendError,
+      savedRecording: stateOverride ? undefined : item.savedRecording,
       reconciling:
+        !stateOverride &&
         (item.sendAttempts ?? 0) > 0 &&
-        (item.sendState === "waiting-reconnect" || item.sendState === "submitting"),
+        (state === "waiting-reconnect" || state === "submitting") &&
+        (item.admissionPending ? "admission" : true),
     },
   });
 }

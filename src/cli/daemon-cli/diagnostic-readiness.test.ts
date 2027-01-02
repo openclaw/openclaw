@@ -317,6 +317,28 @@ it.each(["missing command", "different port"])(
   },
 );
 
+it.each([
+  ["accepts", "live", "healthy", 0, 8000],
+  ["does not accept", "dead", "timeout", 1_250, 7000],
+] as const)(
+  "%s a Gateway below a resident service wrapper when its lease is %s",
+  async (_verb, state, waitOutcome, elapsedMs, pid) => {
+    const unit = "openclaw-gateway.service";
+    readRuntime.mockResolvedValue({ status: "running", pid: 7000, systemd: { unit } });
+    readGatewayOwnerLease.mockReturnValue({
+      ...foregroundOwner("wrapped-owner"),
+      state,
+      mode: "supervised",
+      supervisor: { kind: "systemd", name: unit },
+    });
+    inspectPortUsage.mockResolvedValue(portUsage(18789, [{ pid: 8000, ppid: 7500 }]));
+    startedGateway();
+    expectWait(await waitForReadiness(), waitOutcome, elapsedMs, {
+      runtime: { status: "running", pid },
+    });
+  },
+);
+
 it.each(
   ["external", "isolated"].flatMap((context) =>
     ["absent", "starting"].map((state) => ({ context, state })),

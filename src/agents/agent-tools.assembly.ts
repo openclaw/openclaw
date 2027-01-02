@@ -325,9 +325,15 @@ export function* assembleOpenClawCodingTools(
     cronSelfRemoveOnlyJobId,
   });
   const { sessionPortalTarget, cronCreatorAuthorityResolver } = sessionToolAccess;
-  const ownerOnlyCoreToolDenylist = automationsScope.denied
-    ? [...sessionToolAccess.ownerOnlyCoreToolDenylist, AUTOMATIONS_TOOL_NAME]
-    : sessionToolAccess.ownerOnlyCoreToolDenylist;
+  const deniedAutomations = automationsScope.denied ? [AUTOMATIONS_TOOL_NAME] : [];
+  const ownerOnlyCoreToolDenylist = [
+    ...sessionToolAccess.ownerOnlyCoreToolDenylist,
+    ...deniedAutomations,
+  ];
+  const childOwnerOnlyToolDenylist = [
+    ...sessionToolAccess.childOwnerOnlyToolDenylist,
+    ...deniedAutomations,
+  ];
   const pluginToolAllowlist = appendRuntimePluginToolGrant(
     fixedListing
       ? [DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY, ...capabilityProfile.policy.explicitToolAllowlist]
@@ -339,14 +345,14 @@ export function* assembleOpenClawCodingTools(
     : capabilityProfile.policy.explicitToolDenylist;
   const requesterToolDenylist = capabilityProfile.policy.explicitToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicy?.deny ?? [],
-    ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist,
   );
   const inheritedToolDenylist = requesterToolDenylist.concat(
     capabilityProfile.policy.inheritedToolPolicyForSpawn?.deny ?? [],
   );
   const delegatedToolDenyFloor = prepareDelegatedToolDenyFloor(
     capabilityProfile,
-    ownerOnlyCoreToolDenylist,
+    childOwnerOnlyToolDenylist,
   );
   const inheritedToolAllowlist = options?.inheritedToolAllowlistRef ?? [];
   const cronCreatorToolAllowlist = options?.cronCreatorToolAllowlistRef ?? [];
@@ -396,6 +402,9 @@ export function* assembleOpenClawCodingTools(
     disableMessageTool:
       options?.swarmCollector || (options?.disableMessageTool === true && !fixedListing),
     requesterAgentIdOverride: executionAgentId,
+    runTrigger: options?.runTrigger ?? options?.trigger,
+    scheduledRun:
+      options?.scheduledRun === true || gatewayCaller.scheduled === true ? true : undefined,
   };
   const ringZeroTools =
     includeOpenClawTools && !isMemoryFlushRun ? getActiveAgentRingZeroTools() : [];
@@ -552,6 +561,7 @@ export function* assembleOpenClawCodingTools(
               options?.readDelegationConfig ??
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
             inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
+            readInheritedToolPolicyScope: options?.childToolPolicyScope,
             processScopeKey: scopeKey,
           },
         )
@@ -709,6 +719,7 @@ export function* assembleOpenClawCodingTools(
   const requester = buildHarnessHostRequester(options ?? {});
   const hookContext = {
     awaitSessionDiffBaseline: options?.awaitSessionDiffBaseline,
+    settleSandboxWorkspace: options?.settleSandboxWorkspace,
     watchdogAttempt: options?.watchdogAttempt,
     getRunAbortDeadlineAtMs: options?.getRunAbortDeadlineAtMs,
     agentId: executionAgentId,
@@ -750,7 +761,7 @@ export function* assembleOpenClawCodingTools(
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
-  const sourceNames = () => [
+  const sourceNames = [
     ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
     // Provider-hosted search has no function tool; keep this turn's decision for it.
     ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
@@ -759,10 +770,14 @@ export function* assembleOpenClawCodingTools(
       : []),
   ];
   const runGrant = options?.exactToolGrant;
+  const sessionEventToolNames = options?.sessionEventToolNamesRef ?? [];
+  sessionEventToolNames.splice(
+    0,
+    sessionEventToolNames.length,
+    ...(runGrant ? sourceNames.filter(createExactToolMatcher(runGrant)) : sourceNames),
+  );
   const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
-    toolsAllow: runGrant
-      ? exactToolGrant(sourceNames().filter(createExactToolMatcher(runGrant)))
-      : sourceNames(),
+    toolsAllow: runGrant ? exactToolGrant(sessionEventToolNames) : sessionEventToolNames,
   };
   const boundTools = finalizedTools.map(
     createCodingToolsGatewayCaller({

@@ -205,6 +205,12 @@ describe("sandbox explain command", () => {
     mockCfg = config({ mode: "off" }, { main: {} });
     await expect(explain({ agent })).rejects.toMatchObject({ message, name });
   });
+  it("rejects a session key that names an unconfigured agent", async () => {
+    mockCfg = config({ mode: "off" }, { main: {} });
+    await expect(explain({ session: "agent:ops:history1" })).rejects.toThrow(
+      'Unknown agent id "ops"',
+    );
+  });
   it("reads a missing session without creating or registering an agent database", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-readonly" }, async (state) => {
       const agentDatabasePath = path.join(state.agentDir("readonly"), "openclaw-agent.sqlite");
@@ -216,6 +222,8 @@ describe("sandbox explain command", () => {
       const stateDatabase = openOpenClawStateDatabase({ env: state.env });
 
       await explain({ agent: "readonly" });
+      const report = await explain({ session: "agent:readonly:history1" });
+      expect(report).toMatchObject({ agentId: "readonly", sessionKey: "agent:readonly:history1" });
 
       expect(stateDatabase.db.prepare("SELECT agent_id FROM agent_databases").all()).toEqual([]);
       await expect(fs.stat(agentDatabasePath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -277,6 +285,41 @@ describe("sandbox explain command", () => {
     expect(sandbox.workspaceMounts).toEqual([
       { hostRoot: workspace, containerRoot: "/workspace", writable: true, source: "workspace" },
     ]);
+  });
+
+  it.each([
+    ["podman", "agent", "512m", "1073741824"],
+    ["docker", "shared", "768m", "1073741824"],
+  ] as const)(
+    "reports configured %s memory flags for %s scope",
+    async (backend, scope, memory, memorySwap) => {
+      mockCfg = config(
+        { mode: "all", backend, scope, docker: { memory: "768m", memorySwap: 1073741824 } },
+        { builder: { workspace, sandbox: { docker: { memory: " 512m " } } } },
+      );
+
+      const { sandbox } = await explain({ agent: "builder" });
+      expect(sandbox.configuredMemory).toEqual({ memory, memorySwap });
+      const plain = await explain({ agent: "builder", json: false });
+      expect(plain).toContain(`configured memory: ${memory}`);
+      expect(plain).toContain(`memory + swap: ${memorySwap}`);
+    },
+  );
+
+  it("distinguishes omitted container flags from a direct or remote session", async () => {
+    mockCfg = config({ mode: "all", docker: { memory: " " } }, { builder: { workspace } });
+    const opts = { agent: "builder" };
+    expect((await explain(opts)).sandbox.configuredMemory).toEqual({
+      memory: null,
+      memorySwap: null,
+    });
+    expect(await explain({ ...opts, json: false })).toContain("configured memory: unset");
+
+    for (const sandbox of [{ mode: "off" }, { mode: "all", backend: "ssh" }] as const) {
+      mockCfg = config({ ...sandbox, docker: { memory: "1g" } }, { builder: { workspace } });
+      expect((await explain(opts)).sandbox).not.toHaveProperty("configuredMemory");
+      expect(await explain({ ...opts, json: false })).not.toContain("configured memory:");
+    }
   });
 
   it("separates refused binds from mounts and uses effective per-agent flags", async () => {

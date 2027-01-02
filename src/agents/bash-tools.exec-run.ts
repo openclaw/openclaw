@@ -35,7 +35,10 @@ import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
 import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
-import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
+import {
+  processGatewayAllowlist,
+  resolveGatewayShellArgv,
+} from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
@@ -91,7 +94,11 @@ import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
 import { ToolInputError } from "./tools/common.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
-import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
+import {
+  describeMissingSshAccess,
+  listDeniedSshNodes,
+  resolveAgentSshNodes,
+} from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -236,10 +243,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
-      const hookContext = requestPreparation.getExecHookContext(params);
+      const { hookContext, note } = requestPreparation.getExecCallState(params) ?? {};
       const preparedWorkdirState = requestPreparation.getResolvedExecWorkdirPreparedState(params);
 
-      const warnings: string[] = [];
+      const warnings: string[] = note ? [note] : [];
       const getWarningText = () => (warnings.length ? `${warnings.join("\n")}\n\n` : "");
       const approvalWarningText = normalizeOptionalString(defaults?.approvalWarningText);
       if (approvalWarningText) {
@@ -375,7 +382,18 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       if (!params.command) {
         throw new Error("Provide a command to start.");
       }
-      await rejectUnsafeExecControlShellCommand(params.command, host);
+      const shellArgv =
+        host === "gateway" && process.platform === "win32"
+          ? await resolveGatewayShellArgv()
+          : undefined;
+      await rejectUnsafeExecControlShellCommand(
+        params.command,
+        shellArgv ? { platform: process.platform, shellArgv } : host,
+      );
+      if (host === "gateway") {
+        await defaults?.sandbox?.settleWorkspace?.();
+        signal?.throwIfAborted();
+      }
       let workdir: string | undefined;
       let containerWorkdir = sandbox?.containerWorkdir;
       let discardPreparedSandboxWorkdir: (() => void) | null = null;
@@ -458,6 +476,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           );
         }
         const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;
+        if (startsService && useSecretEgress && params.pty !== true) {
+          warnings.push(
+            secretEgressProxyRestrictsTraffic()
+              ? "This service uses the secret proxy, so a Gateway restart stops it."
+              : "This service uses the secret proxy, so a Gateway restart stops it. If it needs no stored secret, start it with secretProxy=false instead.",
+          );
+        }
         const durable =
           startsService && host === "gateway" && params.pty !== true && !useSecretEgress;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
@@ -542,8 +567,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               workdir,
               executionContext,
               sshNodes,
+              missingSshAccess: defaults?.participationRoot
+                ? undefined
+                : describeMissingSshAccess(defaults?.config, agentId),
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
+              deniedSshNodes: listDeniedSshNodes(defaults?.config?.gateway?.nodes?.ssh, sshNodes),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
               processContinuationAvailable: false,
               notifyOnExit,
@@ -585,6 +614,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (host === "gateway" && !bypassApprovals) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
+            shellArgv,
             shellPathBaseline,
             title,
             legacyScratchRequestedEnv,
@@ -689,6 +719,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           title,
           spillOwner: defaults?.spillOwner,
           execCommand: execCommandOverride,
+          shellArgv,
           workdir,
           env,
           shellPathBaseline,
@@ -721,6 +752,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           agentId,
           eventRouting: defaults?.eventRouting,
           notifyDeliveryContext,
+          replyOnExit: params.replyOnExit === true,
           timeoutSec,
           deadlineSource,
           processContinuationAvailable: backgroundAvailable,
@@ -843,7 +875,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           sandbox ? containerWorkdir : run.session.cwd,
           !sandbox && process.platform === "win32" ? "powershell" : "posix",
         );
-        if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
+        const hasSavedSshMachines =
+          !defaults?.participationRoot &&
+          Object.keys(defaults?.config?.gateway?.nodes?.ssh ?? {}).length > 0;
+        if (host === "gateway" && hasSavedSshMachines) {
           toolResult.details.host = host;
           const output = toolResult.content[0];
           if (output?.type === "text") {

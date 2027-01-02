@@ -1,11 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import {
-  listAgentIds,
-  resolveAgentDir,
-  resolveSessionAgentIdsStrict,
-} from "openclaw/plugin-sdk/agent-scope-runtime";
+import { listAgentIds, resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
   canonicalPathFromExistingAncestor,
   isPathInside,
@@ -13,6 +9,7 @@ import {
 import { withFileLock, type FileLockOptions } from "openclaw/plugin-sdk/file-lock";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import {
   archiveLegacyStateSource,
   decodeUtf8Input,
@@ -112,10 +109,11 @@ async function collectSessionSurfaces(params: MigrationEnvironment): Promise<Ses
     if (!entry.isDirectory() || entry.isSymbolicLink()) {
       continue;
     }
-    const agentId = resolveSessionAgentIdsStrict({
-      agentId: entry.name,
-      config: params.config,
-    }).sessionAgentId;
+    const normalized = normalizeAgentIdStrict(entry.name);
+    if (!normalized.ok) {
+      continue;
+    }
+    const agentId = normalized.value;
     agentIds.add(agentId);
     const root = path.join(agentsDir, entry.name, "sessions");
     await add(root, path.join(root, "sessions.json"), agentId, true);

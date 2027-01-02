@@ -325,7 +325,7 @@ it("falls back to the configured local log on scope-upgrade errors", async () =>
   expect(stderr).toContain("Local Gateway RPC unavailable");
 });
 
-it("reads local logs and warns when broken config prevents Gateway target resolution", async () => {
+it("only falls back to local logs with broken config when --url is omitted", async () => {
   readGatewayDispatchConfig.mockImplementationOnce(() => {
     throw new SyntaxError("Invalid JSON5");
   });
@@ -336,6 +336,11 @@ it("reads local logs and warns when broken config prevents Gateway target resolu
     return { url: "ws://127.0.0.1:18789", urlSource: "local loopback", message: "" };
   });
   readConfiguredLogTail.mockResolvedValueOnce(logPage(["Gateway startup failed"], 5));
+  for (const url of ["", "   "]) {
+    await expect(run(["--url", url, "--json"])).rejects.toThrow("--url must not be blank");
+  }
+  expect(readGatewayDispatchConfig).not.toHaveBeenCalled();
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
   const { stdout, stderr } = await run(["--json"]);
   expect(stdout).toContain("Gateway startup failed");
   expectText(stderr, ["Configuration could not be read", "openclaw doctor --fix"]);
@@ -499,6 +504,22 @@ it("retries loopback close errors in --follow mode instead of tailing fallback f
   expect((stderr.match(/gateway disconnected/g) ?? []).length).toBe(8);
   expect(stderr).toContain("gateway closed (1006 abnormal closure): abnormal closure");
   expect(stdout).not.toContain("local fallback line");
+});
+
+it("resumes --follow from the last cursor when a poll is rejected during restart", async () => {
+  const restart = Object.assign(new Error("logs.tail unavailable during gateway restart"), {
+    details: { reason: "gateway-restarting" },
+  });
+  callGatewayFromCli
+    .mockResolvedValueOnce(logPage(["before restart"], 10))
+    .mockRejectedValueOnce(restart)
+    .mockResolvedValueOnce(logPage([recoveredLine], 20))
+    .mockRejectedValueOnce(new Error("stop after recovery"));
+
+  const { stdout, stderr } = await runFailure(follow);
+  expectGatewayPoll(3, 10);
+  expect(stdout).toContain(recoveredLine);
+  expectText(stderr, ["gateway reconnected", "stop after recovery"]);
 });
 
 it("reuses one Gateway connection for --follow polls and keeps the --timeout deadline", async () => {

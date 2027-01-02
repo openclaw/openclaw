@@ -111,7 +111,12 @@ function splitQuotedArgs(
     if (rejectShellSyntax && quote !== "'" && ch === "\\" && /[\r\n]/u.test(raw[i + 1] ?? "")) {
       return null;
     }
-    if (backslashEscapes && !quote && ch === "\\") {
+    if (
+      backslashEscapes &&
+      !quote &&
+      ch === "\\" &&
+      (syntax !== "prompt" || !/\w/u.test(raw[i + 1] ?? ""))
+    ) {
       escaped = true;
       wordStarted = true;
       continue;
@@ -128,7 +133,7 @@ function splitQuotedArgs(
       if (ch === quote) {
         quote = undefined;
       } else {
-        if (rejectShellSyntax && quote === '"' && (ch === "$" || ch === "`")) {
+        if (rejectShellSyntax && quote === '"' && ((ch === "$" && next !== '"') || ch === "`")) {
           return null;
         }
         buf += ch;
@@ -170,7 +175,11 @@ function splitQuotedArgs(
         return null;
       }
       options.onUnquotedTilde(tokens.length);
-    } else if (rejectShellSyntax && /[;&|<>$`\r\n(){}]/u.test(ch)) {
+    } else if (
+      rejectShellSyntax &&
+      (/[;&|<>`\r\n(){}]/u.test(ch) ||
+        (ch === "$" && i + 1 < raw.length && !/[ \t]/u.test(raw.charAt(i + 1))))
+    ) {
       return null;
     }
     if (/\s/.test(ch)) {

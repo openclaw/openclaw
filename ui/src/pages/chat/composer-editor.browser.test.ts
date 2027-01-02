@@ -373,6 +373,24 @@ describe.each(["chat", "new-session"] as const)("%s document-aware composer", (k
     ]);
   });
 
+  it("keeps a person's invitation level when a copy of their chip is pasted", () => {
+    const f = fixture(kind, "Ask @Alex after", 230, [
+      { profileId: "alex-one", start: 4, end: 9, access: "suggest" },
+    ]);
+    selectComposerInput(f.input, 4, 9);
+    const clipboard = new DataTransfer();
+    f.clipboard("copy", clipboard);
+    selectComposerInput(f.input, 15, 15);
+    f.clipboard("paste", clipboard);
+    f.clipboard("paste", bobClipboard());
+    expect(f.raw()).toBe("Ask @Alex after @Alex @Bob");
+    expect(f.mentions()).toEqual([
+      { profileId: "alex-one", start: 4, end: 9, access: "suggest" },
+      { profileId: "alex-one", start: 16, end: 21, access: "suggest" },
+      { profileId: "bob", start: 22, end: 26 },
+    ]);
+  });
+
   it("renders the selected person as one sent-style chip with real avatar width and honest wrapping", async () => {
     const f = fixture(kind);
     await layout();
@@ -781,6 +799,20 @@ it("does not seed undo with a native snapshot the selection did not replace", ()
   const typed = mounted("@al");
   expect(undo(typed.view)).toBe(true);
   expect(typed.raw()).toBe("@al");
+});
+
+it("rejects recorded native steps that end in a different draft", () => {
+  const selection = { start: 0, end: 0, direction: "none" } as const;
+  const mounted = fixture("chat", "new draft", 230, [], (input, mentions) =>
+    mountMentionComposerEditor(input, mentions, undefined, {
+      value: "",
+      mentions: [],
+      selection,
+      steps: [{ value: "already sent", selection }],
+    }),
+  );
+  expect(undo(mounted.view)).toBe(false);
+  expect(mounted.raw()).toBe("new draft");
 });
 
 it("retains one mention theme across Chat and New editor lifetimes", async () => {

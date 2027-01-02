@@ -229,9 +229,6 @@ npm_prefix_host="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-pref
 
 chmod a+rwx "$npm_prefix_host"
 harness_root="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-harness.XXXXXX")"
-harness_package_json="$harness_root/package.json"
-cp "$ROOT_DIR/package.json" "$harness_package_json"
-node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.mts" "$harness_package_json"
 cleanup() {
   local rc=$?
   trap - EXIT
@@ -260,7 +257,9 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-
+harness_package_json="$harness_root/package.json"
+cp "$ROOT_DIR/package.json" "$harness_package_json"
+node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.mts" "$harness_package_json"
 
 
 if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
@@ -268,6 +267,18 @@ if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
   echo "Could not prepare Telegram artifacts for the container user." >&2
   exit 1
 fi
+
+runtime="$harness_root/runtime"
+skill_runtime=".agents/skills/telegram-e2e-userbot/runtime"
+mkdir -m 755 "$runtime"
+for manifest in package.json package-lock.json; do
+  cp "$ROOT_DIR/$skill_runtime/$manifest" "$runtime/$manifest"
+  chmod 644 "$runtime/$manifest"
+done
+run_logged_print_heartbeat "telegram-userbot-runtime" 60 docker_e2e_docker_cmd run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$runtime:/runtime" --workdir /runtime "$IMAGE_NAME" \
+  npm ci --include=optional --ignore-scripts --no-fund --no-audit
 
 docker_env=(
   -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -463,7 +474,6 @@ else
 fi
 
 command -v openclaw
-openclaw --version
 EOF
 
 
@@ -494,6 +504,7 @@ run_logged_print_heartbeat "npm-telegram-live-suite" 60 docker_e2e_run_with_harn
   -v "$ROOT_DIR/packages:/app/packages:ro" \
   -v "$ROOT_DIR/extensions:/app/extensions:ro" \
   -v "$ROOT_DIR/.agents:/app/.agents:ro" \
+  -v "$runtime:/app/$skill_runtime:ro" \
   -v "$ROOT_DIR/taxonomy.yaml:/app/taxonomy.yaml:ro" \
   -v "$ROOT_DIR/qa/scenarios:/app/qa/scenarios:ro" \
   ${command_scenario_mount_args[@]+"${command_scenario_mount_args[@]}"} \
@@ -511,6 +522,18 @@ export NPM_CONFIG_PREFIX="/npm-global"
 export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"
 export OPENCLAW_NPM_TELEGRAM_REPO_ROOT="/app"
 export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="$(node -e 'const pkg = require("/npm-global/lib/node_modules/openclaw/package.json"); process.stdout.write(pkg.version)')"
+codex_version=""
+if [[ "$OPENCLAW_QA_PACKAGE_SOURCE_KIND" == "npm-package" && "$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC" == openclaw@[0-9]* ]]; then
+  codex_version="$(node --input-type=module -e '
+    import { parseReleaseVersion } from "./scripts/lib/release-version.mjs";
+    const { OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION: installed, OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: requested } = process.env;
+    const release = parseReleaseVersion(installed);
+    if (!release || requested !== `openclaw@${installed}`) {
+      throw new Error(`Requested ${requested}, installed openclaw@${installed}`);
+    }
+    process.stdout.write(release.correctionNumber === undefined ? release.version : release.baseVersion);
+  ')"
+fi
 sut_command="/npm-global/bin/openclaw"
 plugin_registry_pid=""
 
@@ -626,6 +649,8 @@ if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]; then
     if [ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]; then
       # A mounted candidate must use its sealed npm companion, not a published ClawHub fallback.
       codex_install_args=("npm:@openclaw/codex@${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION:?missing candidate version}" --pin)
+    elif [ -n "$codex_version" ]; then
+      codex_install_args=("npm:@openclaw/codex@$codex_version" --pin)
     fi
     openclaw_e2e_fixture_plugin_command "$sut_command" -- plugins install "${codex_install_args[@]}" \
       >/tmp/openclaw-npm-telegram-codex-install.log 2>&1 </dev/null

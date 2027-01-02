@@ -12,6 +12,7 @@ import {
   MEMORY_QUERY_COLUMNS,
   MEMORY_TABLE_NAME,
   quoteLanceSqlString,
+  WITHOUT_REPLY_RETRIES_PREDICATE,
   type MemoryQueryColumn,
   type MemoryQueryFilter,
 } from "./lancedb-schema.js";
@@ -203,10 +204,12 @@ export class MemoryDB {
     vector: number[],
     limit = 5,
     minScore = 0.5,
-    options?: Pick<LanceDB.QueryExecutionOptions, "timeoutMs"> & MemoryReadGuard,
+    options?: Pick<LanceDB.QueryExecutionOptions, "timeoutMs"> &
+      MemoryReadGuard & { omitReplyRetries?: boolean },
   ): Promise<MemorySearchResult[]> {
     const deadlineAtMs =
       options?.timeoutMs === undefined ? undefined : performance.now() + options.timeoutMs;
+    const scope = memoryAgentPredicate(agentId);
     const results = await this.useTable((table) => {
       options?.beforeRead?.();
       const timeoutMs =
@@ -218,7 +221,9 @@ export class MemoryDB {
       }
       return table
         .vectorSearch(vector)
-        .where(memoryAgentPredicate(agentId))
+        .where(
+          options?.omitReplyRetries ? `(${scope}) AND ${WITHOUT_REPLY_RETRIES_PREDICATE}` : scope,
+        )
         .limit(limit)
         .toArray(timeoutMs === undefined ? undefined : { timeoutMs });
     });

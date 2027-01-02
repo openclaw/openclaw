@@ -41,6 +41,7 @@ import {
   pushToolProgress,
 } from "./bot-message-dispatch-progress.js";
 import {
+  adoptProgressDraft,
   deliverReply,
   deliverPreparedReply,
   handleReplyError,
@@ -56,7 +57,13 @@ import { resolveTelegramReactionLevel } from "./reaction-level.js";
 
 const TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES = 5;
 
-export async function runTelegramDispatchTurn(turn: Turn) {
+export async function runTelegramDispatchTurn(
+  turn: Turn,
+  topic?: {
+    afterRecord: () => Promise<void>;
+    onSessionPrepared: NonNullable<DispatchReplyOptions["onSessionPrepared"]>;
+  },
+) {
   const { context } = turn;
   const hasRepliedRef = { value: false };
   const isRoomEvent = context.ctxPayload.InboundEventKind === "room_event";
@@ -133,6 +140,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
           },
           ctxPayload: context.ctxPayload,
           record: context.turn.record,
+          afterRecord: topic?.afterRecord,
           botLoopProtection: resolveTelegramBotLoopProtection({
             cfg: turn.cfg,
             accountId: context.route.accountId,
@@ -171,14 +179,17 @@ export async function runTelegramDispatchTurn(turn: Turn) {
                 : undefined,
             onSkip: (payload, info) => handleReplySkip(turn, payload, info),
           },
-          replyOptions: createTelegramDispatchReplyOptions(turn, {
-            hasRepliedRef,
-            isRoomEvent,
-            toolProgressEnabled,
-            beginDeliveryCorrelation,
-            onModelSelected,
-            endQueueWait,
-          }),
+          replyOptions: {
+            onSessionPrepared: topic?.onSessionPrepared,
+            ...createTelegramDispatchReplyOptions(turn, {
+              hasRepliedRef,
+              isRoomEvent,
+              toolProgressEnabled,
+              beginDeliveryCorrelation,
+              onModelSelected,
+              endQueueWait,
+            }),
+          },
         }),
       },
     });
@@ -335,7 +346,9 @@ function createTelegramDispatchReplyOptions(
             });
             return queued.then(async () => {
               const answerStream = turn.answerLane.stream;
-              await answerStream?.waitForInFlight();
+              if (answerStream && answerStream.messageId() === undefined) {
+                await answerStream.waitForInFlight();
+              }
               const providerMessageId = answerStream?.messageId();
               return typeof providerMessageId === "number" && Number.isFinite(providerMessageId);
             });
@@ -368,30 +381,32 @@ function createTelegramDispatchReplyOptions(
             await pushThinkingTokenProgress(turn, payload.progressTokens);
           })
       : undefined,
-    onAssistantMessageStart: turn.answerLane.stream
-      ? () =>
-          queueDraftProgress(async () => {
-            resetReasoningStepState(turn);
-            const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
-            turn.previewLifecycle.reset();
-            turn.finalDispatchClaimed = false;
-            turn.progressCompositor.beginAssistantMessage();
-            if (turn.answerLane.finalized) {
-              await rotateLaneForNewMessage(turn, turn.answerLane);
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (previousAnswerDelivered) {
-              turn.answerLane.stream?.forceNewMessage();
-              resetLaneState(turn, turn.answerLane);
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (
-              turn.answerLane.hasStreamedMessage &&
-              !turn.activeAnswerDraftIsToolProgressOnly &&
-              (turn.activeAnswerBlockDelivery || turn.queuedAnswerBlockRotations.length > 0)
-            ) {
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = true;
-            }
-          })
-      : undefined,
+    onAssistantMessageStart: () =>
+      queueDraftProgress(async () => {
+        turn.pendingQuestionContext = undefined;
+        if (!turn.answerLane.stream) {
+          return;
+        }
+        resetReasoningStepState(turn);
+        const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
+        turn.previewLifecycle.reset();
+        turn.finalDispatchClaimed = false;
+        turn.progressCompositor.beginAssistantMessage();
+        if (turn.answerLane.finalized) {
+          await rotateLaneForNewMessage(turn, turn.answerLane);
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
+        } else if (previousAnswerDelivered) {
+          turn.answerLane.stream.forceNewMessage();
+          resetLaneState(turn, turn.answerLane);
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
+        } else if (
+          turn.answerLane.hasStreamedMessage &&
+          !turn.activeAnswerDraftIsToolProgressOnly &&
+          (turn.activeAnswerBlockDelivery || turn.queuedAnswerBlockRotations.length > 0)
+        ) {
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = true;
+        }
+      }),
     onReasoningEnd: turn.reasoningLane.stream
       ? () =>
           queueDraftProgress(async () => {
@@ -401,11 +416,18 @@ function createTelegramDispatchReplyOptions(
       : () => false,
     onQueuedFollowupAdmitted: () => {
       hasRepliedRef.value = false;
+      turn.pendingQuestionContext = undefined;
       beginDraftQueuedFollowup(turn);
       turn.previewLifecycle.reset();
       turn.finalDispatchClaimed = false;
       turn.progressCompositor.beginNewTurn({ force: true });
     },
+    adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+      adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
+    adoptContinuationProgressDraft: async (adopt) =>
+      (await enqueueDraftEvent(turn, () =>
+        adoptProgressDraft(turn, undefined, { kind: "final", adoptProgressDraft: adopt }),
+      )) === true,
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;
@@ -422,7 +444,7 @@ function createTelegramDispatchReplyOptions(
     },
     commentaryProgressEnabled:
       turn.streamMode === "progress" ? turn.commentaryProgressEnabled : undefined,
-    progressPreambleEnabled: turn.progressPreambleEnabled,
+    progressPreambleEnabled: true,
     commentaryPayloadsEnabled: turn.progressPreambleEnabled,
     shouldDeliverCommentaryPayloads:
       turn.progressPreambleEnabled === true ? () => false : undefined,

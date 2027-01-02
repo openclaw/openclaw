@@ -1,22 +1,19 @@
-import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { resolveGatewayServiceProbeHosts } from "../../daemon/gateway-service-probe-hosts.js";
+import { assertNotMacAppLoginItem } from "../../daemon/launchd-runtime.js";
 import { stopStalledGatewayStartup } from "../../daemon/schtasks-process.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
-import { resolveServiceEntrypointIndex } from "../../daemon/service-layout.js";
-import { hasGatewayServiceLauncherOverride } from "../../daemon/service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
   assertGatewayServiceFallbackAllowed,
 } from "../../daemon/service-update-authority.js";
-import { resolveGatewayService, type GatewayService } from "../../daemon/service.js";
+import { resolveGatewayService } from "../../daemon/service.js";
 import {
   findInstalledSystemdGatewayScope,
   restartSystemdService,
   stopSystemdService,
 } from "../../daemon/systemd.js";
-import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import {
   type GatewayLockIdentity,
   readActiveGatewayLockIdentity,
@@ -26,7 +23,7 @@ import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
 import {
   findVerifiedGatewayListenerPidsOnPortSync,
   formatGatewayPidList,
-  signalVerifiedGatewayPidSync,
+  stopVerifiedGatewayPid,
 } from "../../infra/gateway-processes.js";
 import { getGatewayServiceInstallationContext } from "../../infra/gateway-service-installation-context.js";
 import { captureStalledGatewayStartup } from "../../infra/gateway-startup-owner.js";
@@ -42,11 +39,8 @@ import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createNullWriter } from "../../shared/null-writer.js";
 import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
-import {
-  tryAdoptInstalledPackageForGateway,
-  waitForReleaseUpdateFailure,
-} from "../../update/cli.js";
-import { readTrial, resolvePrefix } from "../../update/store.js";
+import { waitForReleaseUpdateFailure } from "../../update/cli.js";
+import { readTrial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import {
   isTerminalInteractive,
@@ -79,6 +73,7 @@ import {
   runExternalSupervisorRestart,
   signalGatewayRestart,
 } from "./lifecycle-unmanaged.js";
+import { tryAdoptManagedGatewayPackage } from "./package-adoption.js";
 import { createDaemonActionContext } from "./response.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 import {
@@ -172,8 +167,10 @@ async function stopGatewayWithoutServiceManager(
     }
     return null;
   }
-  for (const pid of pids) {
-    signalVerifiedGatewayPidSync(pid, "SIGTERM", { env, port });
+  const stopped: number[] = [];
+  for (const listener of pids) {
+    const pid = await stopVerifiedGatewayPid(listener, { env, port });
+    stopped.push(pid);
     appendGatewayLifecycleAudit({
       action: "stop",
       source: "cli",
@@ -183,7 +180,7 @@ async function stopGatewayWithoutServiceManager(
   }
   return {
     result: "stopped" as const,
-    message: `Gateway stop signal sent to unmanaged process${pids.length === 1 ? "" : "es"} on port ${port}: ${formatGatewayPidList(pids)}.`,
+    message: `Gateway stop signal sent to unmanaged process${stopped.length === 1 ? "" : "es"} on port ${port}: ${formatGatewayPidList(stopped)}.`,
   };
 }
 
@@ -218,33 +215,9 @@ export async function runDaemonUninstall(opts: DaemonLifecycleOptions = {}) {
   });
 }
 
-export async function tryAdoptManagedGatewayPackage(
-  service: GatewayService,
-  action: "start" | "restart",
-  json: boolean,
-) {
-  const command = await service
-    .readCommand(process.env, { requireEffective: true })
-    .catch(ignoreNonCleanupCommandError);
-  if (!command || hasGatewayServiceLauncherOverride(command)) {
-    return undefined;
-  }
-  const entry = resolveServiceEntrypointIndex(command.programArguments);
-  if (
-    entry === undefined ||
-    !path.isAbsolute(command.programArguments[entry]!) ||
-    path.resolve(command.programArguments[entry]!) !==
-      path.join(resolvePrefix(), "openclaw-launcher.mjs") ||
-    !(await isImplicitLocalGatewayTarget({}))
-  ) {
-    return undefined;
-  }
-  assertGatewayServiceActionAllowed(action, `${action} the gateway`);
-  return await tryAdoptInstalledPackageForGateway({ json, action });
-}
-
 export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("start", "start the gateway");
+  await assertNotMacAppLoginItem(process.env);
   const service = resolveGatewayService();
   const preparedRunId = await tryAdoptManagedGatewayPackage(service, "start", Boolean(opts.json));
   if (typeof preparedRunId === "boolean") {
@@ -456,6 +429,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   const service = resolveGatewayService();
   let restartedWithoutServiceManager = false;
   let unmanagedPreviousLockIdentity: GatewayLockIdentity | undefined;
+  let requireVerifiedListener = false;
   const restartIntent = resolveGatewayRestartIntentOptions(opts);
   const configPorts = await resolveGatewayConfigPorts();
   let callerConfig = configPorts.config;
@@ -492,12 +466,8 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     restartOwnedProcess: preserveDefinition
       ? undefined
       : async () => {
-          const owner =
-            process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1"
-              ? await (
-                  await import("./service-start-maintenance.js")
-                ).readServiceStartupState(readGatewayOwnerLease, "repair")
-              : readGatewayOwnerLease();
+          const { readServiceStartupState } = await import("./service-start-maintenance.js");
+          const owner = await readServiceStartupState(readGatewayOwnerLease, "repair");
           if (!owner || owner.state === "dead" || owner.mode !== "foreground") {
             return null;
           }
@@ -535,6 +505,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
           }
           restartedWithoutServiceManager = true;
           unmanagedPreviousLockIdentity = handled.previousLockIdentity;
+          requireVerifiedListener = handled.requireVerifiedListener;
           unmanagedRestartWait = resolveRestartListenerHealthWait(restartIntent);
           return handled;
         },
@@ -622,6 +593,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
           ...(unmanagedPreviousLockIdentity
             ? {
                 previousLockIdentity: unmanagedPreviousLockIdentity,
+                requireVerifiedListener,
                 waitIndefinitelyForPreviousOwner:
                   unmanagedRestartWait?.waitIndefinitelyForPreviousOwner ?? false,
               }

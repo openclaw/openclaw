@@ -36,52 +36,93 @@ it("keeps only indexed notes that indexing would still pick up", async () => {
   }
 });
 
-const scanError = (message: string) =>
-  Object.assign(new Error(message), { name: "MemorySourceScanError", code: "EACCES" });
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "keeps readable notes in scope beside an unreadable subfolder",
+  async () => {
+    const state = await createOpenClawTestState({ label: "memory-scope" });
+    const shared = path.join(state.workspaceDir, "shared");
+    const archive = path.join(shared, "archive");
+    try {
+      for (const file of [
+        "memory/day.md",
+        "shared/guide.md",
+        "shared/archive/old.md",
+        "shared/excluded.md",
+        "removed/note.md",
+        "newnotes/other.md",
+      ]) {
+        const target = path.join(state.workspaceDir, file);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, "note");
+      }
+      const scope = () =>
+        createMemoryScopeMatcher({
+          workspaceDir: state.workspaceDir,
+          settings: {
+            extraPaths: ["shared", "newnotes"],
+            excludePaths: ["shared/excluded.md"],
+            multimodal: images,
+          },
+        });
 
-it("keeps indexed notes in scope when one configured folder cannot be listed", async () => {
-  const workspaceDir = path.resolve("memory-scope-workspace");
-  const listFiles = vi.fn(async (_workspace: string, extraPaths?: unknown[]) => {
-    if (extraPaths?.includes("locked")) {
-      throw scanError("permission denied");
+      await fs.chmod(archive, 0o000);
+      const partial = await scope();
+      expect(partial("shared/guide.md")).toBe(true);
+      expect(partial("memory/day.md")).toBe(true);
+      expect(partial("newnotes/other.md")).toBe(true);
+      expect(partial("shared/archive/old.md")).toBe(false);
+      expect(partial("shared/excluded.md")).toBe(false);
+      expect(partial("removed/note.md")).toBe(false);
+
+      await fs.chmod(shared, 0o000);
+      const unreadable = await scope();
+      expect(unreadable("shared/guide.md")).toBe(false);
+      expect(unreadable("memory/day.md")).toBe(true);
+      expect(unreadable("newnotes/other.md")).toBe(true);
+
+      await fs.chmod(shared, 0o755);
+      await fs.chmod(archive, 0o755);
+      const recovered = await scope();
+      expect(recovered("shared/guide.md")).toBe(true);
+      expect(recovered("shared/archive/old.md")).toBe(true);
+      expect(recovered("shared/excluded.md")).toBe(false);
+      expect(recovered("removed/note.md")).toBe(false);
+    } finally {
+      await fs.chmod(shared, 0o755).catch(() => undefined);
+      await fs.chmod(archive, 0o755).catch(() => undefined);
+      await state.cleanup();
     }
-    return [
-      path.join(workspaceDir, "memory/day.md"),
-      ...(extraPaths?.includes("notes") ? [path.join(workspaceDir, "notes/one.md")] : []),
-    ];
-  });
-  const scope = (extraPaths: string[]) =>
-    createMemoryScopeMatcher({
-      workspaceDir,
-      settings: { extraPaths, multimodal: images },
-      files: { listFiles },
-    });
+  },
+);
 
-  const inScope = await scope(["notes", "locked"]);
-  expect(inScope("memory/day.md")).toBe(true);
-  expect(inScope("notes/one.md")).toBe(true);
-  expect(inScope("removed/one.md")).toBe(false);
-
-  const original = scanError("permission denied");
-  listFiles.mockRejectedValueOnce(original).mockRejectedValue(scanError("memory dir unreadable"));
-  await expect(scope(["notes"])).rejects.toBe(original);
-
-  listFiles.mockReset().mockRejectedValue(new Error("workspace listing timed out"));
-  await expect(scope(["notes", "locked"])).rejects.toThrow("workspace listing timed out");
-  expect(listFiles).toHaveBeenCalledTimes(1);
-
-  const search = new AbortController();
-  listFiles.mockReset().mockImplementation(async () => {
-    search.abort();
-    throw scanError("permission denied");
-  });
-  await expect(
+it("propagates listing failures and cancellation without retrying", async () => {
+  const workspaceDir = path.resolve("memory-scope-workspace");
+  const listFiles = vi.fn(async () => [path.join(workspaceDir, "memory/day.md")]);
+  const scope = (signal?: AbortSignal) =>
     createMemoryScopeMatcher({
       workspaceDir,
       settings: { extraPaths: ["notes", "locked"], multimodal: images },
       files: { listFiles },
-      signal: search.signal,
+      signal,
+    });
+
+  for (const error of [
+    Object.assign(new Error("workspace unreadable"), {
+      name: "MemorySourceScanError",
+      code: "EACCES",
     }),
-  ).rejects.toThrow(/abort/i);
+    new Error("workspace listing timed out"),
+  ]) {
+    listFiles.mockReset().mockRejectedValue(error);
+    await expect(scope()).rejects.toBe(error);
+    expect(listFiles).toHaveBeenCalledTimes(1);
+  }
+
+  const search = new AbortController();
+  listFiles.mockReset().mockImplementation(async () => {
+    search.abort();
+    return [path.join(workspaceDir, "memory/day.md")];
+  });
+  await expect(scope(search.signal)).rejects.toThrow(/abort/i);
   expect(listFiles).toHaveBeenCalledTimes(1);
 });

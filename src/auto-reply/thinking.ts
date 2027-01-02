@@ -3,8 +3,13 @@ import {
   supportsNativeOpenAIResponsesEndpoint,
 } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
+  requiresClaudeMandatoryAdaptiveThinking,
+  resolveClaudeOpus5ModelIdentity,
+  resolveClaudeSonnet5ModelIdentity,
+} from "@openclaw/llm-core/model-contracts/anthropic";
+import {
   listDeclaredModelThinkingLevels,
-  listMappedModelThinkingLevels,
+  listMappedAdvancedThinkingLevels,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -32,6 +37,7 @@ import {
   BASE_THINKING_LEVELS,
   isProviderThinkLevel,
   normalizeThinkLevel,
+  selectSupportedThinkingLevelFromRankedLevels,
   THINKING_LEVEL_RANKS,
 } from "./thinking.shared.js";
 import type { ProviderThinkLevel, ThinkLevel, ThinkingCatalogEntry } from "./thinking.shared.js";
@@ -69,6 +75,7 @@ type RankedThinkingLevelOption = ThinkingLevelOption & {
 
 type ResolvedThinkingProfile = {
   levels: RankedThinkingLevelOption[];
+  foregroundOffHandoff?: true;
   retryOnLevel?: ProviderThinkLevel;
   defaultLevel?: ThinkLevel | null;
   requestedDefaultLevel?: ProviderThinkingProfile["requestedDefaultLevel"];
@@ -299,9 +306,7 @@ function resolveModelThinkingProfile(
       : undefined);
   const mappedLevels =
     !runtime || runtime === "auto" || runtime === "openclaw"
-      ? listMappedModelThinkingLevels(context).filter(
-          (level) => level === "xhigh" || level === "max",
-        )
+      ? listMappedAdvancedThinkingLevels(context)
       : [];
   if (
     pluginProfile &&
@@ -312,6 +317,18 @@ function resolveModelThinkingProfile(
       context.thinkingLevelMap,
       mappedLevels,
     );
+    const authoredOffEffort = context.thinkingLevelMap?.off;
+    if (
+      !providerProfile &&
+      compat?.thinkingRequired !== true &&
+      (authoredOffEffort === undefined || authoredOffEffort === "off") &&
+      candidate?.api === "anthropic-messages" &&
+      !requiresClaudeMandatoryAdaptiveThinking(candidate) &&
+      (resolveClaudeSonnet5ModelIdentity(candidate) !== undefined ||
+        resolveClaudeOpus5ModelIdentity(candidate) !== undefined)
+    ) {
+      normalized.foregroundOffHandoff = true;
+    }
     // Only a provider's binary offer makes "on" a retry alias. Catalog
     // display labels and account filtering cannot turn a scalar into a switch.
     const choice = pluginProfile.levels.find(({ id }) => id !== "off");
@@ -552,11 +569,14 @@ export function prepareThinkingPolicy(params: ThinkingProfileParams) {
     canRetry: (level: ThinkLevel) =>
       !(level === "off" && candidate?.compat?.thinkingRequired) && supports(level),
     labels: () => profile.levels.map(({ label }) => label),
-    select(level?: ThinkLevel) {
+    select(level?: ThinkLevel, options?: { foregroundExplicitOff?: true }) {
       const requestedLevel = level ?? defaultLevel;
       return {
         requestedLevel,
-        level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
+        level:
+          options?.foregroundExplicitOff && level === "off" && profile.foregroundOffHandoff
+            ? level
+            : resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
         supported: supports(requestedLevel),
         ...(level === undefined && profile.requestedDefaultLevel !== undefined
           ? { requestedProfileDefault: true as const }
@@ -584,24 +604,11 @@ export function resolveSupportedThinkingLevelFromProfile(
   profile: ResolvedThinkingProfile,
   level: ThinkLevel,
 ): ThinkLevel {
-  if (profile.levels.some((entry) => entry.id === level)) {
-    return level;
-  }
-  if (level === "persistent") {
-    return profile.defaultLevel ?? resolveSupportedThinkingLevelFromProfile(profile, "off");
-  }
-  if (level === "adaptive" && profile.defaultLevel && profile.defaultLevel !== "off") {
-    return profile.defaultLevel;
-  }
-  const requestedRank = THINKING_LEVEL_RANKS[level];
-  const ranked = profile.levels
-    .filter((entry) => isProviderThinkLevel(entry.id))
-    .toSorted((a, b) => b.rank - a.rank);
-  return (
-    ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??
-    ranked.findLast((entry) => entry.id !== "off")?.id ??
-    "off"
-  );
+  return selectSupportedThinkingLevelFromRankedLevels({
+    levels: profile.levels,
+    level,
+    defaultLevel: profile.defaultLevel,
+  });
 }
 
 export function resolveSupportedThinkingLevel(

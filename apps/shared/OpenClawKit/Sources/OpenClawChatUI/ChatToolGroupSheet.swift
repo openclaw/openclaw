@@ -116,7 +116,12 @@ struct ChatToolGroupPresentation: View {
                 row.workMessage?.workPresentationParts.map(ChatTranscriptRow.message) ?? [row]
             }
             // Same owner as the transcript; a later "Worked" disclosure must not widen this open stretch.
-            for row in ChatTranscriptRow.coalescingActivityRuns(parts) {
+            let activeRunIDs = self.viewModel.liveLocalRunIDs.union(self.viewModel.liveAdvertisedRunIDs)
+            let shown = ChatTranscriptRow.hidingProgressUpdates(
+                in: parts, options: self.displayOptions, activeRunIDs: activeRunIDs)
+            let grouped = ChatTranscriptRow.coalescingActivityRuns(
+                shown, isMessageVisible: { self.displayOptions.isMessageVisible($0, activeRunIDs: activeRunIDs) })
+            for row in grouped {
                 if case let .completedWork(work) = row, work.messages.contains(where: {
                     $0.presentationID == selected.anchorID || ($0.workRunID == run && anchorCall != nil &&
                         $0.content.contains { $0.isToolCall && $0.id == anchorCall })
@@ -156,11 +161,8 @@ struct ChatToolGroupRow: View {
         Button(action: self.open) {
             ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .font(OpenClawChatTypography.callout)
             }
-            // Keep the settled label on the working line’s baseline without moving the answer below it.
-            .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .chatActionRow()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -197,7 +199,7 @@ struct ChatToolGroupSheet: View {
         self._path = State(initialValue: focusedCallID.map { [$0] } ?? [])
     }
 
-    private enum Step: Identifiable {
+    enum Step: Identifiable {
         case tool(String, ToolSheetStep)
         case note(String, String)
 
@@ -208,7 +210,7 @@ struct ChatToolGroupSheet: View {
         }
     }
 
-    private var steps: [Step] {
+    var steps: [Step] {
         func tool(_ item: ChatToolActivityItem, id: String) -> Step {
             let chat = item.addressedSessionKey.flatMap { self.chatModel?.addressedChatName(for: $0) }
             let child = item.sessionLaunch?.childKey.flatMap { self.chatModel?.activityChildren.rows[$0] }
@@ -227,15 +229,11 @@ struct ChatToolGroupSheet: View {
         var result: [Step] = []
         var seen = Set<String>()
         for message in work.messages {
-            if !work.isActivityRun, message.role.lowercased() == "assistant" {
-                let note = ChatMessageVisibleText.visibleText(in: message)
-                if !note.isEmpty { result.append(.note(message.presentationID.uuidString, note)) }
-                if self.displayOptions.contains(.reasoning) {
-                    for (index, block) in message.content.enumerated() where block.type?.lowercased() == "thinking" {
-                        if let thinking = block.thinking, !thinking.isEmpty {
-                            result.append(.note("\(message.presentationID):\(index)", thinking))
-                        }
-                    }
+            if message.role.lowercased() == "assistant" {
+                let includesThinking = self.displayOptions.contains(.reasoning)
+                let text = ChatMessageVisibleText.displayText(in: message, includeThinking: includesThinking)
+                for segment in AssistantTextParser.segments(from: text, includeThinking: includesThinking) {
+                    result.append(.note("\(message.presentationID):\(segment.id)", segment.text))
                 }
             }
             guard self.displayOptions.contains(.toolActivity) else { continue }
@@ -465,7 +463,7 @@ struct ToolSheetStep {
     var status: String {
         if let launch = self.item.sessionLaunch {
             let kind = launch.kind == .subagent ? String(localized: "Subagent") : String(localized: "Child chat")
-            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0.state) } ?? launch.verb)"
+            return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0) } ?? launch.verb)"
         }
         if let review = self.unapprovedReview {
             let title = String(localized: review.title)

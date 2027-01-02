@@ -397,7 +397,7 @@ export function publishSessionEntryCacheInvalidation(
         }
       : { kind: "marker", sharingChange },
   );
-  return fullEntry;
+  return fullEntry ?? entry;
 }
 
 export function publishSessionEntryCacheParticipantUpdate(

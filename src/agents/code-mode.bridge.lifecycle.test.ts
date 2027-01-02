@@ -27,9 +27,10 @@ import { disposeAllCodeModeRuns, waitForPendingBridgeSettlement } from "./code-m
 import { createSubscribedCodeModeHarness as subscribeHarness } from "./code-mode.bridge.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
-  pluginToolWithExecute as tool,
   expectCompleted,
   jsonTool,
+  observeCodeModeBridgeWait,
+  pluginToolWithExecute as tool,
   resetCodeModeTestState,
   resultDetails,
   testing,
@@ -214,6 +215,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
     "preserves an off-VM wait when stop recovery aborts and drains exec (deadline=%s)",
     async (deadline) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
       vi.setSystemTime(0);
       const harness = createHarness({ name: "await-diagnostic", timeoutMs: 2_000 });
       const operation = harness.replyOperation;
@@ -279,6 +281,7 @@ describe("Code Mode subscribed bridge lifecycle", () => {
             return undefined;
           },
         });
+        await vi.advanceTimersByTimeAsync(stoppedAtMs - Date.now() - 2);
         vi.setSystemTime(stoppedAtMs);
         await operation.watchdog.tick(Date.now());
         await vi.waitFor(() => expect(operation.abortSignal.aborted).toBe(true));
@@ -342,7 +345,10 @@ describe("Code Mode subscribed bridge lifecycle", () => {
     "attributes sandbox exec liveness: $name",
     async ({ args, deadlineSource, stopPhase }) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      using clock = vi.spyOn(performance, "now");
+      clock.mockImplementation(() => Date.now());
       vi.setSystemTime(10);
+      using bridgeWait = observeCodeModeBridgeWait();
       const supervisor = createProcessSupervisor();
       vi.spyOn(processSupervisor, "getProcessSupervisor").mockReturnValue(supervisor);
       const completed = createDeferred<{ code: number | null; signal: NodeJS.Signals | null }>();
@@ -431,14 +437,17 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       ];
       try {
         await preparing.promise;
+        await bridgeWait.waitBefore(settled, "Code Mode settled before it waited for the bridge");
         expect(pendingExec()).toMatchObject({
           explicitDeadline: deadlineSource !== "none",
           awaiting: expectedAwaiting("preparing"),
         });
         if (stopPhase !== "running") {
           if ("background" in args) {
-            vi.setSystemTime(Date.now() + 900_001);
+            await vi.advanceTimersByTimeAsync(899_999);
+            expect(cancel).not.toHaveBeenCalled();
             harness.runAbortController.abort();
+            vi.setSystemTime(Date.now() + 2);
           } else {
             await vi.advanceTimersByTimeAsync(900_001);
           }
@@ -511,6 +520,8 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         createAutoReviewTool: (context: OpenClawPluginToolContext<2>) => AnyAgentTool | null;
       }>({ pluginId: "autoreview", artifactBasename: "api.js" });
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      using clock = vi.spyOn(performance, "now");
+      clock.mockImplementation(() => Date.now());
       vi.setSystemTime(10);
       const harness = createHarness({ name: `review-${parent}`, timeoutMs: 2_000 });
       const operation = harness.replyOperation;
@@ -572,7 +583,16 @@ describe("Code Mode subscribed bridge lifecycle", () => {
       const settled = execution.catch((error: unknown) => error);
       try {
         await started.promise;
-        vi.setSystemTime(Date.now() + SESSION_WATCHDOG_QUIET_TOOL_MS + 1);
+        await vi.waitFor(() => {
+          const pending = readSessionWatchdogFailure(
+            operation.watchdog.describeStop().error,
+          )?.pendingTools;
+          expect(pending).toContainEqual(
+            expect.objectContaining({ toolName: "exec", awaiting: [expect.anything()] }),
+          );
+        });
+        await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_QUIET_TOOL_MS - 1);
+        vi.setSystemTime(Date.now() + 2);
         await operation.watchdog.tick(Date.now());
         await vi.waitFor(() =>
           expect(operation.watchdog.snapshot().recovery?.status).not.toBe("pending"),
