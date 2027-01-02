@@ -114,6 +114,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   );
   const messagingToolSentTexts = new Set<string>();
   const messagingToolSentMediaUrls = new Set<string>();
+  const currentSourceMediaSends: MessagingToolSend[] = [];
   const messagingToolSentTargets = new Map<string, MessagingToolSend>();
   const messagingToolSourceReplyPayloads: MessagingToolSourceReplyPayload[] = [];
   const toolMediaUrls = new Set<string>();
@@ -295,11 +296,19 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       }
     }
     if (confirmedTarget) {
-      recordCliMessagingTarget(messagingToolSentTargets, {
+      const send = {
         ...confirmedTarget,
         ...content,
         ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
-      });
+      };
+      recordCliMessagingTarget(messagingToolSentTargets, send);
+      if (deliveredCurrentSourceReply && send.mediaUrls?.length) {
+        if (currentSourceMediaSends.length >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
+          currentSourceMediaSends.shift();
+        }
+        currentSourceMediaSends.push(send);
+        context.params.onCurrentSourceMediaSends?.([...currentSourceMediaSends]);
+      }
     }
   };
   const beginGatewayCapture = (captureKey: string | undefined, assertCurrent: () => void) => {

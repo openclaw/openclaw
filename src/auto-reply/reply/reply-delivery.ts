@@ -194,10 +194,7 @@ export function createBlockReplyDeliveryHandler(params: {
     const repliesElsewhere =
       payload.replyToId !== undefined && payload.replyToId !== params.currentMessageId;
     const unsent =
-      metadata?.currentInputMediaSends &&
-      payload.mediaUrls?.length &&
-      !options?.completed &&
-      !repliesElsewhere
+      metadata?.currentInputMediaSends && payload.mediaUrls?.length && !repliesElsewhere
         ? await omitUnchangedSentMedia(payload, metadata.currentInputMediaSends)
         : payload;
     const normalizedPayload = copyReplyPayloadMetadata(payload, {

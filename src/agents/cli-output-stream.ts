@@ -46,9 +46,12 @@ import {
 } from "./cli-output-records.js";
 import {
   appendCliResultText,
+  extractCliMediaDirectives,
   omitCliPreToolText,
+  prependCliMediaDirectives,
   recordItemText,
   withCliRawFinalText,
+  type CliMediaDirectives,
 } from "./cli-output-results.js";
 import {
   chargeClaudeStreamJsonLine,
@@ -80,6 +83,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let currentMessageStart = 0;
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
+  const commentaryMedia: CliMediaDirectives = {
+    mediaUrls: [],
+    audioAsVoice: false,
+    mediaReferences: {},
+  };
   let lastAnswerText: string | undefined;
   let segmentStart = 0;
   let preserveFrom = 0;
@@ -139,8 +147,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       appendAssistantText(text);
     } else {
       nativeReplies.flushCommentary(assistantText.length);
-      if (text) {
+      if (params.carryCommentaryMedia === false) {
         params.onCommentaryText?.(text);
+      } else {
+        const directives = extractCliMediaDirectives(text);
+        commentaryMedia.mediaUrls.push(...directives.mediaUrls);
+        Object.assign((commentaryMedia.mediaReferences ??= {}), directives.mediaReferences);
+        commentaryMedia.audioAsVoice ||= directives.audioAsVoice;
+        if (directives.text) {
+          params.onCommentaryText?.(directives.text);
+        }
       }
     }
   };
@@ -474,16 +490,76 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const candidate = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
       ).trim();
-      const nextText =
+      const carriedText =
         keepStreamed && params.omitPreToolText
           ? omitCliPreToolText(candidate, result.text.trim())
           : candidate;
+      const silentResult =
+        prepareAgentRunTerminalReply({ rawText: result.text.trim() || candidate }).terminalReply
+          .disposition === "silent";
+      const authoredReply = extractCliMediaDirectives(carriedText);
+      const stoppedWithoutReply =
+        stoppedTurn && !authoredReply.text.trim() && !authoredReply.mediaUrls.length;
+      const holdCommentaryMedia = (interim && !candidate) || silentResult || stoppedWithoutReply;
+      const pendingMedia: CliMediaDirectives = holdCommentaryMedia
+        ? { mediaUrls: [], audioAsVoice: false }
+        : {
+            mediaUrls: [...commentaryMedia.mediaUrls],
+            audioAsVoice: commentaryMedia.audioAsVoice,
+            mediaReferences: { ...commentaryMedia.mediaReferences },
+          };
+      if (!holdCommentaryMedia) {
+        commentaryMedia.mediaUrls.length = 0;
+        commentaryMedia.audioAsVoice = false;
+        commentaryMedia.mediaReferences = {};
+      }
+      if (silentResult) {
+        for (const url of authoredReply.mediaUrls) {
+          if (!commentaryMedia.mediaUrls.includes(url)) {
+            commentaryMedia.mediaUrls.push(url);
+          }
+          const reference = authoredReply.mediaReferences?.[url];
+          if (reference) {
+            (commentaryMedia.mediaReferences ??= {})[url] ??= reference;
+          }
+        }
+        commentaryMedia.audioAsVoice ||= authoredReply.audioAsVoice;
+      }
+      let nextText = silentResult
+        ? authoredReply.text
+        : stoppedWithoutReply
+          ? ""
+          : prependCliMediaDirectives(pendingMedia, carriedText);
+      const streamedKey =
+        !streamedText && candidate === lastAnswerText
+          ? output?.streamedTextParts?.at(-1)
+          : candidate;
+      const previousAnswer =
+        output?.streamedTextParts?.at(-1) ??
+        output?.textParts?.at(-1) ??
+        (output?.text.trim() || undefined);
+      const repeatsPreviousAnswer =
+        previousAnswer !== undefined &&
+        (streamedKey === previousAnswer ||
+          carriedText === previousAnswer ||
+          candidate === lastAnswerText);
+      if (candidate && repeatsPreviousAnswer && nextText !== carriedText) {
+        nextText = pendingMedia.mediaUrls.length
+          ? prependCliMediaDirectives(pendingMedia, "")
+          : carriedText;
+      }
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         nextText,
-        !streamedText && candidate === lastAnswerText
-          ? output?.streamedTextParts?.at(-1)
-          : candidate,
+        nextText !== carriedText && repeatsPreviousAnswer
+          ? nextText
+          : repeatsPreviousAnswer && candidate && candidate === lastAnswerText
+            ? previousAnswer
+            : streamedKey,
+        {
+          allowRepeat:
+            repeatsPreviousAnswer && pendingMedia.mediaUrls.length > 0 && nextText !== carriedText,
+        },
       );
       if (completedText) {
         lastAnswerText = result.text.trim() || completedText;

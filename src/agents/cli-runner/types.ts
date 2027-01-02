@@ -25,6 +25,7 @@ import type { CliForkImageSource } from "../cli-fork-requester.js";
 import type { resolveCliSessionReuse } from "../cli-session.js";
 import type { AgentRunExecutionContext } from "../command/execution-context.types.js";
 import type { ContextWindowInfo } from "../context-window-guard.js";
+import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
 import type { EmbeddedAgentExecutionPhase } from "../embedded-agent-runner/execution-phase.js";
 import type { RunEmbeddedAgentParams } from "../embedded-agent-runner/run/params.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
@@ -164,6 +165,8 @@ export type RunCliAgentParams = Pick<
   }) => void;
   emitCommentaryText?: boolean;
   omitPreToolText?: boolean;
+  carryCommentaryMedia?: boolean;
+  onCurrentSourceMediaSends?: (sends: MessagingToolSend[]) => void;
   cleanupCliLiveSessionOnRunEnd?: boolean;
 } & AgentRunExecutionContext;
 
