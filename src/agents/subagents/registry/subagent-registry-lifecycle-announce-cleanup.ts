@@ -144,6 +144,7 @@ export const startSubagentAnnounceCleanupFlow = (
     if ((owesResult() || entry.wakeOnDescendantSettle) && (await waitsForChildren())) {
       return;
     }
+    let stopped = false;
     if (owesResult()) {
       await params.deliverSubagentResult(
         entry,
@@ -157,10 +158,16 @@ export const startSubagentAnnounceCleanupFlow = (
         return;
       }
       if (!resultsBeingRead.has(entry.runId)) {
-        await subagentStopsFinished(entry);
+        stopped = await subagentStopsFinished(entry);
       }
     }
     if (!(await isStillCurrent())) {
+      return;
+    }
+    if (stopped && owesResult()) {
+      await commit((draft) => {
+        draft.cleanupHandled = false;
+      });
       return;
     }
     resultsBeingRead.delete(entry.runId);

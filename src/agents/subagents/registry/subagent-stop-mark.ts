@@ -139,8 +139,10 @@ function findSubagentStopMarks(entry: TreeMember): SubagentStopMark[] {
   return [...marks].filter((mark) => mark.covers(entry));
 }
 
-export async function subagentStopsFinished(entry: TreeMember): Promise<void> {
-  await Promise.all(findSubagentStopMarks(entry).map(({ lifted }) => lifted));
+export async function subagentStopsFinished(entry: TreeMember): Promise<boolean> {
+  const stops = findSubagentStopMarks(entry);
+  await Promise.all(stops.map(({ lifted }) => lifted));
+  return stops.length > 0;
 }
 
 export function isSubagentStartStopped(entry: TreeMember): boolean {

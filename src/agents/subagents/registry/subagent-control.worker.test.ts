@@ -966,6 +966,34 @@ describe("subagent progress drafts", () => {
     expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).toBe("not_required");
   });
 
+  it("keeps an unread result open for a second Stop when the first could not save", async () => {
+    const draft = await adoptCohort(["a"]);
+    const turns = keepRequesterBusy();
+    forceStopOrder("the wait for the parent ends");
+    emitEnd("a");
+    await vi.waitFor(() => expect(turns).toHaveBeenCalled(), { timeout: 10_000 });
+    fixture.rejectRegistryWrites(
+      (row) => Boolean(row.killIntent) || row.suppressCompletionDelivery === true,
+      "stop write rejected",
+    );
+
+    expect(await abortControlledSubagents(stopParams())).toMatchObject({ status: "error" });
+    await vi.waitFor(() => expect(subagentRuns.get("a")?.cleanupHandled).toBe(false), {
+      timeout: 10_000,
+    });
+    expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).toBe("pending");
+    expectCard(draft, 0);
+
+    fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
+    expect(await abortControlledSubagents(stopParams())).toMatchObject({
+      status: "ok",
+      unaddedResults: 1,
+    });
+    await fixture.settle();
+    expect(loadSubagentRegistryFromSqlite().get("a")?.delivery?.status).toBe("not_required");
+    expectCard(draft);
+  });
+
   async function prepareDeletableHelper() {
     const scope = {
       agentId: "main",
