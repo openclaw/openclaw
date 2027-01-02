@@ -654,29 +654,19 @@ function createContainerSandboxBackendManager(
       const shared = await inspectShared(entry);
       const runtimeEngine = shared?.engine ?? (await resolveEngine(entry));
       const state = shared?.state ?? (await containerState(runtimeEngine, entry.containerName));
-      let actualConfigLabel = entry.image;
+      let actualConfigLabel = (state.exists && state.image) || entry.image;
       let actualImageId: string | undefined;
-      if (state.exists) {
+      if (state.exists && runtimeEngine.id === "podman") {
         try {
           const result = await execContainer(
             runtimeEngine,
-            [
-              "inspect",
-              "-f",
-              runtimeEngine.id === "podman" ? "{{.ImageName}}\t{{.Image}}" : "{{.Config.Image}}",
-              entry.containerName,
-            ],
+            ["inspect", "-f", "{{.ImageName}}\t{{.Image}}", entry.containerName],
             { allowFailure: true },
           );
           if (result.code === 0) {
-            const inspected = result.stdout.trim();
-            if (runtimeEngine.id === "podman") {
-              const [imageName, imageId] = inspected.split("\t", 2);
-              actualConfigLabel = imageName || actualConfigLabel;
-              actualImageId = imageId;
-            } else {
-              actualConfigLabel = inspected || actualConfigLabel;
-            }
+            const [imageName, imageId] = result.stdout.trim().split("\t", 2);
+            actualConfigLabel = imageName || actualConfigLabel;
+            actualImageId = imageId;
           }
         } catch {}
       }

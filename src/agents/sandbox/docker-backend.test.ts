@@ -890,11 +890,11 @@ it.each([
   { backend: "docker", kind: undefined, image: "openclaw-sandbox:trixie-slim" },
   { backend: "podman", kind: "Image", image: "localhost/openclaw-sandbox:trixie-slim" },
 ])("matches $backend $kind image identity", async ({ backend, kind, image }) => {
-  mocks.execContainer.mockResolvedValueOnce(
-    engineResult(backend === "podman" ? `${image}\tsha256:abc123\n` : `${image}\n`),
-  );
   if (backend === "podman") {
+    mocks.execContainer.mockResolvedValueOnce(engineResult(`${image}\tsha256:abc123\n`));
     mocks.execContainer.mockResolvedValueOnce(engineResult("abc123\n"));
+  } else {
+    mocks.containerState.mockResolvedValueOnce({ exists: true, running: true, image });
   }
   const manager = backend === "podman" ? podmanSandboxBackendManager : dockerSandboxBackendManager;
   await expect(

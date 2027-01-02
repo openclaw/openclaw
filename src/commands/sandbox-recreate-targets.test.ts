@@ -177,9 +177,18 @@ it.each(["container", "browser"] as const)(
                 args[2] === "{{.Config.Image}}" ? entry.image : JSON.stringify(neighborState);
               return { code: 0, stdout, stderr: "" };
             }
+            if (args[2] === "{{.Config.Image}}") {
+              return { code: 0, stdout: "live-image", stderr: "" };
+            }
             return {
               code: 0,
-              stdout: args[0] === "info" ? daemonId : JSON.stringify(live),
+              stdout:
+                args[0] === "info"
+                  ? daemonId
+                  : JSON.stringify({
+                      ...live,
+                      Image: args[2]?.includes(".Config.Image") ? "live-image" : undefined,
+                    }),
               stderr: "",
             };
           });
@@ -225,6 +234,22 @@ it.each(["container", "browser"] as const)(
         expect(engine.mock.calls.every(([, args]) => ["info", "inspect"].includes(args[0]!))).toBe(
           true,
         );
+        for (const image of ["live-image", "replacement-image"]) {
+          setRuntimeConfigSnapshot({
+            agents: { defaults: { sandbox: { docker: { image }, browser: { image } } } },
+          });
+          engine.mockClear();
+          const listing = createThrowingTestRuntime();
+          await sandboxListCommand({ browser, json: false }, listing);
+          expect(listing.log).toHaveBeenCalledWith(
+            expect.stringContaining(
+              image === "live-image" ? "live-image ✓" : "live-image ⚠️  mismatch",
+            ),
+          );
+          const inspections = engine.mock.calls.filter(([, args]) => args[0] === "inspect");
+          expect(inspections).toHaveLength(1);
+          expect(inspections[0]?.[2]?.signal).toBeDefined();
+        }
         live.Id = "b".repeat(64);
         setRuntimeConfigSnapshot({});
         for (const error of [

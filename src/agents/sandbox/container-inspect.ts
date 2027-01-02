@@ -253,6 +253,7 @@ export async function containerState(
     signal?: AbortSignal;
   } = {},
 ) {
+  const image = engine.id === "docker" ? ',"Image":{{json .Config.Image}}' : "";
   const retention = options.retention
     ? ',"Name":{{json .Name}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{{json .HostConfig.RestartPolicy}},"ExecIDs":{{json .ExecIDs}}'
     : "";
@@ -261,7 +262,7 @@ export async function containerState(
     [
       "inspect",
       "-f",
-      `{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}${retention}}`,
+      `{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}${image}${retention}}`,
       name,
     ],
     { allowFailure: true, signal: options.signal },
@@ -309,6 +310,7 @@ export async function containerState(
         }
       : {}),
     id: data.Id,
+    ...(typeof data.Image === "string" ? { image: data.Image.trim() } : {}),
     shared: isRecord(data.Labels) && data.Labels["openclaw.sessionKey"] === "shared",
     sandbox: isRecord(data.Labels) && data.Labels["openclaw.sandbox"] === "1",
     browser: isRecord(data.Labels) && data.Labels["openclaw.sandboxBrowser"] === "1",

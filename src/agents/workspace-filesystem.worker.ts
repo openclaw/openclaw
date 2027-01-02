@@ -78,9 +78,6 @@ async function createSharedWorkspace(
       assertCurrent();
     };
     if (child.gid !== parent.gid) {
-      if (!process.getgroups?.().includes(parent.gid)) {
-        return false;
-      }
       assertStage();
       await folder.chown(uid, parent.gid);
     }

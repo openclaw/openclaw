@@ -109,7 +109,21 @@ it.skipIf(process.platform === "win32")(
     expect((await stat(dir)).mode).toBe((await stat(path.join(root, "seed"))).mode);
     await fs.rmdir(dir);
     const user = `${parent.uid + 1}:${parent.gid}`;
-    expect((await prepare(user)).type).toBe("workspace");
+    {
+      using groups = vi.spyOn(process, "getgroups");
+      groups.mockReturnValue([]);
+      const open = fs.open.bind(fs);
+      using opening = vi.spyOn(fs, "open");
+      opening.mockImplementationOnce(async (...args) => {
+        const handle = await open(...args);
+        const info = await handle.stat();
+        vi.spyOn(handle, "stat").mockResolvedValueOnce(
+          Object.assign(info, { gid: parent.gid + 1 }),
+        );
+        return handle;
+      });
+      expect((await prepare(user)).type).toBe("workspace");
+    }
     expect((await stat(dir)).mode & 0o072).toBe(0o070);
     await fs.chmod(dir, 0o700);
     expect((await prepare()).type).toBe("workspace");
