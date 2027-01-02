@@ -1408,6 +1408,39 @@ describe("codex command", () => {
     });
   });
 
+  it("keeps the approval buttons when a Codex CLI node binding is pending", async () => {
+    const sessionId = "019e2007-1f7e-7eb1-a42b-8c01f4b9b5cd";
+    const reply = {
+      text: "Approve this?",
+      interactive: {
+        blocks: [
+          {
+            type: "buttons" as const,
+            buttons: [{ label: "Allow once", value: "pluginbind:approval-1:o" }],
+          },
+        ],
+      },
+    };
+    await expect(
+      runCommand(
+        `resume ${sessionId} --host mb-m5 --bind here`,
+        {
+          resolveCodexCliSessionForBindingOnNode: async () => ({
+            node: { nodeId: "node-123", displayName: "mb-m5" },
+            session: { sessionId, cwd: "/repo", messageCount: 2 },
+          }),
+        },
+        nodeExecContext({
+          requestConversationBinding: async () => ({
+            status: "pending",
+            approvalId: "approval-1",
+            reply,
+          }),
+        }),
+      ),
+    ).resolves.toEqual(reply);
+  });
+
   it.each([true, false])(
     "binds only a listed Codex CLI node session (listed: %s)",
     async (listed) => {
