@@ -12,15 +12,17 @@ import { createTestGatewayClient as clientWithRequest } from "../../test-helpers
 import {
   retryableGatewayError as unavailable,
   gatewayRequestError,
+  suspendingGatewayError,
 } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import "./chat-outbox-readiness.ts";
 import { admitHostQueueItems, idleChatHistory, row } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 useChatSendBrowserFixture();
@@ -390,6 +392,74 @@ describe("transient outbox delivery recovery", () => {
       expect(send).toHaveBeenCalledTimes(2);
       expectDrained(host);
       expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    },
+  );
+
+  it.each([
+    ["chat.send", "durable"],
+    ["chat.history", "durable"],
+    ["chat.send", "volatile"],
+  ] as const)(
+    "retries a %s refusal on request (%s), holds it at the limit, then sends in order",
+    async (method, storage) => {
+      const inputs = storage === "durable" ? ["first input", "second input"] : ["first input"];
+      if (storage === "volatile") {
+        failStorage();
+      }
+      const rejection = unavailable("Chat history is rebuilding. Try again shortly.");
+      let rebuilding = true;
+      let expectedWaits = 12;
+      const attempt = vi.fn();
+      const reject = () => {
+        if (expectedWaits-- > 0) {
+          throw suspendingGatewayError();
+        }
+        attempt();
+        throw rejection;
+      };
+      const accepted: unknown[] = [];
+      const host = makeChatHost({
+        requestHandlers: {
+          "chat.history": () => {
+            if (rebuilding && method === "chat.history") {
+              reject();
+            }
+            return idleChatHistory();
+          },
+          "chat.send": (params: unknown) => {
+            if (rebuilding) {
+              reject();
+            }
+            accepted.push(requireRecord(params, "accepted send").message);
+            return { runId: started(params).runId, status: "ok" };
+          },
+        },
+      });
+      useFakeClock();
+      for (const input of inputs) {
+        host.chatMessage = input;
+        await handleSendChat(host);
+      }
+
+      await vi.advanceTimersByTimeAsync(300_000);
+      const before = attempt.mock.calls.length;
+      expect(before).toBeGreaterThan(0);
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+      expect(attempt).toHaveBeenCalledTimes(before + 1);
+
+      await vi.advanceTimersByTimeAsync(5_000_000);
+      expect(host.chatQueue.map((item) => item.text)).toEqual(inputs);
+      expect(host.chatQueue[0]).toMatchObject({
+        sendState: "held",
+        sendError: rejection.message,
+      });
+      await vi.advanceTimersByTimeAsync(5_000_000);
+      expect(attempt).toHaveBeenCalledTimes(before + 121);
+
+      rebuilding = false;
+      await retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
+      await waitForFast(() => expectDrained(host));
+      expect(accepted).toEqual(inputs);
     },
   );
 

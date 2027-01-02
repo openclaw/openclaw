@@ -24,7 +24,7 @@ extension OpenClawChatHistoryPayload {
 
     /// Nil when the page names a row the request didn't list.
     public func resolvingRows(from known: OpenClawChatKnownHistoryRows?) -> Self? {
-        guard self.stateRevision?.messages != nil, let messages else { return self }
+        guard self.stateRevision?.messages != nil, self.decodedMessages == nil, let messages else { return self }
         let rows = messages.compactMap { row -> AnyCodable? in
             guard let position = row.intValue else { return row }
             guard let known, known.rows.indices.contains(position) else { return nil }

@@ -197,7 +197,7 @@ async function reconcileStoredChatOutboxHead(
     return "blocked";
   }
   const requiresIdle = chatOutboxRequiresIdle(item);
-  if (!requiresIdle && !verifyRetry && !recordingTarget(item.attachments)) {
+  if (!requiresIdle && !verifyRetry && !item.sendError && !recordingTarget(item.attachments)) {
     return { status: "send", item };
   }
   if (requiresIdle && !reconcileActiveRun) {
@@ -231,6 +231,7 @@ async function reconcileStoredChatOutboxHead(
     isCurrent,
     (delayMs: number) => scheduleStoredChatOutboxRetry(host, outbox, delayMs, dependencies),
     ownsOfflineDelivery,
+    verifyRetry,
   );
 }
 

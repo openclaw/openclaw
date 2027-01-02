@@ -17,6 +17,7 @@ import { buildPendingInputQueueItems } from "./chat-pending-inputs.ts";
 import { enqueueChatMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { renderChatQueueSolid as ChatQueue } from "./components/chat-composer-queue.tsx";
 import "../../test-helpers/load-styles.ts";
+import "../../styles/chat/composer-queue.css";
 
 const historyModifier = isApplePlatform() ? "Meta" : "Control";
 
@@ -162,7 +163,8 @@ it("distinguishes stopped messages from later follow-ups as the queue changes", 
 });
 
 it("keeps paused messages resumable until the session cannot accept them", async () => {
-  const onQueueResume = vi.fn();
+  const pending = Promise.withResolvers<void>();
+  const onQueueResume = vi.fn().mockReturnValueOnce(pending.promise);
   const queue = [
     {
       id: "first",
@@ -183,8 +185,18 @@ it("keeps paused messages resumable until the session cannot accept them", async
   document.body.append(container);
   onTestFinished(() => resetComposerFixture());
   const resume = page.getByRole("button", { name: "Resume", exact: true });
+  await expect.element(resume).toBeVisible();
+  const height = () => container.querySelector(".chat-queue")?.clientHeight;
+  const pausedHeight = height();
   await resume.click();
   expect(onQueueResume).toHaveBeenCalledOnce();
+  renderComposerInto(container, { ...props, pausedQueueIds: new Set() });
+  const resuming = page.getByText("Resuming queue…", { exact: true });
+  await expect.element(resuming).toBeVisible();
+  expect(height()).toBe(pausedHeight);
+  pending.resolve();
+  await expect.element(resuming).not.toBeInTheDocument();
+  renderComposerInto(container, props);
   const steer = page.getByRole("button", { name: "Steer queued message", exact: true });
   await expect.element(steer).toBeDisabled();
   steer.element().focus();

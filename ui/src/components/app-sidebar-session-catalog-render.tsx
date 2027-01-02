@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, Show } from "solid-js";
 import type {
   SessionCatalog,
@@ -8,7 +7,7 @@ import type {
 import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
-import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
+import { handleContextMenuEvent, handleMacControlClick } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { buildCatalogSessionKey, type CatalogSessionKey } from "../lib/sessions/catalog-key.ts";
@@ -162,9 +161,7 @@ function renderCatalogHostGroup(
       params.host.sidebarMenus.catalogMenu.open(catalogMenu(), x, y, trigger);
     const CatalogRow = () => {
       const controls: CatalogRowControls = {};
-      const openMenuFromEvent: JSX.EventHandler<HTMLDivElement, MouseEvent | KeyboardEvent> = (
-        event,
-      ) =>
+      const openMenuFromEvent = (event: MouseEvent | KeyboardEvent) =>
         handleContextMenuEvent(
           event,
           event instanceof KeyboardEvent ? (controls.catalogMenu ?? null) : null,
@@ -211,6 +208,9 @@ function renderCatalogHostGroup(
             class="sidebar-recent-session__link"
             aria-current={active() ? "page" : undefined}
             onClick={(event: MouseEvent) =>
+              !handleMacControlClick(event, openMenuFromEvent, () =>
+                params.host.sidebarMenus.catalogMenu.isOpenFor(catalogKey()),
+              ) &&
               handleNavigationClick(event, () => {
                 if (params.snapshot.catalogOpenTarget === "terminal" && canOpenTerminal()) {
                   openCatalogSessionInTerminal(

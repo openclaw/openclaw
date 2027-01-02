@@ -117,7 +117,7 @@ it("keeps the node service Python layout and rejects host overrides", () => {
 });
 
 it("reports blocked and invalid requested overrides", () => {
-  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH"];
+  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH", "RSYNC_RSH"];
   const result = sanitizeHostExecEnvWithDiagnostics({
     baseEnv: { DOCKER_CONFIG: "/operator", PATH: "/usr/bin:/bin" },
     overrides: {
@@ -132,6 +132,18 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.env.DOCKER_CONFIG).toBe("/operator");
   expect(result.env).toMatchObject({ SAFE_KEY: "ok", PATH: "/usr/bin:/bin" });
   expect(result.env.CARGO_REGISTRIES_CRATES_IO_INDEX).toBeUndefined();
+  expect(result.env.RSYNC_RSH).toBeUndefined();
+});
+
+it("keeps operator rsync shell configuration while rejecting a request override", () => {
+  const result = sanitizeHostExecEnvWithDiagnostics({
+    baseEnv: { RSYNC_RSH: "/operator/rsync-shell" },
+    configuredOverrides: { RSYNC_RSH: "/operator/configured-shell" },
+    overrides: { rsync_rsh: "/request/shell" },
+  });
+  expect(result.rejectedOverrideBlockedKeys).toEqual(["RSYNC_RSH"]);
+  expect(result.env.RSYNC_RSH).toBe("/operator/configured-shell");
+  expect(result.env.rsync_rsh).toBeUndefined();
 });
 
 it("normalizes and validates keys", () => {
