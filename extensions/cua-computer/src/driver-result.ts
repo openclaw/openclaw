@@ -420,6 +420,10 @@ export function windowObservation(
       : {}),
     ...(rawElements.length > 2_000 ? { truncatedElements: rawElements.length - 2_000 } : {}),
     ...(omittedElementCount ? { omittedElementsWithoutBounds: omittedElementCount } : {}),
+    ...(structured.truncated === true ? { truncated: true } : {}),
+    ...(typeof structured.truncation_reason === "string"
+      ? { truncationReason: structured.truncation_reason }
+      : {}),
     ...(structured.degraded === true ? { degraded: true } : {}),
     ...(typeof structured.degraded_reason === "string"
       ? { degradedReason: structured.degraded_reason }
