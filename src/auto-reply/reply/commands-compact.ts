@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { resolveAgentDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { minPositiveContextTokens } from "../../agents/context-cache.js";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import {
   classifyCompactionReason,
@@ -22,6 +23,7 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { matchCommandPrefix, rejectUnauthorizedCommand } from "./command-gates.js";
 import { resolveBoundAcpThreadSessionKey } from "./commands-acp/targets.js";
+import { resolveCommandContextModel } from "./commands-context-model.js";
 import type { CommandHandler, CommandHandlerResult } from "./commands-types.js";
 import { createCompactionNoticePayload } from "./compaction-notice.js";
 import { stripMentions } from "./mentions.js";
@@ -147,25 +149,31 @@ export async function handleCompactCommand(
   const liveContextTokens = floorPositiveFiniteNumber(params.contextTokens);
   const model = normalizeOptionalString(params.model);
   const provider = normalizeOptionalString(params.provider);
+  const modelId =
+    model && provider ? resolveManualCompactContextModelId({ provider, model }) : undefined;
   const configuredContextTokens =
-    model && provider
+    modelId && provider
       ? resolveContextTokensForModel({
           cfg: params.cfg,
           provider,
-          model: resolveManualCompactContextModelId({ provider, model }),
+          model: modelId,
           allowAsyncLoad: false,
         })
       : undefined;
-  const configuredBudget =
-    configuredContextTokens !== undefined && configuredContextTokens > 0
-      ? Math.floor(configuredContextTokens)
+  const selected = targetSessionEntry.contextWindow;
+  const profile =
+    selected && modelId
+      ? (await resolveCommandContextModel(params, sessionAgentId, targetSessionEntry, modelId))
+          .profile
       : undefined;
   const contextTokenBudget =
-    configuredBudget !== undefined
-      ? liveContextTokens !== undefined
-        ? Math.min(liveContextTokens, configuredBudget)
-        : configuredBudget
-      : (liveContextTokens ?? floorPositiveFiniteNumber(targetSessionEntry.contextTokens));
+    minPositiveContextTokens(
+      liveContextTokens,
+      floorPositiveFiniteNumber(configuredContextTokens),
+      profile && profile.contextWindow === selected
+        ? floorPositiveFiniteNumber(profile.contextTokens)
+        : undefined,
+    ) ?? floorPositiveFiniteNumber(targetSessionEntry.contextTokens);
   const compactionStorePath = resolveSessionStorePathForScope({
     agentId: sessionAgentId,
     sessionKey: params.sessionKey,

@@ -114,7 +114,7 @@ Realtime settings, under `channels.discord.voice.realtime`:
 | `wakeNames`                         | agent `name` (or id) plus `OpenClaw`               | Wake names of one or two words.                                                                                                                                                                           |
 | `bargeIn`                           | provider setting                                   | Whether audible microphone input interrupts playback.                                                                                                                                                     |
 | `minBargeInAudioEndMs`              | `250`                                              | Minimum playback before a GA OpenAI Realtime barge-in truncates audio. Use `0` in low-echo rooms; raise it for echo. See [Echo and interruptions](/channels/discord/voice-follow#echo-and-interruptions). |
-| `bootstrapContextFiles`             | `IDENTITY.md`, `USER.md`, `SOUL.md`                | Profile files given to the realtime model. Use a subset, or `[]` for none. No other files are supported.                                                                                                  |
+| `bootstrapContextFiles`             | `IDENTITY.md`, `USER.md`, `SOUL.md`                | Profile files given to the realtime model, from the agent whose session the speaker uses. Use a subset, or `[]` for none. No other files are supported.                                                   |
 
 ### Access and session behavior
 

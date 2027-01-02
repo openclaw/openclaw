@@ -9585,6 +9585,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/AgentPicker.kt","kind":"ui-call","surface":"android","id":"native.android.18eb42a5b7df8907","source":"Manage agents"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.b08e18c89de8d46c","source":"Archive"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.9c6efa7dff0eea8e","source":"Context usage"},
+    {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.9e6d5011ddd00cc4","source":"Copy link"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.e2402bc3746ec28f","source":"Move to Group"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.fa49e465f1c719e4","source":"New Chat"},
     {"path":"apps/ios/Sources/Design/ChatActionsMenu.swift","kind":"ui-call","surface":"apple","id":"native.apple.37b369625788319e","source":"New Group…"},

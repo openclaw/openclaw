@@ -31,7 +31,6 @@
     "session.sharing.evidence": "Principal-less sharing evidence is a Control UI operator surface; iOS refreshes canonical session rows through sessions.changed.",
     "sessions.catalog.routes.changed": "The native catalog picker uses shared catalog methods and does not cache Control UI route method maps.",
     "sessions.processes.changed": "Background process lists are a Control UI surface; iOS progress cards already consume progressCard.changed and do not call sessions.processes.list.",
-    "shutdown": "iOS relies on socket close plus reconnect/backoff instead of the shutdown notice.",
     "skills.changed": "Skills settings is a macOS operator surface; iOS does not expose skill management yet.",
     "socket.drain": "Session eviction notices are available to subscribers; this mobile client does not consume socket.drain yet.",
     "talk.mode": "iOS Talk is local to each device; another client's talk.mode report must not start or stop it.",

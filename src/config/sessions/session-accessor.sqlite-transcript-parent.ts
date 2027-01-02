@@ -15,6 +15,7 @@ import {
   scanJsonObjectFields,
 } from "../../state/json-predicate-fields.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { assertRecordingTarget } from "./recording-leaf.js";
 import type {
   TranscriptEvent,
   TranscriptEventAppendOptions,
@@ -34,6 +35,7 @@ import {
   preparedAssistantMessagesPreserveTurn,
   resolveTranscriptAppendParent,
 } from "./transcript-append-parent.js";
+import type { RecordingLeaf } from "./transcript-entry-anchor.js";
 import { transcriptEventNavigationSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 import {
@@ -425,11 +427,38 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
 export function assertRecordingLeaf(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
-  leaf: string | null,
+  target: RecordingLeaf,
 ) {
-  if (readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "") !== leaf) {
-    throw new Error("active-leaf-changed");
-  }
+  const leaf = typeof target === "string" ? target : target?.leaf;
+  const tail = readTranscriptVisibleTailEntryIdInTransaction(database, sessionId, leaf ?? "");
+  assertRecordingTarget(target, tail, function* (id) {
+    const anchor = readTranscriptIdentityInTransaction(database, sessionId, id);
+    if (!anchor) {
+      return;
+    }
+    const rows = iterateSqliteQuerySync(
+      database.db,
+      getSessionKysely(database.db)
+        .selectFrom("transcript_events")
+        .select(
+          jsonObjectFieldsForScan(database.db, transcriptEventNavigationSql(database.db), {
+            id: true,
+            parentId: true,
+            type: true,
+            customType: true,
+            message: { role: true, __openclaw: { runId: true } },
+          }).as("facts"),
+        )
+        .where("session_id", "=", sessionId)
+        .where("seq", ">=", anchor.seq)
+        .orderBy("seq", "asc")
+        .limit(PREPARED_ASSISTANT_MAX_NEWER_MESSAGES + 2),
+    );
+    for (const row of rows) {
+      const facts: unknown = JSON.parse(row.facts);
+      yield facts;
+    }
+  });
 }
 
 function readActiveTranscriptAppendParentId(

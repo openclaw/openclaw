@@ -572,7 +572,10 @@ function unavailableSkillToFinding(
     severity: "warning",
     message: `${skill.name} is allowed but unavailable: ${formatMissingSkillSummary(skill)}.`,
     path: skillReadinessPath(skill),
-    fixHint: `Install/configure the missing requirement, or run ${formatRecoveryCommand("openclaw doctor --fix", env)} to disable unused unavailable skills.`,
+    fixHint:
+      skill.missing.bins.length > 0 || skill.missing.anyBins.length > 0
+        ? "Install the missing tools locally and satisfy any other listed requirements, or disable the skill if you don't use it. Doctor keeps it enabled because paired nodes may have the tools."
+        : `Install/configure the missing requirement, or run ${formatRecoveryCommand("openclaw doctor --fix", env)} to disable unused unavailable skills.`,
   };
 }
 
