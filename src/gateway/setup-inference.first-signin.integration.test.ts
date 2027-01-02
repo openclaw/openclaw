@@ -33,7 +33,6 @@ import {
 
 const observation = vi.hoisted(() => ({ settled: (_options: GatewayRequestOptions) => {} }));
 
-// A revoked socket can lose its reply. Join the real handler before checking effects.
 vi.mock(
   "./server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js",
   async (importOriginal) => {
@@ -63,7 +62,6 @@ it(
   async ({ signal }) => {
     const join = <T>(work: PromiseLike<T>) => withinTest(work, signal);
     const requests: string[] = [];
-    // Inventory refresh runs in another thread; the setup probe owns this test's transport.
     vi.spyOn(catalogRefresh, "refreshCommittedProviderCatalogs").mockImplementation(() => {});
     const responses: Record<string, unknown> = {
       "https://github.com/login/device/code": {
@@ -176,7 +174,6 @@ it(
               tls: { enabled: true, autoGenerate: false, certPath, keyPath },
             },
             agents: { defaults: { workspace: state.workspaceDir, skipBootstrap: true } },
-            // Keep the fetch trace scoped to sign-in, not background catalog polling.
             models: { catalogRefresh: { enabled: false } },
             plugins: {
               allow: ["github-copilot"],
@@ -215,9 +212,8 @@ it(
               scopes,
             });
             owners.unshift(actor);
-            return { actor, device };
+            return { actor };
           };
-          // Paired backend devices share the Gateway owner; the proxy authenticates a person.
           const { actor: owner } = await connectOwner("setup-owner");
           const { actor: sameOwner } = await connectOwner("replacement-owner");
           const auth = {
@@ -233,7 +229,7 @@ it(
           }
           const otherSelf = await client.request<UsersSelfResult>("users.self", {});
           expect(otherSelf.profile.id).not.toBe(GATEWAY_OWNER_PROFILE_ID);
-          const start = (sessionId: string, actor = owner) =>
+          const start = (sessionId: string, actor: typeof owner) =>
             actor.request("openclaw.setup.auth.start", { ...auth, sessionId });
           const startSignIn = async (sessionId: string, actor = owner) => {
             await start(sessionId, actor);

@@ -1,4 +1,11 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { findUniqueSnapshotTerminalMatch } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
+import {
+  readSessionMessageIdentity,
+  sameTranscriptIdentity,
+} from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 import {
   nativeHistoryMessageIdentity,
@@ -6,6 +13,14 @@ import {
   nativeHistoryMessageSourceId,
   prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
+import {
+  isVisibleChatHistoryMessage,
+  visibleChatHistoryMessages,
+} from "../../lib/chat/message-visibility.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isCompletedAssistantReply } from "./chat-assistant-reply.ts";
+import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import {
   nativeHistoryMessagePosition,
   type ChatHistoryPagination,
@@ -19,9 +34,325 @@ import {
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
-import type { ChatState } from "./chat-state-contract.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
+import {
+  materializeVisibleAssistantStreamMessages,
+  historyStreamVisibility,
+} from "./chat-history-stream.ts";
+import {
+  reconcileNativeToolPreambles,
+  persistedCurrentToolStreamIds,
+  prunePersistedToolStreamMessages,
+} from "./chat-history-tool-reconciliation.ts";
+import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
+import {
+  advanceProjectedInputLeaf,
+  getChatSessionProjection,
+  publishChatSessionProjectionMessages,
+} from "./history-merge.ts";
+import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
+import {
+  hasAssistantStreamPartReplacement,
+  visibleAssistantStreamParts,
+  visibleCurrentAssistantStreamTail,
+} from "./stream-reconciliation.ts";
+import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
+import { resetToolStream } from "./tool-stream-state.ts";
 
-/** Display order can relocate activity; cursor coverage follows physical rows. */
+export function pruneReplacedHistoryTools(state: ChatHistoryHost) {
+  const retained = state.toolStreamOrder.filter(
+    (id) => state.toolStreamById.get(id)?.retainedAfterSend,
+  );
+  prunePersistedToolStreamMessages(state, new Set(retained));
+}
+
+function savedReplyAtPosition(messages: unknown[], live: unknown) {
+  const prior = readSessionMessageIdentity(live);
+  if (!prior?.id || prior.isImported || prior.sequence === null) {
+    return undefined;
+  }
+  for (const message of messages) {
+    const saved = readSessionMessageIdentity(message);
+    if (
+      saved?.role === "assistant" &&
+      saved.sequence === prior.sequence &&
+      !saved.isImported &&
+      saved.id &&
+      isCompletedAssistantReply(message, saved.runId ?? undefined)
+    ) {
+      return saved.id === prior.id ? "keep" : "replace";
+    }
+  }
+  return undefined;
+}
+
+export function historyReplacement(
+  state: ChatState,
+  page: ChatHistoryResult,
+  runId: string,
+  live: unknown,
+  settledAtDeadline: boolean,
+  matchesRun: boolean,
+) {
+  const info = page.sessionInfo;
+  if (
+    !state.currentSessionId ||
+    historySessionId(page) !== state.currentSessionId ||
+    !Array.isArray(page.messages)
+  ) {
+    return undefined;
+  }
+  const complete = !resolveChatHistoryPagination(page).hasMore;
+  if (
+    page.inFlightRun ||
+    info?.hasActiveRun ||
+    info?.activeRunIds?.length ||
+    (info && isSessionRunStateActive(info))
+  ) {
+    if (complete) {
+      return undefined;
+    }
+    return savedReplyAtPosition(page.messages, live) === "keep" ? "keep" : "incomplete";
+  }
+  if (matchesRun) {
+    return !info?.lastRunId || info.lastRunId === runId || (complete && settledAtDeadline)
+      ? "replace"
+      : undefined;
+  }
+  const saved = savedReplyAtPosition(page.messages, live);
+  if (saved || complete) {
+    return saved ?? "keep";
+  }
+  const prompt = state.chatMessages[lastUserMessageIndex(state.chatMessages)];
+  const tail = page.messages.at(-1);
+  const savedPrompt = readSessionMessageIdentity(tail);
+  return savedPrompt?.role === "user" &&
+    !savedPrompt.isImported &&
+    savedPrompt.id &&
+    sameTranscriptIdentity(savedPrompt, readSessionMessageIdentity(prompt)) &&
+    extractText(prompt) === extractText(tail) &&
+    (!Object.hasOwn(info ?? {}, "activeLeafEntryId") ||
+      info?.activeLeafEntryId === state.chatDisplayedLeafEntryId)
+    ? "omitted"
+    : "incomplete";
+}
+
+export function prepareHeldHistory(
+  state: ChatHistoryHost,
+  res: ChatHistoryResult,
+  options: {
+    heldSession: ChatHistoryHost["currentSessionId"];
+    beforeReset: ReturnType<typeof getChatSessionProjection> | undefined;
+    nextSessionId: string | null;
+    nextDisplayedLeafEntryId: string | null;
+    previousMessages: unknown[];
+    visibleMessages: unknown[];
+    nextPagination: ChatHistoryPagination;
+  },
+) {
+  const {
+    heldSession,
+    beforeReset,
+    nextSessionId,
+    nextDisplayedLeafEntryId,
+    previousMessages,
+    visibleMessages,
+    nextPagination,
+  } = options;
+  const previousSessionId = state.currentSessionId ?? null;
+  const retainsTranscriptIdentity =
+    !chatHistoryRequests(state).windowReset?.isCurrent() &&
+    res.windowReset !== true &&
+    (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
+  const tail =
+    retainsTranscriptIdentity && heldSession
+      ? reconcileHistoryTail({
+          sameLeaf:
+            state.chatDisplayedLeafEntryId === undefined ||
+            state.chatDisplayedLeafEntryId === nextDisplayedLeafEntryId,
+          nextMessages: visibleMessages,
+          nextPagination,
+          nextSessionId,
+          previousMessages,
+          previousPagination: state.chatHistoryPagination,
+          previousSessionId,
+        })
+      : null;
+  return {
+    tail,
+    replacesPrompt: () =>
+      beforeReset && !nextPagination.hasMore && replacesHeldPrompt(beforeReset, visibleMessages),
+    prepareSnapshot(runId: string | undefined, displayed: unknown, adoptsFinal: boolean) {
+      const visible =
+        beforeReset && heldSession && (res.windowReset || !nextPagination.hasMore)
+          ? resetHistoryVisibility(state, beforeReset, res, tail?.messages ?? visibleMessages)
+          : isVisibleChatHistoryMessage;
+      if (!displayed || !runId) {
+        return visible;
+      }
+      if (
+        !adoptsFinal &&
+        heldSession &&
+        heldSession === nextSessionId &&
+        nextDisplayedLeafEntryId &&
+        nextDisplayedLeafEntryId !== state.chatDisplayedLeafEntryId &&
+        res.sessionInfo?.lastRunId === runId &&
+        res.sessionInfo.status === "done" &&
+        !res.inFlightRun &&
+        !res.sessionInfo.hasActiveRun &&
+        !res.sessionInfo.activeRunIds?.length
+      ) {
+        const saved = readSessionMessageIdentity(visibleMessages.at(-1));
+        const index = lastUserMessageIndex(state.chatMessages);
+        const prompt = state.chatMessages[index];
+        const current = readSessionMessageIdentity(prompt);
+        if (
+          saved?.role === "user" &&
+          saved.id === nextDisplayedLeafEntryId &&
+          !saved.isImported &&
+          current &&
+          !current.isImported &&
+          current.runId === runId &&
+          (!saved.runId || saved.runId === runId) &&
+          extractText(prompt) === extractText(visibleMessages.at(-1))
+        ) {
+          advanceProjectedInputLeaf(state, nextDisplayedLeafEntryId, index);
+        }
+      }
+      return (message: unknown) =>
+        message === displayed
+          ? !adoptsFinal && isVisibleChatHistoryMessage(message)
+          : visible(message);
+    },
+    reconcileStream: () => reconcileHistoryStream(state, res, retainsTranscriptIdentity),
+  };
+}
+
+function replacesHeldPrompt(
+  before: ReturnType<typeof getChatSessionProjection>,
+  messages: unknown[],
+) {
+  const saved = messages[lastUserMessageIndex(messages)];
+  const next = readSessionMessageIdentity(saved);
+  if (!next?.id || next.isImported || next.sequence === null) {
+    return false;
+  }
+  const held = before.entries.findLast(({ identity }) => identity?.role === "user");
+  if (!held?.identity?.id || held.identity.isImported || held.identity.sequence === null) {
+    return false;
+  }
+  if (held.identity.sequence !== next.sequence) {
+    return held.identity.sequence > next.sequence;
+  }
+  if (held.identity.id !== next.id) {
+    return true;
+  }
+  const from = extractText(held.message);
+  const to = extractText(saved);
+  return from !== null && to !== null && from !== to;
+}
+
+function hasVisibleAssistantMessageAfterUser(
+  messages: unknown[],
+  isHiddenAssistantMessage: ReturnType<typeof historyStreamVisibility>["isHiddenAssistantMessage"],
+): boolean {
+  const startIndex = lastUserMessageIndex(messages) + 1;
+  return messages.slice(startIndex).some((message) => {
+    const role = normalizeLowercaseStringOrEmpty(asNullableRecord(message)?.role);
+    if (role !== "assistant" || isHiddenAssistantMessage(message)) {
+      return false;
+    }
+    return Boolean(extractText(message)?.trim());
+  });
+}
+
+export function historyReplacedVisibleStream(
+  messages: unknown[],
+  parts: ReturnType<typeof visibleAssistantStreamParts>,
+  opts: Pick<
+    ReturnType<typeof historyStreamVisibility>,
+    "isHiddenAssistantMessage" | "persistCommentary"
+  >,
+): boolean {
+  const required = opts.persistCommentary ? parts : parts.filter((part) => !part.itemId);
+  return (
+    parts.length > 0 &&
+    (required.length > 0 ||
+      hasVisibleAssistantMessageAfterUser(messages, opts.isHiddenAssistantMessage)) &&
+    required.every((part) =>
+      hasAssistantStreamPartReplacement(messages, part, opts.isHiddenAssistantMessage),
+    )
+  );
+}
+
+function reconcileHistoryStream(
+  state: ChatHistoryHost,
+  res: ChatHistoryResult,
+  retainsTranscriptIdentity: boolean,
+) {
+  const streamReconciliation = historyStreamVisibility(state, state.chatRunId ? true : undefined);
+  const pruneKeyed = () => {
+    if (!state.chatStreamSegments.length) {
+      return;
+    }
+    for (const message of state.chatMessages) {
+      prunePersistedAssistantStreamSegments(state, message);
+    }
+  };
+  const publishStream = (opts?: Parameters<typeof materializeVisibleAssistantStreamMessages>[2]) =>
+    publishChatSessionProjectionMessages(
+      state,
+      materializeVisibleAssistantStreamMessages(state.chatMessages, state, opts),
+    );
+  pruneKeyed();
+  if (retainsTranscriptIdentity && state.chatRunId) {
+    reconcileNativeToolPreambles(state, state.chatRunId);
+  }
+  const parts = visibleAssistantStreamParts(state, streamReconciliation);
+  const historyReplacedStream =
+    !res.inFlightRun &&
+    historyReplacedVisibleStream(state.chatMessages, parts, streamReconciliation);
+  const liveToolIds = state.toolStreamOrder ?? [];
+  if (
+    state.chatRunId &&
+    (parts.length > 0 ||
+      liveToolIds.some((id) => state.toolStreamById.get(id)?.runId === state.chatRunId)) &&
+    !isChatRunRecoveryStatus(state.chatRunStartup)
+  ) {
+    reconcileChatRunStartup(state, { state: "activity", runId: state.chatRunId });
+  }
+  const persistedToolStreamIds = persistedCurrentToolStreamIds(state.chatMessages, state);
+  const allToolsPersisted = liveToolIds.every((id) => persistedToolStreamIds.has(id));
+  const reconcileToolStream = () => {
+    if (allToolsPersisted) {
+      resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
+    } else {
+      prunePersistedToolStreamMessages(state, persistedToolStreamIds);
+    }
+  };
+  if (!parts.length || historyReplacedStream) {
+    if (state.chatRunId && historyReplacedStream) {
+      retainPersistedStreamPrefix(state);
+    }
+    reconcileToolStream();
+  } else if (!state.chatRunId) {
+    publishStream();
+    resetToolStream(state);
+  } else if (persistedToolStreamIds.size) {
+    publishStream({
+      includeCurrent: false,
+      requirePersistedTool: !allToolsPersisted,
+      persistCommentary: true,
+    });
+    if (!visibleCurrentAssistantStreamTail(state, streamReconciliation.isHiddenStreamText)) {
+      state.chatStreamStartedAt = null;
+    }
+    pruneKeyed();
+    reconcileToolStream();
+  }
+}
+
 function oldestPositionedHistoryMessage(messages: unknown[]) {
   let oldest: { message: unknown; position: TranscriptDisplayPosition } | undefined;
   for (const message of messages) {
@@ -50,52 +381,15 @@ function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | nu
   return asSafeIntegerInRange(start, { min: 1 }) ?? null;
 }
 
-export function reconcileHistoryTail(options: {
-  sameLeaf: boolean;
-  nextMessages: unknown[];
-  nextPagination: ChatHistoryPagination;
-  nextSessionId: string | null;
-  previousMessages: unknown[];
-  previousPagination: ChatHistoryPagination;
-  previousSessionId: string | null;
-}): { messages: unknown[]; pagination: ChatHistoryPagination } | null {
-  if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
-    return null;
-  }
-  // Pending/live rows without a native anchor remain owned by their reducer.
-  const previousMessages = options.sameLeaf
-    ? options.previousMessages
-    : options.previousMessages.filter(nativeHistoryMessageSourceId);
-  const previousByIdentity = new Map<string, unknown[]>();
-  for (const message of previousMessages) {
-    const identity = nativeHistoryMessageIdentity(message);
-    if (identity) {
-      const matches = previousByIdentity.get(identity) ?? [];
-      matches.push(message);
-      previousByIdentity.set(identity, matches);
-    }
-  }
-  // Identical history rows keep their render identity, including projected siblings.
-  const messages = options.nextMessages.map((message) => {
-    const identity = nativeHistoryMessageIdentity(message);
-    return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
-  });
-  const reconciled = { messages, pagination: options.nextPagination };
+function findHistoryTailEdge(messages: unknown[], previousMessages: unknown[], sameLeaf: boolean) {
   const edge = oldestPositionedHistoryMessage(messages);
   const previousEdge = oldestPositionedHistoryMessage(previousMessages);
   if (
-    !options.nextPagination.hasMore ||
-    (!options.sameLeaf && !edge) ||
+    (!sameLeaf && !edge) ||
     (edge && previousEdge && edge.position.source !== previousEdge.position.source)
   ) {
-    return reconciled;
+    return null;
   }
-  const previousTotal = options.previousPagination.totalMessages;
-  const nextTotal = options.nextPagination.totalMessages;
-  if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
-    return reconciled;
-  }
-  const nextStart = retainedRawHistoryStart(options.nextPagination);
   const edgeMessage = edge?.message ?? messages[0];
   const firstSource = nativeHistoryMessageSourceIdentity(edgeMessage);
   const overlap = firstSource
@@ -108,9 +402,81 @@ export function reconcileHistoryTail(options: {
         );
       })
     : previousMessages.indexOf(edgeMessage);
-  // Matching source IDs prove overlap without interpreting native sequences as
-  // CLI ordinals. An empty visible window needs authoritative raw coverage;
-  // a hidden page still advances the admitted oldest edge.
+  return { edge, overlap };
+}
+
+export function compactOpeningOverlapsSavedHistory(state: ChatState, result: ChatHistoryResult) {
+  if (
+    result.windowReset ||
+    !state.currentSessionId ||
+    state.currentSessionId !== historySessionId(result)
+  ) {
+    return false;
+  }
+  const previousTotal = state.chatHistoryPagination.totalMessages;
+  if (
+    previousTotal !== undefined &&
+    result.totalMessages !== undefined &&
+    result.totalMessages < previousTotal
+  ) {
+    return false;
+  }
+  const sameLeaf =
+    state.chatDisplayedLeafEntryId === undefined ||
+    !Object.hasOwn(result.sessionInfo ?? {}, "activeLeafEntryId") ||
+    state.chatDisplayedLeafEntryId === (result.sessionInfo?.activeLeafEntryId?.trim() || null);
+  const previousMessages = sameLeaf
+    ? state.chatMessages
+    : state.chatMessages.filter(nativeHistoryMessageSourceId);
+  const messages = visibleChatHistoryMessages(
+    Array.isArray(result.messages) ? result.messages : [],
+  );
+  return (findHistoryTailEdge(messages, previousMessages, sameLeaf)?.overlap ?? -1) >= 0;
+}
+
+function reconcileHistoryTail(options: {
+  sameLeaf: boolean;
+  nextMessages: unknown[];
+  nextPagination: ChatHistoryPagination;
+  nextSessionId: string | null;
+  previousMessages: unknown[];
+  previousPagination: ChatHistoryPagination;
+  previousSessionId: string | null;
+}): { messages: unknown[]; pagination: ChatHistoryPagination; retainedBoundary?: true } | null {
+  if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
+    return null;
+  }
+  const previousMessages = options.sameLeaf
+    ? options.previousMessages
+    : options.previousMessages.filter(nativeHistoryMessageSourceId);
+  const previousByIdentity = new Map<string, unknown[]>();
+  for (const message of previousMessages) {
+    const identity = nativeHistoryMessageIdentity(message);
+    if (identity) {
+      const matches = previousByIdentity.get(identity) ?? [];
+      matches.push(message);
+      previousByIdentity.set(identity, matches);
+    }
+  }
+  const messages = options.nextMessages.map((message) => {
+    const identity = nativeHistoryMessageIdentity(message);
+    return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
+  });
+  const reconciled = { messages, pagination: options.nextPagination };
+  if (!options.nextPagination.hasMore) {
+    return reconciled;
+  }
+  const previousTotal = options.previousPagination.totalMessages;
+  const nextTotal = options.nextPagination.totalMessages;
+  if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
+    return reconciled;
+  }
+  const matched = findHistoryTailEdge(messages, previousMessages, options.sameLeaf);
+  if (!matched) {
+    return reconciled;
+  }
+  const nextStart = retainedRawHistoryStart(options.nextPagination);
+  const { edge, overlap } = matched;
   const adjoining =
     options.sameLeaf &&
     typeof previousTotal === "number" &&
@@ -121,7 +487,6 @@ export function reconcileHistoryTail(options: {
   if (overlap < 0 && !adjoining) {
     return reconciled;
   }
-  // Shared ancestry ends at the physical anchor, not its relocated display index.
   const prefix = edge
     ? previousMessages.filter((message) => {
         const position = nativeHistoryMessagePosition(message);
@@ -134,8 +499,6 @@ export function reconcileHistoryTail(options: {
     options.previousPagination.hasMore &&
     !options.previousPagination.olderCursor &&
     !options.previousPagination.needsBoundary;
-  // A missing edge never certified traversal. A fresh edge covers this tail
-  // only; any older held prefix must reopen its own source boundary.
   if (unavailable && prefix.length === 0) {
     return reconciled;
   }
@@ -145,6 +508,7 @@ export function reconcileHistoryTail(options: {
       ? nextTotal - previousStart + 1
       : undefined;
   return {
+    retainedBoundary: true,
     messages: [...prefix, ...messages],
     pagination: {
       ...options.previousPagination,
@@ -155,12 +519,6 @@ export function reconcileHistoryTail(options: {
   };
 }
 
-/**
- * Older cursor for the rows between the pane's held oldest edge
- * and a bounded tail that no longer reaches it. The older page and the tail are
- * both server rows, so filling the gap never trusts held live rows. Gaps larger
- * than one older page keep the lazy boundary.
- */
 function heldHistoryGapCursor(options: {
   result: ChatHistoryResult;
   previousMessages: unknown[];
@@ -204,18 +562,11 @@ function heldHistoryGapCursor(options: {
     : 0;
   const gap =
     omittedPrefix === undefined ? undefined : next.totalMessages - next.nextOffset - omittedPrefix;
-  // Raw counts bound one authoritative read, never certify the held ancestry.
   return gap !== undefined && gap >= 0 && gap <= CHAT_HISTORY_OLDER_PAGE_LIMIT
     ? next.olderCursor
     : null;
 }
 
-/**
- * Compaction and Stop can reset a delta cursor to a bounded tail.
- * Read the gap to the oldest edge this pane already shows before publishing,
- * so held rows never become earlier history. A failed read keeps the tail and
- * its retryable boundary.
- */
 export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   state: ChatState,
   client: NonNullable<ChatState["client"]>,
@@ -251,4 +602,70 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
     olderCursor: older.olderCursor,
     nextOffset: older.nextOffset,
   };
+}
+
+function resetHistoryVisibility(
+  state: ChatHistoryHost,
+  beforeCursorRead: ReturnType<typeof getChatSessionProjection>,
+  response: Pick<ChatHistoryResult, "inFlightRun" | "sessionInfo">,
+  authoritativeMessages: unknown[],
+) {
+  const previousLive = beforeCursorRead.entries.filter((entry) => entry.live && !entry.pending);
+  if (previousLive.length === 0) {
+    return isVisibleChatHistoryMessage;
+  }
+  const activeRunId =
+    response.inFlightRun?.runId ??
+    (response.sessionInfo?.hasActiveRun === true ? state.chatRunId : undefined);
+  const current = getChatSessionProjection(state);
+  const completedMessages = new Set<unknown>();
+  for (const [runId, previous] of Object.entries(beforeCursorRead.runs)) {
+    const finished = current.runs[runId];
+    if (previous.status !== "streaming" || finished?.status !== "completed") {
+      continue;
+    }
+    const identity = readSessionMessageIdentity(finished.message, { runId });
+    if (identity?.role !== "assistant" || identity.runId !== runId) {
+      continue;
+    }
+    const candidates = current.entries.filter(
+      (entry) =>
+        entry.live &&
+        !entry.pending &&
+        entry.identity?.role === "assistant" &&
+        entry.identity.runId === runId &&
+        !entry.identity.isImported,
+    );
+    const terminal =
+      candidates.find((entry) => sameTranscriptIdentity(identity, entry.identity)) ??
+      findUniqueSnapshotTerminalMatch(
+        { live: true, identity, message: finished.message },
+        candidates,
+        finished,
+        current.entries,
+      )?.entry;
+    if (terminal) {
+      completedMessages.add(terminal.message);
+    }
+  }
+  const stale = new Set<unknown>();
+  for (const entry of current.entries) {
+    if (
+      entry.live &&
+      !entry.pending &&
+      entry.identity?.role === "assistant" &&
+      !completedMessages.has(entry.message) &&
+      !(activeRunId && entry.identity.runId === activeRunId) &&
+      previousLive.some(
+        (previous) =>
+          previous === entry || sameTranscriptIdentity(previous.identity, entry.identity),
+      )
+    ) {
+      stale.add(entry.message);
+    }
+  }
+  for (const message of authoritativeMessages) {
+    stale.delete(message);
+  }
+  return (message: unknown) => !stale.has(message) && isVisibleChatHistoryMessage(message);
 }

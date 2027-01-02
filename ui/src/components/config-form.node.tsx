@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Match, Show, Switch } from "solid-js";
 import { objectFormOfUnion } from "../lib/config-form-utils.ts";
+import { configSettingId } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { resolveStructuredDraftInitialValue } from "./config-form-structured-draft.ts";
 import { ConfigStructuredDraft } from "./config-form-structured-draft.tsx";
@@ -35,7 +36,6 @@ import { Checkbox } from "./solid/checkbox.tsx";
 import { SettingsToggleRow } from "./solid/settings-ui.tsx";
 import { Switch as ToggleSwitch } from "./solid/switch.tsx";
 
-// Past this a segmented control stops fitting the control column at a readable size.
 const SEGMENTED_MAX_OPTIONS = 3;
 const SEGMENTED_MAX_LABEL_CHARS = 12;
 
@@ -151,6 +151,44 @@ function resolveNode(
   return { schema, kind: isAnySchema(schema) ? "json" : "unsupported" };
 }
 
+const unsupportedWildcardCache = new WeakMap<ReadonlySet<string>, Map<number, string[][]>>();
+
+function matchesUnsupportedPattern(
+  unsupported: ReadonlySet<string>,
+  path: Array<string | number>,
+): boolean {
+  if (unsupported.size === 0) {
+    return false;
+  }
+  if (unsupported.has(pathKey(path))) {
+    return true;
+  }
+  let byLength = unsupportedWildcardCache.get(unsupported);
+  if (!byLength) {
+    byLength = new Map();
+    for (const pattern of unsupported) {
+      if (!pattern.includes("*")) {
+        continue;
+      }
+      const segments = pattern.split(".");
+      let bucket = byLength.get(segments.length);
+      if (!bucket) {
+        bucket = [];
+        byLength.set(segments.length, bucket);
+      }
+      bucket.push(segments);
+    }
+    unsupportedWildcardCache.set(unsupported, byLength);
+  }
+  const candidates = byLength.get(path.length);
+  if (!candidates) {
+    return false;
+  }
+  return candidates.some((segments) =>
+    segments.every((segment, index) => segment === "*" || segment === String(path[index])),
+  );
+}
+
 export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
   const node = createMemo(() => resolveNode(props.params.schema, props.params));
   const params = createMemo(() => ({
@@ -165,20 +203,9 @@ export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Eleme
     },
     { lazy: true },
   );
-  const unsupported = createMemo(() => {
-    const path = params().path;
-    return (
-      params().unsupported.has(pathKey(path)) ||
-      [...params().unsupported].some((pattern) => {
-        const segments = pattern.split(".");
-        return (
-          pattern.includes("*") &&
-          segments.length === path.length &&
-          segments.every((segment, index) => segment === "*" || segment === String(path[index]))
-        );
-      })
-    );
-  });
+  const unsupported = createMemo(() =>
+    matchesUnsupportedPattern(params().unsupported, params().path),
+  );
   const matches = createMemo(
     () =>
       !params().searchCriteria ||
@@ -206,6 +233,7 @@ export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Eleme
       <Match when={unsupported()}>
         <FieldRow
           label={meta().label}
+          path={params().path}
           showLabel
           control={undefined}
           unsupported={t("configForm.unsupportedNode")}
@@ -249,6 +277,7 @@ function ResolvedNode(props: {
       fallback={
         <FieldRow
           label={field().label}
+          path={props.params.path}
           showLabel
           control={undefined}
           unsupported={t("configForm.unsupportedType", {
@@ -334,6 +363,7 @@ function JsonTextarea(props: { params: ConfigNodeRenderParams }): JSX.Element {
           schema={props.params.schema}
           path={props.params.path}
           ariaLabel={field().label}
+          ariaLabelledBy={props.params.ariaLabelledBy}
           descriptionId={field().helpId}
           sourceValue={props.params.sourceIdentity ?? props.params.value}
           fallback={jsonValue(
@@ -430,6 +460,7 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
       </Match>
       <Match when={props.params.showLabel !== false}>
         <SettingsToggleRow
+          setting={configSettingId(props.params.path)}
           title={
             <>
               {configLabelInContext(meta().label, props.params.contextLabel)}

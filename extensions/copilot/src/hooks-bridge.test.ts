@@ -1,4 +1,3 @@
-// Copilot tests cover native SDK hook compatibility.
 import { describe, expect, it, vi } from "vitest";
 import { createHooksBridge, type CopilotHooksConfig } from "./hooks-bridge.js";
 

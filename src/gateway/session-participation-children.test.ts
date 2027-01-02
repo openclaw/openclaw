@@ -6,31 +6,26 @@ import {
   type ParticipationCeiling,
 } from "../agents/participation-ceiling.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { prepareSessionEventTargetForHost } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
-import { publishSessionParticipationMemberChange } from "../config/sessions/session-participation-source.js";
 import {
   addSessionMember,
   removeSessionMember,
   setSessionMemberAccess,
 } from "../config/sessions/session-sharing-store.native.js";
-import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { authorizeAgentTurnSession } from "./agent-turn/agent-turn-source-admission.js";
-import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
 import { bindInProcessSessionRun } from "./in-process-session-run.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
-import { createCronJob } from "./server-methods/cron.validation.test-support.js";
 import { authorizeGatewayMethod } from "./server-methods/method-authorization.js";
 import { resolveInProcessGatewayDispatch } from "./server-plugin-in-process-authority.js";
-import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { prepareSessionDelegatedOperatorAuthority } from "./session-delegated-operator-source.js";
 import {
   prepareSessionSystemTurnAuthority,
@@ -132,13 +127,6 @@ it("restores every child turn from its original invitation and accepts reinvitat
     first.release();
     const second = (await f.prepare())!;
     setSessionMemberAccess(f.source, { identityId: f.profileId, access: "read" });
-    publishSessionParticipationMemberChange(f.source.agentId, f.source.sessionKey, {
-      sessionId: "root-id",
-      identityId: f.profileId,
-      present: false,
-    });
-    expect(second.authority.signal?.aborted).toBe(true);
-    expect(() => second.authority.signal?.throwIfAborted()).toThrow();
     await expect(f.prepare()).rejects.toThrow();
     second.release();
     removeSessionMember(f.source, f.profileId);
@@ -211,7 +199,7 @@ it("refuses missing child envelopes and changed original agent, incarnation, cre
   });
 });
 
-it("admits only an exact host-bound child launch, keeping generic agent unavailable", async () => {
+it("admits only a host-bound child and keeps its started run after membership downgrade", async () => {
   await withFixture(async (f) => {
     f.role.sandbox = "required";
     setRuntimeConfigSnapshot(f.cfg);
@@ -250,9 +238,17 @@ it("admits only an exact host-bound child launch, keeping generic agent unavaila
     expect(result.authorization?.participationCeiling?.source).toEqual(f.ceiling.source);
     const run = result.authorization?.retainForRun?.();
     result.authorization?.release?.();
+    const invocation = expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client: f.client,
+        context: f.context,
+        invocationAuthority: run,
+      }),
+      "participant run authority",
+    );
+    onTestFinished(invocation.release);
     expect(run?.participationAuthority?.scopes).toEqual(["operator.sessions.read"]);
     run?.assertCurrent();
-    run?.release();
     await expect(
       withPluginRuntimeGatewayRequestScope(
         { context: f.context, isWebchatConnect: () => false },
@@ -265,6 +261,10 @@ it("admits only an exact host-bound child launch, keeping generic agent unavaila
           }),
       ),
     ).resolves.toBeUndefined();
+    setSessionMemberAccess(f.source, { identityId: f.profileId, access: "read" });
+    expect(invocation.authority.signal?.aborted).toBe(false);
+    expect(() => run!.assertCurrent()).not.toThrow();
+    await expect(f.prepare()).rejects.toThrow();
   });
 });
 
@@ -303,9 +303,10 @@ it.each(["captured", "unavailable"] as const)(
             : { kind: "unavailable" },
       });
       if (sourceKind === "unavailable") {
-        await expect(preparation.then((result) => result?.release())).rejects.toThrow(
-          "cannot be recovered",
-        );
+        await expect(preparation.then((result) => result?.release())).rejects.toMatchObject({
+          name: "OperatorRefusalError",
+          refusal: "requester-source-unavailable",
+        });
         return;
       }
       const restored = (await preparation)!;
@@ -386,15 +387,6 @@ it("binds participant publication to the current native child without scope or o
               readParticipantPublicationAuthority("sessions.github.publish", invalid),
             ).toThrow("Participating GitHub");
           }
-          setSessionMemberAccess(f.source, { identityId: f.profileId, access: "read" });
-          publishSessionParticipationMemberChange(f.source.agentId, f.source.sessionKey, {
-            sessionId: "root-id",
-            identityId: f.profileId,
-            present: false,
-          });
-          expect(() =>
-            readParticipantPublicationAuthority("sessions.github.publish", request),
-          ).toThrow();
         },
       );
     },
@@ -429,22 +421,4 @@ it.each(["sessions.patch", "sessions.abort", "chat.abort"])(
         }
       }
     }),
-);
-
-it.each(["read", "suggest"] as const)(
-  "refuses detached repair at work start after participant becomes %s",
-  async (access) => {
-    await withFixture(async (f) => {
-      setSessionMemberAccess(f.source, { identityId: f.profileId, access });
-      const stored = createTestCronOperatorSource(f.source.sessionKey);
-      stored.source.snapshot = snapshotFor(f.entry);
-      const job = { ...createCronJob({ sessionKey: f.source.sessionKey }), operatorSource: stored };
-      const context = createContext();
-      context.getRuntimeConfig = () => f.cfg;
-      context.resolveGatewayContext = () => context;
-      context.cron = { ...context.cron, getJob: () => job };
-      const target = await captureCronJobTurnTarget({ job, ...f.source, context });
-      await expect(prepareSessionEventTargetForHost(target)).rejects.toThrow();
-    });
-  },
 );

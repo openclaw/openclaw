@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Synthetic ACP peer shaped like Cursor's `agent acp`: it advertises only `mode` and a
-// `category: "model"` select whose values are opaque parameterized IDs, and rejects any
-// value it did not advertise with -32602, as Cursor does.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -66,7 +63,6 @@ agent()
         throw RequestError.invalidParams(undefined, `unsupported ${configId} value`);
       }
       if (catalog.unselectableModelIds.includes(value)) {
-        // Advertised but not selectable for this account (for example a plan limit).
         throw RequestError.internalError(undefined, `${value} is not available on this plan`);
       }
       state.model = value;

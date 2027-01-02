@@ -5,8 +5,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ConfigSetOperation } from "./config-cli-input.js";
 import { runConfigOperations } from "./config-cli-runner.js";
 
-// Real runner, path/roster mutators and reference restoration; mocked snapshot,
-// validation and persistence boundaries do not prove writer/topology or CLI acceptance.
 const state = vi.hoisted(() => ({
   snapshot: {} as Record<string, unknown>,
   prepare: vi.fn(),
@@ -55,11 +53,7 @@ vi.mock("../gateway/config-diff.js", () => ({ diffConfigPaths: () => [] }));
 vi.mock("../gateway/config-reload-plan.js", () => ({
   buildGatewayReloadPlan: () => ({ restartGateway: false, hotReasons: [] }),
 }));
-vi.mock("../gateway/config-reload-settings.js", () => ({
-  resolveGatewayReloadSettings: () => ({ mode: "hybrid" }),
-}));
 vi.mock("../globals.js", () => ({ info: (s: string) => s, danger: (s: string) => s }));
-vi.mock("../infra/errors.js", () => ({ formatErrorMessage: String }));
 vi.mock("../runtime.js", () => ({
   ExitError: class ExitError extends Error {},
   writeRuntimeJson: vi.fn(),
@@ -75,28 +69,8 @@ vi.mock("./config-set-dryrun.js", () => ({
   printConfigDryRunResult: vi.fn(),
 }));
 vi.mock("./one-shot-exit.js", () => ({ exitCliAfterOutput: vi.fn() }));
-vi.mock("./command-format.js", () => ({ formatCliCommand: (s: string) => s }));
-// Keep roster functions real, isolating only their workspace services.
-vi.mock("../config/legacy.default-agent-owner-state.js", () => ({
-  getRetainedLegacyDefaultAgentId: vi.fn(),
-}));
-vi.mock("../config/model-policy-allowlist-migration.js", () => ({
-  hasExplicitModelPolicyAllow: vi.fn(),
-}));
 vi.mock("../agents/agent-dir-registry.js", () => ({ registerResolvedAgentDir: vi.fn() }));
 vi.mock("../agents/workspace-default.js", () => ({ resolveDefaultAgentWorkspaceDir: vi.fn() }));
-vi.mock("../routing/session-key.js", async () => ({
-  ...(await import("@openclaw/normalization-core/agent-id")),
-  LEGACY_IMPLICIT_AGENT_ID: "main",
-}));
-vi.mock("../config/legacy.default-agent-owner.js", () => ({
-  retainLegacyDefaultAgentId: vi.fn(),
-  tryGetLegacyDefaultAgentId: vi.fn(),
-}));
-vi.mock("../config/legacy.default-agent-roles.js", () => ({
-  materializeLegacyDefaultAgentRoles: vi.fn(),
-  resolveLegacyFirstAgentWorkspacePin: vi.fn(),
-}));
 vi.mock("../utils.js", async () => ({
   ...(await import("../infra/plain-object.js")),
   resolveUserPath: vi.fn(),
@@ -123,7 +97,6 @@ function op(
   path: string | string[],
   value?: unknown,
 ): ConfigSetOperation {
-  // Each command input is independently parsed JSON, not a shared fixture object.
   const segments = pathSegments(path);
   return {
     mutation,
@@ -184,6 +157,23 @@ beforeEach(() => {
       explicitSetPaths,
     ),
   }));
+});
+
+it("tracks wide model parameter updates through a provider merge without overflowing the stack", async () => {
+  const existing = [{ id: "demo", name: "Demo", params: { top_p: 0.8 } }];
+  const params: Record<string, number> = {};
+  for (let i = 0; i < 200_000; i++) {
+    params[`k${i}`] = i;
+  }
+  const result = await apply(modelConfig(existing), [
+    op("merge", "models.providers.example", { models: [{ id: "demo", params }] }),
+  ]);
+  expect(result.paths).toHaveLength(200_001);
+  expect(result.paths[0]).toEqual(modelPath(0, "id"));
+  expect(result.paths.at(-1)).toEqual(modelPath(0, "params", "k199999"));
+  const saved = result.config.models?.providers?.example?.models[0]?.params;
+  expect(saved?.top_p).toBe(0.8);
+  expect(saved?.k199999).toBe(199_999);
 });
 
 describe("ordered runner supplied intent after deletion", () => {
@@ -279,7 +269,6 @@ describe("ordered runner supplied intent after deletion", () => {
   });
 });
 
-// Advice must name registered flags: config patch has --replace-path, not --merge/--replace.
 it.each([
   ["patch", "Use --replace-path models.providers.example.models to replace intentionally."],
   ["set", "Use --merge to merge by id or --replace to replace intentionally."],

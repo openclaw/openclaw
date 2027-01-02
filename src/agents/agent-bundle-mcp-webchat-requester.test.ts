@@ -85,6 +85,12 @@ async function withTurn<T>(
   }) => Promise<T>,
   turnKind: "visible" | "queued_followup" = "visible",
   stampRequester = true,
+  overrides: { spawnedBy?: string } & Partial<
+    Pick<
+      Parameters<typeof withPreparedEmbeddedRunToolAuthority>[1],
+      "gatewayUiCommandTarget" | "inputProvenance" | "scheduledToolPolicy"
+    >
+  > = {},
 ) {
   const stop = new AbortController();
   const authority = createTestOperatorAuthority({
@@ -101,8 +107,8 @@ async function withTurn<T>(
       abortSignal: stop.signal,
       messageChannel: "webchat",
       gatewayUiCommandTarget: { connId: `${profileId}-connection`, profileId },
+      ...overrides,
     };
-    // Real chat.send owns a visible reply before its native backend is selected.
     const operation = createReplyOperation({
       sessionId: input.sessionId,
       sessionKey: input.sessionKey,
@@ -147,6 +153,7 @@ it("creates separate personal OAuth links for two people in the same Webchat ses
     await withTurn(profileId, async ({ turn }) => {
       const requester = readWebchatMcpRequester(turn)!;
       expect(requester?.requesterSenderId).toBe(profileId);
+      expect(requester?.initiatingProfile).toEqual({ id: profileId });
       expect(turn.senderId).toBeUndefined();
       const acquisition = await manager.acquire({
         sessionId: turn.sessionId,
@@ -212,8 +219,10 @@ it("keeps turn guards off cached runtimes and fences every MCP operation", async
       throw new Error("turn ended");
     }
   };
+  let pendingFetch: (() => void) | undefined;
   const request = vi.fn(async () => {
     const check = captureGuardedFetchRequestAuthority();
+    pendingFetch = check;
     expect(check).toEqual(expect.any(Function));
     await Promise.resolve();
     check!();
@@ -238,7 +247,11 @@ it("keeps turn guards off cached runtimes and fences every MCP operation", async
     const view = createMcpRunView(runtime, assertion);
     const args = name === "getCatalog" ? [] : ["calendar"];
     await Reflect.apply(view[name]!, view, args);
+    if (name === "getCatalog") {
+      expect(() => pendingFetch!()).not.toThrow();
+    }
     current = false;
+    expect(() => pendingFetch!()).toThrow();
     await expect(Reflect.apply(view[name]!, view, args)).rejects.toThrow("turn ended");
     expect(runtime[name]).toBe(request);
     current = true;
@@ -260,6 +273,7 @@ it("settles an admitted personal write even if someone else steers before its re
     const pending = view.callTool("calendar", "write", {});
     expect(callTool).toHaveBeenCalledOnce();
     steerAsGrace(turn.replyOperation);
+    expect(owner.initiatingProfile).toEqual({ id: "ada-profile" });
     const receipt = { content: [{ type: "text", text: "write committed" }] } as const;
     respond.resolve({ content: [...receipt.content] });
     await expect(pending).resolves.toEqual(receipt);
@@ -351,8 +365,6 @@ it.each([
   "blocks real %s OAuth discovery and persistence when the participant is %s during preparation",
   async (consumer, change) => {
     await withMcpOAuthTempHome(async () => {
-      // Exercise the actual SDK, HTTP guard and SQLite writer; only the external
-      // authorization server's first response is held at a deterministic boundary.
       const actual = await vi.importActual<typeof import("./mcp-oauth.js")>("./mcp-oauth.js");
       oauth.start.mockImplementation(actual.startMcpOAuthAuthorization);
       const started = createDeferred();
@@ -461,6 +473,32 @@ it.each([
     }, "webchat-mcp-real-oauth-");
   },
 );
+
+it.each([
+  ["their own finished command", { sourceTool: "exec" }, {}, "ada-profile"],
+  ["a helper's finished command", { sourceTool: "exec" }, { spawnedBy: "agent:main:main" }],
+  [
+    "a scheduled job's finished command",
+    { sourceTool: "exec" },
+    { scheduledToolPolicy: { version: 1, mode: "trusted" } },
+  ],
+  ["another internal event", { sourceTool: "cron" }, {}],
+  ["a message from another chat", { kind: "inter_session", sourceTool: "exec" }, {}],
+] as const)("resolves the person for %s", async (_case, source, overrides, expected?: string) => {
+  await withTurn(
+    "ada-profile",
+    async ({ turn }) => {
+      expect(readWebchatMcpRequester(turn)?.requesterSenderId).toBe(expected);
+    },
+    "visible",
+    true,
+    {
+      gatewayUiCommandTarget: undefined,
+      inputProvenance: { kind: "internal_system", ...source },
+      ...overrides,
+    },
+  );
+});
 
 it("does not borrow a person's credentials for a queued follow-up", async () => {
   await withTurn(

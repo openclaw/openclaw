@@ -6,6 +6,8 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { appMessageSender, captureRequesterOrigin } from "../../agents/requester-origin.js";
 import {
   getCommandSenderAuthority,
   withCommandSenderAuthority,
@@ -23,9 +25,7 @@ export function isGatewayClientProfilePending(client: GatewayClient | null): boo
   return Boolean(client?.authenticatedGitHubIdentitySync && !client.authenticatedUserProfile);
 }
 
-/** A GitHub quota failure names its cause and carries GitHub's reset deadline. */
 export function authenticatedProfileUnavailableError(cause?: unknown): ErrorShape {
-  // Only a real GitHub transport error may load the GitHub surface; it can be absent.
   const rateLimited =
     cause instanceof Error &&
     cause.name === "ControlUiGitHubError" &&
@@ -76,6 +76,21 @@ export async function authorizeAuthenticatedProfileForMethod(params: {
     : authenticatedProfileUnavailableError();
 }
 
+export function captureOperatorRequesterOrigin(
+  profile: GatewayClient["authenticatedUserProfile"],
+  source: Pick<Parameters<typeof captureRequesterOrigin>[0], "sessionKey" | "agentAccountId">,
+) {
+  return profile && profile.profileId !== GATEWAY_OWNER_PROFILE_ID
+    ? captureRequesterOrigin({
+        ...source,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
+        operatorProfileId: profile.profileId,
+        senderId: profile.profileId,
+        senderName: profile.displayName,
+      })
+    : undefined;
+}
+
 export function gatewayClientSenderFields(client: GatewayClient | null): {
   sender?: NonNullable<UserTurnInput["sender"]>;
 } {
@@ -84,22 +99,40 @@ export function gatewayClientSenderFields(client: GatewayClient | null): {
   }
   const profile = client?.authenticatedUserProfile;
   if (profile) {
+    const profileSender =
+      !client?.internal?.syntheticClient ||
+      client.internal.agentToolCaller?.workerMessageOwner === profile.profileId;
     return {
       sender: {
         id: profile.profileId,
-        ...(!client?.internal?.syntheticClient
-          ? { identity: { type: "profile" as const, id: profile.profileId } }
-          : {}),
+        ...(profileSender ? { identity: { type: "profile" as const, id: profile.profileId } } : {}),
         ...(profile.displayName ? { name: profile.displayName } : {}),
       },
     };
+  }
+  // An internal review has an admitted owner but no connected chat client.
+  const workerOwner = client?.internal?.agentToolCaller?.workerMessageOwner;
+  if (workerOwner && client?.internal?.operatorRunAuthority?.profileId === workerOwner) {
+    return { sender: { id: workerOwner, identity: { type: "profile", id: workerOwner } } };
   }
   return !client?.authenticatedGitHubIdentitySync && client?.authenticatedUserId
     ? { sender: { id: client.authenticatedUserId } }
     : {};
 }
 
-/** Returns the same durable human profile identity used for session creation attribution. */
+export function captureGatewayClientRequesterOrigin(
+  client: GatewayClient | null,
+  sessionKey: string,
+) {
+  const caller = client?.internal?.agentToolCaller;
+  return captureRequesterOrigin({
+    requesterOrigin: caller?.requesterOrigin,
+    sessionKey,
+    operatorProfileId: caller ? undefined : client?.authenticatedUserProfile?.profileId,
+    ...appMessageSender(caller ? undefined : gatewayClientSenderFields(client).sender),
+  });
+}
+
 export function gatewayClientSessionCreator(client: GatewayClient | null) {
   const profile = client?.authenticatedUserProfile;
   return profile
@@ -111,7 +144,6 @@ export function gatewayClientSessionCreator(client: GatewayClient | null) {
     : undefined;
 }
 
-/** Authenticated ingress facts shared by chat execution and its current caller controls. */
 export function resolveChatSendCallerContext(
   client: GatewayClient | null | undefined,
   clientInfo: GatewayClientInfo | undefined = client?.connect?.client,

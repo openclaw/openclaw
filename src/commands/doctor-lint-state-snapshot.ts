@@ -7,6 +7,7 @@ import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
+import { withoutFileLoggingToState } from "../logging/state.js";
 import {
   resolvePluginInstallRoots,
   withPluginInstallRoots,
@@ -37,7 +38,6 @@ export class DoctorLintStateSnapshotError extends Error {
   }
 }
 
-/** One mutable inspection image belongs to the report, separate from its immutable read view. */
 export async function withReadOnlyPluginStateSnapshot<T>(
   sourceEnv: NodeJS.ProcessEnv,
   run: (inspect: DoctorLintPluginStateRunner) => Promise<T>,
@@ -63,7 +63,6 @@ export async function withReadOnlyPluginStateSnapshot<T>(
   try {
     await prepared?.close();
   } catch (error) {
-    // Report disposal must preserve any detector error already in flight.
     throw new DoctorLintStateSnapshotError(
       outcome.ok
         ? error
@@ -117,7 +116,6 @@ async function prepareReadOnlyPluginStateSnapshot(
     throw new DoctorLintStateSnapshotError(error);
   }
   const privateStateDir = path.join(privateRoot, "openclaw-state");
-  // Only this owned copy is mutable; source-bound checks keep the enclosing read scope.
   const inspection = artifactPreservingReads.getStore();
   if (inspection) {
     inspection.privateRoots.add(privateStateDir);
@@ -131,10 +129,12 @@ async function prepareReadOnlyPluginStateSnapshot(
     OPENCLAW_CONFIG_PATH: resolveConfigPath(sourceEnv, resolveStateDir(sourceEnv)),
     OPENCLAW_STATE_DIR: privateStateDir,
   };
+  const withPrivateState = <T>(run: () => Promise<T>) =>
+    withoutFileLoggingToState(resolveStateDir(privateEnv), () =>
+      withDoctorLintStateEnv(privateEnv, run),
+    );
   const close = () =>
-    withDoctorLintStateEnv(privateEnv, async () => {
-      // Independent owners must both retire, even if one close fails. Retain
-      // the snapshot on any failure, without losing an earlier detector error.
+    withPrivateState(async () => {
       const retirementErrors: unknown[] = [];
       try {
         closeAuthProfileReadPool({ kind: "root", rootPath: privateStateDir });
@@ -157,8 +157,6 @@ async function prepareReadOnlyPluginStateSnapshot(
         if (!cleanupWarnings) {
           throw new Error(message);
         }
-        // Only disposal of private bytes is advisory. Preserve the detector's outcome;
-        // filtering its later error would lose real findings hidden by cleanup failure.
         recordSnapshotCleanupWarning(cleanupWarnings);
       }
     });
@@ -188,7 +186,7 @@ async function prepareReadOnlyPluginStateSnapshot(
   return {
     close,
     run: <T>(inspect: (env: NodeJS.ProcessEnv) => Promise<T>) =>
-      withDoctorLintStateEnv(privateEnv, () =>
+      withPrivateState(() =>
         withPluginSourceCaptureStorage(captureStorage, () =>
           withDisposableOpenClawStateReads(privateDatabasePath, () =>
             withPluginInstallRoots({ ...installRoots, stateDir: privateStateDir }, () =>
@@ -216,7 +214,6 @@ export async function withDoctorLintStateEnv<T>(
   selectorMode: "resolved" | "captured" = "resolved",
 ): Promise<T> {
   const stateDir = resolveStateDir(env);
-  // A source scope must preserve absent selectors too: retained workers compare launch facts.
   const overrides =
     selectorMode === "captured"
       ? {
@@ -229,8 +226,6 @@ export async function withDoctorLintStateEnv<T>(
         };
   const keys = Object.keys(overrides);
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-  // Doctor checks run serially. Scope ambient auth/global-store owners together,
-  // restoring the enclosing private view even when a detector throws.
   applyProcessEnvKeys(keys, overrides);
   try {
     return await run();

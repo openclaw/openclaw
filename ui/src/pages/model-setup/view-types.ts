@@ -1,4 +1,3 @@
-import type { JSX } from "../../types/solid-elements.js";
 import type { renderProviderIcon } from "./model-setup-icon-loader.tsx";
 import type { createModelSetup } from "./model-setup-owner.ts";
 import type { ModelSetupDetection } from "./rpc.ts";
@@ -8,19 +7,18 @@ type IconProps = Parameters<typeof renderProviderIcon>[0];
 type OptionalOwnerProps =
   | "detecting"
   | "embedded"
-  | "connection"
-  | "onManualInput"
+  | "discoveryOpen"
+  | "resultsBelow"
   | "onFeedback"
   | "onWizardDialog"
+  | "onWizardBack"
   | "agentLabel"
   | "credentialChoices"
   | "onClose"
   | "onDiscoveryShown"
-  | "modelConfigured"
   | "cancellationNotice"
   | "activationUnresolved"
   | "onUseCurrentModel"
-  | "nativeModels"
   | "onOpenSetupAssistant";
 
 export type ModelSetupViewProps = Omit<
@@ -30,7 +28,7 @@ export type ModelSetupViewProps = Omit<
   Partial<Pick<ModelSetupOwnerView, OptionalOwnerProps>> &
   IconProps & {
     detectionIdentity: () => ModelSetupDetection | undefined;
-    login?: JSX.Element;
+    showSummary?: boolean;
     wizardBusy?: boolean;
     revision?: () => unknown;
   };

@@ -3,7 +3,9 @@ import type { DiscordAccountConfig, OpenClawConfig } from "openclaw/plugin-sdk/c
 import { resolveRealtimeVoiceAgentContextInstructions } from "openclaw/plugin-sdk/realtime-bootstrap-context";
 import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-voice";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveDiscordPolicyScope } from "../group-policy.js";
 import type { Client } from "../internal/discord.js";
 import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
@@ -38,8 +40,14 @@ function summarizeAgentTurnPayloads(
   return `payloadCount=${payloads.length} textPayloads=${payloads.length} nonEmptyTextPayloads=${nonEmptyTextPayloads} reasoningPayloads=0 errorPayloads=${errorPayloads} mediaPayloads=${mediaPayloads}`;
 }
 
+export async function loadVoiceChannelName(client: Client, id?: string) {
+  const channel = id ? await client.fetchChannel(id).catch(() => null) : null;
+  return channel?.name ?? undefined;
+}
+
 export async function resolveDiscordVoiceIngressContext(params: {
   readPolicy?: DiscordLivePolicyReader;
+  accountId: string;
   entry: VoiceSessionEntry;
   userId: string;
   cfg: OpenClawConfig;
@@ -75,10 +83,48 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
+  const session = entry.agentSessionContext;
+  const scope = resolveDiscordPolicyScope({ ...params, ...session });
+  const needsName = session.groupSpace && scope.needsName;
+  if (needsName && !session.groupChannel) {
+    const id = session.groupParentId ?? session.groupId;
+    const name = await loadVoiceChannelName(params.client, id);
+    session.groupChannel ??= name;
+  }
+  const unnamed = needsName && !session.groupChannel;
+  const identity = unnamed
+    ? Promise.reject(new Error("channel name unavailable"))
+    : params.speakerContext.resolvePolicyIdentity(session.groupSpace, userId);
+  const policySpeaker = await identity.catch(async (error: unknown) => {
+    logger.warn(`discord voice: policy lookup failed: ${formatErrorMessage(error)}`);
+    try {
+      const { sendMessageDiscord } = await import("../send.outbound.js");
+      await sendMessageDiscord(
+        `channel:${entry.channelId}`,
+        `${formatMention({ userId })}, ${unnamed ? "I can’t reach Discord right now. Please try again in a moment." : "I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination."}`,
+        {
+          cfg: params.cfg,
+          accountId: params.accountId,
+          assertPlatformSendAuthorized: () => {
+            if (entry.sessionLifecycle.status !== "active") {
+              throw new Error("Discord voice session ended before identity notice");
+            }
+          },
+        },
+      );
+    } catch (noticeError) {
+      logger.warn(`discord voice: identity notice failed: ${formatErrorMessage(noticeError)}`);
+    }
+    return null;
+  });
+  if (!policySpeaker) {
+    return null;
+  }
   return {
     extraSystemPrompt: buildDiscordGroupSystemPrompt(access.channelConfig),
     isCurrent: access.isCurrent,
     senderIsOwner: speaker.senderIsOwner,
+    ...policySpeaker,
     speakerLabel: speaker.label,
   };
 }
@@ -131,7 +177,13 @@ export async function runDiscordVoiceAgentTurn(params: {
         messageProvider: DISCORD_VOICE_MESSAGE_PROVIDER,
         accountId: params.accountId,
         extraSystemPrompt: context.extraSystemPrompt,
-        runContext: { senderId: params.userId },
+        runContext: {
+          ...params.entry.agentSessionContext,
+          channelContext: { chat: { voiceChannelId: params.entry.channelId } },
+          senderId: params.userId,
+          senderName: context.senderName,
+          senderUsername: context.senderUsername,
+        },
         allowModelOverride: Boolean(voiceModel),
         model: voiceModel,
         toolsAllow: params.toolsAllow,

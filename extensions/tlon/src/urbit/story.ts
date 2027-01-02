@@ -1,4 +1,7 @@
+import { valid } from "@urbit/aura";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+
+const BACKTICK_FENCE_PATTERN = /^(`{3,})([^`]*)$/u;
 
 type StoryInline =
   | string
@@ -62,8 +65,14 @@ function matchMarkdownDestination(text: string, image: boolean): InlineMatch | n
   return null;
 }
 
-// In running prose a bare URL never ends in sentence punctuation or a stray paren. A closing
-// paren ends the URL only when it balances one inside it, as in .../wiki/Function_(mathematics).
+function matchShip(text: string): InlineMatch | null {
+  const match =
+    /^(~(?:[a-z]{6}(?:--?[a-z]{6})*|[a-z]{3}))(?![\p{L}\p{M}\p{N}_/]|(?:\.(?!\.)|[-:@])+[\p{L}\p{N}])/u.exec(
+      text,
+    );
+  return match?.[1] && valid("p", match[1]) ? match : null;
+}
+
 function matchBareUrl(text: string): InlineMatch | null {
   let url = /^https?:\/\/[^\s<>"\]]+/.exec(text)?.[0];
   if (!url) {
@@ -79,10 +88,12 @@ function matchBareUrl(text: string): InlineMatch | null {
 
 const INLINE_MARKDOWN_RULES: ReadonlyArray<{
   pattern: RegExp | ((text: string) => InlineMatch | null);
+  wordStart?: true;
   render: (match: InlineMatch) => StoryInline;
 }> = [
   {
-    pattern: /^(~[a-z][-a-z0-9]*)/,
+    pattern: matchShip,
+    wordStart: true,
     render: (match) => ({ ship: expectDefined(match[1], "ship mention capture") }),
   },
   {
@@ -133,7 +144,6 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     },
   },
   {
-    // Stop before special characters, image markers, and URL starts so earlier rules get priority.
     pattern: /^(?:(?!https?:\/\/)[^*_`~[#\n!])+/,
     render: (match) => expectDefined(match[0], "plain text match"),
   },
@@ -142,10 +152,14 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
 function parseInlineMarkdown(text: string): StoryInline[] {
   const result: StoryInline[] = [];
   let remaining = text;
+  let insideWord = false;
   while (remaining.length > 0) {
     let consumed = 1;
     let inline: StoryInline = remaining.charAt(0);
     for (const rule of INLINE_MARKDOWN_RULES) {
+      if (rule.wordStart && insideWord) {
+        continue;
+      }
       const match =
         typeof rule.pattern === "function"
           ? rule.pattern(remaining)
@@ -157,6 +171,8 @@ function parseInlineMarkdown(text: string): StoryInline[] {
       }
     }
     result.push(inline);
+    insideWord =
+      typeof inline === "string" && /[\p{L}\p{N}_/~]\p{M}*$/u.test(remaining.slice(0, consumed));
     remaining = remaining.slice(consumed);
   }
   return mergeAdjacentStrings(result);
@@ -190,14 +206,10 @@ export function isImageUrl(url: string): boolean {
   let path = url.split(/[?#]/, 1)[0] ?? url;
   try {
     path = new URL(url).pathname;
-  } catch {
-    // Keep existing non-URL path handling.
-  }
+  } catch {}
   return imageExtensions.test(path);
 }
 
-// Stories carry images only as blocks, so move every image marker out of its
-// inline context and drop the styles it leaves empty.
 function hoistImageBlocks(inlines: StoryInline[], imageBlocks: StoryVerse[]): StoryInline[] {
   const wrap = <T>(content: StoryInline[], make: (content: StoryInline[]) => T): T[] =>
     content.length > 0 ? [make(content)] : [];
@@ -317,7 +329,7 @@ function lineIndent(line: string): number {
 function startsTopLevelStoryBlock(line: string): boolean {
   return (
     /^(#{1,6})\s+(.+)$/.test(line) ||
-    line.startsWith("```") ||
+    BACKTICK_FENCE_PATTERN.test(line) ||
     line.startsWith("> ") ||
     /^(-{3,}|\*{3,})$/.test(line.trim())
   );
@@ -432,8 +444,6 @@ function parseListingBlock(
         if (!nested) {
           return undefined;
         }
-        // A nested node stores its parent item's contents, while its type controls
-        // the child markers. Preserve that type when list styles change by depth.
         items.push({
           list: {
             type: nested.type,
@@ -514,13 +524,16 @@ export function markdownToStory(markdown: string): Story {
       preservedListMarkerKey = undefined;
     }
 
-    if (line.startsWith("```")) {
-      const lang = line.slice(3).trim() || "plaintext";
+    const fence = line.match(BACKTICK_FENCE_PATTERN);
+    if (fence) {
+      const fenceLength = expectDefined(fence[1], "fence marker capture").length;
+      const lang = fence[2]?.trim() || "plaintext";
       const codeLines: string[] = [];
       i++;
       while (true) {
         const codeLine = lines.at(i);
-        if (codeLine === undefined || codeLine.startsWith("```")) {
+        const closingLength = codeLine?.match(/^(`+)[ \t]*\r?$/u)?.[1]?.length ?? 0;
+        if (codeLine === undefined || closingLength >= fenceLength) {
           break;
         }
         codeLines.push(codeLine);
@@ -534,7 +547,7 @@ export function markdownToStory(markdown: string): Story {
           },
         },
       });
-      i++; // skip closing ```
+      i++;
       continue;
     }
 
@@ -602,11 +615,8 @@ export function markdownToStory(markdown: string): Story {
       preservedListMarkerKey = lineListItem.markerKey;
     }
 
-    // If a list-like block cannot be represented without losing Markdown semantics,
-    // preserve the whole block in the existing plain paragraph path.
     let preserveListText = preservesLooseList || MARKDOWN_LIST_ITEM_PATTERN.test(line);
 
-    // Only interrupt for blocks consumed above; plain hashtags must advance the cursor.
     const paragraphLines: string[] = [];
     while (true) {
       const paragraphLine = lines.at(i);
@@ -624,8 +634,6 @@ export function markdownToStory(markdown: string): Story {
         if (item?.hasSourceBody === true && candidate) {
           break;
         }
-        // Once one candidate is not safely representable, keep the remaining
-        // paragraph byte-compatible instead of repeatedly reparsing its suffixes.
         preserveListText = true;
         if (item) {
           preservedListMarkerKey = item.markerKey;

@@ -2,11 +2,11 @@
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { pathForPluginCatalogEntry } from "../../app-route-paths.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { PluginMutationResult } from "../../lib/plugins/index.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { pageFixture, runtimeFixture } from "./plugins-page.lifecycle-test-support.ts";
 import {
@@ -75,9 +75,7 @@ it("retires saved-install refreshes when their Gateway owner is replaced", async
   const harness = runtimeFixture({
     "plugins.install": () => {
       installSaved = true;
-      throw new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Old startup failed",
+      throw gatewayRequestError("UNAVAILABLE", "Old startup failed", {
         details: { persistence, runtime: runtimeFailure },
       });
     },
@@ -214,11 +212,11 @@ it.each([
       committed: applied === true,
     };
     const runtime = applied === "earlier" ? { ...receipt.runtime, committed: true } : attempted;
-    const error = new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: `Fixture runtime failed\nGateway generation 8: replacement ${applied === true ? "applied" : "not applied"}.${applied === "earlier" ? "\nAn earlier runtime change from this operation was applied in Gateway generation 7." : ""}`,
-      details: { runtime, ...(applied === "earlier" ? { runtimeAttempt: attempted } : {}) },
-    });
+    const error = gatewayRequestError(
+      "UNAVAILABLE",
+      `Fixture runtime failed\nGateway generation 8: replacement ${applied === true ? "applied" : "not applied"}.${applied === "earlier" ? "\nAn earlier runtime change from this operation was applied in Gateway generation 7." : ""}`,
+      { details: { runtime, ...(applied === "earlier" ? { runtimeAttempt: attempted } : {}) } },
+    );
     const refreshed = {
       ...createResult(createPlugin({ enabled: action === "enable", state: "error" })),
       generation: applied === "earlier" ? 7 : 8,

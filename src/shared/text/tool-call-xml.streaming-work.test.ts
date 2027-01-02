@@ -27,7 +27,6 @@ function observeMarkdownOwnership() {
 const jsxAnswer = (sections: number) =>
   "```jsx\n<div><p>{items.length < 3 ? <b>Few</b> : <i>Many</i>}</p></div>\n```\n".repeat(sections);
 
-/** An ordinary HTML answer whose line length periodically leaves "<p" at a delta edge. */
 function htmlAnswer(size: number, lineBreak = true): string {
   const line = "<details><summary>Result</summary><p>ordinary text</p></details>";
   return `${line}${lineBreak ? "\n" : ""}`.repeat(Math.floor(size / (line.length + 1)));
@@ -65,6 +64,9 @@ describe("toolCallXmlTextFilter streamed projection work", () => {
 
   const literalFence = "```text\n<think>literal code</think>\n```\nOrdinary prose follows.\n\n";
   const inlineComparisons = "The guard uses `min` and `max`, so `a < b` is false. ".repeat(335);
+  const streamLine = "- Check `value` again and keep the older rows.\n";
+  const shellReply = (first: string) =>
+    first + "\n" + streamLine.repeat(Math.ceil(3_500 / streamLine.length));
   it.each([
     ["JSX", jsxAnswer(20), CHUNK, false],
     ["multiline HTML", htmlAnswer(16_000), CHUNK, false],
@@ -72,6 +74,11 @@ describe("toolCallXmlTextFilter streamed projection work", () => {
     ["inline-code comparisons", inlineComparisons, CHUNK, false],
     ["list inline-code comparisons", "- " + inlineComparisons, CHUNK, false],
     ["quoted inline-code comparisons", "> " + inlineComparisons, CHUNK, false],
+    ["shell redirect", shellReply("Run `load < <file>` first."), CHUNK, false],
+    ["shell heredoc", shellReply("Run `cat <<EOF` first."), CHUNK, false],
+    ["shift operator", shellReply("Run `a << b` first."), CHUNK, false],
+    ["chained shifts", shellReply("Run `a <<< b` first."), CHUNK, false],
+    ["repeated shifts", "x << 1;\n".repeat(64), CHUNK, false],
     [
       "a fenced tool-call example",
       `\`\`\`xml\n<tool_call>{"path":"a.ts"}</tool_call>\n\`\`\`\n\n${htmlAnswer(16_000)}`,
@@ -177,7 +184,6 @@ describe("toolCallXmlTextFilter streamed projection work", () => {
   it.each([
     ["split name", `Before.\n${call}\nAfter.`, 1],
     ["ordinary markup", `${jsxAnswer(2)}\n${call}\nAfter.`, CHUNK],
-    // Backticks in a fence info string cannot protect its payload.
     ["malformed fence", `\`\`\`jsx \`code\`\n${call}\nDone.`, CHUNK],
   ] as const)("strips a call after %s", (label, source, size) => {
     const projection = streamChunks(source, size, createTextProjection([xmlFilter()]));
@@ -201,6 +207,5 @@ it("bounds work after unfenced XML while continuing the visible reply", () => {
   expect(projection.text).toBe(filter.transform(source));
   expect(projection.text).toContain("The next step");
   expect(projection.text).not.toContain("<invoke");
-  // Includes bounded Markdown tail checks, but never a growing whole-reply scan per delta.
   expect(testedCharacters).toBeLessThan(source.length * 64);
 });

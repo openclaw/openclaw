@@ -25,7 +25,6 @@ export function resolveTelegramTestUpload(fields: Record<string, unknown>, key: 
   return upload;
 }
 
-// Lifecycle hooks initialize these before any case uses the fixture.
 class TelegramHttpState {
   bot!: Bot;
   mediaDir!: string;
@@ -39,6 +38,7 @@ class TelegramHttpState {
   requestHold?: {
     arrived: ReturnType<typeof createDeferred<void>>;
     release: ReturnType<typeof createDeferred<void>>;
+    closed?: ReturnType<typeof createDeferred<void>>;
   };
   sockets = new Set<Socket>();
   requestSockets = new Map<string, Socket>();
@@ -86,11 +86,9 @@ export function useTelegramHttpFixture() {
       "OPENCLAW_PROXY_CA_FILE",
     ];
     env = captureEnv([...proxyKeys, "OPENCLAW_TELEGRAM_DNS_RESULT_ORDER"]);
-    // Loopback transport proof must not inherit a host proxy or lose its direct fallback.
     for (const key of proxyKeys) {
       delete process.env[key];
     }
-    // Native fetch may have captured the proxy at process startup; keep local requests local.
     process.env.NO_PROXY = "127.0.0.1,localhost,::1";
     process.env.no_proxy = process.env.NO_PROXY;
     process.env.OPENCLAW_TELEGRAM_DNS_RESULT_ORDER = "ipv4first";
@@ -124,6 +122,14 @@ export function useTelegramHttpFixture() {
         const held = state.requestHold;
         state.requestHold = undefined;
         if (held) {
+          if (held.closed) {
+            const markClosed = () => held.closed?.resolve();
+            if (response.destroyed || request.socket.destroyed) {
+              markClosed();
+            } else {
+              response.once("close", markClosed);
+            }
+          }
           held.arrived.resolve();
           await held.release.promise;
         }
@@ -201,7 +207,6 @@ export function useTelegramHttpFixture() {
         response.destroy(error instanceof Error ? error : new Error(String(error))),
       );
     });
-    // Application-clock jumps must not evict a real HTTP request's peer socket.
     server.keepAliveTimeout = 0;
     server.on("connection", (socket) => {
       state.sockets.add(socket);

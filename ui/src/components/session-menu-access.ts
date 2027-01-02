@@ -8,6 +8,7 @@ import {
   sessionAccessRowForBatch,
   type SessionMethodAccessRequest,
 } from "../lib/session-method-access.ts";
+import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
 import type { SessionMenuActionKind } from "./session-menu-solid.tsx";
 import { sessionPlacementActionReason } from "./session-placement-action.ts";
@@ -52,6 +53,11 @@ export function sessionMenuReasons(params: {
   const promotionReason = !session.sessionId?.trim()
     ? t("sessionsView.lifecycleIdentityRequired")
     : patchReason("sessionsView.promotePermissionDenied", { sidebarRoot: true }, true);
+  const handOverReason = patchReason(
+    "sessionsView.actionPermissionDenied",
+    { sidebarParentKey: session.key, reportsToParent: true },
+    true,
+  );
   const iconReason = patchReason("sessionsView.iconPermissionDenied", { icon: null }, true);
   const colorReason = patchReason("sessionsView.colorPermissionDenied", { color: null }, true);
   const communicationReason = patchReason("sessionsView.communicationPermissionDenied", {
@@ -110,7 +116,7 @@ export function sessionMenuReasons(params: {
   const snooze = snoozeReason("sessionsView.snoozePermissionDenied");
   const wake = snoozeReason("sessionsView.wakePermissionDenied");
   const groupReason = reason("sessionsView.createGroupPermissionDenied", {
-    method: "sessions.groups.put",
+    method: "sessions.groups.create",
     requiredScope: "operator.write",
   });
   const deleteReason = (batchRows ?? [session])
@@ -158,10 +164,27 @@ export function sessionMenuReasons(params: {
     ...(involvementReason ? { "toggle-involving-me": involvementReason } : {}),
     ...(categoryReason ? { "move-to-group": categoryReason } : {}),
     ...(archiveReason ? { "toggle-archived": archiveReason } : {}),
+    ...(handOverReason ? { "hand-over": handOverReason } : {}),
     ...(promotionReason ? { "move-to-top-level": promotionReason } : {}),
     ...(groupReason || categoryReason ? { "new-group": groupReason ?? categoryReason } : {}),
     ...(forkReason ? { fork: forkReason } : {}),
     ...(cloudWorkerStopReason ? { "stop-cloud-worker": cloudWorkerStopReason } : {}),
     ...(deleteReason ? { delete: deleteReason } : {}),
   };
+}
+
+export function markableHiddenRuns(
+  snapshot: Parameters<typeof readSessionMethodAccess>[0],
+  row: SidebarRecentSession,
+): SidebarRecentSession[] {
+  return (row.subagentSummary?.unreadHiddenRuns ?? []).filter(
+    (run) =>
+      !run.isSideChat ||
+      readSessionMethodAccess(snapshot, {
+        method: "sessions.patchMany",
+        params: { patch: { unread: false } },
+        sessionScope: true,
+        session: run,
+      }).allowed,
+  );
 }

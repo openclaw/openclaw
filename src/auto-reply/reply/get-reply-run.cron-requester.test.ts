@@ -8,6 +8,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import {
+  bindLinkedSenderReadmission,
   createReplyCronAuthorityFactory,
   logReplyCronOwnerWithoutAuthority,
   resolveReplyCronChannelRequester,
@@ -72,6 +73,10 @@ it.each(
           accountId,
           senderId: "123",
         });
+        const savedKind = (chatType: string) =>
+          resolveReplyCronChannelRequester(context, { ...params, chatType })?.chatType;
+        expect(savedKind("direct")).toBe("direct");
+        expect(savedKind("group")).toBeUndefined();
         expect(
           resolveReplyCronChannelRequester(context, { ...params, accountId: "other" }),
         ).toBeUndefined();
@@ -90,6 +95,30 @@ it.each(
       }
     }),
 );
+
+it.each([
+  ["their own chat", "alice", { callerScopedCreation: true }],
+  ["another person's chat", "bob", { personalEditsOnly: true }],
+])("readmits a linked sender who waited in %s", (_label, creator, access) => {
+  const source = (id: string, scopes: string[]) =>
+    createTestOperatorAuthority({ profileId: id, canonicalIdentity: { profileId: id }, scopes });
+  const readmit = bindLinkedSenderReadmission({
+    channel: "telegram",
+    senderId: "123",
+    personalProfileId: "alice",
+  });
+  const session = {
+    sessionId: "waited",
+    updatedAt: 1,
+    createdActor: { type: "human", source: "profile", id: creator },
+  } as const;
+  const scope = readmit("queued", source("alice", ["operator.write"]), session);
+  expect(scope).toMatchObject({ personalProfileId: "alice", ...access });
+  expect(scope?.managementEntitlement).toBeUndefined();
+  expect(readmit("queued", source("bob", ["operator.admin"]), session)).toBeUndefined();
+  expect(readmit("queued", source("alice", ["operator.read"]), session)).toBeUndefined();
+  expect(readmit("queued", undefined, session)).toBeUndefined();
+});
 
 it.each([undefined, "", "   ", "123"])("rejects an unbound Telegram sender %s", (senderId) => {
   expect(

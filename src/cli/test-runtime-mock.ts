@@ -1,4 +1,3 @@
-// Vitest helper for CLI commands that write through the RuntimeEnv interface.
 import type { vi } from "vitest";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
 
@@ -20,7 +19,6 @@ export function createInertRuntime(viInstance: ViLike): InertRuntime {
   };
 }
 
-/** Create a RuntimeEnv-like mock plus captured log/error arrays. */
 export function createCliRuntimeMock(
   viInstance: ViLike,
   options: {

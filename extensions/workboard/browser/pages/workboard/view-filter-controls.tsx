@@ -1,6 +1,6 @@
 /** @jsxImportSource @solidjs/web */
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
@@ -169,16 +169,18 @@ export function StatusTabs(props: StatusFilterProps) {
 }
 export function MobileStatusPicker(
   props: StatusFilterProps & {
-    cards: readonly WorkboardCard[] | null;
+    readCards: () => readonly WorkboardCard[] | null;
   },
 ) {
   const state = () => {
     void props.revision;
     return props.state;
   };
+  const [open, setOpen] = createSignal(false);
+  const visibleCards = createMemo(() => (open() ? props.readCards() : null));
   const counts = createMemo(() => {
     const result = new Map<WorkboardStatus, number>();
-    for (const card of props.cards ?? []) {
+    for (const card of visibleCards() ?? []) {
       result.set(card.status, (result.get(card.status) ?? 0) + 1);
     }
     return result;
@@ -210,6 +212,7 @@ export function MobileStatusPicker(
       </button>
       <div
         class="workboard-status-popover"
+        onBeforeToggle={(event) => setOpen(event.newState === "open")}
         id={popoverId}
         popover="auto"
         role="dialog"
@@ -245,7 +248,7 @@ export function MobileStatusPicker(
               <span>
                 {status() === undefined ? t("workboard.allWork") : formatStatusLabel(status()!)}
               </span>
-              <Show when={props.cards}>
+              <Show when={visibleCards()}>
                 {(cards) => (
                   <span class="workboard-mobile-status__count">
                     {status() === undefined ? cards().length : (counts().get(status()!) ?? 0)}

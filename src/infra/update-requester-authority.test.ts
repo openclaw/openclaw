@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { captureCommandOwnerIdentity } from "../auto-reply/command-owner-facts.js";
 import { ensureCliPluginRegistryLoaded } from "../cli/plugin-registry-loader.js";
+import { createUpdateCommandAuthority } from "../cli/update-cli/update-command-authority.js";
 import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChannelOperatorAdminAuthority } from "../gateway/channel-operator-authority.js";
@@ -20,6 +21,12 @@ import {
 } from "../state/user-channel-identities.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import {
+  installPackageDir,
+  requestDeferredPackageDirInstall,
+  resolvePackageDirInstallTransaction,
+} from "./install-package-dir.js";
+import { createExistingInstallFixture, updateOptions } from "./install-package-dir.test-support.js";
 import { updateRepairParentMessageSchema } from "./update-repair-protocol.js";
 import {
   createDelegatedUpdateRequesterAuthority,
@@ -36,7 +43,6 @@ vi.mock("../cli/plugin-registry-loader.js", () => ({
   ensureCliPluginRegistryLoaded: vi.fn(),
 }));
 
-// Doctor sources of installed plugins are unavailable while their state migration is pending.
 const doctorSource = vi.hoisted(() => ({ unprepared: undefined as string | undefined }));
 vi.mock("../commands/doctor/legacy-config-repair.js", async (importOriginal) => {
   const actual =
@@ -104,6 +110,53 @@ beforeEach(async () => {
   await writeConfig(allowed);
   vi.mocked(ensureCliPluginRegistryLoaded).mockReset().mockResolvedValue(undefined);
   doctorSource.unprepared = undefined;
+});
+
+it("does not reload requester policy for every file removed by finalizer package settlement", async () => {
+  const { sourceDir, targetDir } = await createExistingInstallFixture(root);
+  for (let i = 0; i < 32; i++) {
+    await fs.writeFile(path.join(targetDir, String(i) + ".txt"), "old");
+  }
+  const requesterAuthority = await authorityFor();
+  const readPolicy = vi.fn(requesterAuthority.isCurrent);
+  const assertNativeOwner = vi.fn();
+  const run = {
+    runId: "package-settlement",
+    env,
+    executorFence: { assertCurrent: assertNativeOwner },
+    requesterAuthority: { ...requesterAuthority, isCurrent: readPolicy },
+  };
+  const { assertCurrent: assertPackageOwner, assertRequesterCurrent } =
+    createUpdateCommandAuthority({
+      opts: { run },
+      checkRequesterOnce: true,
+    });
+  let backupDir = "";
+  const installed = await installPackageDir(
+    requestDeferredPackageDirInstall(
+      {
+        ...updateOptions(sourceDir, targetDir),
+        afterBackup: async (backup) => {
+          backupDir = backup;
+          return { ok: true };
+        },
+      },
+      assertPackageOwner,
+    ),
+  );
+  expect(installed.ok).toBe(true);
+  const transaction = resolvePackageDirInstallTransaction(installed);
+  if (!transaction) {
+    throw new Error("Expected a retained package transaction");
+  }
+  const beforeCommit = assertNativeOwner.mock.calls.length;
+  await transaction.commit();
+  await expect(fs.access(backupDir)).rejects.toHaveProperty("code", "ENOENT");
+  await expect(fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).resolves.toBe("new");
+  expect(readPolicy).toHaveBeenCalledOnce();
+  expect(assertNativeOwner.mock.calls.length - beforeCommit).toBeGreaterThan(32);
+  await writeConfig({ commands: { ownerAllowFrom: ["another-owner"] } });
+  expect(assertRequesterCurrent).toThrow(UpdateRequesterRevokedError);
 });
 
 async function linkedAdmins() {
@@ -374,6 +427,46 @@ it.each([undefined, "discord"])(
   },
 );
 
+it.each(["heartbeat", "heartbeat + workshop", "unknown heartbeat owner", "unrelated invalid key"])(
+  "projects retired heartbeat config for the delegated owner check (%s)",
+  async (variant) => {
+    const legacy = (owner: string) => {
+      const heartbeat: Record<string, unknown> = { every: "30m" };
+      const defaults: Record<string, unknown> = { heartbeat };
+      if (variant === "unknown heartbeat owner") {
+        heartbeat.agentId = "ghost";
+      }
+      if (variant === "unrelated invalid key") {
+        defaults.bogusKey = true;
+      }
+      const config: Record<string, unknown> = {
+        commands: { ownerAllowFrom: [`telegram:${owner}`] },
+        agents: { defaults },
+      };
+      if (variant === "heartbeat + workshop") {
+        config.skills = { workshop: { autonomous: { mode: "auto", channelNotices: true } } };
+      }
+      return JSON.stringify(config);
+    };
+    const original = legacy("1001");
+    await writeConfig(original);
+    const authority = await createDelegatedUpdateRequesterAuthority(
+      { channel: "telegram", senderId: "1001", authorizationSource: "configured-owner" },
+      "run",
+      { assertCurrent() {} },
+      env,
+    );
+    if (variant === "unknown heartbeat owner" || variant === "unrelated invalid key") {
+      expect(() => authority.isCurrent()).toThrow("Invalid config");
+      return;
+    }
+    expect(authority.isCurrent()).toBe(true);
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    await writeConfig(legacy("1002"));
+    expect(authority.isCurrent()).toBe(false);
+  },
+);
+
 it.each(["registry", "config preparation", "config recheck"])(
   "reports %s failure, not revocation",
   async (failure) => {
@@ -401,10 +494,7 @@ it.each(["registry", "config preparation", "config recheck"])(
 it.each(["owner check", "identity preparation"] as const)(
   "the update helper's %s releases worker-held state readers before Doctor",
   async (entry) => {
-    // The managed handoff helper outlives this check while Doctor and rollback take
-    // native exclusion; an idle retained WAL reader would hold their shared lock.
     const run = create();
-    // Only the requester check may hold a connection when exclusion is attempted.
     await closeOpenClawStateDatabaseAsync();
     for (const [name, value] of Object.entries(env)) {
       vi.stubEnv(name, value);

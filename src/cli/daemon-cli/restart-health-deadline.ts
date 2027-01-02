@@ -14,7 +14,6 @@ export class GatewayRestartDeadlineError extends Error {
 export type GatewayRestartDeadline = ReturnType<typeof createGatewayRestartDeadline>;
 export type GatewayRestartCleanup = "pending" | "confirmed" | "unknown";
 
-/** One monotonic deadline covers setup, health, and reconciliation reads. */
 export function createGatewayRestartDeadline(params: {
   timeoutMs: number;
   signal?: AbortSignal;
@@ -47,11 +46,6 @@ export function createGatewayRestartDeadline(params: {
       return deadlineMs;
     },
     signal: controller.signal,
-    /**
-     * Runs work that the operator's budget does not cover (it has its own bound): the
-     * deadline stops while it runs and then moves by its duration. An expired budget stays
-     * expired.
-     */
     async exclude<T>(operation: () => Promise<T>): Promise<T> {
       if (performance.now() >= deadlineMs) {
         expire();
@@ -94,7 +88,6 @@ export function createGatewayRestartDeadline(params: {
       return await this.read("settlement", () => {
         cleanupStatus = "pending";
         const work = withCommandProcessScope(operation, controller.signal);
-        // Command custody outlives the bounded observation, including abort cleanup.
         cleanup = work.then(
           () => (cleanupStatus = "confirmed"),
           (error: unknown) =>

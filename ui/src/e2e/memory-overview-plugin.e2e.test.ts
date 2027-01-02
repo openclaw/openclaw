@@ -81,7 +81,6 @@ suite.define(() => {
         await page.locator("#memory-tab-memories").press("Enter");
         const memories = await gapAbove(".memory-memories__search");
         expect(memories).toBe(overview);
-        // The space above the active panel should be smaller than the gap between unrelated sections.
         const sectionGap = await page
           .locator(".memory-memories")
           .evaluate((el) => Number.parseFloat(getComputedStyle(el).rowGap));
@@ -196,7 +195,9 @@ suite.define(() => {
       expect(await gateway.getRequests("doctor.memory.status")).toHaveLength(3);
       await gateway.setOnline(false);
       await gateway.closeLatest();
-      await expect(overview).toContainText("gateway is offline");
+      await expect(overview).toContainText(
+        "This page isn’t connected to the Gateway, so it can’t show memory status.",
+      );
       expect(await gateway.getRequests("doctor.memory.status")).toHaveLength(3);
       expect(errors).toEqual([]);
     });

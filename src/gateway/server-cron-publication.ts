@@ -16,7 +16,6 @@ export function createGatewayCronPublisher(params: {
 }) {
   return (previous: CronJob | undefined, next: CronJob | undefined) => {
     invalidateSessionAutomationIndex();
-    // Retargeting can remove a reader from the detailed event's new audience.
     params.broadcast("cron.inventory.changed", undefined, { dropIfSlow: true });
     const cron = params.getCron();
     const bindings = new Map<string, { sessionKey: string; agentId: string }>();
@@ -30,7 +29,6 @@ export function createGatewayCronPublisher(params: {
         }
       }
     }
-    // Badges consume refreshed session rows after their projection has settled.
     for (const { sessionKey, agentId } of bindings.values()) {
       const context = params.resolveGatewayContext?.();
       const projection = getSessionRowProjection(context);

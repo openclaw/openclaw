@@ -1,4 +1,3 @@
-// Client pin and the per-session ServerBinding check (owner-key spec section 5, step 3).
 import { fingerprint, type Ed25519PublicKey, type KeyFingerprint } from "../keys.js";
 import { verifyRootReset, type RootBinding, type RootResetEvidence } from "./reset.js";
 import type { ServerBindingBody } from "./types.js";
@@ -10,49 +9,23 @@ import {
   type VerifyOptions,
 } from "./verify.js";
 
-/**
- * What a client stores per origin: {fp(R), claw_id, highest binding_seq seen, K_gw of that
- * binding}. Only an owner reset replaces the root, and then the client sets up a new pin from the
- * new kit; it never moves this one. A fresh pin from an invite link or kit has `claw_id: null`,
- * `binding_seq: 0` and no `k_gw`.
- */
 export type ClawPin = {
   claw_id: string | null;
   root_fp: KeyFingerprint;
   binding_seq: number;
-  /**
-   * K_gw of the last binding verified under this pin. Only a RootReset signed by this key is an
-   * owner reset; without it (fresh or older pins) a new root is always `root_mismatch`.
-   */
   k_gw?: Ed25519PublicKey;
 };
 
-/** Untrusted binding material, as served by Discovery in a descriptor. */
 export type BindingEvidence = RootBinding & {
-  /** Present after an owner reset: how the root of `binding` replaced the previous one. */
   reset?: RootResetEvidence;
 };
 
-/** Result of {@link verifyBindingForPin}. */
 export type BindingCheck =
   | { ok: true; binding: ServerBindingBody; anchor: TrustAnchor; pin: ClawPin }
   | VerifyFailure;
 
 type PinContext = Omit<VerifyOptions, "owners"> & { host: string };
 
-/**
- * Verifies Discovery-served binding evidence against a pin before any socket opens:
- * the root is the pinned root, the binding is signed by it, binding_seq does not go backwards,
- * the hostname is this origin's host and the claw id matches. A replaced server key is retired
- * by a higher binding_seq. Returns the pin to store afterwards.
- *
- * A different root fails with `root_mismatch` (substitution), except after an owner reset the
- * pinned claw vouched for: the evidence's previous binding passes these same checks under the
- * pinned root and names the pinned K_gw, and that K_gw signed a valid RootReset to the served
- * root (`verifyRootReset`). That fails with `owner_reset`: nothing is dialed and no pin is
- * returned; the browser must be set up again with the new kit. The pinned K_gw matters: the
- * previous binding alone is signed only by the old root, whose kit may be the one that leaked.
- */
 export async function verifyBindingForPin(
   evidence: BindingEvidence,
   pin: ClawPin,
@@ -83,7 +56,6 @@ export async function verifyBindingForPin(
   return failure("owner_reset", "the owner reset access to this claw");
 }
 
-// The pin checks for a binding under the pinned root.
 async function verifyUnderPin(
   evidence: RootBinding,
   pin: ClawPin,

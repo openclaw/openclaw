@@ -5,14 +5,14 @@ import {
   removeDirectiveSpan,
   skipDirectiveArgPrefix,
   takeDirectiveToken,
+  type DirectiveRemoval,
 } from "../directive-parsing.js";
 import { normalizeQueueDropPolicy, normalizeQueueMode } from "./normalize.js";
 import type { QueueDropPolicy } from "./types.js";
 
-/** Extracts and removes a `/queue` directive from message text. */
 export function extractQueueDirective(
   rawBody?: string,
-  options?: { strict?: boolean },
+  options?: { strict?: boolean; onRemove?: DirectiveRemoval },
 ): {
   queueMode?: QueueMode;
   queueReset: boolean;
@@ -63,10 +63,7 @@ export function extractQueueDirective(
     if (lowered.startsWith("debounce:") || lowered.startsWith("debounce=")) {
       parsed.rawDebounce = token.split(/[:=]/)[1] ?? "";
       try {
-        const debounceMs = parsed.rawDebounce
-          ? parseDurationMs(parsed.rawDebounce.trim(), { defaultUnit: "ms" })
-          : 0;
-        parsed.debounceMs = debounceMs > 0 ? Math.round(debounceMs) : undefined;
+        parsed.debounceMs = parseDurationMs(parsed.rawDebounce, { defaultUnit: "ms" });
       } catch {
         parsed.debounceMs = undefined;
       }
@@ -93,12 +90,7 @@ export function extractQueueDirective(
     parsed.hasOptions = true;
     consumed = i;
   }
-  // Remove only the directive and consumed options; leave the rest as agent input.
   parsed.cleaned = removeDirectiveSpan(body, match.index, argsStart + consumed);
-  // Like inline /model, an unknown word followed by more text is prose. As in the
-  // level directives, only a bare `[\w-]+` word can be a mode, so "work?" is prose.
-  // A word that starts with a mode ("collect.") was meant as one and keeps the
-  // error, as do native /queue and explicit syntax (`/queue:`, options).
   const rest = raw.slice(consumed).trim();
   if (
     !options?.strict &&
@@ -110,6 +102,9 @@ export function extractQueueDirective(
     !/^(?:debounce|cap|drop)[:=]/i.test(rest)
   ) {
     return { cleaned: body, hasDirective: false, queueReset: false, hasOptions: false };
+  }
+  if (options?.onRemove) {
+    removeDirectiveSpan(body, match.index, argsStart + consumed, options.onRemove);
   }
   return parsed;
 }

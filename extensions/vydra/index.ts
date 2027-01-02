@@ -107,6 +107,7 @@ export default definePluginEntry({
             model: "text-to-image",
           },
           timeoutMs: req.timeoutMs,
+          signal: req.signal,
           ssrfPolicy: req.ssrfPolicy,
         });
         return {
@@ -131,6 +132,7 @@ export default definePluginEntry({
       },
       isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "vydra", ...ctx }),
       capabilities: {
+        supportsDuration: false,
         generate: {
           maxVideos: 1,
         },
@@ -142,6 +144,7 @@ export default definePluginEntry({
           maxVideos: 1,
           maxInputImages: 0,
           maxInputImagesByModel: { [VYDRA_KLING_MODEL]: 1 },
+          supportedImageRoles: ["reference_image"],
           maxInputVideos: 0,
           maxInputVideosByModel: { [VYDRA_KLING_MODEL]: 1 },
         },

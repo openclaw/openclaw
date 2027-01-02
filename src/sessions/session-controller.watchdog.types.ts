@@ -15,12 +15,19 @@ export type DiagnosticToolAwaiting =
     }>
   | Readonly<{
       kind: "exec";
-      phase: "preparing" | "running";
+      phase: "preparing" | "running" | "settling";
       deadlineSource: "default" | "explicit" | "none";
+      sessionId?: string;
     }>;
 
+export type TrackedWatchdogTool = Omit<SessionWatchdogSnapshot["tools"][number], "deadlineAtMs"> & {
+  getDeadlineAtMs: (at: number) => number;
+  touch(): void;
+  awaiting?: readonly DiagnosticToolAwaiting[];
+};
+
 export type SessionWatchdogWait = {
-  close: () => void;
+  close: (completed?: boolean) => void;
   updateDeadline(deadlineAtMs: number): void;
 };
 export type SessionControllerWatchdogAttempt = {
@@ -53,7 +60,6 @@ export type SessionWatchdogEffect = {
   cause: "run_stalled";
   reason: string;
   attempt?: SessionControllerWatchdogAttempt;
-  /** Revalidate at each actual asynchronous stop/cleanup side effect. */
   isCurrent(): boolean;
   recoverExecutionDeadline?: () => Promise<boolean>;
 };
@@ -63,12 +69,13 @@ export type SessionControllerWatchdog = {
   close(): void;
   snapshot(now?: number): SessionWatchdogSnapshot;
   decide(now?: number): SessionWatchdogDecision;
+  /** The last stop or cleanup expiry returned blocked, and no further cleanup is due. */
+  isCleanupExhausted(now?: number): boolean;
   tick(now?: number): Promise<SessionWatchdogDecision>;
   progress(kind: SessionWatchdogProgress, reason?: string): boolean;
   beginWait(wait: OwnedWait): SessionWatchdogWait;
   attachAttempt(params: {
     assertCurrent: () => void;
-    /** Nested maintenance shares the current attempt's lifetime without replacing it. */
     nested?: boolean;
   }): SessionControllerWatchdogAttempt;
   describeStop(): { staleReason: "no_activity" | "rate_limited"; error: Error };

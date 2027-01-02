@@ -19,7 +19,11 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
-import { expandProvider } from "./model-providers.test-support.ts";
+import {
+  closeReturnedProviderCatalog,
+  expandProvider,
+  installProviderFromCatalog,
+} from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI model provider login mocked Gateway E2E",
@@ -101,7 +105,7 @@ suite.define(() => {
           },
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers");
-        await page.locator('[data-models-catalog-provider="example"] button').click();
+        await installProviderFromCatalog(page, "example");
         const dialog = page.locator(".model-provider-login");
         await dialog.getByRole("heading", { name: "Example Cloud" }).waitFor();
         await captureProviderProof("sign-in-only-setup.png", dialog);
@@ -118,7 +122,7 @@ suite.define(() => {
     );
   });
 
-  it("anchors text sign-in actions while retaining the stable dialog height", async () => {
+  it("sizes the sign-in dialog to its content and keeps the actions reachable", async () => {
     await suite.withPage(
       { viewport: { width: 1400, height: 900 }, reducedMotion: "reduce" },
       async ({ page }) => {
@@ -168,8 +172,8 @@ suite.define(() => {
           },
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
-        await page.locator('[data-models-catalog-provider="example"] button').click();
-        const wizard = page.locator(".model-setup-wizard");
+        await installProviderFromCatalog(page, "example");
+        const wizard = page.locator(".model-setup-wizard:visible");
         const input = wizard.getByPlaceholder("Verification code");
         const submit = wizard.getByRole("button", { name: "Submit", exact: true });
         await input.waitFor();
@@ -192,7 +196,7 @@ suite.define(() => {
                   .querySelector<HTMLButtonElement>('button[type="submit"]')!
                   .getBoundingClientRect();
                 return {
-                  height: Math.round(box.height),
+                  gap: Math.round(action.top - inputBounds.bottom),
                   labelOffset: Math.round(
                     textStart.getBoundingClientRect().left - inputBounds.left,
                   ),
@@ -201,7 +205,7 @@ suite.define(() => {
                 };
               }),
             )
-            .toEqual({ height: 420, labelOffset: 0, bottom: 20, trailing: 20 });
+            .toEqual({ gap: 24, labelOffset: 0, bottom: 20, trailing: 20 });
         }
         await input.fill("first-code");
         await submit.click();
@@ -236,159 +240,6 @@ suite.define(() => {
     );
   });
 
-  it("loads provider styles and hands first-run API keys to the selected setup method", async () => {
-    await suite.withPage(
-      {
-        colorScheme: "light",
-        locale: "en-US",
-        reducedMotion: "reduce",
-        serviceWorkers: "block",
-        viewport: { width: 1280, height: 900 },
-      },
-      async ({ page }) => {
-        const gateway = await installMockGateway(page, {
-          featureMethods: [
-            ...defaultControlUiFeatureMethods,
-            "openclaw.setup.detect",
-            "openclaw.setup.activate.start",
-            "wizard.next",
-          ],
-          methodResponses: {
-            "openclaw.setup.detect": {
-              candidates: [],
-              manualProviders: [
-                {
-                  id: "setup-token",
-                  brandId: "anthropic",
-                  groupLabel: "Anthropic",
-                  label: "Anthropic setup-token",
-                },
-                {
-                  id: "apiKey",
-                  brandId: "anthropic",
-                  groupLabel: "Anthropic",
-                  label: "Anthropic API key",
-                },
-                {
-                  id: "github-copilot",
-                  brandId: "github-copilot",
-                  groupLabel: "Copilot",
-                  label: "GitHub Copilot",
-                  hint: "Device login with your GitHub account",
-                },
-              ],
-              workspace: "/tmp/openclaw-e2e",
-              setupComplete: false,
-            },
-            "models.authStatus": {
-              ts: 1,
-              providers: [],
-              providerCapabilities: [
-                { provider: "anthropic", apiKeySupported: true, quickApiKeySetup: true },
-                {
-                  provider: "openai",
-                  apiKeySupported: true,
-                  quickApiKeySetup: true,
-                  loginOptions: [
-                    {
-                      id: "openai-login",
-                      brandId: "openai",
-                      label: "Sign in with ChatGPT",
-                      kind: "oauth",
-                      featured: true,
-                    },
-                  ],
-                },
-                {
-                  provider: "github-copilot",
-                  apiKeySupported: false,
-                  quickApiKeySetup: false,
-                  loginOptions: [
-                    {
-                      id: "github-copilot/github-copilot",
-                      brandId: "github-copilot",
-                      groupLabel: "Copilot",
-                      label: "GitHub Copilot",
-                      hint: "Device login with your GitHub account",
-                      kind: "device-code",
-                      featured: false,
-                    },
-                  ],
-                },
-              ],
-            },
-            "openclaw.setup.activate.start": { done: false, status: "running" },
-            "wizard.next": { done: true, status: "cancelled" },
-          },
-        });
-        await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-        await page.locator(".model-setup__manual").waitFor();
-        await page.locator("[data-models-connect]").click();
-        const dialog = page.locator(".model-provider-login");
-        await dialog.locator('[data-models-login-provider="openai"]').waitFor();
-        expect(
-          (await dialog.locator(".oc-dialog__description p").first().textContent())?.trim(),
-        ).toBe("Choose how to connect. Setup can also verify and select a model for this agent.");
-        if (recordVisuals) {
-          await writeFile(
-            path.join(suite.artifactDir, "first-run-provider-picker.png"),
-            await takeControlUiViewportScreenshot(
-              page,
-              page.locator("openclaw-modal-dialog dialog"),
-              [dialog],
-            ),
-          );
-        }
-        expect(
-          await dialog.locator("ul").evaluate((element) => getComputedStyle(element).listStyleType),
-        ).toBe("none");
-        expect(await dialog.locator('[data-models-login-provider="anthropic"]').isVisible()).toBe(
-          true,
-        );
-        expect(
-          await dialog
-            .locator('[data-models-login-provider="anthropic"] .provider-brand-icon')
-            .evaluate((element) => element.getBoundingClientRect().width),
-        ).toBeGreaterThan(0);
-        await dialog.locator('[data-models-login-provider="github-copilot"]').click();
-        const copilotMethods = dialog.locator("[data-models-login-choice] button");
-        expect(await copilotMethods.locator("strong").allTextContents()).toEqual([
-          "GitHub Copilot",
-          "GitHub Copilot API key or token",
-        ]);
-        expect(await copilotMethods.nth(1).textContent()).toContain("Paste an API key or token");
-        await dialog.locator("[data-models-login-back]").click();
-        await dialog.locator('[data-models-login-provider="anthropic"]').click();
-        expect(
-          await dialog
-            .getByRole("button", { name: "Anthropic setup-token", exact: true })
-            .isVisible(),
-        ).toBe(true);
-        await dialog.getByRole("button", { name: "Anthropic API key", exact: true }).click();
-        const keyInput = page.locator('.model-setup__manual input[type="password"]');
-        await expect
-          .poll(() => keyInput.evaluate((element) => document.activeElement === element))
-          .toBe(true);
-        expect(await page.locator(".model-setup-provider-select__trigger").textContent()).toContain(
-          "Anthropic API key",
-        );
-        expect(await gateway.getRequests("openclaw.setup.activate.start")).toHaveLength(0);
-        await captureProviderProof("first-run-anthropic-key-form.png", keyInput);
-        await keyInput.fill("synthetic-anthropic-api-key");
-        await page.locator(".model-setup__manual button.primary").click();
-        const activation = await gateway.waitForRequest("openclaw.setup.activate.start");
-        expect(activation.params).toEqual({
-          sessionId: expect.any(String),
-          agentId: "main",
-          kind: "api-key",
-          authChoice: "apiKey",
-          apiKey: "synthetic-anthropic-api-key",
-        });
-        expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
-        expect(await gateway.getRequests("models.authSetApiKey")).toHaveLength(0);
-      },
-    );
-  });
   it.each(["chat", "new"])(
     "opens existing provider settings from %s without starting a connection",
     async (origin) => {
@@ -453,7 +304,7 @@ suite.define(() => {
           expect(await page.locator('[data-provider-id="anthropic"]').count()).toBe(0);
           expect(await page.locator("openclaw-modal-dialog").count()).toBe(0);
           await captureProviderProof(`provider-settings-${origin}.png`, card);
-          await page.locator('[data-models-catalog-provider="openai"] button').click();
+          await installProviderFromCatalog(page, "openai");
           const dialog = page.locator("openclaw-modal-dialog");
           await dialog.getByRole("heading", { name: "Add an account", exact: true }).waitFor();
           expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
@@ -474,7 +325,6 @@ suite.define(() => {
           : {}),
       },
       async ({ page, context }) => {
-        // Embedded browsers can refuse automatic windows; the explicit link must still work.
         await page.addInitScript(() => {
           window.open = () => null;
         });
@@ -501,7 +351,6 @@ suite.define(() => {
           featureMethods: [...defaultControlUiFeatureMethods, "models.authLogin", "wizard.next"],
           heldMethods: ["wizard.next"],
           methodResponses: {
-            // An agent with a model: this sign-in only adds the account.
             "config.get": {
               config: { agents: { defaults: { model: "example/existing" } } },
               sourceConfig: { agents: { defaults: { model: "example/existing" } } },
@@ -515,7 +364,7 @@ suite.define(() => {
           },
         });
         await page.goto(`${suite.server.baseUrl}settings/model-providers`);
-        await page.locator('[data-models-catalog-provider="example"] button').click();
+        await installProviderFromCatalog(page, "example");
         const login = await gateway.waitForRequest("models.authLogin");
         const loginParams = login.params;
         assert(loginParams && typeof loginParams === "object" && "sessionId" in loginParams);
@@ -574,6 +423,7 @@ suite.define(() => {
         await saved.waitFor();
         await captureProviderProof("login-browser-callback-completed.png", dialog);
         await dialog.getByRole("button", { name: "Close", exact: true }).click();
+        await closeReturnedProviderCatalog(page);
         await dialog.waitFor({ state: "detached" });
         await page.locator('[data-provider-id="example"]').waitFor();
       },
@@ -634,7 +484,7 @@ suite.define(() => {
       const primary = page.locator(".model-providers__defaults openclaw-select-picker").first();
       await expect.poll(() => modelPickerValue(primary)).toBe("example/existing");
       await captureProviderProof("login-models-before-native.png", primary);
-      await page.locator('[data-models-catalog-provider="example"] button').click();
+      await installProviderFromCatalog(page, "example");
       const login = await gateway.waitForRequest("models.authLogin");
       const loginParams = login.params;
       assert(loginParams && typeof loginParams === "object" && "sessionId" in loginParams);
@@ -713,6 +563,8 @@ suite.define(() => {
       await saved.waitFor();
       await captureProviderProof("login-after-saved-native.png", dialog);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await closeReturnedProviderCatalog(page, "");
+      await dialog.waitFor({ state: "detached" });
       const example = await expandProvider(page, "example");
       await example.getByText("signed-in@example.invalid", { exact: true }).waitFor();
       await expect
@@ -747,7 +599,6 @@ suite.define(() => {
             "wizard.cancel",
           ],
           methodResponses: {
-            // The agent already has a model, so adding an account only saves it.
             "config.get": {
               config: { agents: { defaults: { model: "openai/gpt-5.5" } } },
               sourceConfig: { agents: { defaults: { model: "openai/gpt-5.5" } } },
@@ -756,6 +607,7 @@ suite.define(() => {
               raw: JSON.stringify({ agents: { defaults: { model: "openai/gpt-5.5" } } }),
               valid: true,
             },
+            "usage.status": { updatedAt: now, providers: [] },
             "models.authStatus": {
               ts: now,
               providers: [
@@ -843,19 +695,16 @@ suite.define(() => {
           },
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers");
-        await page.locator('[data-models-catalog-provider="openai"] button').click();
-        const dialog = page.locator(".model-setup-wizard");
+        await installProviderFromCatalog(page, "openai");
+        const dialog = page.locator(".model-setup-wizard:visible");
         await dialog.getByText("Accounts available to this agent", { exact: true }).waitFor();
         const profiles = dialog.locator("[data-profile-id]");
         expect(await profiles.count()).toBe(2);
         expect(await profiles.first().textContent()).toContain("alex@example.invalid");
         expect(await profiles.first().textContent()).toContain("Codex CLI");
         expect(await profiles.last().textContent()).toContain("alex@example.invalid");
-        expect(await profiles.last().textContent()).toContain("Access token expires in 1h");
-        expect(await profiles.last().textContent()).toContain("Account added");
-        expect(await profiles.last().textContent()).toContain(
-          "Access-token expiry alone does not mean you need to sign in again.",
-        );
+        expect(await profiles.last().textContent()).toContain("Account access expires in 1h");
+        expect(await profiles.last().textContent()).toContain("Expiring");
         const connectionMethod = (label: string) =>
           dialog.getByRole("button").filter({
             has: page.locator("strong").filter({ hasText: label }),
@@ -870,7 +719,6 @@ suite.define(() => {
           .waitFor();
         expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
         expect(await gateway.getRequests("models.authSetApiKey")).toHaveLength(0);
-        // Opened from the page's catalog, the method step has no footer; the last method stays in view.
         const footerFits = () =>
           dialog.evaluate((element) => {
             const methods = element.querySelector(".model-provider-login__methods")!;
@@ -906,7 +754,9 @@ suite.define(() => {
         expect(await dialog.textContent()).not.toContain(signInUrl);
         await captureProviderProof("login-browser-waiting.png", dialog);
         await gateway.resolveDeferred("wizard.next");
-        await dialog.getByRole("button", { name: "Close", exact: true }).click();
+        await dialog.locator(".model-setup-wizard__success").waitFor();
+        await dialog.getByText("Close", { exact: true }).click();
+        await closeReturnedProviderCatalog(page);
         await expect.poll(() => page.locator("openclaw-modal-dialog").count()).toBe(0);
         await popup.close();
       },

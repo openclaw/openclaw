@@ -78,8 +78,8 @@ describe("sanitizeHtml", () => {
     expect(await sanitizeHtml(html)).toBe(html);
   });
 
-  it.each(["hidden"])("strips elements with the %s class", async (className) => {
-    const result = await sanitizeHtml(`<p>Main</p><span class="${className}">Hidden</span>`);
+  it("strips elements with the hidden class", async () => {
+    const result = await sanitizeHtml('<p>Main</p><span class="hidden">Hidden</span>');
     expect(result).not.toContain("Hidden");
   });
 

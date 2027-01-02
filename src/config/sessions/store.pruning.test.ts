@@ -46,6 +46,25 @@ const archived = (sessionId: string) => ({
 });
 
 describe("pruneStaleEntries", () => {
+  it("applies the activity override only to cron bases", () => {
+    const now = Date.now();
+    const entry = { updatedAt: now - 31 * DAY_MS, lastInteractionAt: now };
+    const base = "agent:main:cron:daily";
+    const spaced = "agent:main: cron:daily";
+    const run = base + ":run:123";
+    const store = makeStore([
+      [base, { ...entry, sessionId: "daily" }],
+      [spaced, { ...entry, sessionId: "spaced" }],
+      [run, { ...entry, sessionId: "run" }],
+      ["ordinary", { ...entry, sessionId: "ordinary" }],
+    ]);
+    expect(pruneStaleEntries(store, 30 * DAY_MS, { nowMs: now, log: false })).toBe(1);
+    expect(store[base]).toMatchObject(entry);
+    expect(store[spaced]).toMatchObject(entry);
+    expect(store[run]).toBeUndefined();
+    expect(store.ordinary).toMatchObject(archived("ordinary"));
+  });
+
   it.each([
     ["agent:main:dashboard:child", { spawnedBy: "agent:main:main" }, "age-retention"],
     ["agent:main:subagent:child", {}, undefined],
@@ -270,7 +289,6 @@ it("removes only stale generated gateway model-run sessions", () => {
     ]),
   ]);
   expect(pruneStaleModelRunEntries(store, DAY_MS)).toBe(1);
-  expect(store[staleModelRun]).toBeUndefined();
   expect(new Set(Object.keys(store))).toEqual(new Set(retained));
 });
 
@@ -291,7 +309,6 @@ describe("capEntryCount", () => {
   it("never evicts the agent primary main session even when protected entries fill the cap (#112637)", () => {
     const now = Date.now();
     const mainKey = "agent:main:main";
-    // Oldest main remains protected even when threads leave zero removable budget.
     const store = makeStore([
       [mainKey, makeEntry(now - 10 * DAY_MS)],
       ["agent:main:slack:channel:C1:thread:1", makeEntry(now - 3 * DAY_MS)],

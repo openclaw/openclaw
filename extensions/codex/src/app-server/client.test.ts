@@ -112,6 +112,34 @@ it("keeps frames alive without replay when diagnostic logging fails before obser
   expect(closed).not.toHaveBeenCalled();
 });
 
+it("forwards transport switch lookalikes that are not native thread warnings", () => {
+  const harness = createHarness();
+  const receive = vi.fn();
+  harness.client.addNotificationHandler(receive);
+  const message = "Falling back from WebSockets to HTTPS transport. Synthetic failure";
+  const warnings = [
+    { method: "warning", params: { message } },
+    { method: "warning", params: { threadId: null, message } },
+    { method: "warning", params: { threadId: "", message } },
+    { method: "warning", params: { threadId: "thread", message: " " + message } },
+    {
+      method: "warning",
+      params: { threadId: "thread", message: message.replace(". ", ".") },
+    },
+    { method: "warning", params: { threadId: "thread", message: message.split(". ")[0] + ". " } },
+    { method: "warning", params: { threadId: "thread", summary: message } },
+    {
+      method: "warning",
+      params: { threadId: "thread", message, details: "Retry manually from another network." },
+    },
+    { method: "configWarning", params: { threadId: "thread", message } },
+  ];
+  for (const warning of warnings) {
+    harness.send(warning);
+  }
+  expect(receive.mock.calls.map(([notification]) => notification)).toEqual(warnings);
+});
+
 it("isolates synchronous notification handler failures", async () => {
   const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => undefined);
   const harness = createHarness();
@@ -453,7 +481,9 @@ it("keeps an unlimited parent request cancellable without a replacement deadline
   expect(harness.writes).toHaveLength(0);
   expect(harness.getSignal()?.aborted).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
+  expect(harness.client.disconnectSignal.aborted).toBe(false);
   harness.client.close();
+  expect(harness.client.disconnectSignal.aborted).toBe(true);
   expect(harness.getSignal()?.aborted).toBe(true);
 });
 

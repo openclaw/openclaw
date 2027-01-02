@@ -11,9 +11,6 @@ struct GatewayChannelDashboardAuthContext {
 }
 
 extension GatewayChannelActor {
-    /// Startup compatibility credentials for released Control UI bundles. Only
-    /// credentials selected by the current socket may cross this boundary, and
-    /// device/bootstrap grants are deliberately never projected into JavaScript.
     public func controlUIDashboardLegacyCredentials(
         ifCurrentConnectionGeneration expectedGeneration: UInt64) -> [String: String]?
     {
@@ -27,8 +24,6 @@ extension GatewayChannelActor {
             password: context.password)
     }
 
-    /// Signs a Dashboard challenge with the live operator connection's accepted
-    /// credential and identity. This never reads candidate credentials from config.
     public func controlUIDashboardAuthorization(
         ifCurrentConnectionGeneration expectedGeneration: UInt64,
         scopes: [String],
@@ -94,7 +89,6 @@ enum GatewayChannelDashboardAuth {
             guard let token = context.httpResourceBearer?.trimmedNonEmpty else { throw CancellationError() }
             credential = (["deviceToken": token], token)
         case .none:
-            // Authenticated ingress can accept this socket without issuing a reusable Gateway token.
             if let token = context.httpResourceBearer?.trimmedNonEmpty {
                 credential = (["deviceToken": token], token)
             } else {

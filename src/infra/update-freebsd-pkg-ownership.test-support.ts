@@ -14,3 +14,18 @@ export function pkgQueryResult(
     ...overrides,
   };
 }
+
+export function pkgOwnerQuery(owned: readonly string[] = []) {
+  return async (argv: string[]): Promise<BufferedCommandResult> => {
+    const paths = argv.filter((arg) => arg.startsWith("/") && arg !== "/usr/sbin/pkg");
+    if (paths.some((file) => owned.includes(file))) {
+      return pkgQueryResult("openclaw\n");
+    }
+    return argv[0] === "pacman"
+      ? pkgQueryResult("", {
+          code: paths.length,
+          stderr: Buffer.from(paths.map((file) => `error: No package owns ${file}\n`).join("")),
+        })
+      : pkgQueryResult("", { code: 1 });
+  };
+}

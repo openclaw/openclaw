@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: google-batch-transcription
+extends: openclaw/base
+appliesTo:
+  providers: [google]
+  runtimes: [embedded]
+  tasks: [transcription]
+  classes: ["openclaw:google-batch-transcription"]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: batch
+        prompt:
+          text: "Transcribe the audio."

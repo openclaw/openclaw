@@ -17,6 +17,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
+  trimShellBoundaryWhitespace,
 } from "./shell-inline-command.js";
 
 const POSIX_SHELL_WRAPPER_NAMES = [
@@ -36,8 +37,6 @@ const POSIX_SHELL_WRAPPER_NAMES = [
   "yash",
   "zsh",
 ] as const;
-// Some shells only share the inline-command flag shape. Keep them wrapper-gated
-// without sending non-POSIX grammar through reusable Bash-parser paths.
 const POSIX_PARSEABLE_SHELL_WRAPPER_NAMES = [
   "ash",
   "bash",
@@ -169,7 +168,6 @@ export function isShellWrapperInvocation(argv: string[]): boolean {
   return candidate ? isShellWrapperExecutable(candidate.token0) : false;
 }
 
-/** Detect implicit POSIX startup in the requested shell, including dispatch wrappers. */
 export function hasPosixShellStartupBeforeInlineCommand(argv: string[]): boolean {
   const candidate = resolveShellWrapperCandidate(argv);
   return Boolean(
@@ -195,7 +193,6 @@ type ShellMultiplexerUnwrapResult =
   | { kind: "blocked"; wrapper: string }
   | { kind: "unwrapped"; wrapper: string; argv: string[] };
 
-/** Unwrap busybox/toybox shell applets or fail closed for ambiguous applets. */
 export function unwrapKnownShellMultiplexerInvocation(
   argv: string[],
 ): ShellMultiplexerUnwrapResult {
@@ -232,9 +229,11 @@ function extractPosixShellInlineCommand(argv: string[], baseExecutable: string):
     if (attached !== null) {
       return attached.trim() || null;
     }
-    return resolveInlineCommandMatch(argv, NUSHELL_INLINE_COMMAND_FLAGS, {
-      allowCombinedC: true,
-    }).command;
+    return (
+      resolveInlineCommandMatch(argv, NUSHELL_INLINE_COMMAND_FLAGS, {
+        allowCombinedC: true,
+      }).command?.trim() || null
+    );
   }
   return resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, { allowCombinedC: true })
     .command;
@@ -359,7 +358,6 @@ function isLegacyShLoginInlineForm(argv: string[], baseExecutable: string): bool
   return baseExecutable === "sh" && argv[1]?.trim() === "-lc";
 }
 
-/** Format argv with minimal shell-style quoting for display and consistency checks. */
 export function formatExecCommand(argv: string[]): string {
   return argv
     .map((arg) => {
@@ -425,17 +423,20 @@ function hasNushellStartupBeforeInlineCommand(argv: string[]): boolean {
   return false;
 }
 
-/** Return true when dispatch wrappers set env before the shell wrapper. */
 export function hasEnvManipulationBeforeShellWrapper(argv: string[]): boolean {
   return resolveShellWrapperPayload(argv, true)?.hasEnvManipulation ?? false;
 }
 
-/** Classify shell wrapper argv and return the approval-display command when safe. */
+export function normalizeShellCommandText(executable: string, value: string): string {
+  return POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(executable))
+    ? trimShellBoundaryWhitespace(value)
+    : value.trim();
+}
+
 export function extractShellWrapperCommand(
   argv: string[],
   rawCommandInput?: string | null,
 ): ShellWrapperCommand {
-  const rawCommand = rawCommandInput?.trim() || null;
   const candidate = resolveShellWrapperPayload(argv);
   if (!candidate) {
     return { isWrapper: false, command: null };
@@ -448,7 +449,8 @@ export function extractShellWrapperCommand(
   ) {
     return { isWrapper: true, command: null };
   }
-  const rawMatchesPayload = rawCommand === payload;
+  const rawCommand = rawCommandInput && normalizeShellCommandText(baseExecutable, rawCommandInput);
+  const rawMatchesPayload = rawCommand === normalizeShellCommandText(baseExecutable, payload);
   const rawMatchesCanonicalArgv = rawCommand === formatExecCommand(candidate.argv);
   const allowLegacyShLoginPayloadBinding =
     isLegacyShLoginInlineForm(candidate.argv, baseExecutable) &&
@@ -466,21 +468,18 @@ export function extractShellWrapperCommand(
 
   return {
     isWrapper: true,
-    command: rawMatchesCanonicalArgv ? payload : (rawCommand ?? payload),
+    command: !rawCommand || rawMatchesPayload || rawMatchesCanonicalArgv ? payload : rawCommand,
   };
 }
 
-/** Resolve the argv segment that should be transported for shell execution. */
 export function resolveShellWrapperTransportArgv(argv: string[]): string[] | null {
   return resolveShellWrapperPayload(argv)?.argv ?? null;
 }
 
-/** Extract the raw inline command payload from a shell wrapper argv. */
 export function extractShellWrapperInlineCommand(argv: string[]): string | null {
   return resolveShellWrapperPayload(argv)?.payload ?? null;
 }
 
-/** Extract a command payload only when it is safe to bind to raw command text. */
 export function extractBindableShellWrapperInlineCommand(
   argv: string[],
   rawCommand?: string | null,
@@ -488,7 +487,6 @@ export function extractBindableShellWrapperInlineCommand(
   return extractShellWrapperCommand(argv, rawCommand).command;
 }
 
-/** Return true when shell wrapper startup behavior blocks command rebinding. */
 export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string | null): boolean {
   const candidate = resolveShellWrapperCandidate(argv);
   if (!candidate) {
@@ -499,15 +497,11 @@ export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string
   if (!wrapper) {
     return false;
   }
-  // cmd.exe runs registry AutoRun before /c; /k and bare invocations keep
-  // consuming unreviewed stdin. Only an explicit /d /c payload is bindable.
   if (wrapper === "cmd" && hasCmdUnreviewedStartupBeforeInlineCommand(candidate.argv)) {
     return true;
   }
   if (wrapper === "powershell") {
     const { command, valueTokenIndex } = resolvePowerShellInlineCommandMatch(candidate.argv);
-    // Profiles run before the payload; encoded commands and mutable script
-    // files have no content bound to the approval. Escalate each to a human.
     if (
       hasPowerShellProfileStartupBeforeInlineCommand(candidate.argv, valueTokenIndex) ||
       (valueTokenIndex !== null &&
@@ -519,9 +513,6 @@ export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string
     }
   }
   if (wrapper === "posix") {
-    // Startup options can consume their own payload before -c is reachable.
-    // Classify them first so profile/init execution never disappears as an
-    // unrecognized shell invocation.
     if (
       (baseExecutable === "fish" && hasFishInitCommandOption(candidate.argv)) ||
       (baseExecutable === "nu" && hasNushellStartupOptionBeforeInlineCommand(candidate.argv))

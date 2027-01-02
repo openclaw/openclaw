@@ -2,7 +2,7 @@ import { Value } from "typebox/value";
 import { afterEach, expect, it, vi } from "vitest";
 import { PluginDiscoveryDetailSchema } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { joinClawHubPluginDetail } from "../plugins/catalog-discovery.js";
-import { jsonResponse } from "../test-helpers/http.js";
+import { jsonResponse, requestUrl } from "../test-helpers/http.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   fetchClawHubPluginCatalog,
@@ -39,11 +39,22 @@ const remoteCategory = {
 
 async function catalog(
   options: Parameters<typeof fetchClawHubPluginCatalog>[0],
-  response: unknown = { items: [remotePlugin] },
+  response: unknown,
 ) {
   const fetchImpl = mockResponse(response);
   const result = await fetchClawHubPluginCatalog({ ...registry, ...options });
   return { result, url: fetchImpl.url() };
+}
+
+function mockPages(respond: (cursor: string | null, url: URL) => Response) {
+  const cursors: Array<string | null> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(requestUrl(input));
+    const cursor = url.searchParams.get("cursor");
+    cursors.push(cursor);
+    return respond(cursor, url);
+  });
+  return cursors;
 }
 
 function readCategories(categories: unknown[]) {
@@ -75,16 +86,19 @@ it.each([false, true])(
   async (disabled) => {
     await withEnvAsync({ CLAWHUB_DISABLE_TELEMETRY: String(disabled) }, async () => {
       const fetchImpl = vi
-        .fn(async (_input: string | URL | Request) =>
-          jsonResponse({ results: [{ score: 9, package: remotePlugin }] }),
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () =>
+          jsonResponse({
+            results: [{ score: 9, package: { ...remotePlugin, capabilities: ["tools"] } }],
+          }),
         )
         .mockRejectedValueOnce(new TypeError("fetch failed"));
-      vi.spyOn(globalThis, "fetch").mockImplementation(fetchImpl);
       const result = fetchClawHubPluginCatalog({
         ...registry,
         query: "memory",
         searchSource: "openclaw-control-ui",
         category: "memory",
+        capabilities: "tools",
         limit: 5,
       });
       if (disabled) {
@@ -98,11 +112,12 @@ it.each([false, true])(
       if (!input) {
         throw new Error("Expected a catalog request");
       }
-      const url = new URL(input instanceof Request ? input.url : input);
+      const url = new URL(requestUrl(input));
       expect(url.pathname).toBe("/api/v1/plugins/search");
       expect(Object.fromEntries(url.searchParams)).toEqual({
         q: "memory",
         category: "memory",
+        capabilities: "tools",
         limit: "5",
         ...(disabled ? {} : { searchSource: "openclaw-control-ui" }),
       });
@@ -146,10 +161,44 @@ it.each([
         null,
         "Bearer ambient-test-token",
         "Bearer explicit-test-token",
-        "Bearer ambient-test-token",
+        null,
         null,
         "Bearer ambient-test-token",
         "Bearer ambient-test-token",
+      ]);
+    },
+  );
+});
+
+it("keeps Official category authentication independent of the curated reader", async () => {
+  await withEnvAsync(
+    {
+      CLAWHUB_TOKEN: "ambient-test-token",
+      OPENCLAW_CLAWHUB_URL: undefined,
+      CLAWHUB_URL: undefined,
+    },
+    async () => {
+      const requests: Array<{ curated: boolean; authenticated: boolean }> = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(requestUrl(input));
+        requests.push({
+          curated: url.searchParams.get("curated") === "true",
+          authenticated: new Headers(init?.headers).has("authorization"),
+        });
+        return jsonResponse({ items: [] });
+      });
+      const official = { intent: "official", category: "web" } as const;
+      await fetchClawHubPluginCatalog({ category: "web" });
+      await fetchClawHubPluginCatalog(official);
+      await fetchClawHubPluginCatalog({ ...official, cursor: "next-page" });
+      await fetchClawHubPluginCatalog({ ...official, cursor: "pkgplugins:{opaque}" });
+      await fetchClawHubPluginCatalog({ ...official, skipAuth: true });
+      expect(requests).toEqual([
+        { curated: true, authenticated: false },
+        { curated: true, authenticated: true },
+        { curated: true, authenticated: true },
+        { curated: false, authenticated: true },
+        { curated: true, authenticated: false },
       ]);
     },
   );
@@ -175,23 +224,297 @@ it("reads ranked plugins and categories from the overview", async () => {
   ]);
 });
 
+it.each(["overview", "browse", "search"])(
+  "ignores extra capability metadata in unfiltered %s",
+  async (surface) => {
+    const rows = [
+      { ...remotePlugin, capabilities: { webFetch: true } },
+      { ...remotePlugin, name: "legacy", contracts: "old format" },
+    ];
+    mockResponse({ categories: [], items: rows, results: rows.map((pkg) => ({ package: pkg })) });
+    const page =
+      surface === "overview"
+        ? await fetchClawHubPluginOverview(registry)
+        : await fetchClawHubPluginCatalog({
+            ...registry,
+            query: surface === "search" ? "reader" : undefined,
+          });
+    expect(page.items.map((item) => item.packageName)).toEqual(["memory-plus", "legacy"]);
+  },
+);
+
+it.each([false, true])(
+  "keeps verified matches beside malformed declarations (search: %s)",
+  async (search) => {
+    const rows = [
+      { ...remotePlugin, capabilities: ["web-fetch"] },
+      { ...remotePlugin, name: "malformed-slugs", capabilities: { webFetch: true } },
+      { ...remotePlugin, name: "malformed-contracts", contracts: "legacy" },
+      { ...remotePlugin, name: "unlabelled" },
+    ];
+    const cursors: Array<string | null> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(requestUrl(input));
+      if (url.pathname.endsWith("/capabilities")) {
+        return jsonResponse({
+          capabilities: [{ contractKey: "webFetchProviders", slug: "web-fetch" }],
+        });
+      }
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      return jsonResponse(
+        search
+          ? { results: rows.map((pkg) => ({ package: pkg })) }
+          : cursor
+            ? { items: [rows[0], rows[3]], nextCursor: "after-match" }
+            : { items: rows.slice(1, 3), nextCursor: "after-invalid" },
+      );
+    });
+    const page = await fetchClawHubPluginCatalog({
+      baseUrl: "https://mixed.example",
+      capabilities: "web-fetch",
+      query: search ? "reader" : undefined,
+    });
+    expect(page.items.map((item) => item.packageName)).toEqual(["memory-plus", "unlabelled"]);
+    expect(page.capabilityFilterIncomplete).toBe("unavailable");
+    expect(page.nextCursor).toBe(search ? undefined : "after-match");
+    expect(cursors).toEqual(search ? [null] : [null, "after-invalid"]);
+  },
+);
+
 it("browses the combined plugin endpoint with an opaque cursor", async () => {
   const { result, url } = await catalog(
-    { intent: "trending", category: "memory", cursor: "pkgplugins:{opaque}", limit: 12 },
-    { items: [remotePlugin], nextCursor: "pkgplugins:{opaque}" },
+    {
+      intent: "trending",
+      category: "memory",
+      capabilities: "tools,web-fetch",
+      cursor: "pkgplugins:{opaque}",
+      limit: 12,
+    },
+    {
+      items: [
+        {
+          ...remotePlugin,
+          contracts: { tools: ["recall"], webFetchProviders: ["pages"], webSearchProviders: [] },
+        },
+      ],
+      nextCursor: "pkgplugins:{following}",
+    },
   );
   expect(url.pathname).toBe("/api/v1/plugins");
   expect(Object.fromEntries(url.searchParams)).toEqual({
     category: "memory",
+    capabilities: "tools,web-fetch",
     cursor: "pkgplugins:{opaque}",
     sort: "trending",
     limit: "12",
   });
   expect(result).toMatchObject({
-    items: [{ packageName: "memory-plus", downloads: 42, installs: 7 }],
-    nextCursor: "pkgplugins:{opaque}",
+    items: [
+      {
+        packageName: "memory-plus",
+        downloads: 42,
+        installs: 7,
+        capabilities: ["tools", "web-fetch"],
+      },
+    ],
+    nextCursor: "pkgplugins:{following}",
   });
 });
+
+it.each(["verified", "legacy", "partial"] as const)(
+  "checks all slugs and trusts only a matching public vocabulary: %s",
+  async (mode) => {
+    const requested = ["web-fetch", "web-search"];
+    const rows = [
+      { ...remotePlugin, name: "matched", capabilities: requested },
+      { ...remotePlugin, name: "nonmatching", capabilities: ["web-search"] },
+      {
+        ...remotePlugin,
+        name: "empty",
+        capabilities: [],
+        contracts: { webFetchProviders: ["fetch"], webSearchProviders: ["search"] },
+      },
+      { ...remotePlugin, name: "server-filtered" },
+    ];
+    const urls: URL[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(requestUrl(input));
+      urls.push(url);
+      if (url.pathname.endsWith("/capabilities")) {
+        expect(new Headers(init?.headers).has("authorization")).toBe(false);
+        if (mode === "legacy") {
+          return new Response("Not found", { status: 404 });
+        }
+        return jsonResponse({
+          capabilities: [
+            { contractKey: "webFetchProviders", slug: "web-fetch" },
+            {
+              contractKey: mode === "partial" ? "webFetchProviders" : "webSearchProviders",
+              slug: "web-search",
+            },
+          ],
+        });
+      }
+      expect(url.searchParams.get("capabilities")).toBe("web-fetch,web-search");
+      return jsonResponse(
+        url.pathname.endsWith("/search")
+          ? { results: rows.map((pkg) => ({ package: pkg })) }
+          : { items: rows },
+      );
+    });
+    for (const query of [undefined, "reader"]) {
+      const result = await fetchClawHubPluginCatalog({
+        baseUrl: "https://" + mode + ".example",
+        skipAuth: true,
+        query,
+        capabilities: requested.join(","),
+      });
+      expect(result.capabilityFilterIncomplete).toBe(
+        mode === "verified" ? undefined : "unsupported",
+      );
+      expect(result.items.map((item) => item.packageName)).toEqual(
+        mode === "verified" ? ["matched", "server-filtered"] : ["matched"],
+      );
+    }
+    expect(urls.filter((url) => url.pathname.endsWith("/capabilities"))).toHaveLength(1);
+  },
+);
+
+it("retries a failed vocabulary check and distinguishes incomplete ranked search from no matches", async () => {
+  const source = {
+    baseUrl: "https://recovering.example",
+    query: "reader",
+    capabilities: "web-fetch",
+  };
+  let probes = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(requestUrl(input));
+    if (url.pathname.endsWith("/capabilities")) {
+      return ++probes === 1
+        ? new Response("Unavailable", { status: 503 })
+        : jsonResponse({ capabilities: [{ contractKey: "webFetchProviders", slug: "web-fetch" }] });
+    }
+    return jsonResponse({ results: [{ package: remotePlugin }] });
+  });
+  expect(await fetchClawHubPluginCatalog(source)).toEqual({
+    items: [],
+    capabilityFilterIncomplete: "unavailable",
+  });
+  const retry = await fetchClawHubPluginCatalog(source);
+  expect(retry.capabilityFilterIncomplete).toBeUndefined();
+  expect(retry.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
+  expect(probes).toBe(2);
+});
+
+it.each([false, true])(
+  "requires user continuation at the sparse read limit even when the boundary page matches: %s",
+  async (matchAtLimit) => {
+    const cursors = mockPages((cursor, url) => {
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        category: "web",
+        curated: "true",
+        sort: "downloads",
+        capabilities: "web-fetch",
+        limit: "5",
+        ...(cursor ? { cursor } : {}),
+      });
+      const index = Number(cursor ?? 0);
+      const matches = index === 9 || (index === 7 && matchAtLimit);
+      const capabilities = matches ? ["web-fetch"] : ["web-search"];
+      return jsonResponse({
+        items: index % 2 === 0 ? [] : [{ ...remotePlugin, capabilities }],
+        nextCursor: index === 9 ? undefined : String(index + 1),
+      });
+    });
+    const options = { ...registry, category: "web", capabilities: "web-fetch", limit: 5 };
+    const first = await fetchClawHubPluginCatalog(options);
+    expect(first).toMatchObject({ nextCursor: "8", manualContinuation: true });
+    expect(first.items.map((item) => item.packageName)).toEqual(
+      matchAtLimit ? ["memory-plus"] : [],
+    );
+    const next = await fetchClawHubPluginCatalog({ ...options, cursor: first.nextCursor });
+    expect(next.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
+    expect(next.nextCursor).toBeUndefined();
+    expect(cursors).toEqual([null, "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+  },
+);
+
+it.each(["rate limit", "not found", "network error"])(
+  "resumes the first unfinished page after a later %s",
+  async (failure) => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    const cursors = mockPages((cursor) => {
+      if (!cursor) {
+        return jsonResponse({ items: [], nextCursor: "page-two" });
+      }
+      if (cursors.length === 2) {
+        if (failure === "network error") {
+          throw new Error("registry disconnected");
+        }
+        return failure === "rate limit"
+          ? new Response("Limited", { status: 429, headers: { "Retry-After": "9" } })
+          : new Response("Missing", { status: 404 });
+      }
+      return jsonResponse({ items: [{ ...remotePlugin, capabilities: ["web-fetch"] }] });
+    });
+    const options = { ...registry, category: "web", capabilities: "web-fetch" };
+    const first = await fetchClawHubPluginCatalog(options);
+    expect(first).toMatchObject({
+      items: [],
+      nextCursor: "page-two",
+      manualContinuation: true,
+      ...(failure === "rate limit" ? { retryAfterMs: 9000 } : {}),
+      remoteError: expect.stringContaining(
+        failure === "rate limit"
+          ? "resets in 9s"
+          : failure === "not found"
+            ? "404"
+            : "disconnected",
+      ),
+    });
+    const next = await fetchClawHubPluginCatalog({ ...options, cursor: first.nextCursor });
+    expect(next.items.map((item) => item.packageName)).toEqual(["memory-plus"]);
+    expect(cursors).toEqual([null, "page-two", "page-two"]);
+  },
+);
+
+it("stops scanning when an empty page repeats its input cursor", async () => {
+  const fetch = mockResponse({ items: [], nextCursor: "repeat" });
+  const result = await fetchClawHubPluginCatalog({
+    ...registry,
+    capabilities: "web-fetch",
+    cursor: "repeat",
+  });
+  expect(result).toEqual({ items: [] });
+  expect(fetch.fetch).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { category: "web", cursor: undefined, curated: true },
+  { category: "web", cursor: "next-page", curated: true },
+  { category: "web", cursor: "pkgplugins:{opaque}", curated: false },
+  { category: "other", cursor: undefined, curated: false },
+  { category: "tools", cursor: undefined, curated: false },
+])(
+  "keeps Official $category browse on its original route for cursor $cursor",
+  async ({ category, cursor, curated }) => {
+    const nextCursor = curated ? "more" : "pkgplugins:{following}";
+    const { result, url } = await catalog(
+      { intent: "official", category, cursor },
+      { items: [{ ...remotePlugin, isOfficial: true }], nextCursor },
+    );
+    expect(url.pathname).toBe("/api/v1/plugins");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      category,
+      ...(curated ? { curated: "true" } : {}),
+      isOfficial: "true",
+      sort: "downloads",
+      ...(cursor ? { cursor } : {}),
+    });
+    expect(result.nextCursor).toBe(nextCursor);
+  },
+);
 
 it("uses plugin search with a publisher icon fallback and no invented pagination", async () => {
   const { result, url } = await catalog(
@@ -207,6 +530,79 @@ it("uses plugin search with a publisher icon fallback and no invented pagination
   expect(result.nextCursor).toBeUndefined();
   expect(result.items).toHaveLength(1);
   expect(result.items[0]?.iconUrl).toBe(remotePlugin.ownerImage);
+});
+
+it("preserves plugin search results when app connections are absent, ambiguous, or malformed", async () => {
+  const results = [{ package: remotePlugin }];
+  const app = { slug: "mail", name: "Mail" };
+  const { result: baseline } = await catalog({ query: "mail" }, { results });
+  for (const connections of [
+    false,
+    [{ app: {}, connectors: [] }],
+    [{ app, connectors: [{ id: "bridge" }] }],
+    [
+      { app, connectors: [] },
+      { app, connectors: [] },
+    ],
+  ]) {
+    const { result } = await catalog(
+      { query: "mail" },
+      { results, connections, connectionsIncomplete: "false" },
+    );
+    expect(result).toEqual(baseline);
+  }
+  const { result } = await catalog(
+    { query: "mail" },
+    { results, connections: [], connectionsIncomplete: true },
+  );
+  expect(result).toEqual({ ...baseline, connections: [], connectionsIncomplete: true });
+  const knownApp = { app, connectors: [] };
+  expect(
+    (await catalog({ query: "mail" }, { results, connections: [knownApp] })).result.connections,
+  ).toEqual([knownApp]);
+});
+
+it("reads only bounded, exact connector identities and public display fields from search", async () => {
+  const app = { slug: "mail", name: "Example Mail" };
+  const connector = {
+    id: "bridge",
+    name: "Bridge",
+    packageName: "@verified/bridge",
+    appId: "Mail_V2",
+  };
+  const iconUrl = "https://example.com/mail.png";
+  const read = async (icon: string, connectors: unknown[]) =>
+    (
+      await catalog(
+        { query: "mail" },
+        {
+          results: [{ package: remotePlugin }],
+          connections: [{ app: { ...app, name: "  Example\n Mail  ", iconUrl: icon }, connectors }],
+          connectionsIncomplete: false,
+        },
+      )
+    ).result;
+  const unscoped = { ...connector, packageName: "another-bridge", name: "b".repeat(119) };
+  const valid = await read(iconUrl, [
+    { ...connector, packageName: "bridge~variant" },
+    { ...connector, ignored: "not projected" },
+    { ...unscoped, name: `${unscoped.name}🦞` },
+  ]);
+  expect(valid.connections).toEqual([
+    { app: { ...app, iconUrl }, connectors: [connector, unscoped] },
+  ]);
+  expect(valid.connectionsIncomplete).toBe(false);
+
+  const mixed = await read("http://example.com/mail.png", [
+    { ...connector, packageName: "file:../bridge" },
+    { ...connector, packageName: "bridge@latest" },
+    { ...connector, packageName: " @verified/padded" },
+    connector,
+    { ...connector, appId: "Duplicate" },
+    { ...connector, packageName: "beyond-the-inspection-limit" },
+  ]);
+  expect(mixed.connections).toEqual([{ app, connectors: [connector] }]);
+  expect(mixed.connectionsIncomplete).toBe(true);
 });
 
 it("validates and restores canonical category ordering", async () => {

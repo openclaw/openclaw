@@ -80,8 +80,8 @@ export function createRequesterSettleCases() {
   };
   function settleCase(
     name: string,
-    result?: Record<string, unknown>,
-    options: SettleCaseOptions = {},
+    result: Record<string, unknown> | undefined,
+    options: SettleCaseOptions,
   ) {
     return {
       name,
@@ -164,6 +164,7 @@ export function createRequesterSettleCases() {
       { payloads: [], meta: { terminalReply: { disposition: "silent" } } },
       {
         requireVisibleReply: false,
+        recordsVisibleFinal: false,
         expected: deliveredRequesterFinal,
       },
     ),

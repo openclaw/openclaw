@@ -5,6 +5,44 @@ import { expect } from "vitest";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { MockGatewayControls, MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 
+export async function openProviderCatalog(page: Page) {
+  const catalog = page.locator("[data-models-catalog]");
+  const add = page.locator("[data-models-add-provider]");
+  await expect
+    .poll(
+      async () =>
+        (await catalog.isVisible()) || ((await add.count()) > 0 && (await add.isEnabled())),
+    )
+    .toBe(true);
+  if (new URL(page.url()).searchParams.get("connect") !== "1" && !(await catalog.isVisible())) {
+    await add.click();
+  }
+  await catalog.waitFor();
+  return catalog;
+}
+
+export async function closeReturnedProviderCatalog(page: Page, query?: string) {
+  const catalog = page.locator("[data-models-catalog]");
+  await catalog.waitFor();
+  if (query !== undefined) {
+    expect(await catalog.getByRole("searchbox").inputValue()).toBe(query);
+  }
+  await catalog.getByRole("button", { name: "Close provider setup", exact: true }).click();
+}
+
+export async function installProviderFromCatalog(page: Page, provider: string) {
+  const catalog = await openProviderCatalog(page);
+  await catalog.locator(`[data-models-catalog-provider="account:${provider}"] button`).click();
+}
+
+export async function openTencentTokenHubKeyForm(page: Page) {
+  await page.getByRole("button", { name: "+ Add provider", exact: true }).click();
+  await page.locator("[data-models-catalog-search]").fill("tencent-tokenhub");
+  await page.getByRole("button", { name: "Connect: Tencent Cloud", exact: true }).click();
+  await page.getByRole("button", { name: /^Tencent TokenHub API key\b/ }).click();
+  return page.getByRole("dialog", { name: "Add provider" });
+}
+
 export async function openMoreModelSettings(scope: Locator) {
   const more = scope.getByRole("button", { name: "More settings", exact: true });
   if ((await more.getAttribute("aria-expanded")) === "false") {
@@ -68,11 +106,6 @@ export function createProviderProofCapture(getArtifactDir: () => string) {
   };
 }
 
-/**
- * Opens a connected provider row so its accounts, credentials and actions
- * render. Rows that are already open (by the user or because they need
- * attention) stay open.
- */
 export async function expandProvider(page: Page, providerId: string): Promise<Locator> {
   const row = page.locator(`li.provider-row[data-provider-id="${providerId}"]`);
   const summary = row.locator("button.provider-row__summary");

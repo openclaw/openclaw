@@ -12,6 +12,12 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import {
+  changedStoreFiles,
+  listSqliteSidecars,
+  snapshotStoreFiles,
+} from "../test-utils/store-snapshot.test-support.js";
 import {
   checkDoctorAgentMemorySchemaPending,
   noteDoctorAgentMemorySchemaHealth,
@@ -66,56 +72,60 @@ afterEach(() => {
   cleanupTempDirs(tempDirs);
 });
 
-it("reports pending schema work read-only until the repair moves the metadata", async () => {
+function holdStore(pathname: string) {
+  const holder = sqlite.openNodeSqliteDatabase(pathname);
+  holder.prepare("SELECT count(*) FROM sqlite_schema").get();
+  return holder;
+}
+
+it("decides pending schema work only beside held stores, without writing", async () => {
   const { databasePath, env } = createRegisteredAgentDatabase();
-  expect(checkDoctorAgentMemorySchemaPending({ env, shouldRepair: true })).toBe("none");
+  const root = env.OPENCLAW_STATE_DIR;
+  const statePath = resolveOpenClawStateSqlitePath(env);
+  const check = (shouldRepair = true) => checkDoctorAgentMemorySchemaPending({ env, shouldRepair });
   recreateUnreleasedInlineMemoryMetadata(databasePath);
   invalidateRegisteredAgentDatabasesMemo({ env });
-  // A read-only open of a WAL database may leave an empty -wal; a write leaves frames.
-  const family = [databasePath, `${databasePath}-wal`, `${databasePath}.seal`];
-  const snapshot = () =>
-    family.map((pathname) =>
-      fs.existsSync(pathname) && fs.statSync(pathname).size > 0
-        ? [pathname, fs.readFileSync(pathname), fs.statSync(pathname).mtimeMs]
-        : [pathname],
-    );
-  const before = snapshot();
 
-  expect(checkDoctorAgentMemorySchemaPending({ env, shouldRepair: true })).toBe("work");
-  expect(checkDoctorAgentMemorySchemaPending({ env, shouldRepair: false })).toBe("none");
-  expect(snapshot()).toEqual(before);
+  expect(listSqliteSidecars(root)).toEqual([]);
+  const stopped = snapshotStoreFiles(root);
+  expect(await check()).toBe("undecidable");
+  expect(changedStoreFiles(stopped, snapshotStoreFiles(root))).toEqual([]);
+
+  let holders = [holdStore(statePath), holdStore(databasePath)];
+  try {
+    const held = snapshotStoreFiles(root);
+    expect(await check()).toBe("work");
+    expect(await check(false)).toBe("none");
+    expect(changedStoreFiles(held, snapshotStoreFiles(root))).toEqual([]);
+  } finally {
+    holders.forEach((holder) => holder.close());
+  }
   expect(readMemoryChunkColumns(databasePath)).toContain("importance");
 
   const report = await repairMemory(env);
   expect(report.repaired).toHaveLength(1);
   expect(readMemoryChunkColumns(databasePath)).not.toContain("importance");
-  expect(checkDoctorAgentMemorySchemaPending({ env, shouldRepair: true })).toBe("none");
+  holders = [holdStore(statePath), holdStore(databasePath)];
+  try {
+    expect(await check()).toBe("none");
+  } finally {
+    holders.forEach((holder) => holder.close());
+  }
 });
 
-it("removes a stale clean-close seal before failed writable repair while inspection preserves it", async () => {
+it("reports a failed writable repair open without repairing", async () => {
   const { databasePath, env } = createRegisteredAgentDatabase();
-  const sealPath = `${databasePath}.seal`;
-  const staleSeal = fs.readFileSync(sealPath);
   recreateUnreleasedInlineMemoryMetadata(databasePath);
-  // Model an external schema edit that leaves the prior clean-close marker behind.
-  fs.writeFileSync(sealPath, staleSeal);
-  await repairMemory(env, false);
-  expect(fs.readFileSync(sealPath)).toEqual(staleSeal);
-
   const nativeOpen = sqlite.openNodeSqliteDatabase;
-  let sealPresentBeforeOpen: boolean | undefined;
   vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((pathname, options) => {
     if (pathname === databasePath && !options?.readOnly) {
-      sealPresentBeforeOpen = fs.existsSync(sealPath);
       throw new Error("synthetic maintenance native open failed");
     }
     return nativeOpen(pathname, options);
   });
   const report = await repairMemory(env);
-  expect(sealPresentBeforeOpen).toBe(false);
   expect(report.repaired).toEqual([]);
   expect(report.warnings.join(" ")).toContain("synthetic maintenance native open failed");
-  expect(fs.existsSync(sealPath)).toBe(false);
 });
 
 it("blocks runtime admission until a lost Doctor repair releases maintenance", async () => {
@@ -127,7 +137,6 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
   recreateUnreleasedInlineMemoryMetadata(laterPath);
   const laterBefore = fs.readFileSync(laterPath);
   const startAdmission = createDeferred();
-  // Register outside the old maintenance ALS scope: this is a new runtime owner.
   const newerAdmission = startAdmission.promise.then(() =>
     agentDatabase.withOpenClawAgentDatabaseAsync(laterOptions, (database) =>
       database.db.prepare("SELECT id, text FROM memory_index_chunks").all(),
@@ -151,7 +160,6 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
         .db.prepare("DELETE FROM state_leases WHERE scope = ? AND lease_key = ?")
         .run(AGENT_DATABASE_MAINTENANCE_LEASE.scope, AGENT_DATABASE_MAINTENANCE_LEASE.key);
       expect(removed.changes).toBe(1);
-      // Earlier registry discovery may inspect targets while the lease is still valid.
       inspectedPaths.length = 0;
       close.mockClear();
       startAdmission.resolve();
@@ -205,7 +213,6 @@ it.each(["already-repaired", "new-repair", "before-doctor", "before-lease"])(
         agentDatabase.listOpenClawRegisteredAgentDatabases({ env }).map((entry) => entry.agentId),
       ).toEqual(["worker-1"]);
       publishPeer = () => {
-        // A peer commit does not invalidate this process's registry memo.
         using peer = sqlite.openNodeSqliteDatabase(state.path);
         peer
           .prepare(

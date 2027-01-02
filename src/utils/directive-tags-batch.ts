@@ -26,16 +26,16 @@ type InlineDirectiveParseOptions = {
   stripAudioTag?: boolean;
   stripReplyTags?: boolean;
   preserveTrailingWhitespace?: boolean;
-  /** Observes each audio directive accepted outside canonical code regions. */
   onAudioDirective?: () => void;
 };
 
-// TRANSITIONAL(marker-retirement): inline reply/audio markers are the last text
-// adapter for automatic-mode replies. Delete this parser family when the
-// messages.visibleReplies default flips to "message_tool" (structured fields own
-// delivery intent; persisted transcripts already carry openclawDelivery facts).
 const AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/gi;
 const DELIVERY_AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/iuy;
+
+export function matchDeliveryAudioDirectiveEnd(text: string, start: number): number | undefined {
+  DELIVERY_AUDIO_TAG_RE.lastIndex = start;
+  return DELIVERY_AUDIO_TAG_RE.test(text) ? DELIVERY_AUDIO_TAG_RE.lastIndex : undefined;
+}
 const MAX_REPLY_DIRECTIVE_ID_LENGTH = 256;
 const UNSAFE_REPLY_DIRECTIVE_CHARS_RE = /[\p{Cc}[\]]/gu;
 const NO_INLINE_DIRECTIVES = {
@@ -45,8 +45,6 @@ const NO_INLINE_DIRECTIVES = {
   hasReplyTag: false,
 } as const;
 
-// Stripped directives leave this marker so cleanup edits only their own
-// neighborhood; authored spacing elsewhere (for example `<pre>` columns) stays.
 const REMOVED_DIRECTIVE_MARKER_SEED = "\uE000";
 
 export function replaceOutsideCodeRegions(
@@ -122,8 +120,6 @@ function applyNativeTextEdits(parts: readonly string[], edits: NativeTextEdit[])
     }
     result[span.index] = text + source.text.slice(cursor, span.end);
   }
-  // A directive can consume the virtual separator between parts. Keep every
-  // native slot/signature, but join its surviving fragments in the starting slot.
   let owner = source.spans[0]?.index;
   editIndex = 0;
   for (let index = 1; index < source.spans.length; index++) {
@@ -148,7 +144,6 @@ function applyNativeTextEdits(parts: readonly string[], edits: NativeTextEdit[])
   return result;
 }
 
-/** Replace one syntax stage with full-message code ownership and native edit positions. */
 export function replaceOutsideCodeRegionParts(
   parts: readonly string[],
   regex: RegExp,
@@ -207,17 +202,12 @@ function isBlank(char: string | undefined): boolean {
   return char === " " || char === "\t";
 }
 
-/**
- * Joins the text around each removed directive without touching other whitespace.
- * Output is built from pieces with incremental tail facts so many directives stay linear.
- */
 function closeRemovedDirectiveGaps(text: string, marker: string): string {
   if (!text.includes(marker)) {
     return text;
   }
   const contentEnd = text.trimEnd().length;
   const out: string[] = [];
-  // Last non-blank output character; undefined while the output is empty or blank.
   let lastContentChar: string | undefined;
   const push = (piece: string) => {
     out.push(piece);
@@ -228,7 +218,6 @@ function closeRemovedDirectiveGaps(text: string, marker: string): string {
       }
     }
   };
-  // Each trimmed character leaves the output once, so repeated trims stay linear.
   const trimTrailingBlanks = () => {
     while (out.length > 0) {
       const last = out[out.length - 1] ?? "";
@@ -243,7 +232,6 @@ function closeRemovedDirectiveGaps(text: string, marker: string): string {
       out.pop();
     }
   };
-  // Consecutive line breaks ending the output, counted up to the two a seam may keep.
   const trailingBreaks = () => {
     let breaks = 0;
     for (let p = out.length - 1; p >= 0; p -= 1) {
@@ -280,7 +268,6 @@ function closeRemovedDirectiveGaps(text: string, marker: string): string {
     const atLineStart = lastContentChar === undefined || isLineBreak(lastContentChar);
     const atLineEnd = next >= text.length || isLineBreak(text[next]);
     if (atLineStart && atLineEnd) {
-      // A directive-only line leaves at most one blank line at its seam.
       trimTrailingBlanks();
       let breaks = trailingBreaks();
       while (isLineBreak(text[next])) {
@@ -292,8 +279,6 @@ function closeRemovedDirectiveGaps(text: string, marker: string): string {
         next += width;
       }
     } else if (atLineStart || next >= contentEnd) {
-      // Following indentation belongs to the next content, and trailing message
-      // whitespace belongs to the caller's tail mode, not to the directive.
       next = markerEnd;
     } else {
       trimTrailingBlanks();
@@ -311,7 +296,6 @@ function trimDirectiveMessageBoundaries(
   preparedRegions?: readonly CodeRegion[],
 ): string {
   let regions = preparedRegions;
-  // Code regions own their padding, including a leading tab that starts an indented block.
   const inCode = (offset: number) =>
     (regions ??= findCodeRegions(text)).some(
       (region) => region.start <= offset && offset < region.end,
@@ -323,7 +307,6 @@ function trimDirectiveMessageBoundaries(
   let end = text.length;
   if (tailMode === "trim") {
     const contentEnd = text.trimEnd().length;
-    // An open code block at the end owns its trailing bytes.
     const codeOwnsTail =
       contentEnd < end &&
       (regions ??= findCodeRegions(text)).some(
@@ -360,7 +343,6 @@ export function sanitizeReplyDirectiveId(rawReplyToId?: string): string | undefi
   if (!sanitized) {
     return undefined;
   }
-  // UTF-16 length is an upper bound on the number of code points.
   return sanitized.length <= MAX_REPLY_DIRECTIVE_ID_LENGTH
     ? sanitized
     : truncateCodePoints(sanitized, MAX_REPLY_DIRECTIVE_ID_LENGTH);
@@ -370,33 +352,29 @@ function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
   if (!text.includes("[[")) {
     return [];
   }
-  // Only malformed prefixes at the absolute message start are control text.
   const readReply = createInlineReplyTagReader(text);
   let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
   const edits: NativeTextEdit[] = [];
   let cursor = 0;
   let searchFrom = 0;
-  // A preserved code match still owns its padding; later directives must not consume it.
   let previousMatchEnd = 0;
   while (searchFrom < text.length) {
     const marker = text.indexOf("[[", searchFrom);
     if (marker < 0) {
       break;
     }
-    // Inspect padding only at a marker; retrying from every blank line is quadratic.
     let start = marker;
     while (start > previousMatchEnd && /\s/u.test(text.charAt(start - 1))) {
       start -= 1;
     }
-    DELIVERY_AUDIO_TAG_RE.lastIndex = marker;
-    const audio = DELIVERY_AUDIO_TAG_RE.exec(text);
-    const reply = audio ? null : readReply(marker, true);
-    if (!audio && !reply) {
+    const audioEnd = matchDeliveryAudioDirectiveEnd(text, marker);
+    const reply = audioEnd !== undefined ? null : readReply(marker, true);
+    if (audioEnd === undefined && !reply) {
       searchFrom = marker + 1;
       continue;
     }
-    const complete = Boolean(audio) || reply?.complete;
-    searchFrom = audio ? DELIVERY_AUDIO_TAG_RE.lastIndex : expectDefined(reply, "reply tag").end;
+    const complete = audioEnd !== undefined || reply?.complete;
+    searchFrom = audioEnd ?? expectDefined(reply, "reply tag").end;
     if (complete) {
       while (searchFrom < text.length && /\s/u.test(text.charAt(searchFrom))) {
         searchFrom += 1;
@@ -406,7 +384,6 @@ function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
     if (isInsideCode(marker, (codeRegions ??= findCodeRegions(text)))) {
       continue;
     }
-    // Padding before the next code block owns its line break and indentation.
     const preserveCodePadding = codeRegions.some(
       (region) => region.block && region.start > marker && region.start <= searchFrom,
     );

@@ -1,3 +1,4 @@
+import { asSafeIntegerInRange, hasNonEmptyString, isRecord } from "@openclaw/normalization-core";
 import type { Command } from "commander";
 import type {
   DevicePairCodeParams,
@@ -50,7 +51,6 @@ function formatMinutesAgo(atMs: number): string {
 }
 
 function logRequest(request: DevicePairCodeResult): void {
-  // The early profile parser already routed a `work:` code here; this names the target it chose.
   const rows: [string, string | undefined][] = [
     ["Gateway profile", normalizeProfileName(process.env.OPENCLAW_PROFILE) ?? "default"],
     ["Code", formatBrowserPairCode(request.code)],
@@ -74,6 +74,36 @@ function logRequest(request: DevicePairCodeResult): void {
   );
 }
 
+function isPendingPairRequest(reply: unknown, code: string): reply is DevicePairCodeResult {
+  if (!isRecord(reply)) {
+    return false;
+  }
+  const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+  return (
+    reply.status === "pending" &&
+    reply.code === code &&
+    hasNonEmptyString(reply.requestId) &&
+    hasNonEmptyString(reply.deviceId) &&
+    asSafeIntegerInRange(reply.createdAtMs, { min: 0 }) !== undefined &&
+    optionalText(reply.remoteIp) &&
+    optionalText(reply.userAgent) &&
+    optionalText(reply.origin)
+  );
+}
+
+function matchesDecisionReply(
+  reply: unknown,
+  expected: { status: "approved" | "rejected"; request: DevicePairCodeResult },
+): reply is DevicePairCodeResult {
+  return (
+    isRecord(reply) &&
+    reply.status === expected.status &&
+    reply.code === expected.request.code &&
+    reply.requestId === expected.request.requestId &&
+    reply.deviceId === expected.request.deviceId
+  );
+}
+
 export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<void> {
   const code = normalizeBrowserPairCode(splitBrowserPairCodeProfile(rawCode).code);
   if (!code) {
@@ -82,6 +112,11 @@ export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<v
     );
   }
   const request = await callPairCode(opts, { code });
+  if (!isPendingPairRequest(request, code)) {
+    throwExpectedCliError(
+      "Couldn’t read the pairing request. Cancel it in the browser, then get a new code.",
+    );
+  }
   if (!opts.json) {
     logRequest(request);
   }
@@ -92,11 +127,21 @@ export async function runPairCommand(rawCode: string, opts: PairOpts): Promise<v
   }
   const { requestId } = request;
   if (!opts.yes && !(await promptYesNo("Approve this browser?", false))) {
-    await callPairCode(opts, { code, requestId, decision: "reject" });
+    const rejected = await callPairCode(opts, { code, requestId, decision: "reject" });
+    if (!matchesDecisionReply(rejected, { status: "rejected", request })) {
+      throwExpectedCliError(
+        "Couldn’t confirm the decline. Check the device list on the same Gateway before retrying.",
+      );
+    }
     defaultRuntime.log("Declined. The browser was told it was not approved.");
     return;
   }
   const approved = await callPairCode(opts, { code, requestId, decision: "approve" });
+  if (!matchesDecisionReply(approved, { status: "approved", request })) {
+    throwExpectedCliError(
+      "Couldn’t confirm approval. Check the device list on the same Gateway before retrying.",
+    );
+  }
   if (opts.json) {
     defaultRuntime.writeJson({ approved: true, deviceId: approved.deviceId });
     return;

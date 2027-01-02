@@ -107,11 +107,15 @@ test("doctor revocation after getMe prevents later Bot API calls and releases", 
   assert.deepEqual(statusArgs.slice(-2), ["--require-chat", "-1001"]);
 });
 
-for (const [name, result, missingGroup = false] of [
-  ["unrestorable configured group", failure(1, "[credential_state_missing_group]"), true],
-  ["launcher failure", failure(null, "spawn uv ENOENT")],
-  ["timeout", failure(1, "", true)],
-  ["unrelated TDLib failure", failure(1, "Timed out waiting for getMe")],
+for (const { name, result, missingGroup = false } of [
+  {
+    name: "unrestorable configured group",
+    result: failure(1, "[credential_state_missing_group]"),
+    missingGroup: true,
+  },
+  { name: "launcher failure", result: failure(null, "spawn node ENOENT") },
+  { name: "timeout", result: failure(1, "", true) },
+  { name: "unrelated TDLib failure", result: failure(1, "Timed out waiting for getMe") },
 ]) {
   test(`doctor diagnoses ${name} and releases the credential`, async () => {
     await assert.rejects(
@@ -125,10 +129,19 @@ for (const [name, result, missingGroup = false] of [
         if (missingGroup) {
           assert.match(error.message, /Disable and republish this credential/u);
         } else {
-          assert.match(error.message, /Check the existing uv launcher and TDLib runtime/u);
+          assert.match(error.message, /Check Node and the prepared TDLib runtime/u);
         }
         return true;
       },
     );
   });
 }
+
+test("readiness accepts the session's TDLib or newer, never older", async () => {
+  const { tdlibVersionAtLeast } = await import("./telegram-test-doctor.mjs");
+  assert.equal(tdlibVersionAtLeast("1.8.71", "1.8.67"), true);
+  assert.equal(tdlibVersionAtLeast("1.8.67", "1.8.67"), true);
+  assert.equal(tdlibVersionAtLeast("1.10.0", "1.9.9"), true);
+  assert.equal(tdlibVersionAtLeast("1.8.66", "1.8.67"), false);
+  assert.equal(tdlibVersionAtLeast("", "1.8.67"), false);
+});

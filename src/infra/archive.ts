@@ -1,10 +1,10 @@
-// Exposes archive extraction helpers after applying fs-safe defaults.
+import fs from "node:fs/promises";
+import path from "node:path";
 import {
   extractArchive as extractArchiveWithFsSafe,
   type ExtractArchiveOptions,
 } from "@openclaw/fs-safe/archive";
 
-// Archive extraction facade for size limits, staged writes, and traversal checks.
 export {
   ARCHIVE_LIMIT_ERROR_CODE,
   ArchiveLimitError,
@@ -23,9 +23,7 @@ export {
   type ExtractArchiveOptions,
 } from "@openclaw/fs-safe/archive";
 
-/** Retain OpenClaw's durable publication default; disposable extraction opts out explicitly. */
 export async function extractArchive(params: ExtractArchiveOptions): Promise<void> {
-  // Read declared fields so inherited options and class getters survive this adapter.
   return await extractArchiveWithFsSafe({
     archivePath: params.archivePath,
     destDir: params.destDir,
@@ -41,4 +39,18 @@ export async function extractArchive(params: ExtractArchiveOptions): Promise<voi
     entryFilter: params.entryFilter,
     onFiltered: params.onFiltered,
   });
+}
+
+const MACOS_ARCHIVE_METADATA_DIR = "__MACOSX";
+
+export async function resolveWrapperBesideMacOSMetadata(
+  extractDir: string,
+): Promise<string | undefined> {
+  const entries = await fs.readdir(extractDir, { withFileTypes: true });
+  const dirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  const wrapper = dirs.find((name) => name !== MACOS_ARCHIVE_METADATA_DIR);
+  if (dirs.length !== 2 || !wrapper || !dirs.includes(MACOS_ARCHIVE_METADATA_DIR)) {
+    return undefined;
+  }
+  return path.join(extractDir, wrapper);
 }

@@ -29,7 +29,6 @@ afterEach(() => vi.restoreAllMocks());
 it("executes a migrated heartbeat on its allowed default and rejects an ordinary forbidden override", () =>
   withOpenClawTestState({ prefix: "openclaw-heartbeat-run-" }, async (state) => {
     resetRunCronIsolatedAgentTurnHarness();
-    // Keep the ordinary execution harness's provider/session fixtures, but use real model policy.
     resolveConfiguredModelRefMock.mockImplementation(resolveConfiguredModelRef);
     resolveAllowedModelRefMock.mockImplementation(resolveAllowedModelRefCore);
     mockRunCronFallbackPassthrough();

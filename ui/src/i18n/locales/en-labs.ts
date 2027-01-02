@@ -3,19 +3,10 @@ import { en } from "./en.ts";
 
 const enLabs = {
   labsPage: {
-    swarm: {
-      groupTitle: "Parallel tasks",
-      progress: "{complete} of {total}",
-      active: "{running} running · {queued} queued · {failed} failed or stopped",
-      finished: "{done} completed · {failed} failed or stopped",
-      completed: "{done} completed",
-      failedOrStopped: "Failed or stopped",
-      childOutcome: "Subagents finished. Check the conversation for the final reply.",
-      childOutcomeProcessing: "Subagents finished. The parent agent is processing their results.",
-      details: "Subagent details",
-      detailsUnavailable:
-        "Subagent details are unavailable. Counts include all accepted subagents.",
-      otherGroups: "{count} more active groups",
+    audioRecordings: {
+      title: "Audio recordings",
+      description:
+        "Send mic recordings instead of dictating text in Chat and New Session. Agents can also use the read tool to send accessible WAV or MP3 files by path to the selected audio-capable model. File drops work either way.",
     },
     decisionAssistance: {
       title: "Decision assistance",
@@ -29,6 +20,11 @@ const enLabs = {
       title: "Usage-ranked tool index",
       description:
         "Prefer frequently and recently used tools in Code Mode, Tool Search, and MCP tool directory prompt indexes. Off by default. Stores tool IDs, scores, and timestamps for 90 days in operator-owned storage, excluding incognito sessions. Changes apply at the next prompt-prefix boundary. Inspect, import, or reset with openclaw tools usage.",
+    },
+    skillWorkshopDecay: {
+      title: "Skill Workshop usage decay",
+      description:
+        "Use usage-calibrated reversible archiving for learned Skill Workshop skills only (never touches repository, workspace, or ClawHub skills). Soft-archives learned skills unused for at least 7 days and 150 observed turns (50 turns if never used, capped at 30 days) and keeps archived recovery copies restorable. Off by default.",
     },
     composerPredictions: {
       title: "Composer predictions",
@@ -66,9 +62,7 @@ const enLabs = {
 
 export const registerLabsEnglish = Object.assign(
   () => {
-    const { swarm, ...labsPage } = enLabs.labsPage;
-    Object.assign(en.labsPage, labsPage);
-    Object.assign(en.labsPage.swarm, swarm);
+    Object.assign(en.labsPage, enLabs.labsPage);
   },
   { catalog: enLabs },
 );

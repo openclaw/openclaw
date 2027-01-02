@@ -20,6 +20,7 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   changedStoreFiles,
+  listSqliteSidecars,
   snapshotStoreFiles,
 } from "../test-utils/store-snapshot.test-support.js";
 import { beginDoctorRepair } from "./doctor-maintenance.admission.test-support.js";
@@ -71,7 +72,6 @@ function seedCacheRows(db: CacheDatabase, unrelated = false) {
   for (const scope of [
     "session-cost-usage-rollup-v1",
     "session-cost-usage-rollup-v2",
-    // 2026.10.10 wrote NUL-keyed projection partitions under the retired v1 scope.
     "session-cost-usage-projection-v1",
   ]) {
     insert.run(scope, "retired", "{}", null);
@@ -302,6 +302,12 @@ describe("legacy runtime file pending check", () => {
     execArgv: [],
   })}\n`;
 
+  const holdStore = (pathname: string) => {
+    const holder = new DatabaseSync(pathname);
+    holder.prepare("SELECT count(*) FROM sqlite_schema").get();
+    return holder;
+  };
+
   it.each([
     ["retired usage-cost rows", "rows"],
     ["a pre-redactor config audit entry", "logs/config-audit.jsonl"],
@@ -311,10 +317,16 @@ describe("legacy runtime file pending check", () => {
   ])("reports %s as work without writing, and none once repaired", async (_name, seeded) => {
     const root = tempDirs.make("openclaw-legacy-runtime-pending-");
     const env = { OPENCLAW_STATE_DIR: root } as NodeJS.ProcessEnv;
-    seedCacheRows(openOpenClawAgentDatabase({ agentId: "worker", env }).db, true);
+    const agent = openOpenClawAgentDatabase({ agentId: "worker", env });
+    seedCacheRows(agent.db, true);
     await maybeRepairLegacyRuntimeFiles(true, env);
     await closeOpenClawAgentDatabasesAsync();
-    await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("none");
+    const cleanHolder = holdStore(agent.path);
+    try {
+      await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("none");
+    } finally {
+      cleanHolder.close();
+    }
 
     if (seeded === "rows") {
       openOpenClawAgentDatabase({ agentId: "worker", env })
@@ -330,13 +342,48 @@ describe("legacy runtime file pending check", () => {
         seeded.endsWith(".jsonl") ? preRedactorAudit : "x",
       );
     }
-    const before = snapshotStoreFiles(root);
-    await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("work");
+    const holder = holdStore(agent.path);
+    try {
+      const before = snapshotStoreFiles(root);
+      await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("work");
+      expect(changedStoreFiles(before, snapshotStoreFiles(root))).toEqual([]);
+
+      await maybeRepairLegacyRuntimeFiles(true, env);
+      await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("none");
+    } finally {
+      holder.close();
+    }
+  });
+
+  it("leaves an agent database no connection holds unopened, and the cleanup still owns it", async () => {
+    const root = tempDirs.make("openclaw-legacy-runtime-unheld-");
+    const env = { OPENCLAW_STATE_DIR: root } as NodeJS.ProcessEnv;
+    const agent = openOpenClawAgentDatabase({ agentId: "worker", env });
+    seedCacheRows(agent.db, true);
     await closeOpenClawAgentDatabasesAsync();
+    await closeOpenClawStateDatabaseAsync();
+    expect(listSqliteSidecars(root)).toEqual([]);
+    const before = snapshotStoreFiles(root);
+
+    await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("undecidable");
     expect(changedStoreFiles(before, snapshotStoreFiles(root))).toEqual([]);
 
+    const agentSidecars = () =>
+      listSqliteSidecars(root).filter((file) => file.startsWith("agents/"));
     await maybeRepairLegacyRuntimeFiles(true, env);
-    await expect(checkLegacyRuntimeFilesPending(env)).resolves.toBe("none");
+    await closeOpenClawAgentDatabasesAsync();
+    expect(agentSidecars()).toEqual([]);
+    {
+      using database = new DatabaseSync(agent.path);
+      expect(cacheRows(database)).toEqual([
+        { scope: "other", key: "keep", value_json: "{}", blob: null },
+        ...retainedRows,
+      ]);
+    }
+    expect(agentSidecars()).toEqual([]);
+    await maybeRepairLegacyRuntimeFiles(true, env);
+    await closeOpenClawAgentDatabasesAsync();
+    expect(agentSidecars()).toEqual([]);
   });
 
   it("leaves clean agent databases unopened for writing, so a held write lock is not waited on", async () => {
@@ -347,7 +394,6 @@ describe("legacy runtime file pending check", () => {
     const holder = new DatabaseSync(databasePath);
     holder.exec("BEGIN IMMEDIATE");
     try {
-      // A write attempt would wait out the SQLite busy timeout and then report the database.
       await maybeRepairLegacyRuntimeFiles(true, env);
       expect(note).not.toHaveBeenCalledWith(expect.anything(), "Doctor warnings");
     } finally {

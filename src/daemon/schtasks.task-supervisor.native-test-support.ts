@@ -147,8 +147,6 @@ export async function writeGatewayTaskSupervisorProbe(params: {
     params.probe.probePath,
     [
       'import fs from "node:fs";',
-      // Bound Scheduler's inherited logon environment before importing product
-      // owners. Actions service tokens must not reach the supervisor or Gateway.
       "const allowedEnv = new Set([",
       '  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP",',
       '  "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",',
@@ -173,7 +171,6 @@ export async function writeGatewayTaskSupervisorProbe(params: {
       "  if (!(await tryRunWindowsGatewayTaskSupervisor(gatewayArgs))) throw new Error('Gateway task supervisor did not start');",
       "  appendEvent('supervisor-joined', { code: process.exitCode ?? 0 });",
       "} else if (!fs.existsSync(failedAttemptPidPath)) {",
-      // Preserve this run's supervisor before a recovery launch overwrites its live PID file.
       "  fs.copyFileSync(supervisorPidPath, failedSupervisorPidPath);",
       "  fs.writeFileSync(failedAttemptPidPath, String(process.pid));",
       "  process.exit(23);",

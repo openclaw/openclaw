@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
+import {
+  createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
+} from "../gateway/transport-error.js";
 import {
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
 } from "./bash-tools.exec-host-node-failure.js";
 import {
+  analyzeNodeApprovalRequirement,
   dispatchNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
@@ -212,6 +218,69 @@ describe("node execution target resolution", () => {
       resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "node-a" }),
     ).resolves.toMatchObject({ nodeId: "node-a" });
   });
+
+  const connectionDetails = { url: "ws://127.0.0.1:18789", urlSource: "test", message: "test" };
+
+  it.each([
+    [
+      "missing credentials",
+      new GatewayCredentialsRequiredError({
+        method: "node.list",
+        configPath: "/tmp/openclaw.json",
+      }),
+    ],
+    [
+      "refused connection",
+      createGatewayUnreachableTransportError({
+        cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
+          code: "ECONNREFUSED",
+        }),
+        connectionDetails,
+      }),
+    ],
+    [
+      "timeout",
+      createGatewayTimeoutTransportError({
+        timeoutMs: 10_000,
+        connectionDetails,
+        requestDispatched: false,
+      }),
+    ],
+  ])("refuses with both next steps when node.list fails on %s", async (_name, error) => {
+    callGatewayToolMock.mockRejectedValueOnce(error);
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "unknown" }),
+    ).rejects.toMatchObject({
+      message:
+        "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on the configured exec host (this machine unless that host is node), or tell the user to start the Gateway and pair a node.",
+    });
+  });
+
+  it("passes a reachable Gateway's own node.list error through", async () => {
+    const denied = Object.assign(new Error("missing scope: operator.read"), {
+      name: "GatewayClientRequestError",
+      gatewayCode: "INVALID_REQUEST",
+      retryable: false,
+    });
+    callGatewayToolMock.mockRejectedValueOnce(denied);
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "node-a" }),
+    ).rejects.toBe(denied);
+  });
+
+  it("rethrows the abort when the turn stops during node.list", async () => {
+    const controller = new AbortController();
+    callGatewayToolMock.mockImplementationOnce(
+      (_method, _opts, _params, extra: { signal: AbortSignal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        extra.signal.addEventListener("abort", () => reject(extra.signal.reason));
+        return promise;
+      },
+    );
+    const pending = resolveNodeExecutionTarget(createDirectNodeRun(controller.signal).request);
+    controller.abort();
+    await expect(pending).rejects.toBe(controller.signal.reason);
+  });
 });
 
 type DirectNodeRun = Parameters<typeof dispatchNodeSystemRun>[0];
@@ -234,17 +303,111 @@ function createDirectNodeRun(signal?: AbortSignal): DirectNodeRun {
       warnings: [],
       ...(signal ? { signal } : {}),
     },
+    invokeWaitMs: 35_000,
     target: {
       nodeId: "node-1",
       argv: ["tool", "--version"],
       env: undefined,
-      invokeDeadlineMs: 30_000,
-      invokeWaitMs: 35_000,
-      runTimeoutMs: 30_000,
       supportsSystemRunPrepare: true,
     },
   };
 }
+
+it.each(["darwin", "linux"])(
+  "reviews the prepared %s shell argument verbatim",
+  async (platform) => {
+    const { request, target } = createDirectNodeRun();
+    const command = "cat report\u00a0";
+    const argv = ["/bin/sh", platform === "darwin" ? "-c" : "-lc", command];
+    const commandText = argv.slice(0, 2).join(" ") + ' "' + command + '"';
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command },
+      target: { ...target, platform, argv },
+      prepared: {
+        argv,
+        rawCommand: commandText,
+        cwd: request.workdir,
+        agentId: undefined,
+        sessionKey: undefined,
+        plan: { argv, commandText, cwd: request.workdir ?? null, agentId: null, sessionKey: null },
+      },
+      hostSecurity: "full",
+      hostAsk: "off",
+    });
+    expect(result.autoReviewArgv).toEqual(["cat", "report\u00a0"]);
+  },
+);
+
+it.each([
+  { args: ["./named.sh"], commandText: '/bin/sh -lc "./named.sh"', allowed: true },
+  { args: ["./named.sh\u00a0"], commandText: '/bin/sh -lc "./named.sh\u00a0"', allowed: false },
+  { args: ["./named.sh", ""], commandText: '/bin/sh -lc ./named.sh ""', allowed: false },
+])(
+  "checks the complete prepared invocation $commandText",
+  async ({ args, commandText, allowed }) => {
+    const { request, target } = createDirectNodeRun();
+    const command = "./named.sh";
+    const argv = ["/bin/sh", "-lc", ...args];
+    callGatewayToolMock.mockResolvedValueOnce({
+      file: { version: 1, agents: { main: { allowlist: [{ pattern: "/tmp/work/named.sh" }] } } },
+    });
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command },
+      target: { ...target, platform: "linux", argv: ["/bin/sh", "-lc", command] },
+      prepared: {
+        argv,
+        rawCommand: commandText,
+        cwd: request.workdir,
+        agentId: "main",
+        sessionKey: undefined,
+        plan: {
+          argv,
+          commandText,
+          commandPreview: command,
+          cwd: request.workdir ?? null,
+          agentId: "main",
+          sessionKey: null,
+        },
+      },
+      hostSecurity: "allowlist",
+      hostAsk: "on-miss",
+    });
+    expect(result.allowlistSatisfied).toBe(allowed);
+  },
+);
+
+it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
+  "inspects the prepared Windows %s payload before requesting approval",
+  async (shell) => {
+    const { request, target } = createDirectNodeRun();
+    const direct = shell === "bash.exe";
+    const script = "printf 'part*'\nnode -p 278";
+    const command = direct ? script : "bash.exe -c '" + script.replaceAll("'", "''") + "'";
+    const argv = [shell, direct ? "-c" : "-Command", command];
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command, strictInlineEval: true },
+      target: { ...target, platform: "win32", argv },
+      prepared: {
+        argv,
+        rawCommand: command,
+        cwd: request.workdir,
+        agentId: undefined,
+        sessionKey: undefined,
+        plan: {
+          argv,
+          commandText: command,
+          cwd: request.workdir ?? null,
+          agentId: null,
+          sessionKey: null,
+        },
+      },
+      hostSecurity: "full",
+      hostAsk: "off",
+    });
+    expect(result.inlineEvalHit?.argv).toEqual(["node", "-p", "278"]);
+    expect(result.allowlistSatisfied).toBe(false);
+  },
+);
 
 describe("direct node run", () => {
   beforeEach(() => {
@@ -266,7 +429,11 @@ describe("direct node run", () => {
       callGatewayToolMock.mockResolvedValueOnce({ payload: { stdout: "partial" } });
     }
     const result = await dispatchNodeSystemRun(createDirectNodeRun());
-    expect(result.details).toMatchObject({ status: "failed", reason: "outcome-unknown" });
+    expect(result.details).toMatchObject({
+      status: "failed",
+      reason: "outcome-unknown",
+      nodeId: "node-1",
+    });
     expect(result.content).toEqual([
       expect.objectContaining({
         text: expect.stringContaining(

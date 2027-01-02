@@ -59,11 +59,20 @@ describe("command-analysis risks", () => {
     expectInlineEval(["command", "node", "--eval", "1"], "--eval");
     expectInlineEval(["env", "-S", 'python3 -c "print(1)"']);
     expectInlineEval(["sh", "-lc", '$0 "$@"', ...find], "-exec");
+    expectInlineEval(["sh", "-c", '"$0" "$1" "$@"', "python3", "-B", "-c", "print(278)"]);
+    expectInlineEval(
+      ["sh", "-c", '"$0" "$2" "$@" "$1"', "node", "-p", "--no-warnings", "278"],
+      "-p",
+    );
     expectInlineEval(["bash", "-c", 'exec -- "$0" "$@"', "xargs", "sh", "-c", "id"], "<command>");
     expectInlineEval(["env", ...trampoline, "-okdir", "id", "{}", ";"], "-okdir");
     expectInlineEval(["sudo", "sh", "-lc", '$0 "$@"', ...find], "-exec");
     expectInlineEval(["command", ...trampoline, "-execdir", "id", "{}", ";"], "-execdir");
     expectInlineEval(["sh", "-lc", '$0 "$1" "$2"', ...find], "-exec");
+    expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c", "print(1)"]);
+    expectInlineEval(["bash", "+c", "--", "$0 $*", "python3", "-c print(1)"]);
+    expectNoInlineEval(["bash", "+c", "--", "$0 $*", "python3", "script.py"]);
+    expectNoInlineEval(["bash", "+c", "--", '$0 "$1"', "python3", "", "-c", "print(1)"]);
     expectNoInlineEval(["python3", "script.py"]);
   });
 
@@ -142,25 +151,31 @@ describe("command-analysis risks", () => {
   });
 
   it("checks both effective and original argv for segment inline eval", () => {
-    const argv = ["sudo", "python3", "-c", "print(1)"];
+    const inlineArgv = ["sudo", "python3", "-c", "print(1)"];
+    const scriptArgv = ["sudo", "python3", "script.py"];
     const executable = {
       kind: "executable",
       rawExecutable: "sudo",
       executableName: "sudo",
     } as const;
-    const hit = detectInlineEvalInSegments([
-      {
-        raw: "sudo python3 -c 'print(1)'",
-        argv,
-        resolution: {
-          kind: "command",
-          execution: executable,
-          policy: executable,
-          effectiveArgv: argv,
+    for (const [argv, effectiveArgv] of [
+      [scriptArgv, inlineArgv],
+      [inlineArgv, scriptArgv],
+    ] as const) {
+      const hit = detectInlineEvalInSegments([
+        {
+          raw: argv.join(" "),
+          argv,
+          resolution: {
+            kind: "command",
+            execution: executable,
+            policy: executable,
+            effectiveArgv,
+          },
         },
-      },
-    ]);
-    expect(hit?.normalizedExecutable).toBe("python3");
+      ]);
+      expect(hit?.normalizedExecutable).toBe("python3");
+    }
   });
 });
 

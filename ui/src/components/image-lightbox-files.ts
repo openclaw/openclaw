@@ -9,7 +9,6 @@ export function externalLightboxImageUrl(image: { src: string; originalSrc?: str
     return "";
   }
   const url = new URL(safe);
-  // External hosts may display in IMG while disallowing CORS blob downloads.
   return (url.protocol === "https:" || url.protocol === "http:") && url.origin !== location.origin
     ? url.href
     : "";
@@ -32,7 +31,6 @@ export async function resolveLightboxOriginalUrl(
   }
   const mediaType = prefix === "data:" ? /^data:([^,]*)/i.exec(source)?.[1] : undefined;
   const sourceType = mediaType === undefined ? undefined : mimeTypeEssence(mediaType);
-  // Top-level active blobs inherit the app origin; only browser image MIME is safe.
   if (prefix === "data:" && (!sourceType || !BROWSER_IMAGE_MIME_TYPES.has(sourceType))) {
     return null;
   }
@@ -48,6 +46,17 @@ export async function resolveLightboxOriginalUrl(
   return { url: blobUrl, blobUrl };
 }
 
+export function lightboxImageDownloadKind(type: string) {
+  const mimeType = mimeTypeEssence(type);
+  if (mimeType === "image/svg+xml") {
+    return "svg";
+  }
+  if (mimeType === "image/heic" || mimeType === "image/heif") {
+    return "attachment";
+  }
+  return BROWSER_IMAGE_MIME_TYPES.has(mimeType) ? "image" : null;
+}
+
 export async function downloadLightboxImage(
   source: string,
   title: string,
@@ -61,16 +70,13 @@ export async function downloadLightboxImage(
         }
         return response.blob();
       });
-  const mimeType = mimeTypeEssence(blob.type);
-  if (mimeType === "image/svg+xml") {
-    // Preserve the original file without creating an active SVG download URL.
+  const kind = lightboxImageDownloadKind(blob.type);
+  if (kind === "svg") {
     downloadBlobFile(title, new Blob([blob], { type: "application/octet-stream" }), 30_000);
     return;
   }
-  // A rendered JPEG preview can represent an original that the browser cannot open.
-  const heifOriginal = mimeType === "image/heic" || mimeType === "image/heif";
-  if (!heifOriginal && !BROWSER_IMAGE_MIME_TYPES.has(mimeType)) {
+  if (!kind) {
     throw new Error("Unsupported image download");
   }
-  downloadImageBlob(blob, title, { attachmentOnly: heifOriginal });
+  downloadImageBlob(blob, title, { attachmentOnly: kind === "attachment" });
 }

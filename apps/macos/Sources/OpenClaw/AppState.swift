@@ -1,6 +1,7 @@
 import AppKit
 import CoreLocation
 import Foundation
+import KeyboardShortcuts
 import Observation
 import OpenClawKit
 import ServiceManagement
@@ -241,6 +242,18 @@ final class AppState {
 
     var talkRealtimeRelayEnabled = isTalkRealtimeRelayEnabled() {
         didSet { self.persistTalkRealtimeRelayPreference(previousValue: oldValue) }
+    }
+
+    var talkStartChimeEnabled: Bool {
+        didSet { self.persistPreference(self.talkStartChimeEnabled, key: TalkChimePlayer.startPreferenceKey) }
+    }
+
+    var talkEndChimeEnabled: Bool {
+        didSet { self.persistPreference(self.talkEndChimeEnabled, key: TalkChimePlayer.endPreferenceKey) }
+    }
+
+    var talkReplyChimeEnabled: Bool {
+        didSet { self.persistPreference(self.talkReplyChimeEnabled, key: TalkChimePlayer.replyPreferenceKey) }
     }
 
     var talkPhaseSoundsEnabled: Bool {
@@ -506,6 +519,9 @@ final class AppState {
         self.voiceWakeTriggersTalkMode = AppDefaults.standard
             .object(forKey: voiceWakeTriggersTalkModeKey) as? Bool ?? false
         self.talkEnabled = AppDefaults.standard.bool(forKey: talkEnabledKey)
+        self.talkStartChimeEnabled = Self.loadTalkChimePreference(key: TalkChimePlayer.startPreferenceKey)
+        self.talkEndChimeEnabled = Self.loadTalkChimePreference(key: TalkChimePlayer.endPreferenceKey)
+        self.talkReplyChimeEnabled = Self.loadTalkChimePreference(key: TalkChimePlayer.replyPreferenceKey)
         self.talkPhaseSoundsEnabled = Self.loadEnabledPreference(key: talkPhaseSoundsEnabledKey)
         self.talkShiftToStopEnabled = Self.loadEnabledPreference(key: talkShiftToStopEnabledKey)
         self.heartbeatsEnabled = Self.loadEnabledPreference(key: heartbeatsEnabledKey)
@@ -572,7 +588,11 @@ final class AppState {
         self.remoteProjectRoot = AppDefaults.standard.string(forKey: remoteProjectRootKey)?.nonEmpty ?? ""
         self.remoteCliPath = AppDefaults.standard.string(forKey: remoteCliPathKey)?.nonEmpty ?? ""
         self.canvasEnabled = AppDefaults.standard.object(forKey: canvasEnabledKey) as? Bool ?? true
-        self.quickChatEnabled = AppDefaults.standard.object(forKey: quickChatEnabledKey) as? Bool ?? true
+        self.quickChatEnabled = Self.loadEnabledPreference(
+            key: quickChatEnabledKey,
+            defaultValue: AppDefaults.standard.string(forKey: lastLaunchedAppVersionKey) != nil ||
+                AppDefaults.standard.bool(forKey: onboardingSeenKey) ||
+                KeyboardShortcuts.Name.hasStoredQuickChatShortcut)
         self.cookieSyncEnabled = AppDefaults.standard.object(forKey: cookieSyncEnabledKey) as? Bool ?? false
         self.cookieSyncIntoProfile = AppDefaults.standard.string(forKey: cookieSyncIntoProfileKey) ?? "imported"
         self.cookieSyncDomains = AppDefaults.standard.stringArray(forKey: cookieSyncDomainsKey) ?? []
@@ -624,10 +644,20 @@ final class AppState {
         self.configWatcher?.stop()
     }
 
-    private static func loadEnabledPreference(key: String) -> Bool {
+    private static func loadEnabledPreference(key: String, defaultValue: @autoclosure () -> Bool = true) -> Bool {
         if let stored = AppDefaults.standard.object(forKey: key) as? Bool { return stored }
-        AppDefaults.standard.set(true, forKey: key)
-        return true
+        let enabled = defaultValue()
+        AppDefaults.standard.set(enabled, forKey: key)
+        return enabled
+    }
+
+    private static func loadTalkChimePreference(key: String) -> Bool {
+        if let stored = AppDefaults.standard.object(forKey: key) as? Bool { return stored }
+        let enabled = TalkChimePlayer.isEnabled(
+            key, in: AppDefaults.standard, inheritingOptOutFrom: talkPhaseSoundsEnabledKey)
+        // Pin the inherited value once so later Phase sounds edits affect only Tink.
+        AppDefaults.standard.set(enabled, forKey: key)
+        return enabled
     }
 
     private static func remoteHost(from urlString: String?) -> String? {
@@ -822,8 +852,9 @@ extension AppState {
         let persistedFields = Self.gatewayConfigFieldsPersisted(by: draft)
         var externallyPersistedFields: Set<GatewayConfigField> = []
         for field in persistedFields {
-            // An unchanged file cannot acknowledge an app-only primary deferral.
-            if !draft.clearsPrimaryGateway, diskSnapshot[field] == desiredSnapshot[field] {
+            let pendingMode = field == .mode &&
+                ConnectionModeResolver.configuredMode(root: root)?.mode != draft.connectionMode
+            if !draft.clearsPrimaryGateway, !pendingMode, diskSnapshot[field] == desiredSnapshot[field] {
                 externallyPersistedFields.insert(field)
             } else if diskSnapshot[field] != self.lastObservedGatewayConfig[field] {
                 self.conflictedGatewayConfigFields.insert(field)
@@ -842,7 +873,6 @@ extension AppState {
     {
         let gateway = root["gateway"] as? [String: Any]
         let remote = gateway?["remote"] as? [String: Any]
-        let modeRaw = (gateway?["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let remoteUrl = GatewayRemoteConfig.resolveUrlString(root: root)
         let remoteToken = GatewayRemoteConfig.resolveTokenValue(root: root)
         let hasRemoteUrl = !(remoteUrl?
@@ -851,7 +881,7 @@ extension AppState {
         let remoteResolution = GatewayRemoteConfig.resolveTransportResolution(root: root)
         let remoteTransport = remoteResolution.transport
 
-        let desiredMode = modeRaw.flatMap(ConnectionMode.init(rawValue:))
+        let desiredMode = ConnectionModeResolver.configuredMode(root: root)?.mode
 
         self.isApplyingGatewayConfig = true
         self.applyGatewayConfigMode(
@@ -1123,7 +1153,7 @@ extension AppState {
         AppDefaults.standard.set(value, forKey: key)
     }
 
-    /// "Set up later" never edits `openclaw.json` (#187841): a Gateway started outside the app runs
+    /// "Set up later" never edits `openclaw.json`: a Gateway started outside the app runs
     /// from that file and refuses to start without `gateway.mode`. The choice lives here instead,
     /// bound to the file's current gateway section so any other writer's edit retires it.
     private func updatePrimaryGatewayDeferral() {
@@ -1163,13 +1193,25 @@ extension AppState {
 }
 
 extension AppState {
+    private static func preservesLocalMode(_ root: [String: Any]) -> Bool {
+        guard ConnectionModeResolver.fileMode(root["gateway"] as? [String: Any]) == "local" else { return false }
+        let manager = GatewayProcessManager.shared
+        let paused = AppDefaults.standard.bool(forKey: pauseDefaultsKey)
+        let retained = paused && (try? manager.retainedServiceIntent()) != nil
+        let pausedChild = paused && manager.gatewayHosting == .app && manager.usesSeededGateway
+        let managed = retained || pausedChild || (try? manager.shouldDeferLegacyServiceWhilePaused()) == true
+        return manager.installation(
+            for: GatewayEnvironment.gatewayPort(root: root),
+            whenMissing: managed ? .managed : .external) != .managed
+    }
+
     static func syncedGatewayRoot(
         currentRoot: [String: Any],
         draft: GatewayConfigSyncDraft)
         -> (root: [String: Any], changed: Bool)
     {
         // "Set up later" (an unconfigured primary) is kept in the app's defaults, not in the file:
-        // `gateway.mode` belongs to whichever Gateway runs from it (#187841).
+        // `gateway.mode` belongs to whichever Gateway runs from it.
         if draft.clearsPrimaryGateway { return (currentRoot, false) }
 
         var root = currentRoot
@@ -1177,8 +1219,8 @@ extension AppState {
         var changed = false
 
         if draft.dirtyFields.contains(.mode), draft.connectionMode != .unconfigured {
-            let currentMode = (gateway["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if currentMode != draft.connectionMode.rawValue {
+            let currentMode = ConnectionModeResolver.fileMode(gateway)
+            if currentMode != draft.connectionMode.rawValue, !Self.preservesLocalMode(currentRoot) {
                 gateway["mode"] = draft.connectionMode.rawValue
                 changed = true
             }
@@ -1299,7 +1341,8 @@ extension AppState {
 
     func setPrimaryGateway(
         _ configuration: PrimaryGatewayControlConfiguration,
-        replacing snapshot: PrimaryGatewaySnapshot? = nil) throws
+        replacing snapshot: PrimaryGatewaySnapshot? = nil,
+        preservingReferences: Set<GatewayEndpointStore.Credential> = []) throws
     {
         guard self.gatewayConfigSyncIsEnabled, !self.isInitializing else {
             throw PrimaryGatewayControlError.unavailable
@@ -1320,8 +1363,9 @@ extension AppState {
         let replacement = try configuration.replacingRoot(
             currentRoot,
             effectiveLocalPort: RemotePortTunnel.localPort(root: currentRoot),
-            reservedLocalPort: self.hostsLocalGatewayWithRemotePrimary
-                ? GatewayEnvironment.gatewayPort(root: currentRoot) : nil)
+            preservingReferences: preservingReferences,
+            preserveLocalMode: Self.preservesLocalMode(currentRoot),
+            hostsLocalGateway: self.hostsLocalGatewayWithRemotePrimary)
         try self.persistGatewayReplacement(replacement, currentRoot: currentRoot, previousSyncState: previousSyncState)
     }
 
@@ -1390,8 +1434,8 @@ extension AppState {
         self.conflictedGatewayConfigFields.removeAll()
         self.lastObservedGatewayConfig = Self.gatewayConfigSnapshot(replacement.root)
         self.lastObservedGatewayFingerprint = Self.gatewayRoutingFingerprint(replacement.root)
-        // An explicit primary selection (`primary set` / `primary clear`) retires a deferred
-        // choice even when the file did not change.
+        let modeChanged = replacement.mode != self.connectionMode
+        ConnectionModeResolver.recordPrimary(replacement.mode, root: replacement.root)
         self.clearPrimaryGatewayDeferral()
         self.applyGatewayConfigView(replacement.root, forcing: Set(GatewayConfigField.allCases))
         if replacement.clearsTargetDefaults {
@@ -1416,7 +1460,7 @@ extension AppState {
         }
         self.lastConfigFingerprint = Self.configFingerprint(replacement.root)
         self.setGatewayConfigSyncState(.current)
-        if changed {
+        if changed || modeChanged {
             GatewayDiscoveryPreferences.setPreferredStableID(nil)
             WebChatManager.shared.resetPrimaryConnections()
             NotificationCenter.default.post(name: .openclawConfigDidChange, object: nil)
@@ -1446,6 +1490,9 @@ extension AppState {
             self.setGatewayConfigSyncState(.failed)
             Self.logger.warning("connection draft sync failed: config saver rejected write; see config log for reason")
             return false
+        }
+        if draft.connectionMode != .unconfigured, draft.dirtyFields.contains(.mode) || synced.changed {
+            ConnectionModeResolver.recordPrimary(draft.connectionMode, root: synced.root)
         }
         self.acknowledgeGatewayConfigPersistence(draft, root: synced.root)
         if draft.connectionMode != .unconfigured {

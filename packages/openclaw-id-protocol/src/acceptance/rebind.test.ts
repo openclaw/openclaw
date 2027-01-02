@@ -1,6 +1,3 @@
-// Re-bind (enrollment.md, "Re-bind"): R signs a ServerBinding at a higher binding_seq naming
-// new K_srv and K_gw. There is no new statement type; these are the existing rules a re-bind
-// relies on, from the client's pin to the retirement of everything the old K_gw signed.
 import { describe, expect, it } from "vitest";
 import { snapshotBody } from "../authority/state.js";
 import { fingerprint } from "../keys.js";
@@ -19,7 +16,6 @@ async function rebound() {
     binding_seq: 1,
     k_gw: world.gateway.pub,
   };
-  // A re-bind to keys `name`, at `seq`.
   const rebind = async (name: string, seq: number) => {
     const keys = await worldKey(name);
     const binding = await signStatement(
@@ -113,7 +109,6 @@ describe("re-bind to new machine keys under the same root", () => {
     if (!moved.ok) {
       throw new Error(moved.detail);
     }
-    // Whoever kept the old K_gw (and a root of their own) vouches for a reset from the old binding.
     const attackerRoot = await worldKey("attacker-root");
     const statement = await signStatement(
       "RootReset",

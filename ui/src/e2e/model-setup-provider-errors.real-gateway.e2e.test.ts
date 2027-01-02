@@ -1,160 +1,116 @@
 import { createServer } from "node:http";
 import { buffer } from "node:stream/consumers";
 import { expect, it } from "vitest";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
-import {
-  createOpenClawTestInstance,
-  type OpenClawTestInstance,
-} from "../../../test/helpers/openclaw-test-instance.js";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
+import { createModelGatewayFixture } from "./model-gateway.test-support.ts";
+import { openTencentTokenHubKeyForm } from "./model-providers.test-support.ts";
+import { openModelSetup } from "./model-setup.test-support.ts";
 import { respondAsReasoningModel } from "./reasoning-upstream.test-support.js";
 
-// Setup's one-shot check behind a dialog must report a scripted provider's failures promptly.
-let instance: OpenClawTestInstance;
 let inferenceRequests = 0;
 const reasonCaps: unknown[] = [];
 let upstreamMode: "error" | "hang" | "reason" = "error";
-const suite = createControlUiE2eSuite({
+const fixture = createModelGatewayFixture({
   name: "Model setup check against a failing provider",
-  startServerBeforeBrowser: true,
-  async startServer() {
-    const upstream = await reserveTestPortListener({
-      offsets: [0],
-      createListener: () =>
-        createServer((request, response) => {
-          // Catalog discovery must succeed before the inference failure under test.
-          if (request.url === "/v1/models") {
-            request.resume();
-            response.writeHead(200, { "content-type": "application/json" });
-            response.end(JSON.stringify({ data: [{ id: "hy4-preview" }] }));
-            return;
-          }
-          void buffer(request).then((raw) => {
-            const body = JSON.parse(raw.toString() || "{}");
-            const inference = request.url?.endsWith("/chat/completions");
-            inferenceRequests += inference ? 1 : 0;
-            // Thinks past the 256-token cap setup used to send, like measured reasoning models.
-            if (inference && upstreamMode === "reason") {
-              reasonCaps.push(body.max_completion_tokens ?? body.max_tokens);
-              respondAsReasoningModel(request.url ?? "", body, response, 300);
-            } else if (!inference || upstreamMode === "error") {
-              response.writeHead(500, { "content-type": "application/json" });
-              response.end(
-                JSON.stringify({ error: { message: "Upstream overloaded", code: 500 } }),
-              );
-            }
-          });
-        }),
-    });
-    instance = await createOpenClawTestInstance({
-      name: "model-setup-provider-errors",
-      reserveIdlePort: false,
-      env: {
-        OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-        VITEST: undefined,
-        NODE_ENV: undefined,
-        // Host provider keys would satisfy first-run setup and skip the check under test.
-        ...Object.fromEntries(
-          Object.keys(process.env)
-            .filter((key) => key.endsWith("_API_KEY"))
-            .map((key) => [key, undefined]),
-        ),
-      },
-      config: {
-        gateway: { controlUi: { enabled: true } },
-        agents: { entries: { main: {} } },
-        plugins: { allow: ["tencent"] },
-        models: {
-          providers: {
-            "tencent-tokenhub": {
-              baseUrl: `http://127.0.0.1:${upstream.claim.port}/v1`,
-              api: "openai-completions",
-            },
-          },
+  instanceName: "model-setup-provider-errors",
+  createUpstream: () =>
+    createServer((request, response) => {
+      if (request.url === "/v1/models") {
+        request.resume();
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ data: [{ id: "hy4-preview" }] }));
+        return;
+      }
+      void buffer(request).then((raw) => {
+        const body = JSON.parse(raw.toString() || "{}");
+        const inference = request.url?.endsWith("/chat/completions");
+        inferenceRequests += inference ? 1 : 0;
+        if (inference && upstreamMode === "reason") {
+          reasonCaps.push(body.max_completion_tokens ?? body.max_tokens);
+          respondAsReasoningModel(request.url ?? "", body, response, 300);
+        } else if (!inference || upstreamMode === "error") {
+          response.writeHead(500, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "Upstream overloaded", code: 500 } }));
+        }
+      });
+    }),
+  config: (base) => ({
+    gateway: { controlUi: { enabled: true } },
+    agents: { entries: { main: {} } },
+    plugins: { allow: ["tencent"] },
+    models: {
+      providers: {
+        "tencent-tokenhub": {
+          baseUrl: `${base}/v1`,
+          remote: true,
+          api: "openai-completions",
         },
       },
-    });
-    const close = async () => {
-      try {
-        await instance.cleanup();
-      } finally {
-        upstream.listener.closeAllConnections();
-        await upstream.releaseListener();
-        await upstream.claim.release();
-      }
-    };
-    await instance.startGateway().catch(async (error: unknown) => {
-      await close();
-      throw error;
-    });
-    return { baseUrl: `http://127.0.0.1:${instance.port}/`, close };
-  },
+    },
+  }),
 });
-
-// Pairing links are single-use, so each page load gets its own handoff.
-async function open(route: string) {
-  const handoff = await instance.cli(["dashboard", "--json"]);
-  expect(handoff.code, handoff.stderr).toBe(0);
-  const { browserUrl }: { browserUrl: string } = JSON.parse(handoff.stdout);
-  const url = new URL(route, browserUrl);
-  url.hash = new URL(browserUrl).hash;
-  return url.href;
-}
+const { suite, open } = fixture;
 
 suite.define(() => {
-  // Under contention with a cold Vite build, browser and CLI startup can exhaust the
-  // outer budget alongside the real 30 s silent-provider check. Keep phase deadlines strict.
   it("reports failures promptly and passes a reasoning provider from Test & use", async () => {
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
         await page.goto(await open("settings/model-providers"));
-        await page.locator("[data-models-catalog-search]").fill("Tencent");
-        await page.locator('[data-models-catalog-provider="tencent-tokenhub"] button').click();
-        const form = page.getByRole("dialog", { name: "Add provider" });
+        const form = await openTencentTokenHubKeyForm(page);
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
-        await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
-        // Adding the first provider already ran one check, which the 5xx also failed.
+        const warning = form.getByText(/API key saved, but/i);
+        const retry = form.getByRole("button", { name: "Test & use for this agent", exact: true });
+        await warning.waitFor({ timeout: 30_000 });
         expect(inferenceRequests).toBe(1);
+        expect(await form.getByRole("textbox", { name: "API key" }).count()).toBe(0);
+        await retry.click();
+        await expect.poll(() => inferenceRequests, { timeout: 30_000 }).toBe(2);
+        await warning.waitFor({ timeout: 30_000 });
+        expect(await retry.isEnabled()).toBe(true);
+        await form
+          .locator("openclaw-modal-actions")
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
+        const catalog = page.getByRole("dialog", { name: "Add a provider", exact: true });
+        await catalog.waitFor({ timeout: 30_000 });
+        expect(await form.isVisible()).toBe(false);
+        expect(await catalog.getByRole("searchbox").inputValue()).toBe("tencent-tokenhub");
+        expect(inferenceRequests).toBe(2);
         inferenceRequests = 0;
-        const dialog = page.getByRole("dialog", { name: "Set up a model" });
-        const startCheck = async () => {
-          await page.goto(await open("chat")); // Routes to Set up a model until one is verified.
-          const test = page.getByRole("button", { name: "Test & use", exact: true });
-          await page
-            .locator("li, article, section, div")
-            .filter({ hasText: "Saved Tencent TokenHub sign-in", has: test })
-            .last()
-            .locator(test)
-            .click({ timeout: 60_000 });
-        };
+        const activation = page.getByRole("dialog", { name: "Set up a model", exact: true });
+        await page.goto(await open("settings/model-setup"));
+        await openModelSetup(page);
+        const testModel = catalog
+          .getByRole("article")
+          .filter({ hasText: "Saved Tencent TokenHub sign-in" })
+          .getByRole("button", {
+            name: "Test & use for this agent: tencent-tokenhub/hy4-preview",
+            exact: true,
+          });
+        const back = activation.getByRole("button", { name: "Add a provider", exact: true });
 
-        // A 5xx is reported after one attempt, not after the chat retry ladder (~90 s).
-        await startCheck();
-        await dialog
+        await testModel.click({ timeout: 60_000 });
+        await activation
           .getByText(/provider is busy or limiting requests/i)
           .waitFor({ timeout: 20_000 });
         expect(inferenceRequests).toBe(1);
 
-        // A silent remote API shows the wait and fails at 30 s, not 90 s.
         upstreamMode = "hang";
-        await startCheck();
-        await dialog.getByText(/Testing your AI connection… \d+s\. You can cancel/).waitFor();
-        await dialog.getByText(/timed out/i).waitFor({ timeout: 45_000 });
+        await back.click();
+        await testModel.click();
+        await activation.getByText(/Testing your AI connection… \d+s\. You can cancel/).waitFor();
+        await activation.getByText(/timed out/i).waitFor({ timeout: 45_000 });
 
-        // A reasoning model passes without an output cap and becomes the default.
         upstreamMode = "reason";
-        await startCheck();
-        await dialog.waitFor();
-        const failure = dialog.getByText(/Your sign-in is saved/);
-        await expect
-          .poll(async () => (await failure.isVisible()) || !(await dialog.isVisible()), {
-            timeout: 30_000,
-          })
-          .toBe(true);
-        expect(await failure.isVisible()).toBe(false);
-        // A capped check spends 256 tokens thinking, then retries; the uncapped one asks once.
+        await back.click();
+        await testModel.click();
+        const success = page.getByRole("dialog", { name: "Model verified", exact: true });
+        await success.waitFor({ timeout: 30_000 });
+        const summary = success.getByRole("status");
+        await summary.getByText("Active model", { exact: true }).waitFor();
+        await summary.getByText("tencent-tokenhub/hy4-preview", { exact: true }).waitFor();
+        expect(reasonCaps.length).toBeGreaterThan(0);
         expect(reasonCaps).not.toContain(256);
       },
     );

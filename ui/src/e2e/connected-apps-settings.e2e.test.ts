@@ -155,7 +155,6 @@ suite.define(() => {
         expect((await heading.boundingBox())!.width).toBeGreaterThan(1);
         await page.setViewportSize({ width: 400, height: 820 });
         await page.locator(".topbar-page-title", { hasText: "Connected apps" }).waitFor();
-        // The page heading remains available to assistive tech. The request is not a duplicate.
         await expect
           .poll(() => heading.evaluate((node) => getComputedStyle(node).clipPath))
           .toBe("inset(50%)");

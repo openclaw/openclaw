@@ -26,13 +26,15 @@ import {
   shouldHandleTelegramExecApprovalRequest,
 } from "./exec-approvals.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
-import { normalizeTelegramChatId, parseTelegramTarget } from "./targets.js";
+import {
+  normalizeTelegramChatId,
+  parseTelegramTarget,
+  resolveTelegramDirectTarget,
+} from "./targets.js";
 
 type ApprovalRequest = ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
 type TelegramOriginTarget = { to: string; threadId?: number };
 
-// Live turns and stored sessions both carry targets such as `telegram:<chat>:topic:<id>`;
-// normalize them the same way so the origin consistency check compares like with like.
 function toTelegramOriginTarget(
   rawTo: string | null | undefined,
   rawThreadId: string | number | null | undefined,
@@ -65,7 +67,6 @@ const resolveTelegramOriginTarget = createChannelNativeOriginTargetResolverAsync
   channel: "telegram",
   shouldHandleRequest: shouldHandleTelegramExecApprovalRequest,
   resolveTurnSourceTarget: resolveTurnSourceTelegramOriginTarget,
-  // An unparseable stored target still has to disagree with the live turn, not vanish.
   resolveSessionTarget: (sessionTarget) =>
     toTelegramOriginTarget(sessionTarget.to, sessionTarget.threadId) ?? {
       to: sessionTarget.to,
@@ -76,7 +77,10 @@ const resolveTelegramOriginTarget = createChannelNativeOriginTargetResolverAsync
 const resolveConfiguredTelegramApproverDmTargets = createChannelApproverDmTargetResolverAsync({
   shouldHandleRequest: shouldHandleTelegramExecApprovalRequest,
   resolveApprovers: getTelegramExecApprovalApprovers,
-  mapApprover: (approver): TelegramOriginTarget => ({ to: approver }),
+  mapApprover: (approver): TelegramOriginTarget | null => {
+    const target = resolveTelegramDirectTarget({ senderId: approver });
+    return target?.kind === "direct" ? { to: target.to } : null;
+  },
 });
 
 const resolveTelegramApproverDmTargets = async (

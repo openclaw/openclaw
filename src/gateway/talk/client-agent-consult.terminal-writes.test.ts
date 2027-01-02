@@ -83,7 +83,6 @@ it.each([false, true])("drains writes; abort revokes authority (%s)", async (abo
       run,
       "Talk must reach embedded execution",
     );
-    // The wrapper registered its core continuation before this observer.
     await core.mock.results[0]?.value;
     if (abort) {
       controller.abort();

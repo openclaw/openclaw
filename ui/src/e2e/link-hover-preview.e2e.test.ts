@@ -182,7 +182,6 @@ suite.define(() => {
         );
         await assertBounds(card, width, height);
 
-        // Leave the repository preview before hovering the link underneath it.
         await page.mouse.move(0, 0);
         await expect.poll(() => card.count()).toBe(0);
         const github = page.getByRole("link", { name: "project update", exact: true });
@@ -252,7 +251,6 @@ suite.define(() => {
           const timeOrigin = await page.evaluate(() => performance.timeOrigin);
           await Promise.all([
             page.waitForEvent("requestfailed", (request) => hovercardModule.test(request.url())),
-            // Reader prefetch may request the module before hover; release its failure only now.
             link.hover().then(() => failRuntime.resolve()),
           ]);
           await page.mouse.move(0, 0);
@@ -325,7 +323,6 @@ suite.define(() => {
       await expectProviderUnloaded(page);
       const originalControl = await control.elementHandle();
       await control.hover();
-      // Wait for lazy activation before advancing the opening delay; do not move the pointer again.
       await page.evaluate(async () => {
         await customElements.whenDefined("openclaw-link-reader-hovercard-provider");
         await document.querySelector("openclaw-link-reader-hovercard-provider")?.updateComplete;

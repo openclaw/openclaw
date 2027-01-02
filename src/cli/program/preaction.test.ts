@@ -187,6 +187,12 @@ describe("registerPreActionHooks", () => {
     expectNoCalls(emitCliBannerMock, setVerboseMock, configReadyMock, loadPluginsMock);
   });
 
+  it("skips startup bootstrap for nested parent default help actions", async () => {
+    await runPreAction("channels dead-letters");
+
+    expectNoCalls(emitCliBannerMock, setVerboseMock, configReadyMock, loadPluginsMock);
+  });
+
   it("skips help/version preaction", async () => {
     await runPreAction("status", "--version");
 
@@ -196,6 +202,7 @@ describe("registerPreActionHooks", () => {
   it("bootstraps when Commander consumed --help as a required option value", async () => {
     await parse(["agent", "--message", "--help", "--message", "hello"]);
 
+    expect(setVerboseMock).toHaveBeenCalledOnce();
     expect(configReadyMock).not.toHaveBeenCalled();
   });
 

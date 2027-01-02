@@ -9,8 +9,6 @@ import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
 import { installGatewayTestHooks } from "./test-helpers.js";
 
-// The public successful-import adapter proves publication. These cases fault only
-// loading and observe the real WebSocket request and Gateway settlement owners.
 for (const mode of ["disconnect", "shutdown", "revocation"] as const) {
   describe(`cold library import during ${mode}`, () => {
     let harness: GatewayServerHarness;
@@ -69,7 +67,7 @@ for (const mode of ["disconnect", "shutdown", "revocation"] as const) {
           };
         });
         const { ws } = await harness.openClient();
-        await nextTurn(); // Retire handshake work before observing the one request below.
+        await nextTurn();
         const track = kernel.connectionWork.track.bind(kernel.connectionWork);
         using tracking = vi.spyOn(kernel.connectionWork, "track").mockImplementation(function <T>(
           run: () => T | Promise<T>,

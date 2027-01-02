@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: elevenlabs-speech
+extends: openclaw/base
+appliesTo:
+  providers: [elevenlabs]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: pMsXgVXv3BLzUgSXRplE
+        speed: 1
+        outputFormat: mp3

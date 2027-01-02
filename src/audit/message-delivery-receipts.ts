@@ -1,5 +1,3 @@
-/** Owner-native outbound message lifecycle projection for run inspection. */
-
 import type {
   DecisionReceiptV1,
   ExecutionIdentityContextV1,
@@ -119,8 +117,6 @@ function projectMessageDeliveryReceipt(
       recordRef: event.eventId,
       decisionBoundary: event.action,
     },
-    // Exact linkage remains diagnostic provenance. Delivery never becomes an
-    // authorization claim merely because it belongs to this execution.
     missingEvidence: [],
     remediation: outcome.remediation,
   };

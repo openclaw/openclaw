@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { normalizeProfileName } from "../cli/profile-name.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -40,8 +42,17 @@ async function collectInstallPolicyHealthLines(
       lines.push(`- ${severity.toUpperCase()}: ${message}`, `- ${fixHint}`);
     }
   };
-  const repairHint =
-    "Correct security.installPolicy.exec and its command permissions, then run openclaw doctor --deep. Covered installs and updates remain blocked until the policy check succeeds.";
+  const env = options.env ?? process.env;
+  const selectedProfile = getSelectedCliProfile();
+  const repairCommand = formatRecoveryCommand("openclaw doctor --deep", {
+    ...env,
+    OPENCLAW_PROFILE: selectedProfile,
+  });
+  const staticCheckCommand = formatRecoveryCommand("openclaw doctor --deep", {
+    ...env,
+    OPENCLAW_PROFILE: selectedProfile ?? normalizeProfileName(env.OPENCLAW_PROFILE) ?? undefined,
+  });
+  const repairHint = `Correct security.installPolicy.exec and its command permissions, then run ${repairCommand}. Covered installs and updates remain blocked until the policy check succeeds.`;
   const lines: string[] = [
     `- Install policy enabled for: ${validation.targets.length > 0 ? validation.targets.join(", ") : "none"}`,
   ];
@@ -57,7 +68,7 @@ async function collectInstallPolicyHealthLines(
 
   if (!options.deep) {
     lines.push(
-      `- Static checks passed. Run ${formatCliCommand("openclaw doctor --deep")} to execute a synthetic policy check.`,
+      `- Static checks passed. Run ${staticCheckCommand} to execute a synthetic policy check.`,
     );
     return lines;
   }

@@ -6,11 +6,23 @@ import * as bundleLspConfig from "../plugins/bundle-lsp.js";
 import * as ownedStdio from "../process/owned-stdio.js";
 import { OwnedStdioCleanupError, type OwnedStdioProcess } from "../process/owned-stdio.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveLspServerEnv } from "./agent-bundle-lsp-env.js";
 import {
   createBundleLspToolRuntime as createLspRuntime,
   disposeAllBundleLspRuntimes,
 } from "./agent-bundle-lsp-runtime.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
+
+it("uses the configured Docker directory without inheriting the launcher directory", () => {
+  const parent = { DOCKER_CONFIG: "/launcher/docker" };
+  expect(resolveLspServerEnv(undefined, parent).DOCKER_CONFIG).toBeUndefined();
+  const env = resolveLspServerEnv(
+    { DOCKER_CONFIG: "/bundle/docker", DOCKER_HOST: "ignored" },
+    parent,
+  );
+  expect(env.DOCKER_CONFIG).toBe("/bundle/docker");
+  expect(env.DOCKER_HOST).toBeUndefined();
+});
 
 const spawnMock = vi.fn();
 const loadLspConfigMock = vi.fn();
@@ -221,6 +233,51 @@ describe("bundle LSP runtime", () => {
     await expect(createRuntime({ abortSignal: AbortSignal.abort(reason) })).rejects.toBe(reason);
     expect(spawnMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["initialize", 1, "window/showMessageRequest"],
+    ["initialize", "server-request", "window/showMessageRequest"],
+    ["textDocument/hover", 2, "window/showMessageRequest"],
+    ["textDocument/hover", "server-request", "window/showMessageRequest"],
+    ["textDocument/hover", 2, "workspace/configuration"],
+    ["textDocument/hover", "server-request", "workspace/configuration"],
+  ] as const)(
+    "preserves %s when the server requests id %s (%s)",
+    async (phase, serverId, serverMethod) => {
+      const child = new MockChildProcess("", undefined, (body, method) => {
+        const response = encodeLspMessage(
+          method === "textDocument/hover"
+            ? { ...body, result: { contents: "actual hover" } }
+            : body,
+        );
+        return method === phase
+          ? [
+              encodeLspMessage({
+                jsonrpc: "2.0",
+                id: serverId,
+                method: serverMethod,
+                params: { type: 3, message: "server prompt" },
+              }),
+              response,
+            ]
+          : response;
+      });
+      const { tool } = await startTool(child);
+
+      const result = await tool.execute("test", position);
+
+      expect(result.content).toEqual([{ type: "text", text: '{"contents":"actual hover"}' }]);
+      expect(
+        child.receivedMessages.find((message) => message.id === serverId && !("method" in message)),
+      ).toEqual({
+        jsonrpc: "2.0",
+        id: serverId,
+        ...(serverMethod === "window/showMessageRequest"
+          ? { result: null }
+          : { error: { code: -32601, message: "Method not found" } }),
+      });
+    },
+  );
 
   it.each(["pending", "response-ready", "siblings"] as const)(
     "joins initialization abort cleanup (%s)",
@@ -518,7 +575,6 @@ describe("bundle LSP runtime", () => {
     const runtime = await startRuntime(child);
     const cleanupScope = createAgentCleanupScope();
 
-    // Global/manual cleanup can precede an automatic owner joining the same resources.
     await runtime.dispose();
     await cleanupScope.run(() => runtime.dispose());
 

@@ -7,14 +7,17 @@ import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { hasRetiredSessionCostUsageCacheEntriesInDatabase } from "../infra/session-cost-usage-cache.kernel.js";
 import { retireLegacySessionCostUsageCache } from "../infra/session-cost-usage-cache.sqlite.js";
 import { openUsageCostRefreshFailures } from "../infra/session-cost-usage-refresh-health.js";
+import { readOnlyOpenWouldCreateSqliteSidecars } from "../infra/sqlite-files.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { shortenHomePath } from "../utils.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
 import {
   detectConfigAuditScrubIssue,
   maybeScrubConfigAuditLog,
 } from "./doctor-config-audit-scrub.js";
+import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 
 const LEGACY_USAGE_COST_TEMP_GRACE_MS = 10_000;
@@ -130,7 +133,6 @@ async function maybeRemoveLegacyUsageCostCacheFiles(params: {
 const resolveLegacySkillUploadRoot = (env: NodeJS.ProcessEnv = process.env) =>
   path.join(resolveStateDir(env, os.homedir), "tmp", "skill-uploads");
 
-// Installs from 2026.8 kept prior Control UI builds here; reload recovery replaced them.
 const resolveObsoleteControlUiAssetCache = (env: NodeJS.ProcessEnv = process.env) =>
   path.join(resolveStateDir(env, os.homedir), "cache", "control-ui-assets");
 
@@ -193,19 +195,18 @@ async function maybeRemoveObsoleteControlUiAssetCache(params: {
   return [];
 }
 
-/**
- * Read-only: whether `retireLegacySessionCostUsageCache` would delete a row in this database.
- * A database without the agent schema counts, so the retire path keeps owning it.
- */
-function hasRetiredSessionCostUsageCacheEntries(
+function inspectRetiredSessionCostUsageCacheEntries(
   entry: { agentId: string; path: string },
   env?: NodeJS.ProcessEnv,
-): boolean {
+): DoctorMaintenancePending {
   const inspected = withOpenClawAgentDatabaseReadOnly(
     ({ db }) => hasRetiredSessionCostUsageCacheEntriesInDatabase(db),
     { agentId: entry.agentId, env, path: entry.path },
   );
-  return inspected.found ? inspected.value : inspected.reason === "schema-missing";
+  if (inspected.found) {
+    return inspected.value ? "work" : "none";
+  }
+  return inspected.reason === "schema-missing" ? "work" : "undecidable";
 }
 
 function retiredUsageCacheEntriesMayExist(
@@ -213,17 +214,15 @@ function retiredUsageCacheEntriesMayExist(
   env?: NodeJS.ProcessEnv,
 ): boolean {
   try {
-    return hasRetiredSessionCostUsageCacheEntries(entry, env);
+    return (
+      readOnlyOpenWouldCreateSqliteSidecars(entry.path) ||
+      inspectRetiredSessionCostUsageCacheEntries(entry, env) !== "none"
+    );
   } catch {
-    // The retire path reports an unreadable database.
     return true;
   }
 }
 
-/**
- * Read-only: whether `maybeRepairLegacyRuntimeFiles(true)` would change anything. It reuses each
- * cleanup's own detection; refresh-failure history is only reported.
- */
 export async function checkLegacyRuntimeFilesPending(
   env?: NodeJS.ProcessEnv,
 ): Promise<DoctorMaintenancePending> {
@@ -233,11 +232,25 @@ export async function checkLegacyRuntimeFilesPending(
   if ((await detectLegacyUsageCostCacheFiles(env)).length > 0) {
     return "work";
   }
-  for (const entry of listOpenClawRegisteredAgentDatabases({ env })) {
-    const stats = await readFilesystemEntryOrMissing(entry.path, () => fs.stat(entry.path));
-    if (stats?.isFile() && hasRetiredSessionCostUsageCacheEntries(entry, env)) {
-      return "work";
-    }
+  const retired = await decideDoctorPendingFromLiveStores(
+    [resolveOpenClawStateSqlitePath(env)],
+    async () => {
+      for (const entry of listOpenClawRegisteredAgentDatabases({ env })) {
+        const stats = await readFilesystemEntryOrMissing(entry.path, () => fs.stat(entry.path));
+        const pending = stats?.isFile()
+          ? await decideDoctorPendingFromLiveStores([entry.path], () =>
+              inspectRetiredSessionCostUsageCacheEntries(entry, env),
+            )
+          : "none";
+        if (pending !== "none") {
+          return pending;
+        }
+      }
+      return "none";
+    },
+  );
+  if (retired !== "none") {
+    return retired;
   }
   for (const root of [resolveLegacySkillUploadRoot(env), resolveObsoleteControlUiAssetCache(env)]) {
     if (await readFilesystemEntryOrMissing(root, () => fs.lstat(root))) {
@@ -277,7 +290,6 @@ export async function maybeRepairLegacyRuntimeFiles(
         path: entry.path,
         run: async () => {
           const stats = await readFilesystemEntryOrMissing(entry.path, () => fs.stat(entry.path));
-          // Read first: a clean database needs no write transaction.
           if (stats?.isFile() && retiredUsageCacheEntriesMayExist(entry, env)) {
             await retireLegacySessionCostUsageCache({
               agentId: entry.agentId,

@@ -141,7 +141,6 @@ it("isolates overlapping participant sessions", async ({ onTestFinished }) => {
       });
       return expectDefined(
         await resolveMessageActionAgentRuntimeIdentity({
-          opts: {},
           target: "local",
           turnCapability: token,
           turnCapabilitySessionKey: policySessionKey,

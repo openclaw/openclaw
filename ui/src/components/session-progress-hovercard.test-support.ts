@@ -75,7 +75,6 @@ export function createHovercard({
       };
     },
   );
-  // These fixtures implement only the gateway/context surfaces consumed by the provider.
   const gateway = {
     snapshot: {
       phase: "connected",
@@ -125,7 +124,7 @@ export function createHovercard({
     }),
   });
   provider.lookupSidebarRow = sidebar.findSidebarHovercardRowByKey;
-  sidebar.hidden = browser; // A registered real sidebar must not render in the browser fixture.
+  sidebar.hidden = browser;
   const row = Object.assign(document.createElement("div"), {
     className: triggerKind === "markdown" ? "chat-thread" : "sidebar-recent-session",
   });

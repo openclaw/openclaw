@@ -70,7 +70,6 @@ function createOriginatingRun(
     toolContext,
   });
   return {
-    // Only the caller turn is rechecked after runtime admission.
     assert: () => {
       if (
         !resolveMessageActionTurnCapability({
@@ -139,7 +138,6 @@ function registerProvider(
   owner.createApi(record, { config: {}, registrationMode: "full" }).registerChannel({
     plugin: {
       ...provider,
-      // Status probes have provider-specific generics, unrelated to message dispatch.
       status: undefined,
       actions: {
         ...provider.actions!,
@@ -156,7 +154,6 @@ function confineProviderFetch(channel: "discord" | "slack", baseUrl: string): vo
   const realFetch = globalThis.fetch.bind(globalThis);
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    // No synthetic credential can escape to a real provider.
     if (channel === "discord") {
       if (url.origin === baseUrl) {
         return realFetch(input, init);
@@ -190,8 +187,6 @@ afterEach(() => {
   endpointPreparation.beforeLookup = undefined;
 });
 
-// Registrar trust is a fixture here; installer/loader provenance has separate coverage.
-// Responses and the terminal request log come from a real loopback HTTP server.
 describe.each(["discord", "slack"] as const)("official %s provider read boundary", (channel) => {
   type ReadCase = [mode: string, content: number, total?: number, minimumLookups?: number];
   const modes: ReadCase[] = [

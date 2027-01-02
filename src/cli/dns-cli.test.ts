@@ -54,7 +54,6 @@ describe("dns-cli probe bounds", () => {
   let brewPrefix: string;
 
   beforeEach(() => {
-    // Real writes stay in a writable prefix, including on Linux CI.
     brewPrefix = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-dns-cli-test-"));
     testState.zonePath = path.join(brewPrefix, "test.zone");
     spawnSyncMock.mockReset();
@@ -68,13 +67,26 @@ describe("dns-cli probe bounds", () => {
     vi.restoreAllMocks();
   });
 
-  function runDnsSetup(args = ["--domain", domain, "--apply"]) {
+  function runDnsSetup(
+    args = ["--domain", domain, "--apply"],
+    platform: NodeJS.Platform = "darwin",
+  ) {
     const program = new Command().exitOverride();
     registerDnsCli(program);
-    return withMockedPlatform("darwin", () =>
+    return withMockedPlatform(platform, () =>
       program.parseAsync(["node", "openclaw", "dns", "setup", ...args]),
     );
   }
+
+  it("explains the macOS requirement instead of recommending --apply on Linux", async () => {
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
+    await runDnsSetup(["--domain", domain], "linux");
+    expect(log).toHaveBeenLastCalledWith(
+      expect.stringContaining("--apply is only supported on macOS"),
+    );
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
 
   it("escapes the dry-run zone path without writing it or starting setup", async () => {
     testState.zonePath = path.join(brewPrefix, "café\x1b[31m\nforged\tzone\r\x00\x85end.db");
@@ -86,6 +98,7 @@ describe("dns-cli probe bounds", () => {
     expect(log).toHaveBeenCalledWith(expect.stringContaining("DNS setup"));
     expect(report).toContain("café\\nforged\\tzone\\rend.db");
     expect(report).toContain("openclaw.internal.");
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("Run with --apply"));
     expect(report.replaceAll("\n", "")).not.toMatch(/\p{Cc}/u);
     expect(json).toHaveBeenCalledWith({
       gateway: { bind: "auto" },
@@ -93,6 +106,17 @@ describe("dns-cli probe bounds", () => {
     });
     expect(fs.readdirSync(brewPrefix)).toEqual([]);
     expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["100.64.0.1", "100.64.0.1"],
+    [undefined, "fd7a:115c:a1e0::1"],
+  ])("recommends the split DNS nameserver with tailnet IPv4 %s", async (ipv4, expected) => {
+    vi.spyOn(tailnet, "pickPrimaryTailnetIPv4").mockReturnValue(ipv4);
+    vi.spyOn(tailnet, "pickPrimaryTailnetIPv6").mockReturnValue("fd7a:115c:a1e0::1");
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    await runDnsSetup(["--domain", domain]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(`- Add nameserver: ${expected}`));
   });
 
   it("does not restart CoreDNS when asynchronous zone publication fails", async () => {
@@ -160,5 +184,37 @@ describe("dns-cli probe bounds", () => {
       humanOutput: "no tailnet IP detected; check that Tailscale is running on this machine",
     });
     expect(spawnSyncMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "help"])("prints help for dns %s", async (subcommand) => {
+    const previousExitCode = process.exitCode;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const program = new Command()
+      .name("openclaw")
+      .exitOverride()
+      .configureOutput({
+        writeOut: (text) => stdout.push(text),
+        writeErr: (text) => stderr.push(text),
+      });
+    registerDnsCli(program);
+    try {
+      process.exitCode = subcommand ? undefined : 1;
+      const parsed = program.parseAsync(subcommand ? ["dns", subcommand] : ["dns"], {
+        from: "user",
+      });
+      if (subcommand) {
+        await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+      } else {
+        await parsed;
+        expect(process.exitCode).toBe(0);
+      }
+      expect(stdout.join("")).toContain("Usage: openclaw dns [options] [command]");
+      expect(stdout.join("")).toContain("  help [command]");
+      expect(stderr).toEqual([]);
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
   });
 });

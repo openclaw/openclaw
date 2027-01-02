@@ -20,6 +20,7 @@ import {
   stopChild,
   waitForNode,
   waitForProcessExit,
+  type CapturedChild,
 } from "./gateway-node-mcp.test-support.js";
 
 const LIVE_ENABLED =
@@ -160,7 +161,7 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
   it(
     "honors foreground command budgets and stops a zero-timeout node process",
     { timeout: 20 * 60_000 },
-    async () => {
+    async ({ signal }) => {
       const repoRoot = process.cwd();
       const root = tempDirs.make("openclaw-codex-node-exec-timeout-");
       const gatewayParent = path.join(root, "gateway");
@@ -171,7 +172,7 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
       const proofDir = path.join(nodeHome, "timeout-proof");
       const probePath = path.join(root, "command.mjs");
       const owner = createQaGatewayChild();
-      let node: ReturnType<typeof startNodeProcess> | undefined;
+      let node: CapturedChild | undefined;
       const activeSessions = new Set<string>();
       const commands = new Map<string, { args: Record<string, unknown>; reply: string }>();
       let gateway: QaGatewayChild | undefined;
@@ -219,7 +220,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
 
       await runQaGatewayFixture(
         async () => {
-          // Script only inference. Codex, dynamic tool dispatch, the Gateway, and node processes are real.
           provider = await startOpenAiResponsesModelServer({
             modelId: MODEL_REF.slice("openai/".length),
             bindError: "Could not bind node_exec Responses fixture",
@@ -353,10 +353,10 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
             },
           });
           expect(nodeEnv).not.toHaveProperty("OPENAI_API_KEY");
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           const nodeId = await approvePairing(gateway, "device");
           await stopChild(node);
-          node = startNodeProcess(gatewayPort, nodeEnv);
+          node = await startNodeProcess(gatewayPort, nodeEnv, signal);
           await approvePairing(gateway, "node", nodeId);
           await waitForNode(gateway, nodeId);
           const liveGateway = gateway;
@@ -386,7 +386,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
               },
               { expectFinal: true, timeoutMs: TURN_TIMEOUT_MS + 30_000 },
             );
-            // Observe the RPC immediately while the independent process evidence is pending.
             const outcome = run.then(
               (value) => ({ kind: "result" as const, value }),
               (error: unknown) => ({ kind: "error" as const, error }),
@@ -394,8 +393,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
             const prefix = path.join(proofDir, marker);
             const started = await waitForProof(`${prefix}.started.json`, START_TIMEOUT_MS).catch(
               async (error: unknown) => {
-                // Distinguish a model that skipped node_exec, a stalled provider turn, and a
-                // failed dispatch without logging prompts or tool payloads.
                 const turn = await Promise.race([
                   outcome,
                   new Promise<{ kind: "pending" }>((resolve) => {
@@ -442,7 +439,6 @@ describe.skipIf(!LIVE_ENABLED)("Codex node_exec live timeout ownership", () => {
             if (terminal.kind === "error") {
               throw terminal.error;
             }
-            // Aborts omit result metadata; the persisted node_exec call still identifies Codex.
             expect(terminal.value, liveGateway.logs()).toMatchObject(
               testCase.name === "stop"
                 ? { status: "timeout", summary: "aborted", stopReason: "rpc" }

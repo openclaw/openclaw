@@ -1,8 +1,10 @@
 import { expect, it } from "vitest";
-import { DEFAULT_PARTICIPATION_TOOLS } from "../agents/participation-ceiling.js";
+import {
+  DEFAULT_PARTICIPATION_TOOLS,
+  participationAllowsTool,
+} from "../agents/participation-ceiling.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { publishSessionParticipationMemberChange } from "../config/sessions/session-participation-source.js";
 import {
   addSessionMember,
   removeSessionMember,
@@ -94,8 +96,6 @@ it("admits only bounded methods for a send invitation with read scope", async ()
               participationRequired: dispatch.participationRequired,
               sessionScope: dispatch.sessionScope,
             });
-            // Other own-session methods retain their handler-owned checks; they do not
-            // receive an invitation grant merely by passing the method scope router.
             allowed =
               result.error === null && result.authorization?.participationCeiling !== undefined;
             if (allowed) {
@@ -116,7 +116,6 @@ it("admits only bounded methods for a send invitation with read scope", async ()
             scopes.length > 0 &&
               access === "send" &&
               methods.indexOf(method) < 5 &&
-              // Publication is admitted only while github_publish is a default participant tool.
               (method !== "sessions.github.publish" ||
                 DEFAULT_PARTICIPATION_TOOLS.includes("github_publish")),
           );
@@ -162,55 +161,6 @@ it("admits only bounded methods for a send invitation with read scope", async ()
       expect(result.error).not.toBeNull();
       result.authorization?.release?.();
     }
-    const original = await resolveSessionMutationAuthorizationAsync({
-      client,
-      context,
-      method: "chat.send",
-      requestParams: scope,
-      participationRequired: true,
-    });
-    const lifetime = original.authorization?.retainForRun?.();
-    original.authorization?.release?.();
-    expect(lifetime).toBeDefined();
-    const target = {
-      profileId,
-      agentId: "main",
-      sessionKey: scope.sessionKey,
-      sessionId: "participation-id",
-    };
-    for (const sibling of [
-      { ...target, sessionId: "old" },
-      { ...target, profileId: "other" },
-      { ...target, agentId: "other" },
-      { ...target, sessionKey: "agent:main:sibling" },
-    ]) {
-      publishSessionParticipationMemberChange(sibling.agentId, sibling.sessionKey, {
-        sessionId: sibling.sessionId,
-        identityId: sibling.profileId,
-        present: false,
-      });
-      expect(lifetime?.signal?.aborted).toBe(false);
-    }
-    // The next effect is refused permanently even if fresh membership again permits a new input.
-    publishSessionParticipationMemberChange(target.agentId, target.sessionKey, {
-      sessionId: target.sessionId,
-      identityId: target.profileId,
-      present: false,
-    });
-    expect(lifetime?.signal?.aborted).toBe(true);
-    expect(() => lifetime?.assertCurrent()).toThrow();
-    const successor = await resolveSessionMutationAuthorizationAsync({
-      client,
-      context,
-      method: "chat.send",
-      requestParams: scope,
-      participationRequired: true,
-    });
-    expect(successor.error).toBeNull();
-    expect(successor.authorization?.participationSignal?.aborted).toBe(false);
-    expect(() => lifetime?.assertCurrent()).toThrow();
-    lifetime?.release();
-    successor.authorization?.release?.();
     for (const invitedTools of [[], ["read"], ["read", "message", "exec"]]) {
       guestRole.sessions.invitedTools = invitedTools;
       const result = await resolveSessionMutationAuthorizationAsync({
@@ -222,10 +172,35 @@ it("admits only bounded methods for a send invitation with read scope", async ()
       });
       expect(result.error).toBeNull();
       expect(result.authorization?.participationCeiling?.tools).toEqual(invitedTools);
-      // Configuration mutation after admission cannot change the captured input ceiling.
       invitedTools.push("sessions_list");
       expect(result.authorization?.participationCeiling?.tools).not.toContain("sessions_list");
       result.authorization?.release?.();
+    }
+    guestRole.scopes.push("operator.cron");
+    client.connect.scopes = ["operator.sessions.read", "operator.cron"];
+    for (const tools of [undefined, [], ["read"], ["automations"]]) {
+      guestRole.sessions.invitedTools = tools;
+      setRuntimeConfigSnapshot(cfg);
+      const result = await resolveSessionMutationAuthorizationAsync({
+        client,
+        context,
+        method: "chat.send",
+        requestParams: scope,
+        participationRequired: true,
+      });
+      try {
+        const ceiling = result.authorization?.participationCeiling;
+        expect(ceiling).toBeDefined();
+        if (!ceiling) {
+          throw new Error("expected send invitation");
+        }
+        expect(Boolean(ceiling.personalAutomationEdits)).toBe(tools === undefined);
+        expect(participationAllowsTool(ceiling, "automations")).toBe(
+          !tools || tools.includes("automations"),
+        );
+      } finally {
+        result.authorization?.release?.();
+      }
     }
     delete guestRole.sessions.invitedTools;
     delete guestRole.sessions.maxInvitedAccess;
@@ -341,7 +316,6 @@ it("uses the owner's sandbox for opted-in participation but still requires it fo
     const stock = await authorize();
     expect(stock.error?.message).toContain("requires a sandboxed session");
     stock.authorization?.release?.();
-    // Without an invitation ceiling, a read-only caller cannot use the run error as a probe.
     client.connect.scopes = ["operator.sessions.read"];
     const probe = await resolveSessionMutationAuthorizationAsync({
       client,

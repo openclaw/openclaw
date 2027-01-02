@@ -37,7 +37,6 @@ export function runOpenAIOAuthTlsPreflight(options?: {
   return runHttpTlsPreflight(OPENAI_AUTH_PROBE_URL, options);
 }
 
-/** CLI-only repair text (doctor) for a `tls-cert` preflight failure; sign-in never shows it. */
 export function formatOpenAIOAuthTlsPreflightFix(
   result: Exclude<HttpTlsPreflightResult, { ok: true }>,
 ): string {

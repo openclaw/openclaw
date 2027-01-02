@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { CloudWorkerConfigSave } from "../../pages/cloud-workers/cloud-worker-config-save.ts";
 import { configRawForDisplay } from "./config-draft-model.ts";
 import {
   expectFeedback,
@@ -79,6 +80,36 @@ function createPersistedFailureTransport(
   return { ...server, request, responseErrors };
 }
 describe("config patch recovery", () => {
+  it("reports only this patch's failure, not the unconfirmed draft that blocks it", async () => {
+    const server = createPatchServer();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config.set" || method === "config.patch") {
+        throw new Error("Write outcome unknown");
+      }
+      return server.request(method, params);
+    });
+    const { runtimeConfig, state } = await createRecoveryCapability(request);
+    const reported = vi.fn();
+    runtimeConfig.patchForm(["count"], 2);
+
+    await expect(runtimeConfig.patch(disableFeature, reported)).resolves.toBe(false);
+    expect(reported).not.toHaveBeenCalled();
+    expectCalls(request, "config.set", 1);
+    expectCalls(request, "config.patch", 0);
+    expect(state.configForm).toMatchObject({ count: 2 });
+
+    await runtimeConfig.discardDraft();
+    await expect(runtimeConfig.patch(disableFeature, reported)).resolves.toBe(false);
+    expect(reported).toHaveBeenCalledOnce();
+    expectFeedback(state, "error", "Write outcome unknown");
+    expectCalls(request, "config.patch", 1);
+
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(reported).toHaveBeenCalledOnce();
+    expectCalls(request, "config.patch", 1);
+    expectCalls(request, "config.set", 1);
+  });
+
   it.each(["config.set", "config.patch"] as const)(
     "keeps %s saved-but-deferred feedback and revision instead of reporting saved",
     async (method) => {
@@ -165,9 +196,11 @@ describe("config patch recovery", () => {
       }
       const before = state.configSnapshot;
       response.resolve();
-      await expect(patch).resolves.toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
       expect(state.configSnapshot).toBe(before);
       expect(state).toMatchObject({ configNeedsApply: false, configRaw: '{ "count": 7 }\n' });
+      runtimeConfig.dispose();
+      await expect(patch).resolves.toBe(false);
     },
   );
   it.each([
@@ -224,7 +257,6 @@ describe("config patch recovery", () => {
       expect(state.configSnapshot?.hash).toBe("hash-2");
       expect(state.configNeedsApply).toBe(true);
       if (mode === "raw") {
-        // Whole-file raw text still omits the independently committed field.
         expect(state).toMatchObject({
           configRaw: '{ "count": 7 }\n',
           configAutoSaveStatus: "conflict",
@@ -285,6 +317,121 @@ describe("config patch recovery", () => {
       }
     },
   );
+  it.each(["present", "retired"] as const)(
+    "keeps earlier recovery when the Cloud action is %s",
+    async (presentation) => {
+      const server = createPatchServer();
+      let id = 0;
+      const notes: string[] = [];
+      const cloudSent = deferred();
+      const completeCloud = deferred();
+      const transport = configServerTransport(
+        async (frame) => {
+          if (frame.method === "config.patch") {
+            const { note } = frame.params as { note: string };
+            notes.push(note);
+            if (notes.length === 2) {
+              cloudSent.resolve();
+              await completeCloud.promise;
+            }
+            if (notes.length <= 2) {
+              return {
+                ok: false,
+                error: {
+                  code: "UNAVAILABLE",
+                  retryable: true,
+                  message: notes.length === 1 ? "Earlier outcome unknown" : "Could not start",
+                  details: notes.length === 2 ? { reason: "request-start-timeout" } : undefined,
+                },
+              };
+            }
+          }
+          return { ok: true, payload: await server.request(frame.method, frame.params) };
+        },
+        () => String(++id),
+      );
+      transport.start();
+      const request: GatewayBrowserClient["request"] = (method, params) =>
+        transport.request(method, params);
+      const { state, runtimeConfig } = await createRecoveryCapability(request);
+      await expect(
+        runtimeConfig.patchFromSnapshot(() => ({ options: disableFeature })),
+      ).resolves.toBe(false);
+      expectFeedback(state, "error", "Earlier outcome unknown");
+      let presented = true;
+      const cloud = new CloudWorkerConfigSave(() => {});
+      const notStarted = vi.fn(() => "Cloud action didn’t start");
+      const saving = cloud.save(runtimeConfig, () => true, {
+        build: () => ({ patch: { count: 2 } }),
+        note: "Cloud action",
+        canDispatch: () => true,
+        canPresent: () => presented,
+        failed: () => "Cloud save failed",
+        notStarted,
+        success: () => "Cloud saved",
+      });
+      await cloudSent.promise;
+      presented = presentation === "present";
+      completeCloud.resolve();
+      await expect(saving).resolves.toBe(false);
+      expect(notStarted).toHaveBeenCalledTimes(presented ? 1 : 0);
+      expectFeedback(state, "error", "Earlier outcome unknown");
+      await expect(runtimeConfig.retry()).resolves.toBe(true);
+      expect(notes).toEqual(["Disable feature", "Cloud action", "Disable feature"]);
+      await expectStoredConfig(server, { count: 1, enabled: false });
+    },
+  );
+
+  it("keeps a later shared retry failure in shared recovery instead of the old Cloud toast", async () => {
+    const server = createPatchServer();
+    let sequence = 0;
+    const notes: string[] = [];
+    const transport = configServerTransport(
+      async (frame) => {
+        if (frame.method === "config.patch") {
+          notes.push((frame.params as { note: string }).note);
+          if (notes.length <= 2) {
+            return {
+              ok: false,
+              error: {
+                code: "UNAVAILABLE",
+                retryable: true,
+                message: notes.length === 1 ? "Cloud outcome unknown" : "Retry could not start",
+                details: notes.length === 2 ? { reason: "request-start-timeout" } : undefined,
+              },
+            };
+          }
+        }
+        return { ok: true, payload: await server.request(frame.method, frame.params) };
+      },
+      () => String(++sequence),
+    );
+    transport.start();
+    const { state, runtimeConfig } = await createRecoveryCapability((method, params) =>
+      transport.request(method, params),
+    );
+    const cloud = new CloudWorkerConfigSave(() => {});
+    const notStarted = vi.fn(() => "Cloud action didn’t start");
+    await expect(
+      cloud.save(runtimeConfig, () => true, {
+        build: () => ({ patch: { count: 2 } }),
+        note: "Cloud action",
+        canDispatch: () => true,
+        canPresent: () => true,
+        failed: () => "Cloud save failed",
+        notStarted,
+        success: () => "Cloud saved",
+      }),
+    ).resolves.toBe(false);
+    expectFeedback(state, "error", "Cloud outcome unknown");
+    await expect(runtimeConfig.retry()).resolves.toBe(false);
+    expectFeedback(state, "error", "Retry could not start");
+    expect(notStarted).not.toHaveBeenCalled();
+    await expect(runtimeConfig.retry()).resolves.toBe(true);
+    expect(notes).toEqual(["Cloud action", "Cloud action", "Cloud action"]);
+    await expectStoredConfig(server, { count: 2 });
+  });
+
   it("clears a scalar patch conflict after refresh and a successful Workshop retry", async () => {
     const server = createPatchServer();
     const { runtimeConfig, state } = await createRecoveryCapability(server.request);
@@ -467,5 +614,188 @@ describe("config patch recovery", () => {
       config: guard === "access" ? { count: 2 } : { count: 3, selectedFrom: 7 },
     });
     expectFeedback(state, "saved", null);
+  });
+
+  it.each([
+    { raw: { enabled: false }, stored: { count: 1, enabled: false }, saved: true },
+    { raw: { count: null }, stored: {}, saved: true },
+    { raw: { enabled: false }, stored: null, saved: false },
+    { raw: { count: null }, stored: null, saved: false },
+  ])("settles lost change $raw from stored config $stored", async ({ raw, stored, saved }) => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method !== "config.patch") {
+        return server.request(method, params);
+      }
+      if (stored) {
+        await server.store.request("config.set", {
+          raw: JSON.stringify(stored),
+          baseHash: "hash-1",
+        });
+      }
+      return dropped.promise;
+    });
+    const { runtimeConfig, state, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    const result = runtimeConfig.patchFromSnapshot(() => ({ options: { raw, note: "Edit" } }));
+    void result.then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).not.toHaveBeenCalled();
+    publish(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledWith(saved);
+    expect(state.configSaveReceipts).toBe(saved ? 1 : 0);
+    expectCalls(request, "config.patch", 1);
+  });
+  it.each(["offline", "stopped"] as const)(
+    "stops waiting for a lost change when the connection ends as %s",
+    async (phase) => {
+      const server = createPatchServer();
+      const dropped = deferred<unknown>();
+      const request = vi.fn(async (method: string, params?: unknown) =>
+        method === "config.patch" ? dropped.promise : server.request(method, params),
+      );
+      const { client, runtimeConfig, publish } = await createRecoveryCapability(request);
+      const settled = vi.fn();
+      void runtimeConfig.patch(disableFeature).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+      publish(false, client, undefined, undefined, phase);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledWith(false);
+    },
+  );
+  it("confirms a lost change when only the first read after the reconnect fails", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    let reads = 0;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config.get" && ++reads === 2) {
+        throw new Error("read failed");
+      }
+      const response = await server.request(method, params);
+      return method === "config.patch" ? dropped.promise : response;
+    });
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    void runtimeConfig.patch(disableFeature).then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(settled).toHaveBeenCalledWith(true);
+    expectCalls(request, "config.patch", 1);
+  });
+  it("does not confirm a lost change from an older snapshot when the read fails", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    let reads = 0;
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "config.patch") {
+        return dropped.promise;
+      }
+      if (method === "config.get" && ++reads > 1) {
+        throw new Error("read failed");
+      }
+      return server.request(method, params);
+    });
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const result = runtimeConfig.patch({ raw: { count: 1 }, note: "Same count" });
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish(true);
+    const settled = vi.fn();
+    void result.then(settled);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled).not.toHaveBeenCalled();
+    runtimeConfig.dispose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(settled).toHaveBeenCalledWith(false);
+  });
+  it.each(["failed", "invalid"] as const)(
+    "keeps a lost removal open while reads are %s, then settles it from a valid one",
+    async (kind) => {
+      const server = createPatchServer();
+      const dropped = deferred<unknown>();
+      let broken = false;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "config.patch") {
+          return dropped.promise;
+        }
+        if (method === "config.get" && broken) {
+          if (kind === "failed") {
+            throw new Error("read failed");
+          }
+          return { config: {}, raw: "{}", hash: "hash-9", valid: false, issues: [] };
+        }
+        return server.request(method, params);
+      });
+      const { runtimeConfig, state, publish } = await createRecoveryCapability(request);
+      const settled = vi.fn();
+      void runtimeConfig.patch({ raw: { count: null }, note: "Remove" }).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      broken = true;
+      publish(true);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(settled).not.toHaveBeenCalled();
+      expect(state.configSaveReceipts).toBe(0);
+      broken = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(settled).toHaveBeenCalledWith(false);
+    },
+  );
+  it.each([
+    { name: "after the check began", waiting: true },
+    { name: "before the check began", waiting: false },
+  ])("stops waiting for a lost change when the Gateway is replaced $name", async ({ waiting }) => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) =>
+      method === "config.patch" ? dropped.promise : server.request(method, params),
+    );
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    void runtimeConfig.patch(disableFeature).then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    if (waiting) {
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+    }
+    publish(false, configHarness(request, true).client, undefined, undefined, "connecting");
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledWith(false);
+  });
+  it("does not confirm a lost change on a replacement client", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      const response = await server.request(method, params);
+      return method === "config.patch" ? dropped.promise : response;
+    });
+    const { runtimeConfig, publish } = await createRecoveryCapability(request);
+    const result = runtimeConfig.patch(disableFeature);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish(true, configHarness(request, true).client);
+    await expect(result).resolves.toBe(false);
+    expectCalls(request, "config.patch", 1);
   });
 });

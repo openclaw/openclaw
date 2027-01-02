@@ -11,16 +11,15 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { scheduleSessionMaintenance } from "./run.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { scheduleSessionMaintenance, type SessionMaintenanceRequest } from "./run.js";
 
 export const memory = {
   runMemoryFlushIfNeeded: vi.fn(async (_params: { replyOperation?: ReplyOperation }) => ({})),
-  runSessionCompactionIfNeeded: vi.fn(async () => {}),
 };
 
 beforeEach(() => {
   memory.runMemoryFlushIfNeeded.mockReset();
-  memory.runSessionCompactionIfNeeded.mockReset();
 });
 
 export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
@@ -46,7 +45,11 @@ export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
     if (!write) {
       throw new Error("Maintenance fixture source inventory is unavailable");
     }
-    const request = { ...input, sourceTarget, sourceIdentities: write.identities };
+    const request: SessionMaintenanceRequest = {
+      ...input,
+      sourceTarget,
+      sourceIdentities: write.identities,
+    };
     const schedule = (
       afterOwnerSettles?: Promise<boolean>,
       resolveGatewayContext?: () => GatewayRequestContext | undefined,
@@ -64,6 +67,23 @@ export async function setup(env: NodeJS.ProcessEnv, sessionId: string) {
   return { scope, entry, ...(await prepare()), prepare };
 }
 
+export function createOwedNotesAttempt(
+  scope: Awaited<ReturnType<typeof setup>>["scope"],
+  { followupRun: { run }, prepared }: SessionMaintenanceRequest,
+) {
+  const attempt: Partial<EmbeddedRunAttemptParams> = {
+    sessionId: scope.sessionId,
+    sessionKey: scope.sessionKey,
+    sessionTarget: scope,
+    workspaceDir: run.workspaceDir,
+    config: prepared.cfg,
+    provider: run.provider,
+    modelId: run.model,
+    timeoutMs: prepared.timeoutMs,
+  };
+  return attempt as EmbeddedRunAttemptParams;
+}
+
 export function blockFlush(onStart = () => {}) {
   const started = createDeferred();
   const release = createDeferred();
@@ -76,9 +96,6 @@ export function blockFlush(onStart = () => {}) {
   return { started: started.promise, release: release.resolve };
 }
 
-export function expectEffects(flush: number, compaction = flush) {
-  expect([
-    memory.runMemoryFlushIfNeeded.mock.calls.length,
-    memory.runSessionCompactionIfNeeded.mock.calls.length,
-  ]).toEqual([flush, compaction]);
+export function expectEffects(flush: number) {
+  expect(memory.runMemoryFlushIfNeeded).toHaveBeenCalledTimes(flush);
 }

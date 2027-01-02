@@ -28,10 +28,7 @@ import {
   recordUpdateRunPhase,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
-import {
-  loadUpdateRecovery,
-  UpdateRecoveryRequiredError,
-} from "../../infra/update-run-recovery.js";
+import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import * as stepWrites from "../../infra/update-run-write.async.js";
 import { runStep } from "../../infra/update-runner-command.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
@@ -168,7 +165,6 @@ function markedFailedUpdate(prefix: string) {
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
   vi.stubEnv(UPDATE_RUN_ID_ENV, undefined);
-  // The row shape published updaters leave after a failed post-activation schema read.
   const marked = createUpdateRun({ trigger: "cli" });
   recordUpdateRunVerification(marked.runId, {
     recovery: {
@@ -200,7 +196,6 @@ it("verifies a recorded data-at-risk mark before the next update and records the
       status: "completed",
     }),
   );
-  // History is not rewritten, and the receipt keeps a later update from checking again.
   expect(getUpdateRun(marked.runId)?.verification.recovery).toMatchObject({
     dataAtRisk: "rollback-state-unverified",
   });
@@ -227,7 +222,6 @@ it.each([
           }
         : finding === "unchecked agent leftovers"
           ? {
-              // Unverifiable, but never continued past: the update restarts the Gateway.
               status: "unverifiable",
               leftoversUnchecked: true,
               detail: "the state database is at schema 7",
@@ -249,7 +243,6 @@ it.each([
       await expect(admission).rejects.toThrow(
         `The update changed nothing. Run \`openclaw triage\` for an agent with the recorded facts, or by hand: run \`openclaw doctor --fix\` to finish the migration. ${finding === "unfinished migration" ? "Found" : "Could not verify"}: the state database is at schema 7.`,
       );
-      // The refusing run keeps the finding for the agent that triage opens.
       const [refusing] = updateRunLedger.listUpdateRuns({ limit: 1 });
       expect(refusing?.runId).not.toBe(marked.runId);
       expect(refusing?.steps).toContainEqual(
@@ -265,7 +258,6 @@ it.each([
     expect(error).toHaveBeenCalledWith(
       expect.stringContaining("The update continues; its own checks still guard activation."),
     );
-    // Unverified, so no receipt: the next repair or update checks again.
     expect(
       getUpdateRun(next.runId)?.steps.some((step) =>
         step.step.startsWith("finalize:data-at-risk-verified:"),
@@ -315,7 +307,6 @@ function pendingRecovery() {
   const env = { ...process.env };
   const run = { runId: createUpdateRun({ trigger: "cli" }, { env }).runId, env };
   const from = { root, nodePath: process.execPath, version: "1.0.0", buildId: null };
-  // This fixture owns every writer of its disposable state directory.
   const record = createRetainedUpdateRecovery(
     { runId: run.runId, from, to: { ...from, version: "2.0.0" } },
     { env },
@@ -324,17 +315,6 @@ function pendingRecovery() {
   const snapshot = () => snapshotUpdateFixtureTree(root);
   return { root, run, record, snapshot };
 }
-
-it("refuses interrupted update admission without touching SQLite when reusing its run ID", async () => {
-  const { root, run, record, snapshot } = pendingRecovery();
-  vi.stubEnv(UPDATE_RUN_ID_ENV, run.runId);
-  const before = snapshot();
-  await expect(
-    admitUpdateCommandRun({ env: process.env, opts: { dryRun: false }, root }),
-  ).rejects.toBeInstanceOf(UpdateRecoveryRequiredError);
-  expect(snapshot()).toEqual(before);
-  expect(loadUpdateRecovery(run.runId, { env: run.env })).toEqual(record);
-});
 
 it.each(["displaced", "replacement", "both", "unreadable"] as const)(
   "blocks admission when publication has no canonical DB (%s)",
@@ -413,7 +393,6 @@ it("retains a bounded redacted Doctor receipt in the terminal ledger", async () 
   expect(recorded.reason).toBe("doctor-failed");
 });
 
-// Real signals terminate a separate process; the parent never emits into Vitest.
 it.skipIf(process.platform === "win32").each([
   { signal: "SIGTERM", mode: "fresh" },
   { signal: "SIGTERM", mode: "no-run" },
@@ -546,7 +525,6 @@ it.skipIf(process.platform === "win32").each([
       if (firstSignal) {
         await firstSignal;
         expect(child.kill(signal)).toBe(true);
-        // Hold cleanup across actual repeat-signal delivery; no metadata timeout is involved.
         releaseGate = setTimeout(() => {
           if (child.connected) {
             child.send("release");

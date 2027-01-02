@@ -43,7 +43,7 @@ function resolveOpenAIImageUsage(payload: unknown) {
 
 type ResponseParams = Pick<
   Parameters<typeof postJsonRequest>[0],
-  "allowPrivateNetwork" | "ssrfPolicy" | "dispatcherPolicy"
+  "signal" | "allowPrivateNetwork" | "ssrfPolicy" | "dispatcherPolicy"
 > & {
   operation: string;
   providerUrl: string;
@@ -80,19 +80,20 @@ export async function readOpenAIImageGenerationResponse(
       maxDownloads: params.maxDownloads,
       maxBytes: params.maxBytes,
       timeoutMs,
+      signal: params.signal,
       allowPrivateNetwork: params.allowPrivateNetwork,
       ssrfPolicy: params.ssrfPolicy,
       dispatcherPolicy: params.dispatcherPolicy,
     }),
     {
       defaultMimeType: params.defaultMimeType,
+      sniffMimeType: true,
       malformedResponseError: `${params.operation} response malformed`,
     },
   );
   if (images.length === 0) {
     throw new Error(`${params.operation} response missing image data`);
   }
-  // The Images API echoes the applied quality once per response; image_generate reports it per image.
   const quality = asOptionalRecord(payload)?.quality;
   return {
     images:

@@ -24,6 +24,7 @@ import type { ConfigWriteOptions } from "../../config/io.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
+import { readPackageVersion } from "../../infra/package-json.js";
 import { comparePackageUpdateVersions } from "../../infra/package-update-utils.js";
 import { resolveRegistryUpdateChannel, type UpdateChannel } from "../../infra/update-channels.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery-types.js";
@@ -46,6 +47,7 @@ import { listPersistedBundledPluginLocationBridges } from "../../plugins/locatio
 import { isTrustedOfficialPluginInstallRecord } from "../../plugins/official-external-install-records.js";
 import { VERSION_BOUND_RUNTIME_PLUGIN_IDS } from "../../plugins/official-runtime-plugins.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
+import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import {
   withPluginLifecycleLease,
   type PluginLifecycleLeaseContext,
@@ -61,7 +63,6 @@ import { isClawHubTrustSkippedOutcome, type PluginUpdateOutcome } from "../../pl
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 import { resolvePluginCapabilityConsentCliOptions } from "../plugin-capability-consent.js";
-import { readPackageVersion } from "./shared.js";
 import { withUpdateConfigWriteAuthority } from "./update-command-config.js";
 import {
   collectPluginReloadTargets,
@@ -120,9 +121,8 @@ export async function updatePluginsAfterCoreUpdate(params: {
     }
     return invalid.result;
   }
-  // Same-run migration receipts are facts from this lease. Keep their owner
-  // continuously held from cohort planning through final index/config publication.
-  return await withPluginLifecycleLease({ assertCurrent: params.assertCurrent }, async (lease) => {
+  const leaseOptions = { ...pluginIndexWriteLeaseOptions, assertCurrent: params.assertCurrent };
+  return await withPluginLifecycleLease(leaseOptions, async (lease) => {
     const assertCurrent = () => {
       params.assertCurrent?.();
       lease.assertOwned();
@@ -158,9 +158,6 @@ export async function updatePluginsAfterCoreUpdate(params: {
       const configConflict =
         error instanceof ConfigMutationConflictError &&
         (error.retryable || error instanceof PluginFinalizationConfigConflictError);
-      // Only a cohort defers every package and record change, so only its rollback above
-      // restores the previous plugin set for a later command to retry. Channel config restored
-      // for this update is published with the records; no later run could restore it.
       const retryable =
         publication !== undefined &&
         !stage.publishing &&
@@ -179,7 +176,6 @@ export async function updatePluginsAfterCoreUpdate(params: {
           }
         : createOwedPluginStepWarning("plugin-convergence", error);
       if (!params.json) {
-        // The caller decides later whether the step is owed; this notice holds either way.
         const notice = configConflict
           ? warning.message
           : `Plugin convergence did not complete: ${warning.message}. Plugins stay on their previous versions; the next \`openclaw update\` or \`openclaw update repair\` retries it.`;
@@ -187,8 +183,6 @@ export async function updatePluginsAfterCoreUpdate(params: {
       }
       return createPostCorePluginUpdateResult({ status: "warning", warnings: [warning] });
     }
-    // The matching records are published. Cleanup failure must not remove
-    // packages underneath those records, including siblings not yet committed.
     await settlePluginInstallTransactions(transactions, "commit", undefined, assertCurrent);
     return result;
   });
@@ -358,10 +352,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
     }
   }
 
-  // Convergence checks activation before restart. Seed it from the current
-  // sync/npm records so repair cannot overwrite them with an older disk snapshot.
   const convergenceBaselineRecords = pluginConfig.plugins?.installs ?? {};
-  // Keep the observed records stable if convergence replaces them.
   const probedRecords = new Map(
     cohort.updateOutcomes.map(({ pluginId }) => {
       const record = convergenceBaselineRecords[pluginId];
@@ -427,10 +418,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
     collectPluginOutcome(outcome, "convergence");
   }
 
-  // Repair already persisted this authoritative map; the commit below must not
-  // restore the pre-convergence records and discard successful repairs.
   pluginConfig = withPluginInstallRecords(convergence.config, convergence.installRecords);
-  // Report retention only while the probed install survives convergence.
   for (const outcome of cohort.updateOutcomes) {
     const record = convergence.installRecords[outcome.pluginId];
     const probed = probedRecords.get(outcome.pluginId);
@@ -482,8 +470,6 @@ async function updatePluginsAfterCoreUpdateWithLease(
   if (pluginsChanged) {
     stage.publishing = true;
     const nextInstallRecords = pluginConfig.plugins?.installs ?? {};
-    // Old npm generations remain discoverable until final commit retires them.
-    // Same-run reference moves use updater facts, not durable-recovery absence checks.
     const appliedPluginIdMigrations = Object.fromEntries(
       Object.entries(resolvePluginInstallOwnerMigrations(cohort) ?? {}).filter(
         ([fromId, toId]) =>
@@ -507,14 +493,10 @@ async function updatePluginsAfterCoreUpdateWithLease(
         channels: structuredClone(params.restoredAuthoredChannels) as OpenClawConfig["channels"],
       };
     }
-    // Install-record and authored-channel rewrites create new config identities.
-    // Keep the same deferred generation that admitted the original source snapshot.
     setDeferredPluginMigrationConfigFacts(
       nextConfig,
       getDeferredPluginMigrationConfigFacts(params.configSnapshot.sourceConfig),
     );
-    // Installed plugin metadata can own migrations that this process has not loaded yet.
-    // Finalization runs fresh doctor plus strict validation before the update can complete.
     const guardedWriteOptions = withUpdateConfigWriteAuthority(
       params.configWriteOptions,
       params.assertCurrent,
@@ -534,8 +516,6 @@ async function updatePluginsAfterCoreUpdateWithLease(
     assertCurrent();
     await publication?.beforePublication();
     assertCurrent();
-    // Package work can outlive its planning snapshot. Refresh provenance under the
-    // config lock and retry only publication, never package installs or migrations.
     const mutationWriteOptions = { ...guardedWriteOptions };
     delete mutationWriteOptions.envSnapshotForRestore;
     delete mutationWriteOptions.includeFileHashesForWrite;

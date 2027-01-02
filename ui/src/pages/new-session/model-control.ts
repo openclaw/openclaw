@@ -1,5 +1,6 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { UserModelAccount } from "@openclaw/gateway-protocol";
+import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type {
   CyberAccessProgram,
   GatewayAgentRow,
@@ -9,15 +10,16 @@ import type {
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { findSelectableAgent } from "../../lib/agents/display.ts";
 import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-store.runtime.ts";
-import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
+import { chatModelKey, buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
   hasUnrestrictedModelCatalogSnapshot,
   invalidateModelCatalogCache,
   type ModelCatalogReadScope,
 } from "../../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
-import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
+import { peekModelCatalog, resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
@@ -30,13 +32,16 @@ import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
   NewSessionModelSelection,
+  reconcilePreference,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
+  type SavedModelPatch,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
+  isDraftModelListed,
   resolveDraftModelControls,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
@@ -60,6 +65,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   private agentId = "";
   private metadataState = createEmptyDraftModelMetadata();
   private readonly metadataReader: ModelCatalogReader;
+  private readonly recordingReader = new ModelCatalogReader(this.notify, {
+    timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  });
   metadataRead: Promise<ModelCatalogResult | undefined> | undefined;
   private metadataClient: NewSessionMetadataClient | undefined;
   private metadataScope: ModelCatalogReadScope | undefined;
@@ -132,11 +140,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               !this.draftAccount &&
               this.pendingSelectionGeneration === this.selectionGeneration
             ) {
-              if (this.initialModelPending && !result.modelSelectionPolicy?.restricted) {
-                this.resetSelection(this.initialModel);
-              } else {
-                this.restorePreference();
-              }
+              this.restorePreference();
             }
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
@@ -192,6 +196,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private clearMetadataSubscription() {
+    this.recordingReader.clear();
     this.metadataReader.clear();
     this.metadataRead = undefined;
     this.metadataScope = undefined;
@@ -290,7 +295,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   invalidate(resetSelection = false) {
-    if (!resetSelection && this.metadataClient) {
+    if (
+      !resetSelection &&
+      this.metadataClient &&
+      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length)
+    ) {
       invalidateModelCatalogCache(this.metadataClient, this.metadataScope);
     }
     this.clearDraftAccount();
@@ -335,8 +344,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.metadataIdentityId !== snapshot?.selfUser?.id ||
       (this.metadataHello && this.metadataHello !== snapshot?.hello)
     ) {
-      // Model preferences belong to the agent; an explicit account belongs to this connection.
-      // Neither its availability nor an in-flight preview can cross an identity change.
       this.draftAccount = undefined;
       this.clearMetadataSubscription();
       if (this.agentId !== normalizedAgentId) {
@@ -395,7 +402,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.notify();
       return;
     }
-    // Render passes do not retry a failed read; publication events and picker opens do.
     if (!rebound && this.metadataState.status !== "idle") {
       if (
         this.metadataState.status === "ready" &&
@@ -427,11 +433,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     });
   }
 
-  modelSelectionBlockedReason(
-    agent: GatewayAgentRow | undefined,
-    inference?: "worker",
-  ): string | undefined {
-    const runtime = this.resolveAgentRuntime({ agent, context: this.pendingContext });
+  modelSelectionBlockedReason(agent: GatewayAgentRow | undefined): string | undefined {
     return resolveDraftModelSelectionBlockedReason({
       model: this.effectiveModel,
       agentRuntime: this.agentRuntime,
@@ -441,11 +443,55 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       accountSelected: Boolean(this.draftAccount),
       accountReady: this.accountSelectionReady(),
       metadataPending: this.metadataReader.pending,
-      inference:
-        runtime?.id === "openclaw" && runtime.cloudPlacementExecutionMode === "worker-turn"
-          ? inference
-          : undefined,
     });
+  }
+
+  loadRecordingTarget() {
+    const config = this.pendingContext?.config?.current;
+    const target =
+      config?.audioRecordingsEnabled &&
+      config.uploadsEnabled &&
+      this.metadataState.recording &&
+      this.effectiveModel
+        ? parseModelCatalogRef(this.effectiveModel)
+        : undefined;
+    if (!target || !this.metadataGateway || !this.ownsMetadata()) {
+      this.recordingReader.clear();
+      return;
+    }
+    if (
+      this.recordingReader.bind(this.metadataGateway, {
+        ...this.metadataScope,
+        recordingTarget: {
+          provider: target.provider,
+          model: target.modelId,
+          ...(this.agentRuntime ? { agentRuntime: this.agentRuntime } : {}),
+        },
+      })
+    ) {
+      void this.recordingReader.read();
+    }
+  }
+
+  recording() {
+    const state = this.metadataState;
+    if (
+      !this.ownsMetadata() ||
+      !this.pendingAgent ||
+      this.initialModelPending ||
+      this.restoringPreference ||
+      state.status !== "ready" ||
+      state.retired ||
+      state.displayOnly
+    ) {
+      return undefined;
+    }
+    if (!this.effectiveModel) {
+      return state.recording;
+    }
+    return !state.recording || this.recordingReader.pending || this.recordingReader.failed
+      ? undefined
+      : this.recordingReader.snapshot.recording;
   }
 
   accessProgramForSubmission(): CyberAccessProgram | undefined {
@@ -463,8 +509,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   modelForSubmission(): string {
-    // Scope inspection also reads this intent while the submit gate waits for its preview.
-    // The account suffix never enters the plain model preferences.
     return this.draftAccount
       ? `${this.draftAccount.model}@${this.draftAccount.authProfileId}`
       : this.selected;
@@ -489,6 +533,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   private restorePreference() {
     const policy = this.metadataState.modelSelectionPolicy;
+    const linkedModel =
+      !policy?.restricted && this.initialModel === this.pendingPreference?.model
+        ? this.initialModel
+        : undefined;
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
@@ -496,15 +544,73 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: policy,
         catalog: this.catalog,
+        linkedModel,
       },
-      !this.initialModelPending &&
-        !policy?.restricted &&
-        this.modelDefaultsPolicy !== "configured" &&
-        this.modelDefaultsPolicy !== null,
+      !linkedModel && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null
+        ? this.sharedCatalog()
+        : undefined,
     );
     if (changed) {
       this.notify();
     }
+  }
+
+  private sharedCatalog() {
+    const { agentId, metadataClient, metadataScope } = this;
+    return () => {
+      if (!metadataClient || !metadataScope) {
+        return undefined;
+      }
+      const fresh = peekModelCatalog(metadataClient, metadataScope);
+      const result = fresh ?? peekModelCatalog(metadataClient, metadataScope, { allowStale: true });
+      return (
+        result && {
+          options: {
+            agent:
+              this.agentId === agentId
+                ? this.pendingAgent
+                : findSelectableAgent(
+                    this.pendingContext?.agents.state.agentsList?.agents ?? [],
+                    agentId,
+                  ),
+            defaults: this.pendingContext?.sessions.state.result?.defaults,
+            modelSelectionPolicy: result.modelSelectionPolicy,
+            catalog: result.models,
+          },
+          confirmed:
+            fresh !== undefined &&
+            !fresh.pendingProviders?.length &&
+            !fresh.modelSelectionPolicy?.restricted,
+        }
+      );
+    };
+  }
+
+  protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
+    const { selected, agentRuntime } = this;
+    const shown = this.sharedCatalog()();
+    const model =
+      (selected &&
+        shown?.confirmed &&
+        reconcilePreference({ model: selected, agentRuntime }, shown.options).model) ||
+      selected;
+    if (model && !isDraftModelListed(model, this.catalog, agentRuntime)) {
+      return () => undefined;
+    }
+    return (saved) => {
+      const savedModel = saved?.model ?? "";
+      if (!savedModel || !model) {
+        return savedModel === model ? { thinkingLevel } : undefined;
+      }
+      const sameModel = chatModelKey(savedModel) === chatModelKey(model);
+      const resolved =
+        sameModel ||
+        (shown?.confirmed &&
+          reconcilePreference({ model: savedModel, agentRuntime }, shown.options).model === model);
+      return resolved && (saved?.agentRuntime ?? "") === (agentRuntime ?? "")
+        ? { ...(sameModel ? {} : { model }), thinkingLevel }
+        : undefined;
+    };
   }
 
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
@@ -521,7 +627,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
     this.pendingSelectionGeneration = ++this.selectionGeneration;
     this.pendingPreference = { fastMode: this.fastMode };
-    // Account previews are draft-local, not the user’s persistent account preference.
     if (!restoredOnly && this.clearDraftAccount()) {
       this.load(this.pendingContext, this.agentId, true, { agent: this.pendingAgent });
     }
@@ -543,7 +648,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     if (!selection) {
       return;
     }
-    // The durable scope includes URL intent. A later choice in that same draft wins on reload.
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.pendingPreference = selection;
@@ -575,7 +679,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.restoringPreference = false;
-    const change = this.selectModelIntent(
+    const target = this.selectModelIntent(
       value,
       agentRuntime,
       {
@@ -587,10 +691,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.effectiveModel,
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
-    if (change === false) {
+    if (target === false) {
       return;
     }
-    const { target, runtimeChanged } = change;
     this.metadataState.displayOnly = false;
     if (this.draftAccount && this.draftAccount.provider !== target?.provider) {
       this.clearDraftAccount();
@@ -601,7 +704,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         model: buildQualifiedChatModelValue(target.model, target.provider),
       };
     }
-    this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
+    this.persistSelection();
     this.onDraftSelectionChange?.();
     this.notify();
   }
@@ -682,7 +785,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 }
               }
             : undefined,
-          onManage: () => options.context?.navigate("profile"),
+          navigate: options.context?.navigate,
         }),
       activeRunId: null,
       connected: snapshot?.phase === "connected",
@@ -695,7 +798,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       sending: options.sending,
       sessionKey,
       selectedSession: undefined,
-      // Drafts display the normalized program they will submit; there is no saved row to repair.
       requestedAccessProgram: this.accessProgramForSubmission(),
       selectedAgentRuntime: this.agentRuntime,
       sessionsResult: agentDefaultsAvailable ? sourceResult : null,

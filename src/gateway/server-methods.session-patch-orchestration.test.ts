@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { applySessionEntryCanonicalReplacements } from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { captureSelfSnooze } from "../sessions/session-self-snooze.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayHandlerRequest } from "./request-frame.test-support.js";
 import { sessionMutationHandlers } from "./server-methods/sessions-mutations.js";
 import * as patchEffects from "./server-methods/sessions-patch-effects.js";
 import { bindDeferredSelfSnoozePatch } from "./server-methods/sessions-patch-self-snooze.js";
@@ -31,7 +32,7 @@ const unavailableError = {
 async function patchMany(params: unknown) {
   const respond = vi.fn();
   await sessionMutationHandlers["sessions.patchMany"]!({
-    params,
+    ...gatewayHandlerRequest("sessions.patchMany", params),
     respond,
     context: patchContext(),
   } as never);
@@ -40,8 +41,8 @@ async function patchMany(params: unknown) {
 
 const success = (key: string) => ({ ok: true, key });
 const failure = (key: string, error: unknown) => ({ ok: false, key, error });
-const expectOutcomes = (respond: ReturnType<typeof vi.fn>, outcomes: unknown[]) =>
-  expect(respond.mock.calls[0]).toEqual([true, { outcomes }, undefined]);
+const expectOutcomes = (respond: ReturnType<typeof vi.fn>, outcomes: unknown[], extra = {}) =>
+  expect(respond.mock.calls[0]).toEqual([true, { outcomes, ...extra }, undefined]);
 
 async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCanonical = false) {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -63,15 +64,13 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCa
       cfg,
       key: conflictingAlias,
     });
-    const writerStarted = createDeferredCore();
-    const insertConflictingAlias = createDeferredCore();
+    const writerGate = createEnteredGate();
     const writer = applySessionEntryCanonicalReplacements({
       agentId: "main",
       sessionKeys: [conflictingAlias],
       storePath,
       update: async () => {
-        writerStarted.resolve();
-        await insertConflictingAlias.promise;
+        await writerGate.hold();
         return {
           replacements: [
             {
@@ -84,11 +83,8 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCa
         };
       },
     });
-    await withinTest(
-      awaitGateBeforeSettlement(writerStarted.promise, writer, "Writer skipped preparation"),
-      signal,
-    );
-    const preflightCompleted = createDeferredCore();
+    await writerGate.waitForEntry(writer, "Writer skipped preparation", signal);
+    const preflightCompleted = createTestCheckpoint();
     const preparePlacementValidation =
       sessionPatchPreflight.prepareSessionWorkerPlacementPatchValidation;
     using _ = vi
@@ -101,27 +97,26 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCa
         return validation;
       });
     const respond = vi.fn();
-    const request = sessionMutationHandlers[batch ? "sessions.patchMany" : "sessions.patch"]!({
-      params: batch
-        ? {
-            targets: [{ key: siblings[0]! }, { key: requestedKey }, { key: siblings[1]! }],
-            patch: { unread: false },
-          }
-        : { key: conflictingAlias, color: "purple" },
+    const method = batch ? "sessions.patchMany" : "sessions.patch";
+    const params = batch
+      ? {
+          targets: [{ key: siblings[0]! }, { key: requestedKey }, { key: siblings[1]! }],
+          patch: { unread: false },
+        }
+      : { key: conflictingAlias, color: "purple" };
+    const request = sessionMutationHandlers[method]!({
+      ...gatewayHandlerRequest(method, params),
       respond,
       context: patchContext({ getRuntimeConfig: () => cfg }),
     } as never);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          preflightCompleted.promise,
-          Promise.resolve(request),
-          "Patch settled before preparing its target",
-        ),
+      await preflightCompleted.waitBefore(
+        Promise.resolve(request),
+        "Patch settled before preparing its target",
         signal,
       );
     } finally {
-      insertConflictingAlias.resolve();
+      writerGate.release();
       await Promise.allSettled([writer, request]);
     }
     await writer;
@@ -153,6 +148,7 @@ const patchContext = (overrides: Record<string, unknown> = {}) =>
     broadcastToConnIds: vi.fn(),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
+    trackExecution: trackAsyncWork,
     ...overrides,
   }) as never;
 
@@ -210,13 +206,13 @@ describe("sessions.patchMany orchestration", () => {
       });
       const later = captureSelfSnooze(chat);
       try {
-        // Rotation alone is not a new chat. An accepted input is tested at its owner.
         await seedEntry(key, "next-transcript");
         const params = { key, snoozedUntil: Date.now() + 60_000 };
         const settle = async (address: typeof chat) => {
           const respond = vi.fn();
+          const patch = bindDeferredSelfSnoozePatch({ ...params }, address);
           await sessionMutationHandlers["sessions.patch"]!({
-            params: bindDeferredSelfSnoozePatch({ ...params }, address),
+            ...gatewayHandlerRequest("sessions.patch", patch),
             respond,
             context: patchContext(),
           } as never);
@@ -311,7 +307,10 @@ describe("sessions.patchMany orchestration", () => {
       });
       const respond = vi.fn();
       await sessionMutationHandlers["sessions.patchMany"]!({
-        params: { targets, patch: archived ? { archived: true } : { label: "Shared label" } },
+        ...gatewayHandlerRequest("sessions.patchMany", {
+          targets,
+          patch: archived ? { archived: true } : { label: "Shared label" },
+        }),
         respond,
         context: patchContext(),
         ...(archived ? { client: { connect: { scopes: ["operator.write"] } } } : {}),
@@ -332,6 +331,7 @@ describe("sessions.patchMany orchestration", () => {
         keys.map((key, index) =>
           index === failedIndex ? failure(key, { code: "INVALID_REQUEST", message }) : success(key),
         ),
+        archived ? { automationPause: { status: "skipped", reason: "requires-admin" } } : {},
       );
       for (const [index, target] of targets.entries()) {
         const entry = readEntry(target.key);

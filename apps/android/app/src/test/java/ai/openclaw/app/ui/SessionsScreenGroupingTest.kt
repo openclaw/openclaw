@@ -3,11 +3,91 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.chat.ChatSessionAgentStatus
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSessionPatch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Locale
 
 class SessionsScreenGroupingTest {
+  @Test
+  fun sessionActionsNeverChangeAnotherGateway() {
+    var gateway = "gateway-a"
+    val sent = mutableListOf<ChatSessionPatch>()
+    val actions = SessionActions(CoroutineScope(Dispatchers.Unconfined), { gateway }, { sent.add(it) })
+    val pressed = session("agent:main:dashboard:work")
+
+    actions.openMenu(pressed)
+    gateway = "gateway-b"
+    actions.commit(pressed.patch().copy(label = "Renamed"))
+    assertEquals(emptyList<ChatSessionPatch>(), sent)
+
+    actions.openMenu(pressed)
+    actions.commit(pressed.patch().copy(label = "Renamed"))
+    assertEquals(listOf(pressed.key to "Renamed"), sent.map { it.key to it.label })
+
+    sent.clear()
+    actions.setArchived(pressed, true)
+    val undo = requireNotNull(actions.undo)
+    gateway = "gateway-a"
+    actions.restoreArchived(undo)
+    assertEquals(listOf<Boolean?>(true), sent.map { it.archived })
+    assertEquals(null, actions.undo)
+  }
+
+  @Test
+  fun reservedRecallHelpersStayDiscoverableWithoutCrowdingNavigation() {
+    val nowMs = 1_800_000_000_000L
+    val ordinaryKeys =
+      listOf(
+        "agent:main:dashboard:picnic",
+        "agent:main:dashboard:active-memory:notes",
+        "agent:main:active-memory:0123456789a",
+        "agent:main:active-memory:0123456789abc0",
+        "agent:main:active-memory:0123456789ag",
+        "active-memory:0123456789ab",
+        "agent::active-memory:0123456789ab",
+        "agent:main:active-memory:0123456789ab:child",
+        "agent:main:dashboard:my-active-memory:0123456789ab",
+      )
+    val helperKeys =
+      listOf(
+        "agent:main:active-memory:0123456789ab",
+        "agent:main:dashboard:picnic:active-memory:0123456789ab",
+        " AGENT:OPS:dashboard:picnic:ACTIVE-MEMORY:ABCDEF012345 ",
+        "agent:main:subagent:worker:active-memory:0123456789ab",
+      )
+    val ordinary = ordinaryKeys.map { session(it) }
+    val helpers = helperKeys.map { session(it) }
+    val entries = ordinary + helpers
+    val current = ordinaryKeys.first()
+
+    fun keys(
+      filter: SessionFilter,
+      selected: String = current,
+      rows: List<ChatSessionEntry> = entries,
+    ) = resolveSessionBrowserEntries(rows, selected, filter, nowMs = nowMs).map { it.key }
+
+    assertEquals(ordinaryKeys, keys(SessionFilter.Recent))
+    assertEquals(ordinaryKeys.sorted(), sidebarRecentSessions(entries, current, nowMs).map { it.key })
+    for (helper in helpers) {
+      assertEquals(helper.key, ordinaryKeys + helper.key, keys(SessionFilter.Recent, helper.key))
+      assertEquals(
+        ordinaryKeys,
+        keys(SessionFilter.Recent, helper.key, ordinary + helper.copy(snoozedUntil = nowMs + 1_000)),
+      )
+    }
+    val namedHelper = helpers.first().copy(label = "Recall", displayName = "Recall", createdActorType = "human")
+    assertEquals(ordinaryKeys, keys(SessionFilter.Recent, rows = ordinary + namedHelper))
+    val archivedHelper = helpers.first().copy(archived = true)
+    assertEquals(ordinaryKeys, keys(SessionFilter.Recent, rows = ordinary + archivedHelper))
+    assertEquals(ordinaryKeys + archivedHelper.key, keys(SessionFilter.Recent, archivedHelper.key, ordinary + archivedHelper))
+  }
+
   @Test
   fun snoozedFilterSeparatesSleepingRowsUntilTheirDeadline() {
     val nowMs = 1_800_000_000_000L
@@ -23,7 +103,7 @@ class SessionsScreenGroupingTest {
       filter: SessionFilter,
       current: String = "active",
       time: Long = nowMs,
-    ) = resolveSessionBrowserEntries(entries, current, filter, recentFirst = true, nowMs = time).map { it.key }
+    ) = resolveSessionBrowserEntries(entries, current, filter, nowMs = time).map { it.key }
 
     assertEquals(listOf("active", "expired"), keys(SessionFilter.Recent))
     assertEquals(listOf("sleeping"), keys(SessionFilter.Snoozed))
@@ -33,8 +113,6 @@ class SessionsScreenGroupingTest {
     assertEquals(true, writable.nextSessionPin(sleeping, nowMs + 1_000))
     assertEquals(null, PersonalSessionPinAccess.ReadOnly.nextSessionPin(sleeping, nowMs + 1_000))
     assertEquals(false, writable.copy(savedKeys = setOf(sleeping.key)).nextSessionPin(sleeping.copy(pinned = false), nowMs))
-    assertEquals(emptyList<String>(), keys(SessionFilter.Current, current = "sleeping"))
-    assertEquals(listOf("expired"), keys(SessionFilter.Current, current = "expired"))
     assertEquals(listOf("archived"), keys(SessionFilter.Archived))
     assertEquals(listOf("active", "sleeping", "expired"), keys(SessionFilter.Recent, time = nowMs + 1_000))
     assertEquals(emptyList<String>(), keys(SessionFilter.Snoozed, time = nowMs + 1_000))
@@ -42,11 +120,17 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
-  fun snoozeMenuRequiresADurableNonArchivedNonChildUnprotectedSession() {
+  fun snoozeMenuRequiresADurableNonArchivedUnprotectedSession() {
     val eligible = session("agent:main:dashboard:work").copy(sessionId = "durable")
     assertEquals(true, canSnoozeSession(eligible))
     assertEquals(true, canSnoozeSession(eligible.copy(pinned = true, hasActiveRun = true)))
     assertEquals(true, canSnoozeSession(eligible.copy(parentSessionKey = "agent:main:main")))
+    listOf(
+      eligible.copy(key = "agent:main:subagent:child"),
+      eligible.copy(key = "subagent:child"),
+      eligible.copy(parentSessionKey = "parent"),
+      eligible.copy(spawnedBy = "parent"),
+    ).forEach { assertEquals(it.toString(), true, canSnoozeSession(it)) }
     val ineligible =
       listOf(
         eligible.copy(sessionId = null),
@@ -57,10 +141,6 @@ class SessionsScreenGroupingTest {
         eligible.copy(key = "agent:main:main"),
         eligible.copy(key = "global"),
         eligible.copy(key = "unknown"),
-        eligible.copy(key = "agent:main:subagent:child"),
-        eligible.copy(key = "subagent:child"),
-        eligible.copy(parentSessionKey = "parent"),
-        eligible.copy(spawnedBy = "parent"),
       )
     ineligible.forEach { assertEquals(it.toString(), false, canSnoozeSession(it)) }
   }
@@ -165,6 +245,44 @@ class SessionsScreenGroupingTest {
   }
 
   @Test
+  fun activityAndUnreadFiltersPutDecisionsFirstWithoutLosingChildSessions() {
+    val asking = session("child", spawnedBy = "parent").copy(updatedAtMs = 1)
+    val rows =
+      listOf(
+        session("parent").copy(updatedAtMs = 5),
+        asking,
+        session("pinned", pinned = true).copy(updatedAtMs = 2),
+        session("working", hasActiveRun = true, unread = true).copy(updatedAtMs = 4),
+        session("unread", unread = true).copy(updatedAtMs = 3),
+      )
+
+    fun keys(filter: SessionFilter) = resolveSessionBrowserEntries(rows, "", filter, needsDecision = { it == asking }).map { it.key }
+
+    assertEquals(listOf("child", "pinned", "parent", "working", "unread"), keys(SessionFilter.Recent))
+    assertEquals(listOf("child", "working"), keys(SessionFilter.Activity))
+    assertEquals(listOf("working", "unread"), keys(SessionFilter.Unread))
+    assertEquals(SessionSignal.Working, rows[3].signal())
+    assertEquals(
+      SessionBoardColumns(needsYou = listOf(asking), working = listOf(rows[3]), recent = listOf(rows[0], rows[2], rows[4])),
+      sessionBoardColumns(rows) { it == asking },
+    )
+    val sections = buildSessionTreeSections(rows, decisionKeys = setOf("child"))
+    assertEquals(listOf("parent", "child"), sections.first().entries.map { it.session.key })
+    assertEquals(1, sections.sumOf { section -> section.entries.count { it.session.key == "parent" } })
+  }
+
+  @Test
+  fun sessionTimesUseTheClockThenYesterdayAndWeekdays() {
+    val now = Instant.parse("2026-05-14T12:00:00Z").toEpochMilli()
+
+    fun label(at: String) = sessionTimeLabel(Instant.parse(at).toEpochMilli(), now, use24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US)
+
+    assertEquals("9:40", label("2026-05-14T09:40:00Z"))
+    assertEquals("Yesterday", label("2026-05-13T23:59:00Z"))
+    assertEquals("Mon", label("2026-05-11T09:00:00Z"))
+  }
+
+  @Test
   fun relativeTimeUsesCatalogBackedCompactLabels() {
     val now = 10_000_000L
 
@@ -172,50 +290,6 @@ class SessionsScreenGroupingTest {
     assertEquals("5m", relativeSessionTime(updatedAtMs = now - 5 * 60_000L, nowMs = now))
     assertEquals("3h", relativeSessionTime(updatedAtMs = now - 3 * 60 * 60_000L, nowMs = now))
     assertEquals("2d", relativeSessionTime(updatedAtMs = now - 2 * 24 * 60 * 60_000L, nowMs = now))
-  }
-
-  @Test
-  fun sessionActionTargetKeepsTheOwnerCapturedWhenTheDialogOpened() {
-    val target =
-      ChatSessionEntry(
-        key = "custom",
-        updatedAtMs = null,
-        ownerAgentId = "agent-a",
-        label = "Original",
-      ).toActionTarget("gateway-a")
-    val refreshed =
-      ChatSessionEntry(
-        key = "custom",
-        updatedAtMs = null,
-        ownerAgentId = "agent-b",
-        label = "Replacement",
-      )
-
-    assertEquals("gateway-a", target.gatewayStableId)
-    assertEquals("agent-a", target.ownerAgentId)
-    assertEquals("Original", target.label)
-    assertEquals("gateway-a:agent-a:custom", target.stateKey)
-    assertEquals(true, target.matchesGateway("gateway-a"))
-    assertEquals(false, target.matchesGateway("gateway-b"))
-    assertEquals("agent-b", refreshed.ownerAgentId)
-  }
-
-  @Test
-  fun sessionActionTargetSavedStatePreservesOwnerAndNullableLabels() {
-    val full = SessionActionTarget("gateway-a", "custom", "agent-a", "", "Display")
-    val sparse = SessionActionTarget(null, "agent:main:device", null, null, null)
-
-    assertEquals(full, sessionActionTargetFromSavedState(full.toSavedState()))
-    assertEquals(sparse, sessionActionTargetFromSavedState(sparse.toSavedState()))
-  }
-
-  @Test
-  fun sessionActionTargetSavedStateRejectsMissingIdentity() {
-    assertEquals(null, sessionActionTargetFromSavedState(emptyList()))
-    assertEquals(
-      null,
-      sessionActionTargetFromSavedState(listOf("1", "gateway-a", "", "0", "", "0", "", "0", "")),
-    )
   }
 
   @Test
@@ -394,10 +468,7 @@ class SessionsScreenGroupingTest {
       ),
       rows.single().descendantState,
     )
-    assertEquals(
-      "Needs attention · Thread failed · Current thread · Running · Unread",
-      rows.single().descendantState.presentationLabel(),
-    )
+    assertEquals(SessionSignal.Decision, rows.single().descendantState.signal)
   }
 
   @Test
