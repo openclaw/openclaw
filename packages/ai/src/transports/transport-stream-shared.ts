@@ -231,11 +231,12 @@ const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
  * double-equals delimiter seen in the leak is matched exactly.
  */
 const TOOL_CALL_FRAMING_FRAGMENT_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>|<!==/;
-const TOOL_CALL_FRAMING_FRAGMENT_GLOBAL_RE = new RegExp(TOOL_CALL_FRAMING_FRAGMENT_RE.source, "g");
 
 const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
 
-const FRAMING_OPEN_TAG_RE = /<\s*(?:arg_key|arg_value|tool_call)(?:\s|>)/g;
+// Document-order scan over open tags, close tags, and the delimiter form.
+const FRAMING_TAG_SCAN_RE =
+  /<\s*(?:arg_key|arg_value|tool_call)(?:\s|>)|<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>|<!==/g;
 
 function stringContainsFramingFragment(value: string): boolean {
   // A lone trailing close-tag suffix is the known recoverable corruption
@@ -246,25 +247,27 @@ function stringContainsFramingFragment(value: string): boolean {
   if (!TOOL_CALL_FRAMING_FRAGMENT_RE.test(candidate)) {
     return false;
   }
-  // A close tag with a matching open tag anywhere in the value is paired literal markup
-  // (e.g. a write payload quoting <arg_value>hello</arg_value>),
-  // not leakage; only unpaired close tags or bare delimiters reject.
-  const opens = new Map<string, number>();
-  for (const open of candidate.matchAll(FRAMING_OPEN_TAG_RE)) {
-    const name = open[0].slice(1).replace(/\s|>/g, "");
-    opens.set(name, (opens.get(name) ?? 0) + 1);
-  }
-  for (const match of candidate.matchAll(TOOL_CALL_FRAMING_FRAGMENT_GLOBAL_RE)) {
+  // A close tag is paired literal markup only when a matching open tag
+  // PRECEDES it in the same value (e.g. a write payload quoting
+  // <arg_value>hello</arg_value>); a later opener cannot excuse an
+  // earlier close, which is the leak shape. Scan in document order, spending
+  // each close against opens seen so far.
+  const remaining = new Map<string, number>();
+  for (const match of candidate.matchAll(FRAMING_TAG_SCAN_RE)) {
     const fragment = match[0];
-    if (!fragment.startsWith("</")) {
+    if (fragment.startsWith("</")) {
+      const name = fragment.slice(2).replace(/\s|>/g, "");
+      if ((remaining.get(name) ?? 0) <= 0) {
+        return true; // unpaired close tag: leaked framing
+      }
+      remaining.set(name, (remaining.get(name) ?? 0) - 1);
+      continue;
+    }
+    if (fragment.startsWith("<!")) {
       return true; // bare delimiter form (e.g. the observed double-equals)
     }
-    const name = fragment.slice(2).replace(/\s|>/g, "");
-    const remaining = opens.get(name) ?? 0;
-    if (remaining <= 0) {
-      return true; // unpaired close tag: leaked framing
-    }
-    opens.set(name, remaining - 1);
+    const name = fragment.slice(1).replace(/\s|>/g, "");
+    remaining.set(name, (remaining.get(name) ?? 0) + 1);
   }
   return false;
 }
@@ -339,22 +342,16 @@ function repairTerminalToolCallArguments(value: string): Record<string, unknown>
 export function parseTerminalToolCallArguments(
   value: unknown,
   errorMessage = MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE,
-  options?: { repairStringLiterals?: boolean; rejectFramingFragments?: boolean },
+  options?: { repairStringLiterals?: boolean },
 ): Record<string, unknown> {
   const parsed = parseJsonObjectPreservingUnsafeIntegers(value);
   if (parsed) {
-    if (options?.rejectFramingFragments === true) {
-      assertNoLeakedFramingFragments(parsed, typeof value === "string" ? value : undefined, false);
-    }
     return parsed;
   }
   const repairStringLiterals = options?.repairStringLiterals === true && typeof value === "string";
   if (repairStringLiterals) {
     const repaired = repairTerminalToolCallArguments(value);
     if (repaired) {
-      if (options?.rejectFramingFragments === true) {
-        assertNoLeakedFramingFragments(repaired, value, true);
-      }
       return repaired;
     }
   }
@@ -362,11 +359,44 @@ export function parseTerminalToolCallArguments(
   throw malformedTerminalArgumentsError(text, repairStringLiterals, errorMessage);
 }
 
+/**
+ * Chat-completions-only framing guard. Private to the route that owns the GLM
+ * leak (issue #238596): bundled providers keep the generic JSON validation API
+ * and cannot opt into this model-specific text policy through shared helpers.
+ */
+export function parseTerminalToolCallArgumentsWithFramingGuard(
+  value: unknown,
+  errorMessage = MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE,
+): Record<string, unknown> {
+  const parsed = parseTerminalToolCallArguments(value, errorMessage);
+  assertNoLeakedFramingFragments(parsed, typeof value === "string" ? value : undefined, false);
+  return parsed;
+}
+
+/**
+ * Guarded batch finalizer: framing-rejects every confirmed call in the sibling
+ * set. Same contract as finalizeTerminalToolCallArguments with the guard on.
+ */
+export function finalizeTerminalToolCallArgumentsWithFramingGuard<
+  T extends { arguments: Record<string, unknown> },
+>(calls: readonly T[], readArguments: (call: T) => unknown, errorMessage?: string): void {
+  const validated = calls.map(
+    (call) =>
+      [
+        call,
+        parseTerminalToolCallArgumentsWithFramingGuard(readArguments(call), errorMessage),
+      ] as const,
+  );
+  for (const [call, argumentsValue] of validated) {
+    call.arguments = argumentsValue;
+  }
+}
+
 export function finalizeTerminalToolCallArguments<T extends { arguments: Record<string, unknown> }>(
   calls: readonly T[],
   readArguments: (call: T) => unknown,
   errorMessage?: string,
-  options?: { repairStringLiterals?: boolean; rejectFramingFragments?: boolean },
+  options?: { repairStringLiterals?: boolean },
 ): void {
   const validated = calls.map(
     (call) =>

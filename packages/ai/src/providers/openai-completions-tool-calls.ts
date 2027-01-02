@@ -5,6 +5,7 @@ import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
 import {
   finalizeTerminalToolCallArguments,
+  finalizeTerminalToolCallArgumentsWithFramingGuard,
   parseTerminalToolCallArguments,
 } from "../transports/transport-stream-shared.js";
 import type { AssistantMessage, ToolCall } from "../types.js";
@@ -365,9 +366,7 @@ export function finalizeOpenAICompletionsToolCalls(
     return;
   }
   try {
-    finalizeTerminalToolCallArguments(toolCalls, (call) => call.partialJson, undefined, {
-      rejectFramingFragments: true,
-    });
+    finalizeTerminalToolCallArgumentsWithFramingGuard(toolCalls, (call) => call.partialJson);
   } catch (error) {
     rejectToolCalls();
     // Preserve the coded diagnostics the shared rejection carries so the
