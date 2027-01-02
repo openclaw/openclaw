@@ -395,6 +395,7 @@ export async function executeQueuedChatCommand(
       }
       return "continue";
     }
+    resetTarget.sessionId ??= host.currentSessionId ?? undefined;
     const result = await sendAsChatMessage(resetTarget);
     if (result === "continue" && isChatResetCommand(item.text)) {
       releaseLaterPositions();

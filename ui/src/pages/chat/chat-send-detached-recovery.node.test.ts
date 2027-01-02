@@ -19,39 +19,38 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
 });
 
-it.each(["known", "learned", "refused"])("holds a timed-out reset (%s)", async (mode) => {
+it.each(["known", "learned", "late", "refused"])("holds a timed-out reset (%s)", async (mode) => {
   const client = createClient({ clientName: "openclaw-control-ui" });
-  const currentSessionId = mode === "learned" ? undefined : "base";
-  const host = makeChatHost({ client, chatMessage: "/reset", currentSessionId });
+  const settings = Promise.withResolvers<boolean>();
+  const host = makeChatHost({ client, pendingSettingsPatches: { "agent:main": settings.promise } });
+  host.currentSessionId = mode === "known" || mode === "refused" ? "base" : undefined;
   host.confirmConversationReset = vi.fn(async () => {
-    host.currentSessionId = mode === "refused" ? "replacement" : "base";
+    host.currentSessionId = mode === "late" ? undefined : mode === "refused" ? "other" : "base";
     return true;
   });
-  const { ws, connectFrame } = await startConnect(client);
-  const auth = { ...host.hello?.auth, recoveryScope: "test" };
-  ws.emitMessage(gatewaySuccessFrame(connectFrame.id, { ...host.hello, auth }));
+  const { ws, connectFrame: hello } = await startConnect(client);
+  ws.emitMessage(gatewaySuccessFrame(hello.id, { ...host.hello, auth: { recoveryScope: "test" } }));
   await vi.advanceTimersByTimeAsync(0);
-  const ticks = setInterval(() => ws.emitMessage({ type: "event", event: "tick" }), 4_000);
-  const sending = handleSendChat(host);
-  await vi.dynamicImportSettled();
+  setInterval(() => ws.emitMessage({ type: "event", event: "tick" }), 4_000);
+  const sending = handleSendChat(host, "/reset");
+  await vi.waitFor(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+  host.currentSessionId = mode === "late" ? "base" : "other";
+  settings.resolve(true);
+  await vi.advanceTimersByTimeAsync(GATEWAY_STARTUP_ADMISSION_WAIT_MS - 1);
   const sends = () => ws.sent.map((s) => JSON.parse(s)).filter((f) => f.method === "chat.send");
   const [first] = sends();
-  expect(first.params).toMatchObject({ message: "/reset", expectedSessionId: "base" });
-  await vi.advanceTimersByTimeAsync(GATEWAY_STARTUP_ADMISSION_WAIT_MS - 1);
   void (mode === "refused" && ws.emitMessage(startupAdmissionResponse(first, false)));
   await Promise.all([sending, vi.advanceTimersByTimeAsync(2_001)]);
   await resumeStoredChatOutboxes(host);
   expect(host.chatQueue).toMatchObject([{ sendAttempts: 1, sendState: "held", sessionId: "base" }]);
   expect(host.chatQueue[0]?.sendError).toMatch(/reset may have completed.*Check the conversation/);
   expect(host.confirmConversationReset).toHaveBeenCalledOnce();
-  expect(sends()).toHaveLength(1);
+  expect(sends()).toMatchObject([{ params: { message: "/reset", expectedSessionId: "base" } }]);
   vi.spyOn(ws, "send").mockImplementation((data) => ws.sent.push(data));
   const retry = retryQueuedChatMessage(host, host.chatQueue[0]!.id, { source: "user" });
   await vi.dynamicImportSettled();
   await vi.advanceTimersByTimeAsync(80_000);
-  clearInterval(ticks);
-  expect(ws.lastClose).toBeNull();
-  expect(JSON.parse(ws.sent.at(-1)!).method).toBe("health.ping");
+  expect([ws.lastClose, JSON.parse(ws.sent.at(-1)!).method]).toEqual([null, "health.ping"]);
   expect(sends().map((f) => f.params)).toEqual([first.params, first.params]);
   ws.emitMessage(gatewaySuccessFrame(sends()[1].id, { runId: first.params.idempotencyKey }));
   await retry;
