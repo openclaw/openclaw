@@ -108,6 +108,24 @@ extension OpenClawChatViewModel {
         self.composerDraftKey ?? self.composerSessionKey(for: self.sessionKey)
     }
 
+    var provisionalComposerKey: String? {
+        guard self.composerDraftKey == nil, self.durableComposerDraftKey == nil else { return nil }
+        return self.visibleComposerKey
+    }
+
+    func rekeyRejectedVideoTiles(from previousKey: String?, to destination: String? = nil) {
+        let key = destination ?? self.visibleComposerKey
+        guard let previousKey, key != previousKey,
+              let tiles = self.rejectedVideoTilesByDraft.removeValue(forKey: previousKey)
+        else { return }
+        self.rejectedVideoTilesByDraft[key, default: []].append(contentsOf: tiles)
+    }
+
+    public func copyRejectedVideoTiles(to replacement: OpenClawChatViewModel, keepsVisibleDraft: Bool) {
+        replacement.rejectedVideoTilesByDraft = self.rejectedVideoTilesByDraft
+        if keepsVisibleDraft { replacement.rekeyRejectedVideoTiles(from: self.visibleComposerKey) }
+    }
+
     /// Tail of the installation-wide draft write chain.
     var composerDraftWrites: Task<Void, Never>? {
         self.composerDraftStore?.databases.composerDraftWrites.tail

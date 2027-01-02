@@ -147,8 +147,8 @@ final class IOSChatViewModelOwner {
             return
         }
         let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
-        let previousPresentation = self.isCurrent(appModel: appModel) && (controlUIInputs != nil || verifiedOffline)
-            ? self.viewModel : nil
+        let sameOwner = self.isCurrent(appModel: appModel) ? self.viewModel : nil
+        let previousPresentation = controlUIInputs != nil || verifiedOffline ? sameOwner : nil
         let carriesDraft = previousPresentation?.sessionKey == appModel.chatSessionKey &&
             previousPresentation?.canCarryNewChatDraft == true
         guard carriesDraft || self.viewModel?.isAttachmentOwnerPinned != true else { return }
@@ -208,6 +208,7 @@ final class IOSChatViewModelOwner {
             viewModel.inheritNewChatDraft(from: previousPresentation)
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
+        sameOwner?.copyRejectedVideoTiles(to: viewModel, keepsVisibleDraft: isDefaultAgentHydration)
         viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
         appModel.handOpenedMessage(to: viewModel)
         viewModel.agentPresentation = appModel.chatAgentPresentation()

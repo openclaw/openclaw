@@ -8,6 +8,7 @@ import PhotosUI
 
 private struct OpenClawVideoTransfer: Sendable, Transferable {
     let url: URL
+    let sourceFileName: String
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(contentType: .movie) { video in
@@ -18,7 +19,7 @@ private struct OpenClawVideoTransfer: Sendable, Transferable {
                 .appendingPathComponent("openclaw-picker-video-\(UUID().uuidString)")
                 .appendingPathExtension(fileExtension.isEmpty ? "mov" : fileExtension)
             try FileManager.default.copyItem(at: received.file, to: destination)
-            return OpenClawVideoTransfer(url: destination)
+            return OpenClawVideoTransfer(url: destination, sourceFileName: received.file.lastPathComponent)
         }
     }
 }
@@ -50,6 +51,7 @@ struct OpenClawPhotosPick {
                     url: transfer.url,
                     fileName: "\(self.baseName).\(metadata.fileExtension)",
                     mimeType: metadata.mimeType,
+                    sourceFileName: transfer.sourceFileName,
                     expectedSession: owner.session,
                     preparation: self.preparation)
             } else {

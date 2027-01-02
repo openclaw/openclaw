@@ -434,6 +434,7 @@ extension OpenClawChatViewModel {
         let nextKey = self.composerSessionKey(for: nextSessionKey, agentID: agentID)
         if nextKey != currentKey { self.leaveSuggestionDraftSource(currentKey) }
         if newChat?.composer != nil {
+            self.rekeyRejectedVideoTiles(from: currentKey, to: nextKey)
             self.resetComposerDraftBinding()
         } else if self.composerDraftKey != nil {
             self.unbindComposerDraft()
@@ -459,6 +460,7 @@ extension OpenClawChatViewModel {
                 ]
             }
         }
+        self.preparingAttachments.removeAll { $0.isRejectedVideo }
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
         self.savedReplyTargetsBySession[currentKey] = self.replyTarget
