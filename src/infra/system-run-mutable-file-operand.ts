@@ -70,8 +70,6 @@ const RUBY_VALUE_OPTIONS = new Set([
   "--enable",
   "--disable",
 ]);
-const RUBY_STANDALONE_OPTION =
-  /^-(?:[acdlnpsUvw]+|W(?:[012]|:[\w-]+)?|E.+|-(?:debug|verbose|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+))$/u;
 const NODE_V8_INLINE_LIMITS = new Set([
   "--initial-heap-size",
   "--initial-old-space-size",
@@ -183,6 +181,7 @@ const NODE_BARE_FLAGS = new Set([
 ]);
 const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-abortcontroller",
+  "--experimental-dtls",
   "--experimental-fetch",
   "--experimental-global-customevent",
   "--experimental-global-webcrypto",
@@ -191,6 +190,7 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-report",
   "--experimental-test-snapshots",
   "--experimental-top-level-await",
+  "--experimental-wasi-unstable-preview1",
   "--experimental-wasm-modules",
   "--experimental-worker",
   "--napi-modules",
@@ -221,6 +221,7 @@ const NODE_RUNTIME_FLAGS = new Set([
     "experimental-addon-modules",
     "experimental-detect-module",
     "experimental-eventsource",
+    "experimental-ffi",
     "experimental-global-navigator",
     "experimental-import-meta-resolve",
     "experimental-import-text",
@@ -251,6 +252,7 @@ const NODE_RUNTIME_FLAGS = new Set([
     "frozen-intrinsics",
     "global-search-paths",
     "heap-prof",
+    "insecure-http-parser",
     "inspect",
     "inspect-brk",
     "inspect-brk-node",
@@ -455,7 +457,7 @@ function resolveOptionFilteredPositionalIndex(params: {
   argv: string[];
   startIndex: number;
   optionsWithValue?: ReadonlySet<string>;
-  standaloneOption?: RegExp;
+  standaloneOption?: (token: string) => boolean;
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
@@ -473,7 +475,7 @@ function resolveOptionFilteredPositionalIndex(params: {
     if (token.startsWith("-")) {
       if (!token.includes("=") && params.optionsWithValue?.has(token)) {
         i += 1;
-      } else if (params.standaloneOption && !params.standaloneOption.test(token)) {
+      } else if (params.standaloneOption && !params.standaloneOption(token)) {
         return null;
       }
       continue;
@@ -481,6 +483,17 @@ function resolveOptionFilteredPositionalIndex(params: {
     return i;
   }
   return null;
+}
+
+function isRubyStandaloneOption(token: string): boolean {
+  return (
+    /^-(?:[acdlnpsUvw]+|W(?:[012]|:[\w-]+)?|E.+)$/u.test(token) ||
+    /^--(?:debug|verbose|[ry]?jit|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+)$/u.test(
+      token,
+    ) ||
+    /^--yjit-(?:disable|code-gc|stats(?:=quiet)?)$/u.test(token) ||
+    /^--yjit-(?:(?:call|cold)-threshold|(?:exec-)?mem-size)=\d+$/u.test(token)
+  );
 }
 
 function readNodeOptions(argv: string[], inspectStart?: number) {
@@ -783,7 +796,7 @@ async function resolveMutableFileOperandIndex(
       argv: unwrapped.argv,
       startIndex: 1,
       optionsWithValue: RUBY_VALUE_OPTIONS,
-      standaloneOption: RUBY_STANDALONE_OPTION,
+      standaloneOption: isRubyStandaloneOption,
     });
     if (index !== null) {
       return unwrapped.baseIndex + index;
