@@ -12,9 +12,6 @@ const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
 const SettingsFeedback = lazy(() => import("./settings-sidebar-shell.tsx"), {
   export: "ShellSettingsFeedback",
 });
-const SettingsTargetArrival = lazy(() => import("../lib/reactive/settings-target-arrival.ts"), {
-  export: "SettingsTargetArrival",
-});
 export type SettingsSidebarFallbackProps = Pick<
   SettingsSidebarProps,
   | "presentation"
@@ -36,16 +33,6 @@ export function LazySettingsFeedback(
     <Errored fallback={null}>
       <Loading fallback={null}>
         <SettingsFeedback host={props.host} />
-      </Loading>
-    </Errored>
-  );
-}
-
-export function LazySettingsTargetArrival(props: Parameters<typeof SettingsTargetArrival>[0]) {
-  return (
-    <Errored fallback={null}>
-      <Loading fallback={null}>
-        <SettingsTargetArrival router={props.router} host={props.host} />
       </Loading>
     </Errored>
   );

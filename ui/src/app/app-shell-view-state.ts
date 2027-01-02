@@ -462,7 +462,7 @@ export function readShellView(host: ShellViewHost) {
     nativeEmbed,
     embedSettings,
     settingsTakeover,
-    embedSettingsTargets: settingsPage && nativeEmbed,
+    settingsPage,
     onboarding,
     get navDrawerOpen() {
       return navDrawerOpen();

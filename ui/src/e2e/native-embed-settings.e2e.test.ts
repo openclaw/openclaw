@@ -144,6 +144,10 @@ suite.define(() => {
     const row = page.locator('[id="device.app.notificationsEnabled"]');
     await expect.poll(() => row.getAttribute("data-settings-arrival"), { timeout: 5000 }).toBe("");
     expect(await row.evaluate((element) => element === document.activeElement)).toBe(true);
+    await page
+      .locator(".native-embed-header openclaw-settings-save-indicator")
+      .waitFor({ state: "attached" });
+    expect(await page.locator("openclaw-settings-save-indicator").count()).toBe(1);
   });
 
   for (const destination of [
