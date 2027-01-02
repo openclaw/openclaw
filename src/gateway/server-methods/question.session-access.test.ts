@@ -239,9 +239,10 @@ it.each([
         name,
       );
     const admin: GatewayClient = {
+      ...f.owner,
       connect: {
-        ...adminRequestClient.connect,
-        scopes: ["operator.admin", "operator.questions", "operator.sessions.read"],
+        ...f.owner.connect,
+        scopes: [...(f.owner.connect.scopes ?? []), "operator.admin"],
       },
     };
     const peers = [
