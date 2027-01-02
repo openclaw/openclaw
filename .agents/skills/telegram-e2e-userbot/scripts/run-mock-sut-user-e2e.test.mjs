@@ -103,12 +103,7 @@ function exited(child) {
 
 function withinTest(work, signal) {
   return new Promise((resolve, reject) => {
-    const abort = () =>
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new Error("Telegram test interrupted", { cause: signal.reason }),
-      );
+    const abort = () => reject(new Error("Telegram test interrupted", { cause: signal.reason }));
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) {
       abort();
