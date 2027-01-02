@@ -297,6 +297,45 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
       expect(patches()).toHaveLength(1);
     },
   );
+
+  async function loseSave() {
+    const held = createDeferred<never>();
+    const opened = await openTelegram({ patch: () => held.promise });
+    await choose(opened.page, "DM policy", "Pairing");
+    findButton(opened.page, ".channels-detail .btn.primary").click();
+    await waitForSolid(() => expect(opened.patches()).toHaveLength(1));
+    opened.gateway.emit({ phase: "reconnecting" });
+    held.reject(new Error("gateway closed"));
+    await settle();
+    return opened;
+  }
+
+  it("claims nothing about a lost Save while offline and confirms it after reconnecting", async () => {
+    const { page, gateway, source, setFile } = await loseSave();
+    await setFile(telegram({ ...before.channels.telegram, dmPolicy: "pairing" }), "h1");
+    gateway.emit({ phase: "offline" });
+    await waitForSolid(() =>
+      expect(
+        source.runtimeConfig.state.connected || page.querySelector(".btn.primary"),
+      ).toBeTruthy(),
+    );
+    await settle();
+    expect(alertText(page)).toBe("Disconnected while saving. Reconnect to check your changes.");
+    gateway.emit({ phase: "connected" });
+    await waitForSolid(() =>
+      expect(text(page, ".channels-detail__footer .channels-detail__status")).toBe("Saved"),
+    );
+    expect(alertText(page)).toBeNull();
+  });
+
+  it("shows nothing about a lost Save whose edits were discarded meanwhile", async () => {
+    const { page, gateway, source } = await loseSave();
+    source.channels.discardConfigEdits("telegram");
+    await settle();
+    gateway.emit({ phase: "connected" });
+    await waitForSolid(() => expect(source.runtimeConfig.state.configSnapshot?.hash).toBe("h0"));
+    await waitForSolid(() => expect(alertText(page)).toBeNull());
+  });
 });
 
 describe("ChannelsPage channel links", () => {
