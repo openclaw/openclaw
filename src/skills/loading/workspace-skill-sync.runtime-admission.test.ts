@@ -544,7 +544,7 @@ it.each(["cold", "document", "directory"] as const)(
       executable: "/bin/node",
     });
     expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
-    expect(probe).toHaveBeenCalledTimes(2);
+    expect(probe).toHaveBeenCalledTimes(3);
   },
 );
 
@@ -791,6 +791,8 @@ it.each(
 );
 
 it.skipIf(process.platform === "win32").each([
+  ["docker", "ro", true],
+  ["podman", "none", false],
   ["openshell", "rw", false],
   ["openshell", "none", true],
   ["ssh", "rw", true],
@@ -824,8 +826,9 @@ it.skipIf(process.platform === "win32").each([
     const publish = vi
       .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
       .mockResolvedValue("verified");
-    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
-      const ready = available && String(stdin).includes("for name in python3 python");
+    const mounted = id === "docker" || id === "podman";
+    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ script, stdin }) => {
+      const ready = available && String(stdin ?? script).includes("for name in python3 python");
       return {
         code: ready ? 0 : 3,
         stdout: Buffer.from(ready ? "ready" : ""),
@@ -835,11 +838,18 @@ it.skipIf(process.platform === "win32").each([
     const start = vi
       .fn<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["prepare"]>()
       .mockResolvedValue(undefined);
+    if (mounted) {
+      runtimeAdmission.bindSandboxSkillRuntimeOwner(backend, { runRuntimeProbe: runCommand });
+    }
     const complete = async () =>
-      (await prepare()).completeSkillRuntime!({
-        ...backend,
-        skillRuntimeTransport: { prepare: start, runCommand, publish },
-      });
+      (await prepare()).completeSkillRuntime!(
+        mounted
+          ? backend
+          : {
+              ...backend,
+              skillRuntimeTransport: { prepare: start, runCommand, publish },
+            },
+      );
     const render = (selected: Awaited<ReturnType<typeof complete>>) =>
       resolveRuntimeSkillsPrompt({
         sandbox: {
@@ -881,7 +891,14 @@ it.skipIf(process.platform === "win32").each([
       expect(selected.skillsSelectionBound).toBe(true);
       const usage = selected.skillUsagePaths?.find((row) => row.skillName === "model-usage");
       expect(usage?.sourceRevision).toBe(record.revision);
-      const { destination, files, signal } = publish.mock.calls[0]![0];
+      const folder = path.dirname(usage!.readPath);
+      const { destination, files, signal } = mounted
+        ? {
+            destination: path.basename(folder),
+            files: prepareSkillBundle(await readSkillBundleTree(folder)).files,
+            signal: runCommand.mock.calls[0]![0].signal,
+          }
+        : publish.mock.calls[0]![0];
       expect(usage?.readPath).toBe(path.join(f.target, "skills", destination, "SKILL.md"));
       expect(files.some((file) => file.path === "scripts/model_usage.py")).toBe(true);
       const guide = files.find((file) => file.path === "SKILL.md")!;
@@ -889,7 +906,13 @@ it.skipIf(process.platform === "win32").each([
         'python3 -I -B "{baseDir}/scripts/model_usage.py"',
       );
       expect(runCommand.mock.calls.length).toBeGreaterThanOrEqual(2);
-      expect(start).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledTimes(mounted ? 0 : 2);
+      if (mounted) {
+        expect(publish).not.toHaveBeenCalled();
+        await expect(
+          fs.access(path.join(f.workspace, "skills", "model-usage")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      }
       expect(start.mock.calls.every(([value]) => value === signal)).toBe(true);
       expect(runCommand.mock.calls.every(([options]) => options.signal === signal)).toBe(true);
       const prompt = await render(selected);
@@ -1047,6 +1070,156 @@ it.each(
     expect(publish.mock.calls.at(-1)![0].destination).toBe(rejected.destination);
   },
 );
+it.each(
+  ["mounted", "remote"].flatMap((target) =>
+    ["python", "node"].flatMap((selected) =>
+      ["discovery", "verification", "cancel"].map((phase) => ({ target, selected, phase })),
+    ),
+  ),
+)(
+  "checks the selected $selected report before $target discovery ($phase)",
+  async ({ target, selected, phase }) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    if (selected === "python") {
+      await seedReleased(f);
+    }
+    const remote = target === "remote";
+    const backend = guest();
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const publish = vi
+      .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+      .mockResolvedValue("verified");
+    const probes: string[] = [];
+    let testing = false;
+    const probe = vi.fn<SandboxBackendHandle["runShellCommand"]>(
+      async ({ script, stdin, signal }) => {
+        const input = String(stdin ?? script);
+        const python = input.includes("for name in python3 python");
+        const discovery = input.includes("for name in node bun");
+        if (testing) {
+          probes.push(python ? "python" : discovery ? "search" : "node");
+          if (phase === "cancel" && discovery) {
+            caller.abort(new Error("user stopped sync"));
+          } else if (
+            (phase === "verification" && !discovery) ||
+            (phase === "discovery" && discovery)
+          ) {
+            deadline.abort(new DOMException("admission expired", "TimeoutError"));
+          }
+          signal?.throwIfAborted();
+        }
+        if (python) {
+          return { code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) };
+        }
+        return selected === "node"
+          ? installedNodeProbe()
+          : { code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      },
+    );
+    if (remote) {
+      f.selection.backend = {
+        ...backend,
+        id: "openshell",
+        skillRuntimeTransport: { prepare: async () => {}, runCommand: probe, publish },
+      };
+    } else {
+      runtimeAdmission.bindSandboxSkillRuntimeOwner(backend, { runRuntimeProbe: probe });
+      f.selection.backend = backend;
+    }
+    const sync = () => {
+      const options = f.syncOptions();
+      return syncWorkspaceSkills({
+        ...options,
+        readOnlyTarget: !remote,
+        sandboxRuntime: { ...options.sandboxRuntime, signal: caller.signal },
+      });
+    };
+    const [working] = await sync();
+    expect(working).toBeDefined();
+    publish.mockClear();
+    testing = true;
+    const budget = vi.spyOn(runtimeAdmission, "createSkillRuntimeBudget").mockReturnValueOnce({
+      signal: AbortSignal.any([caller.signal, deadline.signal]),
+      timeoutMs: 30_000,
+    });
+    if (phase === "cancel") {
+      await expect(sync()).rejects.toThrow("user stopped sync");
+    } else {
+      expect(await sync()).toEqual(phase === "verification" ? [] : [working]);
+    }
+    expect(budget).toHaveBeenCalledTimes(1);
+    expect(probes).toEqual(phase === "verification" ? [selected] : [selected, "search"]);
+    expect(publish).toHaveBeenCalledTimes(remote && phase !== "verification" ? 1 : 0);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    const destination = path.basename(path.dirname(working!.readPath));
+    expect(manifest.runtime.selections).toMatchObject([
+      { destination: phase === "verification" ? null : destination },
+    ]);
+    if (phase !== "cancel") {
+      f.selection.backend = undefined;
+      expect(await sync()).toEqual(phase === "verification" ? [] : [working]);
+    }
+  },
+);
+
+it("relocates a released Python report after interrupted guest uploads without reclaiming occupied paths", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const released = await seedReleased(f);
+  const preserved = new Map<string, string>();
+  let restored = false;
+  const publish = vi.fn<
+    NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>
+  >(async ({ destination }) => {
+    if (preserved.has(destination)) return "occupied";
+    if (!restored) {
+      preserved.set(destination, "partial");
+      throw new Error("upload interrupted after directory creation");
+    }
+    return "verified";
+  });
+  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+    const available = String(stdin).includes("for name in python3 python");
+    return {
+      code: available ? 0 : 3,
+      stdout: Buffer.from(available ? "ready" : ""),
+      stderr: Buffer.alloc(0),
+    };
+  });
+  const backend = {
+    ...guest("managed-guest"),
+    id: "openshell",
+    skillRuntimeTransport: { prepare: async () => {}, runCommand, publish },
+  };
+  const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
+  f.selection.backend = backend;
+  expect(await sync()).toEqual([]);
+  const first = publish.mock.calls[0]![0];
+  expect(await sync()).toEqual([]);
+  expect(preserved.size).toBe(2);
+  restored = true;
+  f.pending.mockClear();
+  const [usage] = await sync();
+  const last = publish.mock.calls.at(-1)![0];
+  expect(last.files).toEqual(first.files);
+  expect(last.files.map((file) => file.path)).toContain("helper.py");
+  expect(preserved.has(last.destination)).toBe(false);
+  expect(usage).toMatchObject({
+    readPath: path.join(f.target, "skills", last.destination, "SKILL.md"),
+    sourceRevision: released.revision,
+  });
+  expect(await fs.readFile(usage!.readPath)).toEqual(await fs.readFile(released.readPath));
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(await sync()).toEqual([usage]);
+  expect(publish.mock.calls.at(-1)![0].destination).toBe(last.destination);
+  f.selection.backend = undefined;
+  expect(await sync()).toEqual([usage]);
+  expect([...preserved.values()]).toEqual(["partial", "partial"]);
+});
 
 it("keeps a released remote helper until the guest can run the replacement", async () => {
   const f = await createFixture();
@@ -1112,7 +1285,8 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   expect(recovered?.sourceRevision).toBe(current!.sourceRevision);
   expect(publish.mock.calls.at(-2)![0].destination).toBe(delivered.destination);
   const relocated = publish.mock.calls.at(-1)![0];
-  expect(relocated.destination).toBe(`${delivered.destination}-2`);
+  expect(relocated.destination.startsWith(delivered.destination + "-")).toBe(true);
+  expect(relocated.destination.slice(delivered.destination.length + 1)).toMatch(/^[a-f0-9-]{36}$/u);
   expect(recovered!.readPath).toBe(
     path.join(f.target, "skills", relocated.destination, "SKILL.md"),
   );
@@ -1445,7 +1619,7 @@ it.each(["upgrade", "revoke", "both-first"] as const)(
       expect(await f.sync([])).toEqual([]);
       expect(f.bound).toHaveBeenCalledExactlyOnceWith("bind");
       expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
-      expect(probe).toHaveBeenCalledTimes(2);
+      expect(probe).toHaveBeenCalledTimes(3);
       f.selection.backend = backend;
       probe.mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
       expect(await f.sync()).toEqual([]);

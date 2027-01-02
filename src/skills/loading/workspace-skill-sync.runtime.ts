@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { DirectoryIdentity } from "@openclaw/fs-safe/advanced";
@@ -931,11 +931,10 @@ export async function syncWorkspaceSkills(params: {
         contextKey: sandboxRuntime.contextKey,
         identity: plan.identity,
       });
-      const live = sandboxRuntime.backend?.skillRuntimeTransport;
+      const live = sandboxRuntime.backend;
       if (
         !destination &&
-        (!sandboxRuntime.backend || live) &&
-        !params.readOnlyTarget &&
+        (live || !params.readOnlyTarget) &&
         plan.destinationPath &&
         source.kind === "ready" &&
         source.predecessors.includes(source.revision) &&
@@ -1063,7 +1062,7 @@ export async function syncWorkspaceSkills(params: {
       return { usage, generation: { ...previous } };
     };
     const publishSelection = sandboxRuntime?.backend?.skillRuntimeTransport?.publish;
-    const publish =
+    const deliver =
       publishSelection &&
       (async ({ usage, generation }: RuntimeChoice) => {
         const folder = path.dirname(usage.readPath);
@@ -1084,12 +1083,12 @@ export async function syncWorkspaceSkills(params: {
           assertCurrent?.();
           signal.throwIfAborted();
           if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
-            if (generation?.destination === destination) {
-              generation.guestReceipt = result.created;
-            }
-            return "verified" as const;
+            return result;
           }
-          if (result !== "verified" && result !== "occupied") {
+          if (result === "occupied") {
+            return { files, revision: bundle.revision };
+          }
+          if (result !== "verified") {
             throw new Error("The sandbox did not confirm skill delivery.");
           }
           return result;
@@ -1106,7 +1105,28 @@ export async function syncWorkspaceSkills(params: {
           return "failed" as const;
         }
       });
-    const verifiedChoices = new Map<string, RuntimeChoice | undefined>();
+    // One delivery per path and revision in this sync. Discovery may select the same runtime
+    // we just checked, including a guest directory that was already occupied.
+    const deliveries = new Map<string, Awaited<ReturnType<NonNullable<typeof deliver>>>>();
+    const publish =
+      deliver &&
+      (async (choice: RuntimeChoice) => {
+        const { usage, generation } = choice;
+        const key = JSON.stringify([usage.readPath, generation?.revision ?? usage.sourceRevision]);
+        let result = deliveries.get(key);
+        if (!result) {
+          result = await deliver(choice);
+          deliveries.set(key, result);
+        }
+        if (typeof result === "object" && "created" in result) {
+          if (generation?.destination === path.basename(path.dirname(usage.readPath))) {
+            generation.guestReceipt = result.created;
+          }
+          return "verified" as const;
+        }
+        return result;
+      });
+    const verifiedChoices = new Map<string, RuntimeChoice>();
     const retainAvailable = async (
       plan: Plan,
       source: BundledSandboxSkillSource,
@@ -1124,56 +1144,28 @@ export async function syncWorkspaceSkills(params: {
       select(plan, choice);
       return true;
     };
-    const verifyBeforeReplacement = async (
-      plan: Plan,
-      source: BundledSandboxSkillSource,
-      proposed?: string,
-    ) => {
-      if (
-        !publish ||
-        !sandboxRuntime ||
-        source.kind !== "ready" ||
-        verifiedChoices.has(plan.identity)
-      ) {
-        return;
-      }
-      const { identity } = plan;
-      const slot = generationSlot({ contextKey: sandboxRuntime.contextKey, identity });
-      const destination = selections.get(slot)?.destination;
-      if (!destination || destination === proposed) {
-        return;
-      }
-      const isReleased = preservedLegacyDestinations.get(identity) === destination;
-      if (
-        !isReleased &&
-        !proposed &&
-        committedGenerations.some(
-          (row) =>
-            generationSlot(row) === slot &&
-            row.destination === destination &&
-            row.sourceRevision === source.revision,
-        )
-      ) {
-        return;
-      }
-      verifiedChoices.set(identity, undefined);
-      const choice = isReleased
-        ? await resolvePredecessor(plan, source)
-        : await resolveGeneration(plan, source);
-      if (
-        choice &&
-        path.basename(path.dirname(choice.usage.readPath)) === destination &&
-        (await publish(choice)) === "verified"
-      ) {
-        verifiedChoices.set(identity, choice);
-      }
-    };
     if (sandboxRuntime && runtimeSources.size > 0) {
-      if (publish) {
+      // Discovery can time out even for an unchanged package when the interpreter changes.
+      // Check the live selection first, including host-backed read-only mounts.
+      if (sandboxRuntime.backend && packagedSource) {
         for (const plan of plans) {
+          const { identity } = plan;
           const source = runtimeSources.get(plan.entry);
-          if (source && plan.destinationPath) {
-            await verifyBeforeReplacement(plan, source);
+          const slot = generationSlot({ contextKey: sandboxRuntime.contextKey, identity });
+          const destination = selections.get(slot)?.destination;
+          if (!source || !destination || !plan.destinationPath) {
+            continue;
+          }
+          const choice =
+            preservedLegacyDestinations.get(identity) === destination
+              ? await resolvePredecessor(plan, source)
+              : await resolveGeneration(plan, source);
+          if (
+            choice &&
+            path.basename(path.dirname(choice.usage.readPath)) === destination &&
+            (!publish || (await publish(choice)) === "verified")
+          ) {
+            verifiedChoices.set(identity, choice);
           }
         }
       }
@@ -1717,30 +1709,37 @@ export async function syncWorkspaceSkills(params: {
             continue;
           }
           const destination = path.basename(path.dirname(usage.readPath));
-          if (!pendingRuntimePlans.has(identity)) {
-            await verifyBeforeReplacement(plan, source, destination);
-          }
           const rejected = new Set([destination]);
           const generation = selectedRuntime.get(identity);
           const result = await publish({ usage, generation });
           if (result === "verified") {
             continue;
           }
-          const copy = runtimeCopies.get(identity);
-          if (result === "occupied" && copy && generation?.destination === destination) {
+          if (typeof result === "object") {
             try {
-              const { relative, resolved: nextPath } = await allocateDestination(copy.base, true);
-              const fresh = { ...generation, destination: relative };
-              delete fresh.guestReceipt;
-              const written = await writeGeneration(nextPath, copy.files, fresh.revision);
+              admissionBudget().signal.throwIfAborted();
+              // Interrupted uploads can leave a guest-only directory without a receipt.
+              // Give each attempt a new name and never remove the unverified directory.
+              const suffix = `-${randomUUID()}`;
+              const base = (runtimeCopies.get(identity)?.base ?? destination).slice(
+                0,
+                255 - suffix.length,
+              );
+              const { relative, resolved: nextPath } = await allocateDestination(
+                base + suffix,
+                true,
+              );
+              const written = await writeGeneration(nextPath, result.files, result.revision);
               if (!written.ok) {
                 throw new Error("Could not allocate a fresh sandbox skill generation.");
               }
-              const next = await readSyncedSkillGeneration(
-                targetSkillsDir,
-                fresh,
-                plan.entry.skill.filePath,
-              );
+              const fresh = generation && { ...generation, destination: relative };
+              if (fresh) {
+                delete fresh.guestReceipt;
+              }
+              const next = fresh
+                ? await readSyncedSkillGeneration(targetSkillsDir, fresh, plan.entry.skill.filePath)
+                : { ...usage, readPath: path.join(nextPath, "SKILL.md") };
               assertCurrent?.();
               admissionBudget().signal.throwIfAborted();
               if (!next) {
