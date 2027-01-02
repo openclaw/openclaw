@@ -104,11 +104,7 @@ enum OpenClawType {
 
     /// A theme's name in that theme's own face, whichever theme the app is using.
     static func themeName(in face: OpenClawFontFace, size: CGFloat) -> Font {
-        Font(self.themeNameUIFont(in: face, size: size))
-    }
-
-    static func themeNameUIFont(in face: OpenClawFontFace, size: CGFloat) -> UIFont {
-        face.uiFont(weight: Body.semiBold, size: size)
+        Font(face.uiFont(weight: Body.semiBold, size: size))
     }
 
     static var caption2: Font {

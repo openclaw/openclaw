@@ -15,8 +15,14 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
+import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
-import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.js";
+import {
+  hasScheduledReplyOwner,
+  readScheduledReplyAutomation,
+} from "../../sessions/session-controller.steer.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
@@ -24,21 +30,47 @@ import {
   MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
 } from "./message-injection-authority.js";
+import type { FollowupRun } from "./queue/types.js";
+import type { ScheduledSessionAutomation } from "./session-event-contract.js";
+
+type WriterRoute = Pick<
+  FollowupRun,
+  "originatingTo" | "originatingAccountId" | "originatingThreadId"
+>;
+
+function reportsOnlyToWriter(
+  automation: ScheduledSessionAutomation,
+  channel: string,
+  writer: WriterRoute,
+): boolean {
+  const route = automation.readReplyRoute?.();
+  const threadId = stringifyRouteThreadId(writer.originatingThreadId);
+  return (
+    route !== undefined &&
+    !automation.resultConversation &&
+    !automation.job.delivery?.completionDestination &&
+    normalizeAccountId(route.accountId) === normalizeAccountId(writer.originatingAccountId) &&
+    sourceDeliveryTargetsMatch({ provider: channel, to: writer.originatingTo, threadId }, route)
+  );
+}
 
 export function shouldWaitForAutomation(
   runId: string | undefined,
   channel: string | undefined,
   owner?: ReplyOperation,
+  writer: WriterRoute = {},
 ): boolean {
   if (channel === INTERNAL_MESSAGE_CHANNEL) {
     return readAutomationDisplayState(runId) !== "ordinary" || hasScheduledReplyOwner(owner);
   }
-  return Boolean(
-    runId &&
-    channel &&
-    getAgentRunContext(runId)?.sessionEventDelivery === false &&
-    isDeliverableMessageChannel(channel),
-  );
+  if (!channel || !isDeliverableMessageChannel(channel)) {
+    return false;
+  }
+  if (runId && getAgentRunContext(runId)?.sessionEventDelivery === false) {
+    return true;
+  }
+  const automation = readScheduledReplyAutomation(owner);
+  return automation !== undefined && !reportsOnlyToWriter(automation, channel, writer);
 }
 
 function prepareCurrentSteeringRead(assertCurrent: () => void) {

@@ -131,6 +131,7 @@ export function createSettledFinalizationTestInput(
       createAttemptControls: vi.fn(laneController.createAttemptControls),
       abortSignal: laneController.abortSignal,
       waitForModel: vi.fn(async () => false),
+      onEmptyAnswer: vi.fn(),
     },
   } as unknown as Parameters<typeof prepareTerminalWithSettledTurnFinalization>[0];
 }

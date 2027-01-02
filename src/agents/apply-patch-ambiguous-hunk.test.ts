@@ -43,30 +43,37 @@ describe("apply_patch ambiguous hunk matching", () => {
     );
   });
 
-  it("shows the staged preview when an earlier section shifted a long line", async () => {
-    const prefix = "x".repeat(120);
-    const source = `header\n${prefix}42\n`;
-    const memory = createMemoryPatchSandbox({ "source.txt": source });
-    const patch = `*** Begin Patch
+  it.each([
+    ["inserted", "x".repeat(120), "42", "99"],
+    ["a".repeat(131061), "foo", " bb", " ba"],
+  ])(
+    "shows only the observed staged prefix after an insertion (case %#)",
+    async (inserted, prefix, actual, expected) => {
+      const source = `header\n${prefix}${actual}\n`;
+      const memory = createMemoryPatchSandbox({ "source.txt": source });
+      const patch = `*** Begin Patch
 *** Update File: source.txt
 @@
 -header
 +header
-+inserted
++${inserted}
 *** Update File: source.txt
 @@
--${prefix}99
+-${prefix}${expected}
 +new
 *** End Patch`;
-    const error = await applyPatch(patch, memory.options).then(
-      () => "",
-      (err: unknown) => String(err),
-    );
-    expect(error).toContain("near line 3 in staged text");
-    expect(error).toContain(`found:    "${prefix}"`);
-    expect(error).not.toContain("offset=3");
-    expect(memory.files.get("/sandbox/source.txt")).toBe(source);
-  });
+      const error = await applyPatch(patch, memory.options).then(
+        () => "",
+        (err: unknown) => String(err),
+      );
+      expect(error).toContain("near line 3 in staged text");
+      expect(error).toContain(`found:    "${prefix}"`);
+      expect(error).not.toContain("offset=3");
+      expect(error).toContain("matching prefix");
+      expect(error).not.toContain("first difference");
+      expect(memory.files.get("/sandbox/source.txt")).toBe(source);
+    },
+  );
 
   it("shows the closest file line when a hunk misses", async () => {
     await expect(

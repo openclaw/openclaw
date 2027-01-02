@@ -24,7 +24,7 @@ import {
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
-import { readSubagentCompletions } from "../shared/subagent-completion.js";
+import { isWaitingSubagentNotice, readSubagentCompletions } from "../shared/subagent-completion.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
   isToolHistoryBlockType,
@@ -544,7 +544,7 @@ export function sanitizeChatHistoryMessage(
         : undefined;
     const task =
       entry.role === "custom" && entry.customType === "subagent-completion-notice"
-        ? readRecord(entry.details)
+        ? readRecord({ ...readRecord(entry.details), waiting: isWaitingSubagentNotice(entry) })
         : undefined;
     const taskCompletions = readSubagentCompletions(task?.completions);
     const taskDetails =
@@ -752,6 +752,19 @@ function isUndeliveredSendNotice(message: unknown): boolean {
   );
 }
 
+function isNamelessSubagentNotice(message: unknown): boolean {
+  const entry = readObjectRecord(message);
+  if (entry?.role !== "custom" || entry.customType !== "subagent-completion-notice") {
+    return false;
+  }
+  return (
+    !isWaitingSubagentNotice(entry) &&
+    !readSubagentCompletions(readRecord(entry.details)?.completions).some(
+      ({ label, outcome }) => label || outcome !== "update",
+    )
+  );
+}
+
 type ChatHistorySanitizeOptions = {
   includeCommentaryFallbacks?: boolean;
   includeCommentaryLineRanges?: boolean;
@@ -799,7 +812,11 @@ export function sanitizeChatHistoryMessages(
         next.push(projected.message);
       }
     }
-    if (shouldDropAssistantHistoryMessage(message) || isUndeliveredSendNotice(message)) {
+    if (
+      shouldDropAssistantHistoryMessage(message) ||
+      isUndeliveredSendNotice(message) ||
+      isNamelessSubagentNotice(message)
+    ) {
       changed = true;
       continue;
     }

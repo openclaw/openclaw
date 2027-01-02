@@ -153,7 +153,7 @@ export async function completeCleanupBookkeeping(
   }
   scheduleCleanupTails(decision);
   assertPublishedOwner();
-  if (decision.wakeRequester) {
+  if (decision.wakeRequester && !context.recoverAbandonedRequesterYield(entry)) {
     scheduleRequesterSettleWake(context, entry.runId, entry, stateContext);
   }
   context.resumeAncestorCleanup(entry);

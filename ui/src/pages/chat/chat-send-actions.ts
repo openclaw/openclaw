@@ -20,8 +20,8 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
+  getAcceptedChatRevision,
   chatHistoryRequests,
-  getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -385,9 +385,6 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
   if (
     !item ||
     item.pendingRunId ||
-    (item.retryLifecycleRevision !== undefined &&
-      item.sendState === "waiting-idle" &&
-      !item.queueMode) ||
     item.sendState === "executing-command" ||
     item.sendState === "submitting" ||
     item.sendState === "sending" ||
@@ -399,8 +396,8 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
   const { sessions, sessionKey } = host;
   const history = getChatHistoryLoadState(host);
   const review = {
-    target: history.phase === "failed" ? undefined : getAcceptedChatRetryTarget(host),
     sessionId: host.currentSessionId,
+    lifecycleRevision: getAcceptedChatRevision(host),
     required:
       host.chatMessages.length > 0 || history.phase === "failed" || history.phase === "committed",
     loading: host.chatLoading,

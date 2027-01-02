@@ -243,85 +243,191 @@ it("validates selector-only chat routes against their complete ancestry scope", 
   }
 });
 
-const anthropicConfigProfile = [
-  "ANTHROPIC_API_KEY",
-  "extensions/anthropic/model-profiles/api-key-cache.yml",
-  { consumer: "anthropic-api-key-config" },
+const anthropicBootstrap = [
+  "ANTHROPIC_CLAUDE_BOOTSTRAP",
+  "extensions/anthropic/model-profiles/claude-5.yml",
+  { consumer: "anthropic-claude-bootstrap" },
 ] as const satisfies ProfileSource;
-const anthropicCatalogProfile = [
-  "ANTHROPIC_MODERN",
-  "extensions/anthropic/model-profiles/modern-output-limit.yml",
-  { consumer: "anthropic-modern-catalog" },
-] as const satisfies ProfileSource;
+const anthropicBootstrapClass = "openclaw:anthropic-claude-bootstrap";
+const anthropicManifestSource = "extensions/anthropic/openclaw.plugin.json";
+const bootstrapDefaults = {
+  cache: { retention: "none" },
+  generation: { maxOutputTokens: 32_000 },
+  reasoning: { level: "medium" },
+};
+const anthropicCacheTarget = "extensions/anthropic/model-profiles/api-key-cache.generated.ts";
+const anthropicCapacityTarget =
+  "extensions/anthropic/model-profiles/modern-output-limit.generated.ts";
 
-it.each([
-  {
-    recipe: anthropicConfigProfile,
-    classId: "openclaw:anthropic-api-key-config",
-    supported: { cache: { retention: "none" } },
-    unsupported: { cache: { retention: "none" }, tools: { parallelCalls: false } },
-  },
-  {
-    recipe: anthropicCatalogProfile,
-    classId: "openclaw:anthropic-modern-output-limit",
-    supported: { generation: { maxOutputTokens: 32_000 } },
-    unsupported: { generation: { maxOutputTokens: 32_000, temperature: 1 } },
-  },
-])("validates the dedicated bootstrap fields for $recipe.0", async (scenario) => {
-  const { recipe, classId, supported, unsupported } = scenario;
-  const setDefaults = (defaults: Record<string, unknown>) => {
-    const profile = leaf("anthropic-fixture", classId, defaults);
-    put(recipe[1], { ...profile, appliesTo: { ...profile.appliesTo, providers: ["anthropic"] } });
-  };
-  const target = recipe[1].replace(/\.yml$/u, ".generated.ts");
-  setDefaults(supported);
-  const outputs = await generateModelProfileModules([recipe]);
+function bootstrapProfile(defaults: Record<string, unknown>) {
+  const profile = leaf("anthropic-claude-5", anthropicBootstrapClass, defaults);
+  return { ...profile, appliesTo: { ...profile.appliesTo, providers: ["anthropic"] } };
+}
+
+it("projects both authored bootstrap defaults into their own consumer modules", async () => {
+  put(anthropicBootstrap[1], bootstrapProfile(bootstrapDefaults));
+  const outputs = await generateModelProfileModules([anthropicBootstrap]);
   expect([...outputs.keys()].toSorted()).toEqual(
     [
-      target,
+      anthropicCacheTarget,
+      anthropicCapacityTarget,
       "src/agents/model-profiles/base.generated.ts",
       "src/plugins/provider-manifest-defaults.generated.ts",
     ].toSorted(),
   );
-  const { code } = await transform(expectDefined(outputs.get(target), target), {
-    loader: "ts",
-    format: "esm",
-  });
-  const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
-  const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
-  expect({ ...compiled }).toEqual({
-    [recipe[0] + "_PROFILE_DEFAULTS"]: supported,
-  });
+  for (const [target, expected] of [
+    [
+      anthropicCacheTarget,
+      { ANTHROPIC_API_KEY_PROFILE_DEFAULTS: { cache: { retention: "none" } } },
+    ],
+    [
+      anthropicCapacityTarget,
+      { ANTHROPIC_MODERN_PROFILE_DEFAULTS: { generation: { maxOutputTokens: 32_000 } } },
+    ],
+  ] as const) {
+    const { code } = await transform(expectDefined(outputs.get(target), target), {
+      loader: "ts",
+      format: "esm",
+    });
+    const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+    const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
+    expect({ ...compiled }).toEqual(expected);
+  }
+});
 
-  setDefaults(unsupported);
-  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+it.each([
+  { generation: bootstrapDefaults.generation, reasoning: bootstrapDefaults.reasoning },
+  { cache: bootstrapDefaults.cache, reasoning: bootstrapDefaults.reasoning },
+  { cache: bootstrapDefaults.cache, generation: bootstrapDefaults.generation },
+  { ...bootstrapDefaults, generation: { maxOutputTokens: 32_000, temperature: 1 } },
+  { ...bootstrapDefaults, tools: { parallelCalls: false } },
+])("rejects incomplete or unprojected Anthropic bootstrap defaults: %j", async (defaults) => {
+  put(anthropicBootstrap[1], bootstrapProfile(defaults));
+  await expect(generateModelProfileModules([anthropicBootstrap])).rejects.toThrow(
     "Unsupported profile fallback or non-leaf origin",
   );
 });
 
-it("requires a single owner source for a pre-selection consumer", async () => {
-  const profile = leaf("anthropic-config", "openclaw:anthropic-api-key-config", {
-    cache: { retention: "short" },
-  });
-  const owned = {
-    ...profile,
-    appliesTo: { ...profile.appliesTo, providers: ["anthropic"] },
-  };
-  const duplicatePath = "extensions/anthropic/model-profiles/second-config.yml";
-  put(anthropicConfigProfile[1], owned);
-  put(duplicatePath, { ...owned, ...resource("second-config") });
+it("projects only the authored reasoning into the existing selectable Anthropic routes", async () => {
+  const route = { reasoningProfile: "anthropic-claude-5" } as const;
+  const selectedRoutes = [
+    ["ANTHROPIC_SONNET_55", route],
+    ["ANTHROPIC_OPUS_SONNET_5", route],
+    ["ANTHROPIC_MYTHOS_5", route],
+  ] as const satisfies ProfileRegistration[];
+
+  await expect(generateModelProfileModules(selectedRoutes)).rejects.toThrow(
+    "Anthropic family reasoning requires the Claude 5 bootstrap recipe",
+  );
+  put(anthropicBootstrap[1], bootstrapProfile(bootstrapDefaults));
+  const outputs = await generateModelProfileModules([...selectedRoutes, anthropicBootstrap]);
+  for (const name of ["anthropic-sonnet-5-5", "anthropic-opus-sonnet-5", "anthropic-mythos-5"]) {
+    const target = "src/agents/model-profiles/" + name + ".generated.ts";
+    const output = expectDefined(outputs.get(target), target);
+    const serialized = output.match(/JSON\.parse\(\s*'([^']+)'/u)?.[1];
+    const profile = parseAgentProfileV2Yaml(expectDefined(serialized, target));
+    expect(profile.extends).toBe("openclaw/base");
+    expect(profile.spec.common?.behavior?.chat?.defaults).toEqual({
+      reasoning: { level: "medium" },
+    });
+  }
+  expect(expectDefined(outputs.get(anthropicCacheTarget), anthropicCacheTarget)).not.toContain(
+    "reasoning",
+  );
+  expect(
+    expectDefined(outputs.get(anthropicCapacityTarget), anthropicCapacityTarget),
+  ).not.toContain("reasoning");
+});
+
+it("requires one Anthropic-owned direct recipe with its exact scope", async () => {
+  const profile = bootstrapProfile(bootstrapDefaults);
+  const duplicate = "extensions/anthropic/model-profiles/duplicate-bootstrap.yml";
+  put(anthropicBootstrap[1], profile);
+  put(duplicate, { ...profile, ...resource("duplicate-bootstrap") });
   await expect(
     generateModelProfileModules([
-      anthropicConfigProfile,
-      ["SECOND_CONFIG", duplicatePath, anthropicConfigProfile[2]],
+      anthropicBootstrap,
+      ["DUPLICATE_BOOTSTRAP", duplicate, anthropicBootstrap[2]],
     ]),
   ).rejects.toThrow("Duplicate pre-selection profile consumer");
 
+  put(cacheSource, profile);
   put(manifestSource, { id: "synthetic", providers: ["anthropic"] });
-  put(cacheSource, owned);
   await expect(
-    generateModelProfileModules([["FOREIGN_CONFIG", cacheSource, anthropicConfigProfile[2]]]),
-  ).rejects.toThrow("Invalid plugin profile fallback owner");
+    generateModelProfileModules([["FOREIGN_BOOTSTRAP", cacheSource, anthropicBootstrap[2]]]),
+  ).rejects.toThrow("Invalid compiler-only Anthropic bootstrap profile registration");
+
+  put(anthropicManifestSource, { id: "synthetic", providers: ["anthropic"] });
+  await expect(generateModelProfileModules([anthropicBootstrap])).rejects.toThrow(
+    "Invalid plugin profile fallback owner",
+  );
+  files.delete(new URL(anthropicManifestSource, root).href);
+
+  put(anthropicBootstrap[1], {
+    ...profile,
+    appliesTo: { ...profile.appliesTo, runtimes: ["embedded", "codex"] },
+  });
+  await expect(generateModelProfileModules([anthropicBootstrap])).rejects.toThrow(
+    "Invalid profile fallback applicability",
+  );
+
+  put(anthropicBootstrap[1], { ...profile, extends: "openclaw/synthetic-cache" });
+  put(cacheSource, { ...cacheLeaf, appliesTo: undefined });
+  await expect(
+    generateModelProfileModules([anthropicBootstrap, ["FOREIGN_PARENT", cacheSource]]),
+  ).rejects.toThrow("Unsupported profile fallback ancestry or owner");
+});
+
+it("keeps the Anthropic bootstrap recipe out of the actual host registry", async () => {
+  const profile = bootstrapProfile(bootstrapDefaults);
+  put(anthropicBootstrap[1], profile);
+  for (const binding of [undefined, { selector: { classId: anthropicBootstrapClass } }] as const) {
+    await expect(
+      generateModelProfileModules([[anthropicBootstrap[0], anthropicBootstrap[1], binding]]),
+    ).rejects.toThrow("Invalid compiler-only Anthropic bootstrap profile registration");
+  }
+  const withBinding = { ...anthropicBootstrap[2], selector: { classId: anthropicBootstrapClass } };
+  await expect(
+    generateModelProfileModules([[anthropicBootstrap[0], anthropicBootstrap[1], withBinding]]),
+  ).rejects.toThrow("Invalid compiler-only Anthropic bootstrap profile registration");
+  put(thinkingSource, { ...thinkingLeaf, extends: "openclaw/anthropic-claude-5" });
+  await expect(generateModelProfileModules([anthropicBootstrap, thinking])).rejects.toThrow(
+    "Model profiles cannot inherit the compiler-only Anthropic bootstrap profile",
+  );
+
+  files.delete(new URL(baseSource, root).href);
+  const outputs = await generateModelProfileModules();
+  for (const target of [
+    "src/agents/model-profiles/plugin-bindings.generated.ts",
+    "src/agents/model-profiles/public-ids.generated.ts",
+  ]) {
+    expect(expectDefined(outputs.get(target), target)).not.toContain("anthropic-claude-5");
+  }
+});
+
+it("rejects a collision on the existing bootstrap consumer output", async () => {
+  put(anthropicBootstrap[1], bootstrapProfile(bootstrapDefaults));
+  const collidingSource = anthropicCacheTarget.replace(/\.generated\.ts$/u, ".yml");
+  const collidingProfile = leaf("anthropic-collision", "openclaw:anthropic-collision", {
+    cache: { retention: "long" },
+  });
+  put(collidingSource, {
+    ...collidingProfile,
+    appliesTo: { ...collidingProfile.appliesTo, providers: ["anthropic"] },
+  });
+  const collision = [
+    "ANTHROPIC_COLLISION",
+    collidingSource,
+    { provider: "anthropic", classId: "openclaw:anthropic-collision", fallback: "cacheRetention" },
+  ] as const satisfies ProfileSource;
+  for (const sources of [
+    [collision, anthropicBootstrap],
+    [anthropicBootstrap, collision],
+  ]) {
+    await expect(generateModelProfileModules(sources)).rejects.toThrow(
+      "Duplicate model profile output " + anthropicCacheTarget,
+    );
+  }
 });
 
 it("keeps the standalone Mantle transport effort outside the host registry", async () => {
@@ -371,7 +477,7 @@ it.each([
     },
   ],
   [
-    "extensions/deepseek/model-profiles/v4-pro.yml",
+    "extensions/deepseek/model-profiles/v4-flash.yml",
     { defaults: { reasoning: { level: "high", budgetTokens: 64 } } },
   ],
   [
@@ -391,6 +497,114 @@ it.each([
     );
   },
 );
+
+it.each([
+  ["deepseek", "deepseek-v4-flash", "Invalid named catalog profile binding"],
+  ["openrouter", "deepseek-v4-pro", "Invalid named catalog profile binding"],
+  ["deepseek", "deepseek-v4-pro-preview", "Invalid profile-to-manifest default association"],
+])(
+  "rejects an invalid named catalog profile for %s/%s",
+  async (catalogProvider, model, message) => {
+    await expect(
+      generateModelProfileModules([
+        [
+          "DEEPSEEK_NAMED",
+          { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+          { provider: catalogProvider, model, scope: "catalog" },
+        ],
+      ]),
+    ).rejects.toThrow(message);
+  },
+);
+
+it("requires the named catalog profile's manifest to belong to its source plugin", async () => {
+  const recipe = [
+    "DEEPSEEK_NAMED",
+    { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+    { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ] as const satisfies ProfileRegistration;
+  await expect(generateModelProfileModules([recipe])).resolves.toBeInstanceOf(Map);
+  const source = "extensions/deepseek/openclaw.plugin.json";
+  const sourceManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...sourceManifest, id: "other-plugin" });
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+    "Invalid profile-to-manifest default association",
+  );
+});
+
+it.each([
+  {
+    description: "a different provider",
+    profileName: "google-gemini-3-8-flash",
+    target: { provider: "google-vertex" },
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "multiple models",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: ["gemini-3.8-flash"] },
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "an ID from another provider",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: "mistral-large-latest" },
+    message: "Named host profile binding must match one catalog row",
+  },
+  {
+    description: "an unregistered Google model",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: "gemini-unregistered-flash" },
+    message: "Named host profile binding must match one catalog row",
+  },
+  {
+    description: "the source profile's own name",
+    profileName: "google-gemini-3-5-flash",
+    target: {},
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "an unaccepted default level",
+    profileName: "google-gemini-3-8-flash",
+    target: { defaultThinkingLevels: ["high"] },
+    message: "Unsupported default thinking level",
+  },
+])("rejects a named host profile with $description", async ({ profileName, target, message }) => {
+  const recipe = [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    { profileFile: "extensions/google/model-profiles/gemini-3-5-flash.yml", profileName },
+    {
+      provider: "google",
+      canonicalModelId: "gemini-3.8-flash",
+      defaultThinkingLevels: ["medium"],
+      ...target,
+    },
+  ] as const;
+  await expect(Reflect.apply(generateModelProfileModules, undefined, [[recipe]])).rejects.toThrow(
+    message,
+  );
+});
+
+it("requires a named host profile's catalog model to be unique", async () => {
+  const recipe = [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    {
+      profileFile: "extensions/google/model-profiles/gemini-3-5-flash.yml",
+      profileName: "google-gemini-3-8-flash",
+    },
+    { provider: "google", canonicalModelId: "gemini-3.8-flash", defaultThinkingLevels: ["medium"] },
+  ] as const satisfies ProfileRegistration;
+  await expect(generateModelProfileModules([recipe])).resolves.toBeInstanceOf(Map);
+  const source = "extensions/google/openclaw.plugin.json";
+  const googleManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  const models = googleManifest.modelCatalog.providers.google.models;
+  const flash = models.find((row: { id: string }) => row.id === "gemini-3.8-flash");
+  models.push(expectDefined(flash, "Google Gemini 3.8 Flash catalog row"));
+  put(source, googleManifest);
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+    "Named host profile binding must match one catalog row: google/gemini-3.8-flash",
+  );
+});
 
 it("omits source citations from the compiled profile inventory", async () => {
   files.clear();
@@ -459,7 +673,7 @@ function setBuiltinLevel(plugin: string, leafName: string, level: string) {
 it.each([
   ["google", "gemini-4-argon", "high"],
   ["google", "gemini-3-5-flash", "off"],
-  ["google", "gemini-3-6-flash", "high"],
+  ["google", "gemini-3-5-flash", "high"],
   ["minimax", "m3", "max"],
   ["mistral", "api-reasoning", "medium"],
   ["ollama", "cloud-thinking", "minimal"],
@@ -742,13 +956,15 @@ it.each([
 describe("the emitted Astra binding", () => {
   const astraClass = "openclaw:openai-gpt-6-astra";
   const family = "extensions/openai/model-profiles/openai.yml";
+  const astraRoute = {
+    profileName: "openai-gpt-6-astra",
+    parentProfileId: "openclaw/openai",
+    classId: astraClass,
+  } as const;
+  const astraWires = ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"];
   const inventory = [
     ["OPENAI", family, { selector: { classId: "openclaw:openai" } }],
-    [
-      "OPENAI_GPT6_ASTRA",
-      "extensions/openai/model-profiles/gpt-6-astra.yml",
-      { selector: { classId: astraClass } },
-    ],
+    ["OPENAI_GPT6_ASTRA", astraRoute],
     [
       "OPENAI_GPT6_SOL",
       {
@@ -766,7 +982,6 @@ describe("the emitted Astra binding", () => {
   });
 
   const astraId = "openclaw/openai-gpt-6-astra";
-  const astraPath = inventory[1][1];
   const layerPath = "extensions/openai/model-profiles/astra-test-layer.yml";
   const layerId = "openclaw/astra-test-layer";
   const layer = {
@@ -774,25 +989,20 @@ describe("the emitted Astra binding", () => {
     extends: "openclaw/openai",
     spec: { common: common({ generation: { verbosity: "medium" } }) },
   };
-  const authored = parseAgentProfileV2Yaml(readFileSync(new URL(astraPath, root), "utf8"));
-
-  function putAstraLayer() {
-    put(astraPath, {
-      ...authored,
-      extends: layerId,
-      appliesTo: {
-        ...authored.appliesTo,
-        modelIds: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"].map((exact) => ({ exact })),
-      },
-    });
+  function putAstraLayer(wireModelIds = astraWires) {
     put(layerPath, layer);
+    return [
+      inventory[0],
+      [inventory[1][0], { ...astraRoute, parentProfileId: layerId, wireModelIds }],
+      inventory[2],
+    ] as const satisfies readonly ProfileRegistration[];
   }
 
   it("loads inherited Astra verbosity from the emitted private profile through the built-in registry", async () => {
     const baselineIds = await generateModelProfileModules(inventory, host);
-    putAstraLayer();
+    const layered = putAstraLayer();
     const outputs = await generateModelProfileModules(
-      [...inventory, ["ASTRA_TEST_LAYER", layerPath]],
+      [...layered, ["ASTRA_TEST_LAYER", layerPath]],
       host,
     );
     const idsTarget = "src/agents/model-profiles/public-ids.generated.ts";
@@ -860,9 +1070,15 @@ describe("the emitted Astra binding", () => {
         for (const selection of [{ agent: layerId }, { defaults: layerId }]) {
           expect(() => resolve(context, selection)).toThrow("Unknown profile: " + layerId);
         }
-        expect(() =>
-          resolve({ ...context, wireModelId: "other-wire" }, { agent: astraId }),
-        ).toThrow("Explicit profile does not apply");
+        for (const [ineligible, issue] of [
+          [{ providerId: "clawrouter" }, "mismatch:providerId"],
+          [{ wireModelId: "other-wire" }, "mismatch:wireModelId"],
+          [{ classes: ["openclaw:openai"] }, "mismatch:classes"],
+        ] as const) {
+          expect(() => resolve({ ...context, ...ineligible }, { agent: astraId })).toThrow(
+            expect.objectContaining({ issues: [astraId + ":" + issue] }),
+          );
+        }
         expect(
           resolve({
             ...context,
@@ -898,19 +1114,19 @@ describe("the emitted Astra binding", () => {
       message: "Astra ancestor must override verbosity",
     },
   ])("rejects an Astra ancestor with $description", async ({ override, message }) => {
-    putAstraLayer();
+    const layered = putAstraLayer();
     put(layerPath, { ...layer, ...override });
     await expect(
-      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+      generateModelProfileModules([...layered, ["ASTRA_TEST_LAYER", layerPath]], host),
     ).rejects.toThrow(message);
   });
 
   it("rejects an Astra ancestor bound as a separate profile", async () => {
-    putAstraLayer();
+    const layered = putAstraLayer();
     await expect(
       generateModelProfileModules(
         [
-          ...inventory,
+          ...layered,
           ["ASTRA_TEST_LAYER", layerPath, { selector: { classId: "openclaw:astra-test-layer" } }],
         ],
         host,
@@ -925,33 +1141,38 @@ describe("the emitted Astra binding", () => {
   ])(
     "rejects an Astra ancestor using occupied host export stem %s",
     async (exportStem, message) => {
-      putAstraLayer();
+      const layered = putAstraLayer();
       await expect(
-        generateModelProfileModules([...inventory, [exportStem, layerPath]], host),
+        generateModelProfileModules([...layered, [exportStem, layerPath]], host),
       ).rejects.toThrow(message);
     },
   );
 
   it("rejects an authored exact Astra wire filter missing a catalog model", async () => {
-    putAstraLayer();
-    put(astraPath, {
-      ...authored,
-      extends: layerId,
-      appliesTo: { ...authored.appliesTo, modelIds: [{ exact: "gpt-6.2-astra" }] },
-    });
+    const layered = putAstraLayer(["gpt-6.2-astra"]);
     await expect(
-      generateModelProfileModules([...inventory, ["ASTRA_TEST_LAYER", layerPath]], host),
+      generateModelProfileModules([...layered, ["ASTRA_TEST_LAYER", layerPath]], host),
     ).rejects.toThrow("Astra wire predicates must cover the exact catalog models");
   });
 
+  it("rejects an exact wire filter on the typed Sol registration", async () => {
+    const [exportStem, route] = inventory[2];
+    const invalid = [
+      exportStem,
+      { ...route, wireModelIds: ["gpt-6-sol"] },
+    ] as unknown as ProfileRegistration;
+    await expect(
+      generateModelProfileModules([inventory[0], inventory[1], invalid], host),
+    ).rejects.toThrow("Exact OpenAI route wire filters are only supported for Astra");
+  });
+
   it("rejects a private ancestor shared by Sol", async () => {
-    putAstraLayer();
-    const [solStem, solRoute] = inventory[2];
+    const [familyEntry, astraEntry, [solStem, solRoute]] = putAstraLayer();
     await expect(
       generateModelProfileModules(
         [
-          inventory[0],
-          inventory[1],
+          familyEntry,
+          astraEntry,
           [solStem, { ...solRoute, parentProfileId: layerId }],
           ["ASTRA_TEST_LAYER", layerPath],
         ],

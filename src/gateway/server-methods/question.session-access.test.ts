@@ -33,6 +33,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
@@ -202,9 +203,15 @@ function withQuestionFixture(
   });
 }
 
-it("keeps pending peer questions but routes new ones to the joined chat", () =>
+it.each([
+  { source: "peer assignment", sessionKey: "global", handedOver: false },
+  { source: "handover", sessionKey: "agent:main:supervisor", handedOver: true },
+])("keeps pending $source questions but routes new ones to the joined chat", (route) =>
   withQuestionFixture(async (f) => {
-    const requester = { agentId: "main", sessionKey: "global" };
+    const requester = { agentId: "main", sessionKey: route.sessionKey };
+    if (route.handedOver) {
+      await f.write({ $sidebarParentKey: route.sessionKey, $reportsToParent: route.sessionKey });
+    }
     const requesterMember = roleClient("view", "requester-member");
     requesterMember.connect.scopes = ["operator.write", "operator.questions"];
     await upsertSessionEntryCore(requester, { ...f.entry, sessionId: "requesting-chat" });
@@ -213,6 +220,20 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
       addedBy: f.owner.authenticatedUserProfile!.profileId,
       expectedSessionId: "requesting-chat",
     });
+    const sender = { agentId: "main", sessionKey: "agent:main:sender" };
+    const senderMember = roleClient("view", "sender-member");
+    senderMember.connect.scopes = ["operator.write", "operator.questions"];
+    await upsertSessionEntryCore(sender, { ...f.entry, sessionId: "sending-chat" });
+    for (const [chat, expectedSessionId] of [
+      [sender, "sending-chat"],
+      [{ agentId: "main", sessionKey: requestParams.sessionKey }, f.entry.sessionId],
+    ] as const) {
+      addSessionMember(chat, {
+        identityId: senderMember.authenticatedUserProfile!.profileId,
+        addedBy: f.owner.authenticatedUserProfile!.profileId,
+        expectedSessionId,
+      });
+    }
     const projection = await createSessionRowProjection({ cfg: f.cfg });
     sourceReleases.add(() => projection.dispose());
     await projection.ensureMaterialized();
@@ -220,7 +241,7 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
       requestParams.runId,
       {
         operationalRunInstance: requesterAuthority.operationalRunInstance,
-        questionRequester: requester,
+        questionRequester: route.handedOver ? sender : requester,
       },
       { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
     );
@@ -282,10 +303,11 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
         name,
       );
     const peers = [
-      [peer(f.owner, "both"), "agent:main:global"],
+      [peer(f.owner, "both"), route.handedOver ? route.sessionKey : "agent:main:global"],
       [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
       [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
       [peer(f.owner, "old-client", false), undefined],
+      [peer(senderMember, "sender-but-no-supervisor"), route.handedOver ? sender.sessionKey : null],
     ] as const;
     useBroadcaster(peers.map(([p]) => p));
     const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
@@ -343,7 +365,51 @@ it("keeps pending peer questions but routes new ones to the joined chat", () =>
       { questions: expect.arrayContaining([{ ...original, requesterSessionKey: peerKey }, next]) },
       undefined,
     ]);
-  }));
+  }),
+);
+
+it.each([
+  { placement: "still under its supervisor", parent: "agent:main:supervisor", routed: true },
+  { placement: "moved without the handover", parent: "agent:main:other", routed: false },
+])("routes questions of a handed-over chat $placement", ({ parent, routed }) =>
+  withQuestionFixture(async (f) => {
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: parent },
+      { ...f.entry, sessionId: "parent-chat" },
+    );
+    await f.write({ $sidebarParentKey: parent, $reportsToParent: "agent:main:supervisor" });
+    const projection = await createSessionRowProjection({ cfg: f.cfg });
+    sourceReleases.add(() => projection.dispose());
+    await projection.ensureMaterialized();
+    await registerActiveRpcSourceForTest(
+      requestParams.runId,
+      { operationalRunInstance: requesterAuthority.operationalRunInstance },
+      { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
+    );
+    const viewer = questionPeer(
+      {
+        ...f.owner,
+        connect: {
+          ...f.owner.connect,
+          caps: [GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION],
+        },
+      },
+      "handover-viewer",
+    );
+    prepareGatewayRecipientProfile(viewer.ws);
+    useBroadcaster([viewer]);
+    const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
+      callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
+    const id = "placement-question";
+    expect((await call("question.request", { ...requestParams, id }, f.producer))[0]).toBe(true);
+    const original = manager.get(id)!;
+    expect(await call("question.get", { id }, viewer.ws)).toEqual([
+      true,
+      { question: routed ? { ...original, requesterSessionKey: parent } : original },
+      undefined,
+    ]);
+  }),
+);
 
 it("keeps a trusted narrow question on worker-backed RPCs and fanout through label changes and completion", () =>
   withQuestionFixture(async (f) => {

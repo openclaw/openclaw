@@ -104,6 +104,7 @@ export async function prepareCodexAttemptContext(
   };
   const hookContext = {
     runId: params.runId,
+    ...(params.jobId ? { jobId: params.jobId } : {}),
     config: params.config,
     agentId: sessionAgentId,
     sessionKey: contextSessionKey,

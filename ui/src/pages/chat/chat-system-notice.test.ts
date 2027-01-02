@@ -558,12 +558,6 @@ describe("server notices without a dedicated renderer", () => {
     ).flatMap((item) => chatItemGroups(item));
     expect(rowTexts(groups)).toEqual(["docs finished\nparser failed 3 times\ndocs failed"]);
 
-    const older = { waiting: false, childSessionKey: "agent:main:subagent:older" };
-    const olderRows = render([update(0, older), update(1, older)], []);
-    expect(rowTexts(olderRows.flatMap((item) => chatItemGroups(item)))).toEqual([
-      "An agent sent an update 2 times",
-    ]);
-
     const searched = render(
       [update(0, helper("one", "parser", "failed")), update(1, helper("two", "docs"))],
       [],
@@ -582,8 +576,7 @@ describe("server notices without a dedicated renderer", () => {
       "parser failed",
     ]);
 
-    const [unknown] = render([update(0, { waiting: false })], []);
-    expect(unknown).toMatchObject({ kind: "notice", text: "An agent sent an update" });
+    expect(render([update(0, { waiting: false })], [])).toEqual([]);
 
     const [waiting] = render([update(0, { waiting: true })], []);
     expect(waiting).toMatchObject({ kind: "notice", text: "A task needs your input." });
