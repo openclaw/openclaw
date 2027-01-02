@@ -38,6 +38,7 @@ import {
 } from "./agent-database-admission.js";
 import { useAgentDeletionFixture } from "./agent-deletion.test-support.js";
 import { closeDeletedAgentDatabases, reviveAgentDatabases } from "./openclaw-agent-db-readers.js";
+import { registerOpenClawAgentDatabaseAsyncResource } from "./openclaw-agent-db-resources.js";
 import {
   closeOpenClawAgentDatabaseByPath as closeAgentDb,
   closeOpenClawAgentDatabaseByPathAsync as closeAgentDbAsync,
@@ -331,6 +332,37 @@ describe("agent deletion database cleanup authority", () => {
       expect(candidate).toBe(true);
     },
   );
+
+  it("revokes and closes class resources before closing the native agent database", async () => {
+    const f = fixture();
+    const { db } = f.open();
+    const events: string[] = [];
+    class Resource {
+      agentId = f.target.agentId;
+      #events = events;
+
+      get path() {
+        return f.target.path;
+      }
+
+      revoke() {
+        this.#events.push("revoke");
+      }
+
+      async close() {
+        this.#events.push(db.isOpen ? "close" : "late");
+      }
+    }
+    const resource = new Resource();
+    const unregister = registerOpenClawAgentDatabaseAsyncResource(resource);
+    try {
+      await prepareAgentDeleteDatabases({}, "worker", f.entry.agentDir, { env: f.env });
+      expect(events).toEqual(["revoke", "close"]);
+      expect(db.isOpen).toBe(false);
+    } finally {
+      unregister();
+    }
+  });
 
   it("closes pooled auth readers before releasing the deleted agent's files", async () => {
     const f = fixture();
