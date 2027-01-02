@@ -18,14 +18,19 @@ export const OPENAI_GPT_6_MODEL_IDS = manifest.modelCatalog.providers.openai.mod
 export const OPENAI_GPT_6_ASTRA_MODEL_IDS = OPENAI_GPT_6_MODEL_IDS.filter((id) =>
   id.endsWith("-astra"),
 );
-export const OPENAI_GPT_6_ASTRA_PROFILE_CLASS = "openclaw:openai-gpt-6-astra";
 export const OPENAI_GPT_56_MODEL_ID = "gpt-5.6";
 export const OPENAI_GPT_56_SOL_MODEL_ID = "gpt-5.6-sol";
 export const OPENAI_GPT_56_TERRA_MODEL_ID = "gpt-5.6-terra";
 export const OPENAI_GPT_56_LUNA_MODEL_ID = "gpt-5.6-luna";
 
+type InheritedProfileRouteData = {
+  nameSuffix: string;
+  parentName: string;
+  wireModelIds?: string;
+};
+
 function inheritedProfileRoute(
-  { nameSuffix, parentName }: { nameSuffix: string; parentName: string },
+  { nameSuffix, parentName }: InheritedProfileRouteData,
   catalogModelIds: readonly string[],
 ) {
   const profileName = `openai-gpt-${nameSuffix}` as const;
@@ -36,6 +41,22 @@ function inheritedProfileRoute(
     catalogModelIds,
   } as const;
 }
+
+const routeData: Record<keyof typeof inheritedProfiles, InheritedProfileRouteData> =
+  inheritedProfiles;
+
+const astraWireSource = routeData.astra.wireModelIds;
+if (routeData.gpt6.wireModelIds !== undefined || routeData.gpt56.wireModelIds !== undefined) {
+  throw new Error("Exact OpenAI route wire filters are only supported for Astra");
+}
+if (astraWireSource !== undefined && astraWireSource !== "catalog") {
+  throw new Error("Astra wireModelIds must use the OpenAI catalog");
+}
+export const OPENAI_GPT_6_ASTRA_PROFILE_ROUTE = {
+  ...inheritedProfileRoute(routeData.astra, OPENAI_GPT_6_ASTRA_MODEL_IDS),
+  wireModelIds: astraWireSource === "catalog" ? OPENAI_GPT_6_ASTRA_MODEL_IDS : undefined,
+};
+export const OPENAI_GPT_6_ASTRA_PROFILE_CLASS = OPENAI_GPT_6_ASTRA_PROFILE_ROUTE.classId;
 
 export const OPENAI_SOL_PROFILE_ROUTES = {
   gpt6: inheritedProfileRoute(
