@@ -94,6 +94,41 @@ function itemId(row: Row): string {
   return sha256Hex(JSON.stringify([row.plugin_id, row.entry_key, Number(row.alerted_at_ms)]));
 }
 
+type StateWorkerContext = ReturnType<typeof captureOpenClawStateWorkerContext>;
+type StateWorkerScope = Parameters<Parameters<typeof runOpenClawStateWorkerOperation>[1]>[0];
+
+async function runNotificationWrite<T>(
+  context: StateWorkerContext,
+  command: (scope: StateWorkerScope) => Promise<T>,
+  assertCurrent?: () => void,
+): Promise<T> {
+  return await runOpenClawStateWorkerOperation(context, command, {
+    assertCurrent,
+    createAdmission: () => ({
+      admission: createSqliteWorkerOperationAdmission((_request, grant) => {
+        context.admission.assertCurrent();
+        assertCurrent?.();
+        grant();
+      }),
+      nativeLocations: [context.admission.databasePath],
+    }),
+  });
+}
+
+export async function clearRemovedPluginNotifications(
+  pluginIds: readonly string[],
+  assertCurrent: () => void,
+): Promise<void> {
+  const context = captureOpenClawStateWorkerContext();
+  for (const pluginId of pluginIds) {
+    await runNotificationWrite<void>(
+      context,
+      (scope) => scope.execute({ type: "pluginNotifications.clear", input: { pluginId } }),
+      assertCurrent,
+    );
+  }
+}
+
 export function createPluginNotifications(options: PluginNotificationsOptions) {
   const now = options.now ?? Date.now;
   const context = captureOpenClawStateWorkerContext();
@@ -123,24 +158,10 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
   }
 
   async function write<T>(
-    command: Parameters<
-      Parameters<typeof runOpenClawStateWorkerOperation<T>>[1]
-    >[0] extends infer Scope
-      ? (scope: Scope) => Promise<T>
-      : never,
+    command: (scope: StateWorkerScope) => Promise<T>,
     assertCurrent?: () => void,
   ): Promise<T> {
-    const result = await runOpenClawStateWorkerOperation(context, command, {
-      assertCurrent,
-      createAdmission: () => ({
-        admission: createSqliteWorkerOperationAdmission((_request, grant) => {
-          context.admission.assertCurrent();
-          assertCurrent?.();
-          grant();
-        }),
-        nativeLocations: [context.admission.databasePath],
-      }),
-    });
+    const result = await runNotificationWrite(context, command, assertCurrent);
     rows = await load();
     revision += 1;
     return result;
@@ -380,10 +401,8 @@ export function createPluginNotifications(options: PluginNotificationsOptions) {
 
   async function list(client: GatewayClient | null | undefined) {
     const viewer = requireViewer(client);
-    await enqueue(async () => {
-      rows ??= await load();
-    });
-    const result = view(rows!, viewer);
+    const current = await enqueue(async () => (rows = await load()));
+    const result = view(current, viewer);
     views.set(viewer.client, signature(result));
     return result;
   }

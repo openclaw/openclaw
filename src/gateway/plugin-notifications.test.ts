@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { PluginNotificationInput } from "../plugins/runtime/notification.types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  clearRemovedPluginNotifications,
   createPluginNotifications,
   type PluginNotificationsOptions,
 } from "./plugin-notifications.js";
@@ -120,6 +121,13 @@ it("hides muted and unavailable plugins without deleting their items", () =>
     expect(await titles(notifications, josh)).toEqual([]);
     installed.add("decide");
     expect(await titles(notifications, josh)).toEqual(["Pick a color"]);
+  }));
+
+it("does not bring back a removed plugin's items when it is installed again", () =>
+  withNotifications(async ({ notifications }) => {
+    await notifications.publish("decide", decision());
+    await clearRemovedPluginNotifications(["decide"], () => undefined);
+    expect(await titles(notifications, josh)).toEqual([]);
   }));
 
 it("alerts only people who can still see the item", () =>

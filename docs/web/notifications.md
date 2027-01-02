@@ -47,7 +47,7 @@ You need `operator.write` access. **Unsubscribe** stops notifications in this br
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Approvals        | On by default.                                                                                                                                                                                    |
 | Account security | On by default. See [OpenClaw ID owner alerts](#openclaw-id-owner-alerts).                                                                                                                         |
-| Other categories | Off by default: **Agent finished**, agent questions, **Someone mentions me**, and **Scheduled task failures**.                                                                                    |
+| Other categories | Off by default: **Agent finished**, agent questions, **Someone mentions me**, **Plugin needs you**, and **Scheduled task failures**.                                                              |
 | Quiet hours      | Notifications in this period are dropped, not sent later.                                                                                                                                         |
 | **Agents**       | **All agents** includes agents you add later. **Specific agents** does not. **Use account default** on a device follows later account changes.                                                    |
 | **Sessions**     | **Sessions involving me** (default) covers sessions you own, prompted, or were mentioned in. **All sessions** covers every session you can see. Applies to **Agent finished** and questions only. |
@@ -78,6 +78,12 @@ You get an alert when someone picks you from the `@` list in a chat you can acce
 The [Mentions tab](/concepts/multi-user#temporary-mentions-inbox) works without this setting.
 
 To test it, ask another signed-in person to pick you from the `@` list and send a message. **Test all browsers** does not test mentions.
+
+### Receive plugin alerts
+
+Turn on **Plugin needs you** in **Settings → Notifications** to get an alert when a plugin is waiting for you. It is **off by default** and works in browsers and chat apps.
+
+The **Plugins** tab of the **Notifications** panel works without this setting. It also shows plugin updates, which never send alerts. To stop seeing a plugin there, open one of its notifications and select **Mute**. To undo that, select **Unmute** at the bottom of the tab.
 
 ### Use more than one Gateway on one phone
 

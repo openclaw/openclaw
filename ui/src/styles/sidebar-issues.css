@@ -606,6 +606,11 @@ footer.sidebar-issues-panel__mentions-note {
   -webkit-line-clamp: 2;
 }
 
+[data-attention-kind="plugin"] details[open] .sidebar-issues-panel__entity {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .sidebar-update-issue__body {
   padding-inline-start: calc(
     var(--sidebar-issues-row-inset) + var(--sidebar-issues-marker-size) +

@@ -523,6 +523,16 @@ export async function uninstallPluginWithPolicy(
           warnings.push(warning);
           params.onWarning?.(warning);
         }
+        try {
+          const { clearRemovedPluginNotifications } =
+            await import("../gateway/plugin-notifications.js");
+          await clearRemovedPluginNotifications(pluginIds, beforePersistentApply);
+        } catch {
+          beforePersistentApply();
+          const warning = "The plugin's notifications could not be removed. They stay hidden.";
+          warnings.push(warning);
+          params.onWarning?.(warning);
+        }
         const application = await applyRuntime?.({
           config: nextConfig,
           write: committed.configWrite,
