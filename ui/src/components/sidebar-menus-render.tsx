@@ -55,6 +55,7 @@ import {
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
 import { sessionMenuReasons } from "./session-menu-access.ts";
+import type { SessionMenuData } from "./session-menu-actions.ts";
 import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
@@ -69,6 +70,7 @@ import { isUpdateAttentionForced } from "./sidebar-attention-dismissals.ts";
 import { isReleaseUpdateAvailable } from "./sidebar-attention-update.ts";
 import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 import type { SidebarMenus } from "./sidebar-menus.tsx";
+import { sameSidebarPresentation } from "./sidebar-projection-cache.ts";
 import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
 import type { MenuEntry } from "./solid/menu.tsx";
 
@@ -457,54 +459,169 @@ function renderSidebarMenus(
             requiredScope: "operator.write",
           }),
         );
-        const actionDisabledReasons = createMemo(() => {
-          const access = assignmentAccess();
-          return {
-            ...sessionMenuReasons({
-              snapshot: context()?.gateway.snapshot,
-              placementRow: currentPlacementSession(),
-              requiredProfile:
-                context()?.agents.state.agentsList?.sessionPlacement?.requiredProfile?.id,
-              session: session(),
-              batchRows: batchRows(),
-              cloudWorkerStopAction: session().cloudWorkerStopAction,
-            }),
-            ...(!access.allowed ? { "assign-owner": access.reason } : {}),
-            ...(!view.connected ? { plugin: t("sessionsView.actionRequiresConnection") } : {}),
-          };
+        const actionDisabledReasons = createMemo(
+          () => {
+            const access = assignmentAccess();
+            return {
+              ...sessionMenuReasons({
+                snapshot: context()?.gateway.snapshot,
+                placementRow: currentPlacementSession(),
+                requiredProfile:
+                  context()?.agents.state.agentsList?.sessionPlacement?.requiredProfile?.id,
+                session: session(),
+                batchRows: batchRows(),
+                cloudWorkerStopAction: session().cloudWorkerStopAction,
+              }),
+              ...(!access.allowed ? { "assign-owner": access.reason } : {}),
+              ...(!view.connected ? { plugin: t("sessionsView.actionRequiresConnection") } : {}),
+            };
+          },
+          { equals: sameSidebarPresentation },
+        );
+        const sessionData = createMemo(
+          (): SessionMenuData => ({
+            label: session().label,
+            placementAction: sessionMenuPlacementAction(
+              currentPlacementSession(),
+              context()?.agents.state.agentsList,
+            ),
+            target: { key: session().key, agentId: session().agentId },
+            sessionId: session().sessionId ?? null,
+            isChild: canPromoteSidebarSession(session()),
+            pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
+            pinnable: session().pinnable,
+            unread: allUnread(),
+            hiddenFromInvolvingMe: session().hiddenFromInvolvingMe,
+            communication: session().communication,
+            effectiveCommunication: session().effectiveCommunication,
+            archived: allArchived(),
+            snoozedUntil: session().snoozedUntil ?? null,
+            snoozeTime: view.gatewayTimeForSavedPin(session()),
+            archiving: rows().some(
+              (row) => context()?.sessions.archiveVisibility(row.key) === "pending",
+            ),
+            category: batchRows() ? sharedCategory() : (session().category ?? null),
+            icon: batchRows() ? null : (session().icon ?? null),
+            color: batchRows() ? null : (session().color ?? null),
+            categoryClearReturnsToGroups:
+              sharedCategory() !== null &&
+              rows().every((row) => sidebarReturnSection(row, view.sessionsGrouping) === "groups"),
+          }),
+          { equals: sameSidebarPresentation },
+        );
+        const handleCreateNested = () => {
+          void createNestedSession(view.sessionOrganizer, session()).finally(() => {
+            if (projected.sessionMenu === menu) {
+              menus.closeSessionMenu();
+            }
+          });
+        };
+        const nestedSession = createMemo(
+          () => ({
+            creating: isCreatingNestedSession(
+              view.sessionOrganizer,
+              context()?.gateway.snapshot.client,
+              session().key,
+            ),
+            disabledReason: actionDisabledReasons().fork,
+            onCreate: handleCreateNested,
+          }),
+          { equals: sameSidebarPresentation },
+        );
+        const groups = createMemo(() => view.knownSessionGroups(), {
+          equals: sameSidebarPresentation,
         });
+        const currentOwner = createMemo(() => session().owner?.actor ?? null, {
+          equals: sameSidebarPresentation,
+        });
+        const pluginActions = createMemo(
+          () =>
+            !batchRows() && context()?.plugins && currentPluginSession()
+              ? pluginSessionMenuActions(context()!.plugins, currentPluginSession()!)
+              : [],
+          { equals: sameSidebarPresentation },
+        );
+        const handleClose = () => {
+          if (projected.sessionMenu === menu) {
+            projected.closeSessionMenu();
+          }
+        };
+        const handleAction = (action: SessionMenuAction) => {
+          const actionContext = context();
+          const actionSignal = pluginActionSignal();
+          const batch = batchRows();
+          if (batch) {
+            void runBatchSessionAction(view.sessionOrganizer, action, batch, allUnread());
+            return;
+          }
+          switch (action.kind) {
+            case "open-in":
+              openEditor(action.editor, action.path);
+              break;
+            case "copy-session-id":
+            case "copy-session-link":
+            case "copy-session-preview-link":
+            case "copy-markdown":
+            case "open-new-tab":
+            case "open-new-window":
+            case "split-right":
+            case "split-below":
+              if (actionContext) {
+                const selectedAgentId = view.getSessionNavigationState().selectedAgentId;
+                void runSessionNavigationAction(action.kind, {
+                  context: actionContext,
+                  session: session(),
+                  agentId: selectedAgentId,
+                  isCurrent: () =>
+                    view.sessionDataContext === actionContext &&
+                    view.getSessionNavigationState().selectedAgentId === selectedAgentId,
+                });
+              }
+              break;
+            case "move-session": {
+              const placementSession = currentPlacementSession();
+              const scopeGeneration = view.sessionData.sessionScopeGeneration;
+              if (actionContext && placementSession) {
+                void moveSessionFromMenu({
+                  context: actionContext,
+                  row: placementSession,
+                  fallbackAgentId:
+                    session().agentId ?? view.getSessionNavigationState().selectedAgentId,
+                  currentRow: currentPlacementSession,
+                  isCurrent: () =>
+                    !actionSignal.aborted &&
+                    view.sessionDataContext === actionContext &&
+                    view.sessionData.sessionScopeGeneration === scopeGeneration,
+                });
+              }
+              break;
+            }
+            case "plugin":
+              if (actionContext?.plugins) {
+                void runControlUiPluginAction({
+                  runtime: actionContext.plugins,
+                  id: action.id,
+                  placement: "session",
+                  sessionKey: menu.session.key,
+                  session: currentPluginSession(),
+                  signal: actionSignal,
+                }).catch((error: unknown) => {
+                  if (!actionSignal.aborted) {
+                    showToast({
+                      severity: "error",
+                      message: formatUiError(error),
+                    });
+                  }
+                });
+              }
+              break;
+            default:
+              void runSessionAction(view.sessionOrganizer, session(), action, trigger);
+          }
+        };
         return (
           <SessionMenu
-            session={{
-              label: session().label,
-              placementAction: sessionMenuPlacementAction(
-                currentPlacementSession(),
-                context()?.agents.state.agentsList,
-              ),
-              target: { key: session().key, agentId: session().agentId },
-              sessionId: session().sessionId ?? null,
-              isChild: canPromoteSidebarSession(session()),
-              pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
-              pinnable: session().pinnable,
-              unread: allUnread(),
-              hiddenFromInvolvingMe: session().hiddenFromInvolvingMe,
-              communication: session().communication,
-              effectiveCommunication: session().effectiveCommunication,
-              archived: allArchived(),
-              snoozedUntil: session().snoozedUntil ?? null,
-              snoozeTime: view.gatewayTimeForSavedPin(session()),
-              archiving: rows().some(
-                (row) => context()?.sessions.archiveVisibility(row.key) === "pending",
-              ),
-              category: batchRows() ? sharedCategory() : (session().category ?? null),
-              icon: batchRows() ? null : (session().icon ?? null),
-              color: batchRows() ? null : (session().color ?? null),
-              categoryClearReturnsToGroups:
-                sharedCategory() !== null &&
-                rows().every(
-                  (row) => sidebarReturnSection(row, view.sessionsGrouping) === "groups",
-                ),
-            }}
+            session={sessionData()}
             involvingMeContext={view.sessionInvolvingMeFilterActive}
             selectionCount={rows().length}
             compact={isMobileNavLayout()}
@@ -515,21 +632,7 @@ function renderSidebarMenus(
             navigationAllowed={Boolean(context())}
             copyMarkdownAllowed={canCopySessionMarkdown(context()?.gateway.snapshot)}
             splitAllowed={canSplitSessionView()}
-            nestedSession={{
-              creating: isCreatingNestedSession(
-                view.sessionOrganizer,
-                context()?.gateway.snapshot.client,
-                session().key,
-              ),
-              disabledReason: actionDisabledReasons().fork,
-              onCreate: () => {
-                void createNestedSession(view.sessionOrganizer, session()).finally(() => {
-                  if (projected.sessionMenu === menu) {
-                    menus.closeSessionMenu();
-                  }
-                });
-              },
-            }}
+            nestedSession={nestedSession()}
             forkDisabled={view.sessionData.sessionsLoading || session().modelSelectionLocked}
             forkFromLastCompleted={session().gatewayHasActiveRun ?? session().hasActiveRun}
             snoozeAllowed={true}
@@ -537,92 +640,12 @@ function renderSidebarMenus(
             deleteAllowed={deleteAllowed()}
             cloudWorkerStopAllowed={cloudWorkerStopAllowed()}
             cloudWorkerStopLabel={t(cloudWorkerStopAction()?.copyKey ?? "sessionsView.stopWorker")}
-            groups={view.knownSessionGroups()}
-            currentOwner={session().owner?.actor ?? null}
+            groups={groups()}
+            currentOwner={currentOwner()}
             work={batchRows() ? null : projected.sessionMenuWork}
-            pluginActions={
-              !batchRows() && context()?.plugins && currentPluginSession()
-                ? pluginSessionMenuActions(context()!.plugins, currentPluginSession()!)
-                : []
-            }
-            onClose={() => {
-              if (projected.sessionMenu === menu) {
-                projected.closeSessionMenu();
-              }
-            }}
-            onAction={(action: SessionMenuAction) => {
-              const actionContext = context();
-              const actionSignal = pluginActionSignal();
-              const batch = batchRows();
-              if (batch) {
-                void runBatchSessionAction(view.sessionOrganizer, action, batch, allUnread());
-                return;
-              }
-              switch (action.kind) {
-                case "open-in":
-                  openEditor(action.editor, action.path);
-                  break;
-                case "copy-session-id":
-                case "copy-session-link":
-                case "copy-session-preview-link":
-                case "copy-markdown":
-                case "open-new-tab":
-                case "open-new-window":
-                case "split-right":
-                case "split-below":
-                  if (actionContext) {
-                    const selectedAgentId = view.getSessionNavigationState().selectedAgentId;
-                    void runSessionNavigationAction(action.kind, {
-                      context: actionContext,
-                      session: session(),
-                      agentId: selectedAgentId,
-                      isCurrent: () =>
-                        view.sessionDataContext === actionContext &&
-                        view.getSessionNavigationState().selectedAgentId === selectedAgentId,
-                    });
-                  }
-                  break;
-                case "move-session": {
-                  const placementSession = currentPlacementSession();
-                  const scopeGeneration = view.sessionData.sessionScopeGeneration;
-                  if (actionContext && placementSession) {
-                    void moveSessionFromMenu({
-                      context: actionContext,
-                      row: placementSession,
-                      fallbackAgentId:
-                        session().agentId ?? view.getSessionNavigationState().selectedAgentId,
-                      currentRow: currentPlacementSession,
-                      isCurrent: () =>
-                        !actionSignal.aborted &&
-                        view.sessionDataContext === actionContext &&
-                        view.sessionData.sessionScopeGeneration === scopeGeneration,
-                    });
-                  }
-                  break;
-                }
-                case "plugin":
-                  if (actionContext?.plugins) {
-                    void runControlUiPluginAction({
-                      runtime: actionContext.plugins,
-                      id: action.id,
-                      placement: "session",
-                      sessionKey: menu.session.key,
-                      session: currentPluginSession(),
-                      signal: actionSignal,
-                    }).catch((error: unknown) => {
-                      if (!actionSignal.aborted) {
-                        showToast({
-                          severity: "error",
-                          message: formatUiError(error),
-                        });
-                      }
-                    });
-                  }
-                  break;
-                default:
-                  void runSessionAction(view.sessionOrganizer, session(), action, trigger);
-              }
-            }}
+            pluginActions={pluginActions()}
+            onClose={handleClose}
+            onAction={handleAction}
           />
         );
       }}

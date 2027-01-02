@@ -22,13 +22,16 @@ import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
 registerSessionMenuEnglish();
 registerSessionPeopleEnglish();
 
-function AssignmentAvatar(props: { owner: SessionOwnerOption }) {
+function AssignmentAvatar(props: { owner: SessionOwnerOption; revealed?: Set<string> }) {
   let slot!: HTMLSpanElement;
+  const ownerKey = () => `${props.owner.type}:${props.owner.id}`;
   const [nearby, setNearby] = createSignal(typeof IntersectionObserver === "undefined");
+  const visible = () => nearby() || Boolean(props.revealed?.has(ownerKey()));
   createIntersectionObserver(
-    () => (nearby() ? [] : [slot]),
+    () => (visible() ? [] : [slot]),
     (entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
+        props.revealed?.add(ownerKey());
         setNearby(true);
       }
     },
@@ -37,7 +40,7 @@ function AssignmentAvatar(props: { owner: SessionOwnerOption }) {
   return (
     <span class="session-menu__avatar" aria-hidden="true" ref={(element) => (slot = element)}>
       <Show
-        when={nearby()}
+        when={visible()}
         fallback={
           <span
             class="viewer-avatar viewer-avatar--session"
@@ -148,50 +151,54 @@ export function useSessionMenuDetails(
       </div>
     ),
   };
-  const ownerOptions = (): MenuEntry[] => {
-    const current = readState().currentOwner;
-    const options = owners();
-    return [
-      ownerSearchEntry,
-      ...options.map((owner): MenuEntry => {
-        const checked =
-          owner.type === current?.type && owner.id === (current?.identity?.id ?? current?.id);
-        const label = isSelfOwner(owner, ownerSnapshot().self)
-          ? t("sessionsView.assignToMe")
-          : (owner.label ?? owner.id);
-        return {
-          id: `assign-owner:${owner.type}:${encodeURIComponent(owner.id)}`,
-          label,
-          class: "session-menu__item",
-          type: "radio",
-          checked,
-          disabled: actions.actionDisabled("assign-owner") || checked,
-          attributes: { title: readState().actionDisabledReasons["assign-owner"] },
-          icon: <AssignmentAvatar owner={owner} />,
-          content: <span class="session-menu__text">{label}</span>,
-          details: checked ? (
-            <span class="session-menu__check" aria-hidden="true">
-              <Icon name="check" />
-            </span>
-          ) : undefined,
-        };
-      }),
-      ...(options.length === 0 && !ownerSnapshot().loading && !ownerSnapshot().error
-        ? [
-            {
-              kind: "content" as const,
-              id: "owners-empty",
-              content: (
-                <div class="people-menu__status" role="status">
-                  {t("sessionsView.noPeopleMatch")}
-                </div>
-              ),
-            },
-          ]
-        : []),
-      ...ownerStatus(),
-    ];
-  };
+  const revealedAvatars = new Set<string>();
+  const ownerOptions = createMemo(
+    (): MenuEntry[] => {
+      const current = readState().currentOwner;
+      const options = owners();
+      return [
+        ownerSearchEntry,
+        ...options.map((owner): MenuEntry => {
+          const checked =
+            owner.type === current?.type && owner.id === (current?.identity?.id ?? current?.id);
+          const label = isSelfOwner(owner, ownerSnapshot().self)
+            ? t("sessionsView.assignToMe")
+            : (owner.label ?? owner.id);
+          return {
+            id: `assign-owner:${owner.type}:${encodeURIComponent(owner.id)}`,
+            label,
+            class: "session-menu__item",
+            type: "radio",
+            checked,
+            disabled: actions.actionDisabled("assign-owner") || checked,
+            attributes: { title: readState().actionDisabledReasons["assign-owner"] },
+            icon: <AssignmentAvatar owner={owner} revealed={revealedAvatars} />,
+            content: <span class="session-menu__text">{label}</span>,
+            details: checked ? (
+              <span class="session-menu__check" aria-hidden="true">
+                <Icon name="check" />
+              </span>
+            ) : undefined,
+          };
+        }),
+        ...(options.length === 0 && !ownerSnapshot().loading && !ownerSnapshot().error
+          ? [
+              {
+                kind: "content" as const,
+                id: "owners-empty",
+                content: (
+                  <div class="people-menu__status" role="status">
+                    {t("sessionsView.noPeopleMatch")}
+                  </div>
+                ),
+              },
+            ]
+          : []),
+        ...ownerStatus(),
+      ];
+    },
+    { lazy: true },
+  );
   const communicationSnapshot = createMemo(() => actions.advanced.communicationState());
   const policy = () => communicationSnapshot().session.communication;
   const effective = () => communicationSnapshot().session.effectiveCommunication;

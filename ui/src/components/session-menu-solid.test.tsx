@@ -83,10 +83,19 @@ it("updates registered menu props and retires its keyboard owner when unmounted"
 });
 
 it("preserves focus and owner search with the Solid application provider", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(new Date(2026, 8, 29, 9, 0, 0));
   const { context } = createSessionOwnerMenuHarness();
   const { container } = mountSolid(
     () => (
-      <SessionMenu session={{ ...EMPTY_SESSION_MENU_DATA, label: "First title" }} archiveAllowed />
+      <SessionMenu
+        session={{ ...EMPTY_SESSION_MENU_DATA, label: "First title" }}
+        archiveAllowed
+        snoozeAllowed
+      />
     ),
     { wrapper: createSolidApplicationContextProvider(context).wrapper },
   );
@@ -101,6 +110,16 @@ it("preserves focus and owner search with the Solid application provider", async
   expect(menuItem(host, "Pin session")).toBe(pin);
   expect(document.activeElement).toBe(pin);
 
+  const snoozePanel = await openSubmenu(host, "Snooze");
+  const inOneHour = snoozePanel.querySelector<HTMLButtonElement>('[data-value="snooze:hour"]')!;
+  inOneHour.focus();
+  expect(document.activeElement).toBe(inOneHour);
+  vi.setSystemTime(new Date(2026, 8, 29, 9, 0, 5));
+  host.session = { ...host.session, label: "Updated title" };
+  await settleSessionMenu(host);
+  expect(snoozePanel.querySelector('[data-value="snooze:hour"]')).toBe(inOneHour);
+  expect(document.activeElement).toBe(inOneHour);
+
   const owner = menuItem(host, "Assign to…");
   const ownerPanel = await openSubmenu(host, "Assign to…");
   await waitForSolid(() => expect(owner.getAttribute("aria-expanded")).toBe("true"));
@@ -109,6 +128,7 @@ it("preserves focus and owner search with the Solid application provider", async
   search.value = "Research";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   await waitForSolid(() => expect(menuItemLabels(owner)).toEqual(["Research"]));
+  const ownerAvatar = ownerPanel.querySelector(".session-menu__avatar");
   search.focus();
   host.session = { ...host.session, unread: true };
   await settleSessionMenu(host);
@@ -117,6 +137,7 @@ it("preserves focus and owner search with the Solid application provider", async
   expect(owner.getAttribute("aria-expanded")).toBe("true");
   expect(menuPanel(owner)).toBe(ownerPanel);
   expect(ownerPanel.querySelector('input[type="search"]')).toBe(search);
+  expect(ownerPanel.querySelector(".session-menu__avatar")).toBe(ownerAvatar);
   expect(document.activeElement).toBe(search);
   expect(search).toMatchObject({ value: "Research" });
 });

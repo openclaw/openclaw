@@ -7,6 +7,7 @@ import { useOptionalApplication } from "../lib/reactive/context.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../lib/session-owner.ts";
 import { customSnoozeStorageKey, readCustomSnooze } from "../lib/sessions/custom-snooze.ts";
 import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
+import { resolveSessionSnoozePresets } from "../lib/sessions/session-snooze-presets.ts";
 import {
   createSessionMenuSettings,
   type SessionCommunicationMenuAction,
@@ -102,6 +103,7 @@ export class SessionMenuActions {
   readonly advanced;
   openCustomSnooze?: () => void;
   customSnoozeKeydown?: (event: KeyboardEvent) => boolean;
+  snoozePresetTime?: (presetId: string) => number | undefined;
 
   get customSnoozeKey(): string | null {
     const client = this.gateway?.read().snapshot.client;
@@ -248,7 +250,12 @@ export class SessionMenuActions {
       return true;
     }
     if (value.startsWith("snooze:")) {
-      const snoozedUntil = Number(value.slice("snooze:".length));
+      const target = value.slice("snooze:".length);
+      const preset = resolveSessionSnoozePresets(new Date()).find(
+        (candidate) => candidate.id === target,
+      );
+      const snoozedUntil =
+        preset?.snoozedUntil ?? this.snoozePresetTime?.(target) ?? Number(target);
       if (Number.isFinite(snoozedUntil) && snoozedUntil > Date.now()) {
         this.runAction({ kind: "snooze", snoozedUntil });
       }

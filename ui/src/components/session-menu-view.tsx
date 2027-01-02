@@ -88,6 +88,10 @@ export function useSessionMenuEntries(
   const involvementDivider = separator("involvement-divider");
   const deleteDivider = separator("delete-divider");
   const groupActionsDivider = separator("group-actions-divider");
+  const editorsHeading = content(
+    "editors-heading",
+    <div class="session-menu__info">{t("sessionsView.workspaceEditors")}</div>,
+  );
   const item = (entry: ItemOptions): MenuItem =>
     sessionMenuItem({
       id: entry.kind,
@@ -320,10 +324,7 @@ export function useSessionMenuEntries(
           ...(options.openInExtra?.() ?? []),
           ...(state.worktreePath
             ? [
-                content(
-                  "editors-heading",
-                  <div class="session-menu__info">{t("sessionsView.workspaceEditors")}</div>,
-                ),
+                editorsHeading,
                 ...EDITOR_IDS.map((editor) => ({
                   id: `open-in:${editor}`,
                   label: EDITOR_LABELS[editor],

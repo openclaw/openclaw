@@ -58,15 +58,21 @@ export function useSessionSnoozeEntries(
   const cancel = nativeListener("click", () => popover?.overlay.request(false, "return"));
   const stopClick = nativeListener("click", (event) => event.stopPropagation());
   const stopKeydown = nativeListener("keydown", (event) => event.stopPropagation());
+  const presetTimes = new Map<string, number>();
+  const snoozePresetTime = (id: string) => presetTimes.get(id);
   onSettled(() => {
     actions.openCustomSnooze = open;
     actions.customSnoozeKeydown = keydown;
+    actions.snoozePresetTime = snoozePresetTime;
     return () => {
       if (actions.openCustomSnooze === open) {
         actions.openCustomSnooze = undefined;
       }
       if (actions.customSnoozeKeydown === keydown) {
         actions.customSnoozeKeydown = undefined;
+      }
+      if (actions.snoozePresetTime === snoozePresetTime) {
+        actions.snoozePresetTime = undefined;
       }
     };
   });
@@ -168,11 +174,15 @@ export function useSessionSnoozeEntries(
   return () => {
     const now = new Date();
     const presets = resolveSessionSnoozePresets(now);
+    presetTimes.clear();
+    for (const preset of presets) {
+      presetTimes.set(preset.id, preset.snoozedUntil);
+    }
     const custom = readCustomSnooze(actions.customSnoozeKey);
     return [
       ...presets.map((preset) =>
         entry(
-          `snooze:${preset.snoozedUntil}`,
+          `snooze:${preset.id}`,
           `${t(labels[preset.id])} · ${
             preset.id === "next-week"
               ? formatSessionSnoozeWakeTime(preset.snoozedUntil, now)
