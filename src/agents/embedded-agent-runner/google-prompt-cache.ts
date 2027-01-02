@@ -430,7 +430,7 @@ export async function prepareGooglePromptCacheStreamFn(
           ...entryMetadata,
           ...result,
         });
-      } else if (!reusableCachedContent) {
+      } else if (!reusableCachedContent || profileTierChanged) {
         await appendGooglePromptCacheEntry(sessionManager, {
           status: "failed",
           ...entryMetadata,

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import {
@@ -22,6 +27,7 @@ import { attachToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { parseToolSurfaceCheckpoint } from "../session-tool-checkpoint.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
+import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -229,6 +235,70 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it.each(["apply_patch", "edit_write"] as const)(
+    "keeps %s across context-only turns and retains the hook fallback",
+    async (editorPreference) => {
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_prompt_build",
+            handler: () => ({ prependContext: "A standing intent" }),
+          },
+        ]),
+      );
+      try {
+        let pin: ReturnType<typeof parseToolSurfaceCheckpoint>;
+        const expected = editorPreference === "apply_patch" ? ["apply_patch"] : ["edit", "write"];
+        const fallback = editorPreference === "apply_patch" ? "edit" : "apply_patch";
+        for (const turn of [1, 2]) {
+          await plan({
+            uncompactedTools: ["edit", "write", "apply_patch"].map(tool),
+            editorPreference,
+            toolSearch: false,
+            allow: null,
+            clientTools: [],
+            checkCatalog: async (catalog) => {
+              await catalog.installToolListingPin(
+                (current) => current,
+                () => pin?.tools,
+              );
+              const tools = catalog.effectiveTools;
+              if (turn === 1) {
+                pin = parseToolSurfaceCheckpoint({
+                  tools: tools.map(({ name, description, parameters }) => ({
+                    name,
+                    description,
+                    parameters,
+                    mcpIdentity: null,
+                  })),
+                });
+              }
+              let active = tools.map((t) => t.name);
+              const policy = createPromptBuildToolPolicy({
+                session: {
+                  getActiveToolNames: () => active,
+                  getToolDefinition: (name) => tools.find((t) => t.name === name),
+                  setActiveToolsByName: (names) => {
+                    active = names;
+                  },
+                },
+                tools,
+                uncompactedEffectiveTools: tools,
+                effectiveTools: tools,
+                codeModeControlsEnabled: false,
+                getDeferredEditors: () => catalog.deferredEditors,
+              });
+              expect(policy.apply(undefined).callableToolNames).toEqual(expected);
+              expect(active).toEqual(expected);
+              expect(policy.apply([fallback]).callableToolNames).toEqual([fallback]);
+            },
+          });
+        }
+      } finally {
+        resetGlobalHookRunner();
+      }
+    },
+  );
   it.each([false, true])(
     "restores callable editors from a saved listing (workspace session: %s)",
     async (workspace) => {

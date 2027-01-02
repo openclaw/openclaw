@@ -614,6 +614,37 @@ describe("google prompt cache", () => {
     },
   );
 
+  it("backs off after a failed Gemini tier refresh and sends both requests uncached", async () => {
+    const model = makeGoogleModel();
+    const sessionManager = replayStableGeminiCache();
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+    const { streamFn, getCapturedPayload } = createCapturingStreamFn();
+    const wrapped = expectDefined(
+      await prepareGooglePromptCacheStreamFn({
+        apiKey: "gemini-api-key",
+        model,
+        modelId: model.id,
+        provider: model.provider,
+        sessionManager,
+        streamFn,
+        resolveCachePreference: () => ({ retention: "short" }),
+      }),
+      "short profile wrapper",
+    );
+    await invoke(wrapped);
+    expect(getCapturedPayload()?.cachedContent).toBeUndefined();
+    await invoke(wrapped);
+    expect(getCapturedPayload()?.cachedContent).toBeUndefined();
+    expect(streamFn).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchInit(fetchMock).method).toBe("PATCH");
+    expect(sessionManager.getEntries().at(-1)?.data).toMatchObject({
+      status: "failed",
+      cacheRetention: "short",
+    });
+  });
+
   it("shortens an existing long cache before reusing it for a short profile", async () => {
     const now = 3_000_000;
     const model = makeGoogleModel();

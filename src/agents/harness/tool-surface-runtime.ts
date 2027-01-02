@@ -94,11 +94,19 @@ function resolveHiddenEditors(
   tools: AnyAgentTool[],
   preference: NonNullable<PreparedPlan["editorPreference"]>,
   preserveToolNames: Iterable<string>,
+  pinnedTools: PreparedToolSurface["pinnedTools"],
+  deferSelection: boolean,
 ) {
   const patch = ["apply_patch"];
   const editWrite = ["edit", "write"];
   const [preferred, hidden] =
     preference === "apply_patch" ? [patch, editWrite] : [editWrite, patch];
+  if (
+    pinnedTools?.some((tool) => hidden.includes(tool.name)) &&
+    (!deferSelection || !preferred.every((name) => pinnedTools.some((tool) => tool.name === name)))
+  ) {
+    return undefined;
+  }
   if (
     !preferred.every((name) =>
       tools.some(
@@ -221,12 +229,15 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     let effectiveTools = prepared
       ? projectedUncompactedTools
       : filterRuntimeCompatibleTools(projectedUncompactedTools).tools;
+    const deferSelection = Boolean(plan.editorPreference && hasGlobalHooks("before_prompt_build"));
     let hiddenEditors =
       plan.editorPreference &&
       resolveHiddenEditors(
         effectiveTools,
         plan.editorPreference,
         preserveToolNames ?? preserveRuntimeTools(),
+        prepared?.pinnedTools,
+        deferSelection,
       );
     if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {
       const scope = prepareCoreToolPolicy({
@@ -241,11 +252,7 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
         hiddenEditors = undefined;
       }
     }
-    if (prepared?.pinnedTools?.some((tool) => hiddenEditors?.has(tool.name))) {
-      hiddenEditors = undefined;
-    }
-    const deferredEditors =
-      hiddenEditors?.size && hasGlobalHooks("before_prompt_build") ? hiddenEditors : undefined;
+    const deferredEditors = deferSelection ? hiddenEditors : undefined;
     if (hiddenEditors?.size && !deferredEditors) {
       effectiveTools = effectiveTools.filter(
         (tool) => !hiddenEditors?.has(tool.name) || getPluginToolMeta(tool) !== undefined,
