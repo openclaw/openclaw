@@ -28,7 +28,7 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
         assistant.stopReason === "aborted"
         ? {
             cause: buildAssistantFailoverSignal(assistant),
-            retryableRateLimit: resolveRetryableQuotaReason(assistant) === "rate_limit",
+            retryableRateLimit: resolveRetryableIsolatedQuotaReason(assistant) === "rate_limit",
           }
         : undefined,
     );
@@ -54,7 +54,7 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
   return textParts.join("").trim();
 }
 
-function resolveRetryableQuotaReason(
+export function resolveRetryableIsolatedQuotaReason(
   assistant: AssistantMessage,
 ): "rate_limit" | "billing" | undefined {
   const reason = classifyAssistantFailoverReason(assistant);
@@ -62,8 +62,4 @@ function resolveRetryableQuotaReason(
     assistant.content.every((block) => block.type === "text" || block.type === "thinking")
     ? reason
     : undefined;
-}
-
-export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
-  return resolveRetryableQuotaReason(assistant) !== undefined;
 }
