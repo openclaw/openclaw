@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { isUnconfiguredConfigSource } from "../cli/fresh-install-config.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
@@ -9,6 +10,7 @@ import {
   formatUserCliCommand,
   formatUserRecoveryCliCommand,
 } from "../daemon/durable-service-entrypoint.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { withConsoleSubsystemsSuppressed } from "../logging/console.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -522,7 +524,7 @@ async function runGuidedOnboardingFlow(
       });
     }
     const applyProgress = prompter.progress(t("wizard.guided.settingUp"));
-    let failureTitle = t("wizard.guided.setupFailed");
+    let setupFailureTitle: string | undefined;
     try {
       if (localSetup?.status === "pending") {
         const ownerSnapshot = await readConfigFileSnapshot();
@@ -562,18 +564,31 @@ async function runGuidedOnboardingFlow(
         ),
       );
       applyProgress.stop();
-      if (applied.lines.length > 0) {
-        await prompter.note(applied.lines.join("\n"), t("wizard.guided.localSetupTitle"));
-      }
-      if (!applied.workspaceReady) {
-        failureTitle = t("wizard.guided.workspaceSetupFailed");
-        throw new Error(
-          "The agent workspace could not be prepared. Retry onboarding to finish setup.",
+      const gateway = applied.gateway;
+      const notes =
+        opts.skipUi && !teamCoordinatorId && gateway.status === "failed"
+          ? applied.lines.filter((line) => line !== `Gateway service: ${gateway.error}`)
+          : applied.lines;
+      if (notes.length > 0) {
+        const detail = notes.join("\n");
+        const failed = !applied.workspaceReady || gateway.status === "failed";
+        await prompter.note(
+          opts.skipUi && failed ? formatErrorMessage(detail) : detail,
+          t("wizard.guided.localSetupTitle"),
         );
       }
-      const gateway = applied.gateway;
+      if (!applied.workspaceReady) {
+        setupFailureTitle = t("wizard.guided.workspaceSetupFailed");
+        const workspaceError =
+          "The agent workspace could not be prepared. Retry onboarding to finish setup.";
+        throw new Error(
+          opts.skipUi && !teamCoordinatorId && gateway.status === "failed"
+            ? `${workspaceError}\n${gateway.error}`
+            : workspaceError,
+        );
+      }
       if (gateway.status === "failed") {
-        failureTitle = t("wizard.guided.gatewaySetupFailed");
+        setupFailureTitle = t("wizard.guided.gatewaySetupFailed");
         throw new Error(gateway.error);
       }
       gatewayReady = gateway.status === "ready" || gateway.reason === "external";
@@ -594,6 +609,7 @@ async function runGuidedOnboardingFlow(
       }
       persistedConfig = appliedSnapshot.sourceConfig ?? appliedSnapshot.config;
     } catch (error) {
+      const failureTitle = setupFailureTitle ?? t("wizard.guided.setupFailed");
       applyProgress.stop(failureTitle);
       if (teamCoordinatorId) {
         throw new Error(
@@ -602,7 +618,13 @@ async function runGuidedOnboardingFlow(
         );
       }
       if (opts.skipUi) {
-        throw error;
+        if (setupFailureTitle === undefined) {
+          throw error;
+        }
+        const retryCommand = await formatUserRecoveryCliCommand("onboard --skip-ui");
+        throwExpectedCliError(
+          `${formatErrorMessage(error)}\nAfter resolving the error, run \`${retryCommand}\` with your other setup options. Omit --reset and --reset-scope to resume setup.`,
+        );
       }
       await prompter.note(
         t("wizard.guided.applyFailedFallback", {

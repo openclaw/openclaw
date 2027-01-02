@@ -116,6 +116,11 @@ It can run the setup assistant, but choose a primary model before you chat with 
 If setup fails after the model test passes, onboarding opens the [OpenClaw setup agent](/cli/openclaw)
 so you can finish there. Use the same agent for channels, agents, and plugins.
 
+With `--skip-ui`, local single-agent setup reports failures in the terminal and exits.
+If workspace preparation and Gateway setup both fail, the output includes both errors.
+Fix the reported problems and run `openclaw onboard --skip-ui` again with your other
+setup options. Omit `--reset` and `--reset-scope` to resume setup.
+
 ### Run it again
 
 Running `openclaw onboard` on a configured install offers your current model first. Choosing it only

@@ -1,10 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { formatCliFailureLines } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { resolveUserPath } from "../utils.js";
 import { VERSION } from "../version.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
@@ -25,6 +28,7 @@ describe("runGuidedOnboarding", () => {
     pendingLocalSetup,
     promptAuthChoiceGrouped,
     readConfigFileSnapshot,
+    restoreTerminalState,
     runGuidedOnboarding,
     setupApplyResult,
     setupDeps,
@@ -838,6 +842,142 @@ describe("runGuidedOnboarding", () => {
       expect(prompter.note).toHaveBeenCalledWith(expect.stringContaining(detail), title);
     },
   );
+
+  const fixtureToken = "sk-abcdefghijklmnopqrstuv";
+  const serviceError = `Gateway service install failed. Authorization: Bearer ${fixtureToken}`;
+  const workspaceWarning = "EEXIST: sessions directory is blocked";
+  function useResolvedSnapshotPath() {
+    const readSnapshot = expectDefined(
+      readConfigFileSnapshot.getMockImplementation(),
+      "custodian config snapshot fixture",
+    );
+    readConfigFileSnapshot.mockImplementation(async () => {
+      const snapshot = await readSnapshot();
+      return { ...snapshot, path: resolveUserPath(snapshot.path) };
+    });
+  }
+
+  it("keeps the redacted Gateway restart note for team setup with --skip-ui", async () => {
+    useResolvedSnapshotPath();
+    const prompter = createWizardPrompter();
+    const failure = `Gateway restart failed. Authorization: Bearer ${fixtureToken}`;
+    const applySetup = vi.fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>(async () => ({
+      ...setupApplyResult(),
+      lines: [`Gateway service: ${failure}`],
+      gateway: { status: "failed" as const, error: failure },
+    }));
+    const deps = setupDeps({ prompter, applySetup });
+    await expect(
+      runGuidedOnboarding(
+        { acceptRisk: true, team: true, workspace: "/tmp/work", skipUi: true },
+        makeRuntime(),
+        deps,
+      ),
+    ).rejects.toThrow("openclaw agents list");
+    const notes = JSON.stringify(vi.mocked(prompter.note).mock.calls);
+    expect(notes).toContain("Gateway restart failed.");
+    expect(notes).not.toContain(fixtureToken);
+    expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+  });
+
+  it("preserves unexpected setup errors for the --skip-ui debug renderer", async () => {
+    useResolvedSnapshotPath();
+    const failure = new Error("ENOSPC: config write failed");
+    failure.stack =
+      "Error: ENOSPC: config write failed\n    at writeConfigFixture (config.ts:20:3)";
+    const applySetup = vi
+      .fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>()
+      .mockRejectedValue(failure);
+    const deps = setupDeps({ prompter: createWizardPrompter(), applySetup });
+    const error: unknown = await runGuidedOnboarding(
+      { acceptRisk: true, workspace: "/tmp/work", skipUi: true },
+      makeRuntime(),
+      deps,
+    ).catch((cause: unknown) => cause);
+    expect(error).toBe(failure);
+    const output = formatCliFailureLines({
+      title: "Onboarding failed",
+      error,
+      argv: ["node", "openclaw", "onboard", "--skip-ui"],
+      env: { OPENCLAW_DEBUG: "1" },
+    }).join("\n");
+    expect(output).toContain("writeConfigFixture");
+    expect(output).not.toContain("After resolving the error");
+  });
+
+  it.each([
+    {
+      name: "workspace",
+      result: { workspaceReady: false },
+      detail: "The agent workspace could not be prepared.",
+    },
+    {
+      name: "Gateway",
+      result: {
+        lines: [`Gateway service: ${serviceError}`],
+        gateway: {
+          status: "failed" as const,
+          error: serviceError,
+        },
+      },
+      detail: "Gateway service install failed.",
+    },
+    {
+      name: "combined workspace and Gateway",
+      result: {
+        workspaceReady: false,
+        lines: [
+          `${workspaceWarning}. Authorization: Bearer ${fixtureToken}`,
+          `Gateway service: ${serviceError}`,
+        ],
+        gateway: { status: "failed" as const, error: serviceError },
+      },
+      detail: "The agent workspace could not be prepared.",
+    },
+  ])("returns a $name apply failure to the terminal with --skip-ui", async ({ result, detail }) => {
+    const prompter = createWizardPrompter();
+    useResolvedSnapshotPath();
+    const applySetup = vi.fn<NonNullable<GuidedOnboardingDeps["applySetup"]>>(async () => ({
+      ...setupApplyResult(),
+      ...result,
+    }));
+    const deps = setupDeps({ prompter, applySetup });
+
+    const onboarding = runGuidedOnboarding(
+      { acceptRisk: true, workspace: "/tmp/work", skipUi: true },
+      makeRuntime(),
+      deps,
+    );
+
+    const error: unknown = await onboarding.catch((cause: unknown) => cause);
+    const output = formatCliFailureLines({
+      title: "Onboarding failed",
+      error,
+      argv: ["node", "openclaw", "onboard", "--skip-ui"],
+      env: {},
+    }).join("\n");
+    expect(output).toContain(detail);
+    expect(output).toContain("openclaw onboard --skip-ui` with your other setup options");
+    expect(output).toContain("Omit --reset and --reset-scope to resume setup");
+    expect(output).not.toContain(fixtureToken);
+    const notes = JSON.stringify(vi.mocked(prompter.note).mock.calls);
+    expect(notes).not.toContain(fixtureToken);
+    if (result.workspaceReady === false && result.gateway?.status === "failed") {
+      expect(notes).toContain(workspaceWarning);
+      expect(output).toContain("Gateway service install failed.");
+    }
+    expect(deps.activate).toHaveBeenCalledOnce();
+    expect(applySetup).toHaveBeenCalledOnce();
+    expect(deps.runSystemAgentChat).not.toHaveBeenCalled();
+    expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
+    expect(deps.launchHatchTui).not.toHaveBeenCalled();
+    expect(deps.runForegroundGateway).not.toHaveBeenCalled();
+    expect(prompter.outro).not.toHaveBeenCalled();
+    expect(localOnboarding.complete).not.toHaveBeenCalled();
+    expect(restoreTerminalState).toHaveBeenCalledWith("setup finish", {
+      resumeStdinIfPaused: false,
+    });
+  });
 
   it("returns a utility-only installation to the setup assistant instead of regular agent hatch", async () => {
     const config: OpenClawConfig = {
