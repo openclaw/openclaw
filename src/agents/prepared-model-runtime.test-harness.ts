@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { Model } from "../llm/types.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
@@ -95,6 +96,9 @@ const preparedModelRuntimeMocks = vi.hoisted(() => ({
       routeVariants: [],
     }),
   ),
+  runPreparedModelCatalogWorkerRuntimeModels: vi.fn<() => ReadonlyMap<string, readonly Model[]>>(
+    () => new Map(),
+  ),
   runtimeSyntheticAuthProviderRefs: [] as string[],
   resolveNativeModelPrimary: vi.fn<typeof import("./agent-scope.js").resolveNativeModelPrimary>(
     () => undefined,
@@ -151,7 +155,9 @@ vi.mock("./prepared-model-catalog-worker.js", async (importOriginal) => ({
         );
         return {
           modelCatalog: catalog,
-          runtimeModels: new Map(),
+          runtimeModels: new Map(
+            preparedModelRuntimeMocks.runPreparedModelCatalogWorkerRuntimeModels(),
+          ),
           providerExpiries: new Map(),
           configuredRuntimeModels: factoryArgs[0].agentFacts.configuredRuntimeModels,
         };
@@ -537,6 +543,9 @@ export async function resetPreparedModelRuntimeHarness(state: OpenClawTestState)
     entries: [],
     routeVariants: [],
   });
+  preparedModelRuntimeMocks.runPreparedModelCatalogWorkerRuntimeModels
+    .mockReset()
+    .mockReturnValue(new Map());
   preparedModelRuntimeMocks.runtimeSyntheticAuthProviderRefs = [];
   preparedModelRuntimeMocks.resolveNativeModelPrimary.mockReset();
   preparedModelRuntimeMocks.resolveAmbientCredentials.mockReset().mockReturnValue({});

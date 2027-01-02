@@ -42,6 +42,7 @@ import {
   selectPreparedModelCatalogInventory,
 } from "./prepared-model-runtime.catalog-publication.js";
 import {
+  allocatePreparedModelCatalogDiscoverySequence,
   createCatalogInventoryPublisher,
   listChangedPreparedCatalogProviders,
   preparedProviderCatalogCredentials,
@@ -79,7 +80,12 @@ export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
 
 export function createPersistentModelCatalogAccess(
-  { seedInventory, initialConfiguredCatalog, ...params }: PreparedModelRuntimeCatalogAccessParams,
+  {
+    seedInventory,
+    prospectiveSeedCandidates,
+    initialConfiguredCatalog,
+    ...params
+  }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
   initialAuth: PreparedModelCatalogAuth,
@@ -131,6 +137,7 @@ export function createPersistentModelCatalogAccess(
     eligibleProviders,
     canRefreshInBackground,
     seedInventory,
+    prospectiveSeedCandidates,
   );
   const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
@@ -343,10 +350,20 @@ export function createPersistentModelCatalogAccess(
             );
           providerSources.set(provider, source);
           const expiresAt = providerExpiries.get(provider);
+          const legacyAcquired = legacyProviders.has(provider);
           const failed = workerCatalog.providerOutcomes?.some(
             (outcome) =>
               normalizeProvider(outcome.provider) === provider && outcome.status !== "ready",
           );
+          const hasAcceptedOrigin =
+            publication.discoveryOrigins.some(
+              (origin) => normalizeProvider(origin.provider) === provider,
+            ) || legacyAcquired;
+          const acceptedDiscoverySequence = !failed
+            ? allocatePreparedModelCatalogDiscoverySequence()
+            : hasAcceptedOrigin
+              ? retained?.providers.get(provider)?.acceptedDiscoverySequence
+              : undefined;
           return [
             provider,
             {
@@ -361,7 +378,8 @@ export function createPersistentModelCatalogAccess(
                 expiresAt,
                 retained?.providers.get(provider),
               ),
-              ...(legacyProviders.has(provider) ? { legacyAcquired: true } : {}),
+              ...(legacyAcquired ? { legacyAcquired: true } : {}),
+              ...(acceptedDiscoverySequence !== undefined ? { acceptedDiscoverySequence } : {}),
             },
           ] as const;
         }),

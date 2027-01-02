@@ -240,6 +240,7 @@ export type PreparedModelCatalogProviderFacts = {
   discoveryFailures?: number;
   provisional?: true;
   legacyAcquired?: boolean;
+  acceptedDiscoverySequence?: number;
 };
 
 export type PreparedModelCatalogInventory = {
