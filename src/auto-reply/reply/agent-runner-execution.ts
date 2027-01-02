@@ -559,12 +559,15 @@ async function executeAgentTurnInternalLoop(
     for (const payload of runResult.payloads ?? []) {
       const metadata = getReplyPayloadMetadata(payload);
       const failure = metadata?.providerFailure;
-      if (
-        !payload.isError ||
-        !metadata?.terminalProviderError ||
-        metadata.precedingInputAnswer ||
-        (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
-      ) {
+      if (!payload.isError || !failure?.reason || metadata?.precedingInputAnswer) {
+        continue;
+      }
+      const shared =
+        runResult.meta?.error?.kind === "compaction_failure"
+          ? failure.reason === "auth" || failure.reason === "auth_permanent"
+          : metadata?.terminalProviderError &&
+            (failure.reason === "server_error" || failure.reason === "overloaded");
+      if (!shared) {
         continue;
       }
       const raw = failure.rawError ?? "";

@@ -354,6 +354,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     errorMessage: string,
     text = errorMessage,
     finalPromptText?: string,
+    providerFailure?: Parameters<typeof buildEmbeddedRunBlockedResult>[0]["providerFailure"],
   ) => {
     const replayInvalid = resolveReplayInvalidForAttempt();
     setTerminalLifecycleMeta({ replayInvalid, livenessState: "blocked" });
@@ -368,6 +369,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         attempt,
         replayInvalid,
         finalPromptText,
+        providerFailure,
       }),
     };
   };
@@ -886,6 +888,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       overflowRecovery.errorText,
       overflowRecovery.userText,
       attempt.finalPromptText,
+      overflowRecovery.loginFailure,
     );
   }
   let keepPromptFailureOnModel = false;

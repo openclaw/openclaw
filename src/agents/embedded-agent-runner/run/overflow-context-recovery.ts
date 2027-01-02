@@ -82,6 +82,7 @@ type EmbeddedRunOverflowRecoveryOutcome =
       kind: "compaction_failure" | "context_overflow";
       errorText: string;
       userText: string;
+      loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string };
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
@@ -280,6 +281,7 @@ export async function recoverEmbeddedRunOverflow(
     userText: string,
     failureText = errorText,
     guidance = limitGuidance,
+    loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string },
   ): EmbeddedRunOverflowRecoveryOutcome => {
     log.warn(
       `[context-overflow-recovery] unrecoverable provider overflow for ${provider}/${model}; ` +
@@ -290,6 +292,7 @@ export async function recoverEmbeddedRunOverflow(
       kind,
       errorText: failureText,
       userText: userText + (guidance ? ` ${guidance}` : "") + caution,
+      loginFailure,
     };
   };
   const providerPromptRejection = markLastProviderPromptContextRejected(
@@ -406,17 +409,20 @@ export async function recoverEmbeddedRunOverflow(
   }
   const reasonClass = classifyCompactionReason(failedReason);
   const accountReason = result.failure?.reason;
-  const signInText =
+  const loginFailure =
     accountReason === "auth" || accountReason === "auth_permanent"
-      ? result.failure?.provider
-        ? renderAuthProfileFailoverCopy({
-            reason: accountReason,
-            provider: result.failure.provider,
-            allInCooldown: false,
-            recoveryHint: MODELS_SIGN_IN_HINT,
-          })
-        : `Couldn't sign in to summarize this conversation. ${MODELS_SIGN_IN_HINT}`
+      ? { reason: accountReason, rawError: result.failure?.rawError }
       : undefined;
+  const signInText =
+    loginFailure &&
+    (result.failure?.provider
+      ? renderAuthProfileFailoverCopy({
+          reason: loginFailure.reason,
+          provider: result.failure.provider,
+          allInCooldown: false,
+          recoveryHint: MODELS_SIGN_IN_HINT,
+        })
+      : `Couldn't sign in to summarize this conversation. ${MODELS_SIGN_IN_HINT}`);
   const accountFailure = ACCOUNT_FAILURES.has(accountReason ?? "");
   const reportReason = reasonClass === "unshrinkable_request" || accountFailure;
   if (reportReason || input.contextEngine.info.ownsCompaction) {
@@ -429,6 +435,7 @@ export async function recoverEmbeddedRunOverflow(
           : "Auto-compaction failed after the provider rejected the prompt, so this conversation no longer fits. Use /reset (or /new) to start a fresh session, or use a larger-context model.",
       `Auto-compaction failed after the provider rejected the prompt: ${failedReason}`,
       accountFailure ? "" : limitGuidance,
+      loginFailure,
     );
   }
   log.warn(`retrying once with earlier history shortened for ${provider}/${model}`);

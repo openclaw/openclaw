@@ -790,6 +790,7 @@ it.each(["summary-login", undefined])(
           attempt: makeAttemptResult({}),
         });
         const text = outcome.action === "surface" ? outcome.userText : "";
+        expect(outcome).toMatchObject({ loginFailure: { reason: "auth" } });
         expect(text).toContain(provider ?? "Couldn't sign in to summarize this conversation.");
         expect(text).toContain("Open Models in the OpenClaw app to sign in again");
         expect(text).not.toMatch(/contextWindow|contextTokens|fixture-provider/u);
