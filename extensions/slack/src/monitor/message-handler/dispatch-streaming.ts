@@ -83,7 +83,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       accountId: account.accountId,
       teamId: prepared.eventScope?.teamId,
       channelId: message.channel,
-      threadTs: message.thread_ts,
+      threadTs: prepared.ctxPayload.ChatType === "channel" ? params.threadTs : message.thread_ts,
       deliveryThreadTs: params.threadTs,
       onInterveningMessage: () => {
         state.streamInterrupted = true;

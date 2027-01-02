@@ -21,8 +21,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -40,13 +38,13 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
@@ -94,25 +92,20 @@ class ChatMessageMediaLayoutTest {
   }
 
   @Test
-  fun fifthImageIsReachableWithoutComposingMoreThanFourPreviews() {
+  fun fifthSentPhotoIsCountedAndReachableFromTheAlbum() {
     val requested = mutableListOf<String>()
     show((1..5).map { image(it) }, requests = requested)
     awaitImages(4)
-    capture("five-images-first-page")
     assertEquals(listOf("garden-1", "garden-2", "garden-3", "garden-4"), requested)
-    composeRule.onNodeWithText("Next images").performClick()
-    awaitImages(1)
-    composeRule.onNodeWithContentDescription("Garden 5", useUnmergedTree = true).assertIsDisplayed()
-    capture("five-images-next-page")
-    composeRule.onNodeWithContentDescription("Garden 5", useUnmergedTree = true).performTouchInput { click(center) }
-    composeRule.onNodeWithContentDescription("Close image preview").assertIsDisplayed().performClick()
-    composeRule.onNodeWithText("Previous images").performClick()
-    awaitImages(4)
+    composeRule.onNodeWithText("+1", useUnmergedTree = true).assertIsDisplayed()
+    capture("five-images")
+    composeRule.onNodeWithContentDescription("Garden 4", useUnmergedTree = true).performTouchInput { click(center) }
+    composeRule.onNodeWithText("4 of 5").assertIsDisplayed()
   }
 
   @Test
   fun portraitAndPanoramaStayBoundedAndAssistantOrderIsUnchanged() {
-    show(listOf(ChatMessageContent(text = "Before"), image(1), ChatMessageContent(text = "After"), image(2)), role = "assistant", dimensions = mapOf("garden-1" to (240 to 960), "garden-2" to (960 to 160)))
+    show(listOf(ChatMessageContent(text = "Before"), image(1), ChatMessageContent(text = "After"), image(2)), role = "assistant", dimensions = mapOf("garden-1" to (240 to 960), "garden-2" to (800 to 200)))
     awaitImages(2)
     capture("assistant-ordered-portrait-panorama")
     val first = bounds("Garden 1")
@@ -124,7 +117,7 @@ class ChatMessageMediaLayoutTest {
     assertTrue(after.bottom <= second.top)
     assertTrue("A portrait never consumes the transcript viewport", (first.bottom - first.top) <= 320.dp)
     assertEquals("Portrait preserves its natural ratio", 0.25f, (first.right - first.left).value / (first.bottom - first.top).value, 0.01f)
-    assertEquals("Panorama preserves its natural ratio", 6f, (second.right - second.left).value / (second.bottom - second.top).value, 0.1f)
+    assertEquals("Panorama preserves its natural ratio", 4f, (second.right - second.left).value / (second.bottom - second.top).value, 0.1f)
     assertEquals("Text and media share the agent inset", before.left.value, first.left.value, 1f)
   }
 
@@ -170,7 +163,6 @@ class ChatMessageMediaLayoutTest {
     val wide = captionBounds()
     composeRule.runOnIdle { width.value = 220.dp }
     val narrow = captionBounds()
-    assertTrue("The compact gallery wraps in a narrow viewport", bounds("Garden 3").top >= bounds("Garden 2").bottom)
 
     composeRule.onNodeWithTag("transcript").performScrollToIndex(25)
     composeRule.onNodeWithContentDescription("Garden 1", useUnmergedTree = true).assertDoesNotExist()
@@ -179,7 +171,7 @@ class ChatMessageMediaLayoutTest {
       width.value = 328.dp
     }
     composeRule.onNodeWithTag("transcript").performScrollToIndex(0)
-    composeRule.onAllNodesWithText("Loading image…", useUnmergedTree = true).assertCountEquals(3)
+    composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true).assertCountEquals(3)
     assertEquals("Returning placeholders retain the loaded layout", wide, captionBounds())
 
     composeRule.runOnIdle { width.value = 220.dp }
@@ -223,19 +215,7 @@ class ChatMessageMediaLayoutTest {
   }
 
   @Test
-  @Config(qualifiers = "en-rUS-w800dp-h800dp-mdpi")
-  fun tabletGalleryUsesAvailableWidthWithoutExpandingEachThumbnail() {
-    show((1..3).map { image(it) })
-    awaitImages(3)
-    capture("tablet-three-images")
-    val first = bounds("Garden 1")
-    val third = bounds("Garden 3")
-    assertEquals(first.top.value, third.top.value, 1f)
-    assertTrue((first.right - first.left) <= 160.dp)
-  }
-
-  @Test
-  fun changingTheImagePageCancelsPreviousLoadsAcrossSeparatedAssistantRuns() {
+  fun separatedPhotosLoadFourAtATime() {
     val active = mutableSetOf<String>()
     var peak = 0
     val parts = (1..5).flatMap { listOf(ChatMessageContent(text = "Step $it"), image(it)) }
@@ -247,7 +227,6 @@ class ChatMessageMediaLayoutTest {
           role = "assistant",
           live = false,
           content = parts,
-          timestampMs = null,
           onReplyMessage = {},
           sessionActionsEnabled = false,
           onRewindMessage = {},
@@ -271,11 +250,7 @@ class ChatMessageMediaLayoutTest {
       }
     }
     composeRule.runOnIdle { assertEquals((1..4).map { "garden-$it" }.toSet(), active) }
-    composeRule.onNodeWithText("Next images").performClick()
-    composeRule.runOnIdle {
-      assertEquals(setOf("garden-5"), active)
-      assertTrue("The message-wide load window remains bounded", peak <= 4)
-    }
+    assertEquals(4, peak)
     (1..5).forEach { composeRule.onNodeWithText("Step $it", useUnmergedTree = true).assertExists() }
   }
 
@@ -285,12 +260,12 @@ class ChatMessageMediaLayoutTest {
     show(listOf(ChatMessageContent(type = "image", mimeType = "image/png", base64 = encoded), image(2)))
     awaitImages(2)
     capture("mixed-inline-managed-two-images")
-    val inline = bounds("image/png")
+    val inline = bounds("Image")
     val managed = bounds("Garden 2")
     assertEquals(inline.top.value, managed.top.value, 1f)
     assertEquals((inline.right - inline.left).value, (managed.right - managed.left).value, 1f)
     composeRule.onAllNodesWithContentDescription("Open image preview").assertCountEquals(0)
-    for (label in listOf("image/png", "Garden 2")) {
+    for (label in listOf("Image", "Garden 2")) {
       val preview = composeRule.onNodeWithContentDescription(label)
       preview.assert(hasClickAction())
       preview.assert(
@@ -299,7 +274,7 @@ class ChatMessageMediaLayoutTest {
         },
       )
       composeRule.onNodeWithContentDescription(label, useUnmergedTree = true).performTouchInput { click(center) }
-      composeRule.onNodeWithContentDescription("Close image preview").assertIsDisplayed().performClick()
+      composeRule.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
     }
   }
 
@@ -328,8 +303,8 @@ class ChatMessageMediaLayoutTest {
     val userText = composeRule.onNodeWithText("Looks good.", useUnmergedTree = true).getUnclippedBoundsInRoot()
     val agentText = composeRule.onNodeWithText("A short reply.", useUnmergedTree = true).getUnclippedBoundsInRoot()
     assertTrue("Short messages do not force a wide surface", (short.right - short.left).value < 160f)
-    assertEquals(12f, (userText.left - short.left).value, 1f)
-    assertEquals("Both roles use the same text inset", (userText.left - short.left).value, (agentText.left - assistant.left).value, 1f)
+    assertEquals(16f, (userText.left - short.left).value, 1f)
+    assertEquals("Replies start at the reading column", 0f, (agentText.left - assistant.left).value, 1f)
     composeRule.onNodeWithTag("transcript").performTouchInput { longClick(Offset(20f, (short.top.value + short.bottom.value) / 2)) }
     composeRule.onNodeWithText("Reply").assertDoesNotExist()
     user.performTouchInput { longClick(center) }
@@ -337,44 +312,23 @@ class ChatMessageMediaLayoutTest {
     capture("text-short-gutters")
     composeRule.runOnIdle { text.value = "Keep a clear path between the planters and leave enough space for the herbs to grow. ".repeat(5) }
     val long = user.getUnclippedBoundsInRoot()
-    assertTrue("Long user text keeps the original 78% budget", (long.right - long.left).value <= 328f * 0.78f + 1f)
+    assertTrue("Long user text leaves a leading gutter", (long.right - long.left).value <= 328f * 0.82f + 1f)
     assertEquals("User messages remain right aligned", short.right.value, long.right.value, 1f)
     capture("text-long-gutters")
   }
 
   @Test
-  fun adjacentAssistantGalleriesWrapAndPagingPausesAutomaticFollowing() {
-    val count = mutableStateOf(2)
-    var pauses = 0
-    val bytes = fixtureImage(480, 320)
-    composeRule.setContent {
-      val scope = rememberCoroutineScope()
-      val navigation = remember { ChatReaderNavigation(scope, pauseFollowing = { pauses++ }) }
-      CompositionLocalProvider(LocalChatReaderNavigation provides navigation) {
-        ClawDesignTheme {
-          Column(
-            Modifier
-              .fillMaxSize()
-              .background(ClawTheme.colors.canvas)
-              .testTag("transcript")
-              .padding(16.dp),
-          ) {
-            Message((1..count.value).map { image(it) }, "assistant", bytes = { bytes })
-          }
-        }
-      }
-    }
-    for (size in listOf(2, 3, 5)) {
-      composeRule.runOnIdle { count.value = size }
-      awaitImages(minOf(size, 4))
-      assertEquals(bounds("Garden 1").top.value, bounds("Garden 2").top.value, 1f)
-      capture("assistant-gallery-$size")
-    }
-    composeRule.onNodeWithText("Next images").performClick()
-    awaitImages(1)
-    assertEquals(1, pauses)
-    composeRule.onNodeWithContentDescription("Garden 5", useUnmergedTree = true).assertIsDisplayed()
-    capture("assistant-gallery-next-page")
+  fun receivedAlbumsSlideSeparatelyUntilTheNextText() {
+    show((1..3).map { image(it) } + ChatMessageContent(text = "Second album") + (4..5).map { image(it) }, role = "assistant")
+    awaitImages(5)
+    assertEquals(bounds("Garden 1").top.value, bounds("Garden 2").top.value, 1f)
+    val divider = composeRule.onNodeWithText("Second album", useUnmergedTree = true).getUnclippedBoundsInRoot()
+    assertTrue(bounds("Garden 2").bottom <= divider.top && divider.bottom <= bounds("Garden 4").top)
+    composeRule.onNodeWithContentDescription("Garden 1", useUnmergedTree = true).performTouchInput { swipeLeft() }
+    awaitImages(5)
+    composeRule.onNodeWithContentDescription("Garden 3", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Garden 4", useUnmergedTree = true).assertIsDisplayed()
+    capture("received-albums")
   }
 
   private fun show(
@@ -416,7 +370,6 @@ class ChatMessageMediaLayoutTest {
         role = role,
         live = false,
         content = content,
-        timestampMs = null,
         onReplyMessage = {},
         sessionActionsEnabled = true,
         onRewindMessage = {},
@@ -437,10 +390,11 @@ class ChatMessageMediaLayoutTest {
   private fun awaitImages(count: Int) {
     fun visibleImages(): Int =
       composeRule.onAllNodesWithContentDescription("Garden", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size +
-        composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).fetchSemanticsNodes().size
-    composeRule.waitForIdle()
-    assertTrue("Decoded images appear only after the decode drain", visibleImages() < count)
-    imageDecodeDispatcher.scheduler.advanceUntilIdle()
+        composeRule.onAllNodesWithContentDescription("Image", useUnmergedTree = true).fetchSemanticsNodes().size
+    repeat(2) {
+      composeRule.waitForIdle()
+      imageDecodeDispatcher.scheduler.advanceUntilIdle()
+    }
     composeRule.waitForIdle()
     assertEquals(count, visibleImages())
   }

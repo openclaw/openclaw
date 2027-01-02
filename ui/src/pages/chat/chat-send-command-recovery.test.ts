@@ -552,19 +552,24 @@ describe("sending a recalled prompt over a reply draft", () => {
     expect(host).toMatchObject(draft);
   });
 
-  it.each(["/models", "/status", "/whoami", "/model list", "/model status"])(
-    "sends only %s and keeps the reply and paste on the restored draft",
-    async (command) => {
-      const host = await recallAndSend(command, {
-        "chat.send": (params: unknown) => ({
-          runId: (params as { idempotencyKey: string }).idempotencyKey,
-          status: "started",
-        }),
-      });
-      expect(findChatSendPayload(host).message).toBe(command);
-      expect(host).toMatchObject(draft);
-    },
-  );
+  it.each([
+    "/models",
+    "/status",
+    "/whoami",
+    "/model list",
+    "/model status",
+    "/goal status",
+    "/goal clear",
+  ])("sends only %s and keeps the reply and paste on the restored draft", async (command) => {
+    const host = await recallAndSend(command, {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "started",
+      }),
+    });
+    expect(findChatSendPayload(host).message).toBe(command);
+    expect(host).toMatchObject(draft);
+  });
 
   it("keeps the whole draft, files included, when /models is recalled", async () => {
     const brief = {
@@ -625,6 +630,10 @@ describe("sending a recalled prompt over a reply draft", () => {
     ["/skill review", "/skill review\n\nBudget notes"],
     ["/compact", "/compact Budget notes"],
     ["/whoami Summarize the notes below", "/whoami Summarize the notes below\n\nBudget notes"],
+    ["/goal", "/goal\n\nBudget notes"],
+    ["/goal start Review the budget", "/goal start Review the budget\n\nBudget notes"],
+    ["/goal edit Review the budget", "/goal edit Review the budget\n\nBudget notes"],
+    ["/goal pause", "/goal pause\n\nBudget notes"],
   ])("sends the paste with a recalled %s command", async (command, expected) => {
     const host = makeChatHost({
       ...draft,

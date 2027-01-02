@@ -23,7 +23,10 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import {
+  type PostgresWriterSelection,
+  runOpenClawAgentWorkerWrite,
+} from "../../state/openclaw-agent-write-admission.js";
 import type { captureNativeSessionWorkerDeletion } from "./session-accessor.sqlite-deletion.js";
 import {
   retainSessionEntryWorkerPublication,
@@ -53,6 +56,7 @@ export type SessionEntryWorkerPreparation = (
   execution: OpenClawAgentDatabaseExecution,
   source: AgentDatabaseRequestExecutionSource,
 ) => {
+  onWriter?: boolean;
   prepare: () => Promise<void>;
   beforeWrite: () => void;
 };
@@ -87,6 +91,8 @@ export async function withSessionEntryWorker<T>(
   concurrentBoardReads?: "transcript-only",
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
+  chatKeys?: readonly string[],
+  postgresWriter?: PostgresWriterSelection,
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -243,10 +249,13 @@ export async function withSessionEntryWorker<T>(
   };
   let preparation: ReturnType<SessionEntryWorkerPreparation> | undefined;
   let outcome: Result<T, unknown>;
+  const reservation = chatKeys
+    ? { ...options, admissionScope: { chatKeys, postgresWriter, sqlite: true as const } }
+    : options;
   try {
     if (operationMode === "write" && prepare) {
       const opened = await runOpenClawAgentWorkerWrite(
-        options,
+        reservation,
         async () => {
           await acquire();
           const prepared = prepare(execution, source);
@@ -260,16 +269,20 @@ export async function withSessionEntryWorker<T>(
         throw new Error("Session database disappeared before preparation");
       }
       preparation = opened.prepared;
-      await preparation.prepare();
+      if (!preparation.onWriter) {
+        await preparation.prepare();
+      }
     }
     const value =
       operationMode === "prepared-read"
         ? await runPreparedRead()
         : await runOpenClawAgentWorkerWrite(
-            options,
+            reservation,
             async () => {
               if (!prepare) {
                 await acquire();
+              } else if (preparation?.onWriter) {
+                await preparation.prepare();
               }
               const writingExecution: OpenClawAgentDatabaseExecution = {
                 ...execution,

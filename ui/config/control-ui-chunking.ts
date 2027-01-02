@@ -318,6 +318,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
       return undefined;
+    case "ui/src/pages/chat/components/side-chat-switcher.tsx":
+      return "side-chat-switcher";
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
     case "ui/src/pages/chat/components/chat-attachment-file.tsx":
@@ -578,7 +580,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
                 modules.add("ui/src/i18n/locales/en-session-people.ts");
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
-                modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 modules.add("ui/src/pages/chat/components/chat-composer-content.tsx");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
                 modules.add("ui/src/lib/config-setting-id.ts");

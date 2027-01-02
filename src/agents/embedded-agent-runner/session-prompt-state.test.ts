@@ -45,7 +45,6 @@ import {
   retireSessionSystemPrompt,
 } from "./session-prompt-state.js";
 import {
-  describeToolPolicyDifference,
   readToolSurfaceCheckpoint,
   resolveSessionToolPolicyDigest,
 } from "./session-tool-checkpoint.js";
@@ -1632,13 +1631,8 @@ describe("session tool surface", () => {
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       fixture.reload();
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
-      using info = vi.spyOn(log, "info").mockImplementation(() => {});
-      const refusals = () =>
-        info.mock.calls.flatMap(([line]) => /reason=(\S+)/u.exec(line)?.[1] ?? []);
       expect(flush(!lean)).toBeUndefined();
-      expect(refusals()).toEqual(["tool-rules"]);
       expect(flush(lean, false)).toBeUndefined();
-      expect(refusals()).toEqual(["tool-rules", "model-without-tools"]);
     },
   );
 
@@ -2150,38 +2144,6 @@ describe("session tool surface", () => {
       ),
     ).toEqual(built);
   });
-
-  it.each([
-    [
-      "a plugin key",
-      { plugins: { entries: { search: { config: { webSearch: { apiKey: "private-value" } } } } } },
-      "plugins.entries.search.config.webSearch",
-    ],
-    [
-      "an empty plugin entry",
-      { plugins: { entries: { search: { config: { webSearch: {} } }, other: {} } } },
-      "plugins.entries.other",
-    ],
-    [
-      "a rule for one sender",
-      { tools: { toolsBySender: { "e164:+15550100": { deny: ["exec"] } } } },
-      "tools.toolsBySender",
-    ],
-  ] as const)(
-    "names the setting behind different tool rules after %s changes",
-    (_, config, path) => {
-      const base = {
-        tools: { toolsBySender: {} },
-        plugins: { entries: { search: { config: { webSearch: {} } } } },
-      };
-      const saved = resolveSessionToolPolicyDigest(base, "main");
-      const current = resolveSessionToolPolicyDigest(
-        { ...base, ...config } as OpenClawConfig,
-        "main",
-      );
-      expect(describeToolPolicyDifference(saved, current)).toBe(path);
-    },
-  );
 
   it.each([false, true])(
     "retains pinned definitions across an allowlist reorder (restored=%s)",

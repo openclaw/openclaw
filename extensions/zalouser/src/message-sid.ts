@@ -7,8 +7,8 @@ function parseZalouserMessageSidFull(
   if (!raw) {
     return null;
   }
-  const [msgIdPart, cliMsgIdPart] = raw.split(":").map((entry) => entry.trim());
-  if (!msgIdPart || !cliMsgIdPart) {
+  const [msgIdPart, cliMsgIdPart, extra] = raw.split(":").map((entry) => entry.trim());
+  if (!msgIdPart || !cliMsgIdPart || extra !== undefined) {
     return null;
   }
   return { msgId: msgIdPart, cliMsgId: cliMsgIdPart };
@@ -21,12 +21,22 @@ export function resolveZalouserReactionMessageIds(params: {
 }): { msgId: string; cliMsgId: string } | null {
   const explicitMessageId = normalizeOptionalStringifiedId(params.messageId) ?? "";
   const explicitCliMsgId = normalizeOptionalStringifiedId(params.cliMsgId) ?? "";
+  if (explicitMessageId.includes(":")) {
+    const pair = parseZalouserMessageSidFull(explicitMessageId);
+    return explicitCliMsgId && explicitCliMsgId !== pair?.cliMsgId ? null : pair;
+  }
   if (explicitMessageId && explicitCliMsgId) {
     return { msgId: explicitMessageId, cliMsgId: explicitCliMsgId };
   }
 
   const parsedFromCurrent = parseZalouserMessageSidFull(params.currentMessageId);
   if (parsedFromCurrent) {
+    if (
+      (explicitMessageId && explicitMessageId !== parsedFromCurrent.msgId) ||
+      (explicitCliMsgId && explicitCliMsgId !== parsedFromCurrent.cliMsgId)
+    ) {
+      return null;
+    }
     return parsedFromCurrent;
   }
 
