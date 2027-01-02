@@ -44,6 +44,7 @@ import { EmptySettledTurnFinalizationError } from "../agents/harness/settled-tur
 import { assertSettledTurnFinalizationResult } from "../agents/harness/settled-turn-finalization-result.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
 import { projectRuntimeContextFragments } from "../agents/internal-runtime-context.js";
+import { isEchoedAssistantMessage } from "../agents/recovery-nudge-text.js";
 import { resolveReplyCompletion } from "../agents/reply-completion.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import { buildExecutionHostRuntimeFacts } from "../agents/runtime-execution-facts.js";
@@ -58,6 +59,7 @@ import { SettingsManager } from "../agents/sessions/settings-manager.js";
 import { resolveRuntimeShell } from "../agents/shell-utils.js";
 import { resolveSystemPromptRepoRoot } from "../agents/system-prompt-params.js";
 import { completeSystemPromptRuntime } from "../agents/system-prompt-runtime.js";
+import { collectReplaySafeToolNames } from "../agents/tool-replay-safety.js";
 import { wrapToolWithGatewayCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import { resolveRuntimeOsLabel } from "../infra/os-summary.js";
@@ -280,13 +282,18 @@ export async function runWorkerEmbeddedTurn(
       await baseSessionManager.appendMessageAsync(structuredClone(message));
     }
 
+    let recoveryInstruction: string | undefined;
     const transcriptRuntime = createWorkerTranscriptRuntime(params.transcript, params.signal);
     const sessionManager = guardSessionManager(baseSessionManager, {
       contextWindowTokens: params.nativeInference
         ? model.contextWindow
         : toolSurface.policy.modelContextWindowTokens,
       suppressNextUserMessagePersistence: params.suppressPromptTranscript,
-      onMessagePersisted: transcriptRuntime.onMessagePersisted,
+      onMessagePersisted(message) {
+        if (!isEchoedAssistantMessage(message, recoveryInstruction)) {
+          transcriptRuntime.onMessagePersisted(message);
+        }
+      },
     });
     const appendCustomMessage = sessionManager.appendCustomMessageEntryAsync.bind(sessionManager);
     sessionManager.appendCustomMessageEntryAsync = async (
@@ -418,6 +425,7 @@ export async function runWorkerEmbeddedTurn(
       : turnLifetime.signal;
     let computerCleanup: ((reason: string) => Promise<void>) | undefined;
     const liveRuntime = createWorkerLiveRuntime(params.live);
+    let replaySafeToolNames = new Set<string>();
     let toolSurfaceRuntime:
       | ReturnType<typeof createPreparedAgentHarnessToolSurfaceRuntime>
       | undefined;
@@ -539,6 +547,7 @@ export async function runWorkerEmbeddedTurn(
           );
         });
 
+        replaySafeToolNames = collectReplaySafeToolNames(tools);
         toolSurfaceRuntime = createPreparedAgentHarnessToolSurfaceRuntime({
           subagentResultSource: "gateway",
           agentId: params.agentId,
@@ -605,9 +614,20 @@ export async function runWorkerEmbeddedTurn(
       runId: params.runId,
       sessionKey: params.sessionKey,
       terminalLifecyclePhase: "finishing",
+      replaySafeToolNames,
       codeModeExecToolNames: new Set(toolSurfaceRuntime?.codeModeControlsEnabled ? ["exec"] : []),
     });
-    const unsubscribe = session.subscribe(liveRuntime.handleSessionEvent);
+    const unsubscribe = session.subscribe((event) => {
+      if (
+        recoveryInstruction &&
+        (event.type === "message_update" ||
+          (event.type === "message_end" &&
+            isEchoedAssistantMessage(event.message, recoveryInstruction)))
+      ) {
+        return;
+      }
+      liveRuntime.handleSessionEvent(event);
+    });
 
     const abortTurn = () => session.agent.abort();
     params.signal?.addEventListener("abort", abortTurn, { once: true });
@@ -652,12 +672,19 @@ export async function runWorkerEmbeddedTurn(
         await completion.waitForPendingEvents();
         params.signal?.throwIfAborted();
         let terminalAssistant = completion.getCurrentAttemptAssistant();
-        const readAttempt = () => ({
-          ...readSubscriptionCompletionEvidence(completion),
-          currentAttemptAssistant: terminalAssistant,
-          messagesSnapshot: session.agent.state.messages,
-          terminal: { kind: "ok" as const },
-        });
+        const readAttempt = () => {
+          const evidence = readSubscriptionCompletionEvidence(completion);
+          return {
+            ...evidence,
+            currentAttemptReplayMetadata:
+              evidence.lastToolError || evidence.toolMetas.some((tool) => tool.isError === true)
+                ? undefined
+                : evidence.replayMetadata,
+            currentAttemptAssistant: terminalAssistant,
+            messagesSnapshot: session.agent.state.messages,
+            terminal: { kind: "ok" as const },
+          };
+        };
         let attempt = readAttempt();
         // Like the local run owner, resume a bodyless length stop once with tools
         // before any tool-free finalizer; its retry attempt has no settled batch.
@@ -691,7 +718,7 @@ export async function runWorkerEmbeddedTurn(
           resolveReplyCompletion(inputAllowed.replyExpectation, "silent").outcome === "missing";
         const payloadCount = answer.visibleText || answer.hasMedia ? 1 : 0;
         // Like the local run owner, an optional reply gets no settled-tool finalization.
-        const continuation =
+        const resolveContinuation = (candidate: typeof attempt) =>
           inputAllowed.replyExpectation === "optional"
             ? null
             : resolveSettledToolTerminalContinuation({
@@ -699,19 +726,19 @@ export async function runWorkerEmbeddedTurn(
                 modelId: model.id,
                 modelApi: model.api,
                 terminalReplyExpectation: inputAllowed.replyExpectation,
-                replyDeliveryState,
+                replyDeliveryState: completion.getSourceReplyDeliveryState() ?? "missing",
                 aborted: false,
                 timedOut: false,
-                attempt,
+                attempt: candidate,
                 allowEmptyStopContinuation: !answer.silent || silenceRequiresResult,
                 payloadCount,
               });
+        const continuation = resolveContinuation(attempt);
         const settledStop =
           terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
-        const settledAttempt = attempt;
-        const requiredResultMissing = resolveMissingReplyNotice(
-          settledAttempt.replayMetadata.hadPotentialSideEffects,
-        );
+        let settledAttempt = attempt;
+        const requiredResultMissing = () =>
+          resolveMissingReplyNotice(settledAttempt.replayMetadata.hadPotentialSideEffects);
         const resolveSettledTurnNotice = () =>
           resolveIncompleteTurnNotice({
             payloadCount,
@@ -732,55 +759,113 @@ export async function runWorkerEmbeddedTurn(
         const settledBatchCurrent =
           !continuedOutputLimit || attempt.toolMetas.length > toolCountBeforeOutputLimit;
         if (continuation && settledStop && settledBatchCurrent) {
-          if (continuation.disableTools) {
-            session.agent.state.tools = [];
-          }
           const settledCutOff = isSettledTurnCutOffByLengthLimit(settledAttempt);
-          await session.sendCustomMessage(
-            {
-              customType: "openclaw.settled-tool-finalization",
-              content: continuation.instruction,
-              display: false,
-            },
-            { triggerTurn: true },
-          );
-          terminalAssistant = completion.getCurrentAttemptAssistant();
-          try {
-            assertSettledTurnFinalizationResult({ assistant: terminalAssistant! });
-            if (settledCutOff) {
-              cutoffOutcome = "summary";
+          let next = continuation;
+          for (let index = 0; index < 2; index += 1) {
+            recoveryInstruction = next.instruction;
+            const settledMessages = next.disableTools
+              ? [...session.agent.state.messages]
+              : undefined;
+            if (settledMessages) {
+              session.agent.state.tools = [];
+              transcriptRuntime.beginBufferedAttempt();
             }
-          } catch (error) {
-            // Malformed or failed finalizer results stay distinct from an empty answer.
-            if (!(error instanceof EmptySettledTurnFinalizationError)) {
-              throw error;
-            }
-            const silent =
-              error.result.preparedTerminalReply.terminalReply.disposition === "silent";
-            const decision = resolveEmptyFinalization({
-              acceptableSilence: silent && !silenceRequiresResult,
-              preserveOriginalTerminal: Boolean(settledAttempt.lastToolError),
-              canRetry: false,
-            });
-            if (decision === "preserve-failure") {
-              throw settledIncompleteFailure({ text: error.message });
-            }
-            if (decision === "unanswered") {
+            try {
+              await session.sendCustomMessage(
+                {
+                  customType: "openclaw.settled-tool-finalization",
+                  content: next.instruction,
+                  display: false,
+                },
+                { triggerTurn: true },
+              );
+              await completion.waitForPendingEvents();
+              params.signal?.throwIfAborted();
+              terminalAssistant = completion.getCurrentAttemptAssistant();
+              let emptyFinalization: EmptySettledTurnFinalizationError | undefined;
+              try {
+                assertSettledTurnFinalizationResult(
+                  { assistant: terminalAssistant! },
+                  { injectedInstruction: next.instruction },
+                );
+              } catch (error) {
+                if (!(error instanceof EmptySettledTurnFinalizationError)) {
+                  throw error;
+                }
+                emptyFinalization = error;
+              }
+              if (!emptyFinalization) {
+                if (settledMessages) {
+                  await transcriptRuntime.commitBufferedAttempt();
+                }
+                if (settledCutOff) {
+                  cutoffOutcome = "summary";
+                }
+                break;
+              }
+              const echoed =
+                terminalAssistant && isEchoedAssistantMessage(terminalAssistant, next.instruction);
+              terminalAssistant = emptyFinalization.result.assistant;
+              if (!settledMessages) {
+                settledAttempt = readAttempt();
+              }
+              const silent =
+                emptyFinalization.result.preparedTerminalReply.terminalReply.disposition ===
+                "silent";
+              const decision = resolveEmptyFinalization({
+                acceptableSilence: silent && !silenceRequiresResult,
+                preserveOriginalTerminal: Boolean(settledAttempt.lastToolError),
+                canRetry: index === 0 && Boolean(echoed),
+              });
+              if (decision === "silent") {
+                if (settledMessages) {
+                  await transcriptRuntime.commitBufferedAttempt();
+                }
+                break;
+              }
+              if (decision === "retry") {
+                if (settledMessages) {
+                  transcriptRuntime.discardBufferedAttempt();
+                  session.agent.state.messages = settledMessages;
+                  continue;
+                }
+                const last = session.agent.state.messages.at(-1);
+                if (last && isEchoedAssistantMessage(last, next.instruction)) {
+                  const summary = resolveContinuation({
+                    ...settledAttempt,
+                    currentAttemptReplayMetadata: undefined,
+                  });
+                  if (summary?.disableTools) {
+                    session.agent.state.messages = session.agent.state.messages.slice(0, -1);
+                    next = summary;
+                    continue;
+                  }
+                }
+              }
+              if (decision === "preserve-failure") {
+                throw settledIncompleteFailure({ text: emptyFinalization.message });
+              }
               if (silent) {
-                throw settledIncompleteFailure(requiredResultMissing);
+                throw settledIncompleteFailure(requiredResultMissing());
               }
               throw settledIncompleteFailure(
                 resolveSettledTurnNotice() ??
                   (answer.silent && silenceRequiresResult
-                    ? requiredResultMissing
-                    : { text: error.message }),
+                    ? requiredResultMissing()
+                    : { text: emptyFinalization.message }),
               );
+            } catch (error) {
+              if (settledMessages) {
+                transcriptRuntime.discardBufferedAttempt();
+                session.agent.state.messages = settledMessages;
+              }
+              throw error;
             }
           }
         } else if (settledStop) {
           // Authored silence on a turn that requires a result is its missing answer.
           if (answer.silent && silenceRequiresResult) {
-            throw settledIncompleteFailure(requiredResultMissing);
+            throw settledIncompleteFailure(requiredResultMissing());
           }
           // Like the local run owner, an optional reply without a tool failure stays quiet.
           const notice =

@@ -443,6 +443,9 @@ export async function runCopilotExecution(context: {
         storageWait.signal,
         AbortSignal.timeout(resolveTimerTimeoutMs(input.timeoutMs, MAX_TIMER_TIMEOUT_MS)),
       ]),
+      ...(settledToolFinalization
+        ? { suppressEchoedAssistantInstruction: attemptInput.prompt }
+        : {}),
     });
     bridge = attachEventBridge(session, {
       runId: input.runId,
@@ -579,6 +582,16 @@ export async function runCopilotExecution(context: {
       await transcriptJournal?.barrier("bridge detach");
     } catch (transcriptError) {
       promptError = toCopilotError(transcriptError);
+    }
+    const pendingTruncateEventId = transcriptJournal?.consumePendingSdkHistoryTruncateEventId();
+    if (pendingTruncateEventId && session?.rpc?.history?.truncate) {
+      try {
+        await session.rpc.history.truncate({ eventId: pendingTruncateEventId });
+      } catch (truncateError: unknown) {
+        if (!promptError && !timedOut) {
+          promptError = toCopilotError(truncateError);
+        }
+      }
     }
     userInputBridgeRef?.cancelPending();
     if (activeRunRegistrationRef) {

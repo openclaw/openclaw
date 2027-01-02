@@ -116,7 +116,9 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
       if (didModelStaySilent(result) && !result.assistantTexts.some((text) => text.trim())) {
         throw new SilentSettledTurnFinalizationError("The model did not answer");
       }
-      return projectSettledTurnFinalizationAttemptResult(result);
+      return projectSettledTurnFinalizationAttemptResult(result, {
+        injectedInstruction: restrictedAttempt.prompt,
+      });
     },
   };
   builtInOpenClawHarnesses.add(harness);

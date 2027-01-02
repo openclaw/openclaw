@@ -434,7 +434,9 @@ export function createCopilotAgentHarness(
         { ...attempt, isTurnTainted: () => tainted },
         "settled-tool-finalization",
       );
-      const final = projectSettledTurnFinalizationAttemptResult(result);
+      const final = projectSettledTurnFinalizationAttemptResult(result, {
+        injectedInstruction: attempt.prompt,
+      });
       return { ...final, assistant: withAssistantTurnTaint(final.assistant, tainted) };
     },
 
