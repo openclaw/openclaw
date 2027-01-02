@@ -95,7 +95,6 @@ export async function createHarness() {
     }
     client = await connect(["operator.admin", "operator.approvals"]);
   }
-  /** An admin client is the owner; a client without operator.admin is not. */
   function connect(scopes) {
     return new Promise((resolve, reject) => {
       const connection = new GatewayClient({
@@ -106,7 +105,6 @@ export async function createHarness() {
         mode: "backend",
         role: "operator",
         scopes,
-        // Scope grants approval access; the cap makes this client a plugin approval route.
         caps: scopes.includes("operator.approvals") ? ["plugin-approvals"] : [],
         onHelloOk: () => resolve(connection),
         onConnectError: reject,
@@ -164,7 +162,6 @@ export async function createHarness() {
       { runId: started.runId, timeoutMs: 300000 },
       { timeoutMs: 310000 },
     );
-    // A reviewer verdict can still be in flight after the run ends.
     await Promise.all(activeResolutions);
     const history = await via.request("chat.history", { sessionKey: key, limit: 100 });
     if (approvalFailure && !allowApprovalFailure) {

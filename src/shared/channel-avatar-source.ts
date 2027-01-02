@@ -12,7 +12,6 @@ type NativeSenderAvatarScope = {
   id?: string | null;
 };
 
-/** Compare existing channel facts for display only; never create a profile association. */
 export function matchesChannelAvatarSenderSource(
   origin: ChannelAvatarOrigin | undefined,
   sender: NativeSenderAvatarScope,

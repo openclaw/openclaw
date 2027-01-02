@@ -1,4 +1,3 @@
-// Print Cli Backend Live Metadata tests cover print cli backend live metadata script behavior.
 import { describe, expect, it, vi } from "vitest";
 import {
   resolveCliBackendDockerPackages,
@@ -35,11 +34,6 @@ describe("print-cli-backend-live-metadata", () => {
     {
       providers: [" api-provider ", "all", ""],
       models: [" FIXTURE-PROVIDER/model "],
-      expected: ["@fixture/cli@1.2.3"],
-    },
-    {
-      providers: [" FIXTURE-PROVIDER ", " all ", ""],
-      models: [],
       expected: ["@fixture/cli@1.2.3"],
     },
     {

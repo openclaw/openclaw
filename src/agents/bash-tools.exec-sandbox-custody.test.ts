@@ -55,7 +55,6 @@ it.skipIf(process.platform === "win32")(
         owner.assertCurrent();
       },
     });
-    // Join a wrongly admitted child as well, so the negative control owns its effect.
     await expect(starting.then((run) => run.promise)).rejects.toMatchObject({
       code: "GATEWAY_STATE_OWNER_REQUIRED",
     });

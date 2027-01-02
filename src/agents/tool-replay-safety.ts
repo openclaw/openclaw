@@ -4,7 +4,6 @@ import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 
 type AgentToolReplaySafety = "bounded-read";
 
-/** Private source-instance metadata survives only the host's canonical tool copies. */
 class ToolReplaySafety extends PluginHostObject {
   #kind: AgentToolReplaySafety;
 
@@ -55,10 +54,6 @@ function groupUniqueToolsByName(tools: NamedTool[]): Map<string, NamedTool | und
   return toolsByName;
 }
 
-/**
- * Tool names are not ownership boundaries. Callers must reject plugin/channel
- * instances before using this audited core-tool allowlist.
- */
 export function isAgentToolReplaySafe(
   tool: { name?: string },
   options?: { declaredReplaySafe?: (tool: { name?: string }) => boolean | undefined },
@@ -70,10 +65,6 @@ export function isAgentToolReplaySafe(
   return ToolReplaySafety.get(tool) === "bounded-read" || safety === "both" || safety === "blind";
 }
 
-/**
- * Name-only tool events are safe only when one concrete registered instance
- * owns the name. Duplicate/shadowed names fail closed.
- */
 export function collectReplaySafeToolNames(
   tools: NamedTool[],
   options?: { declaredReplaySafe?: (tool: { name?: string }) => boolean | undefined },
@@ -87,7 +78,6 @@ export function collectReplaySafeToolNames(
   return replaySafeNames;
 }
 
-/** Bind name-only terminal events to the one concrete owner-declared side-effecting tool. */
 export function collectSideEffectToolOwners(
   tools: NamedTool[],
   options: { declaredOwner: (tool: NamedTool) => string | undefined },

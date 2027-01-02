@@ -161,7 +161,7 @@ describe("Workboard managed-worktree cleanup recovery", () => {
     await expect(
       syncWorkboardSubagentEnded({
         store,
-        worktrees: { removeIfLossless },
+        runtime: { worktrees: { removeIfLossless }, subagent: { waitForRun: vi.fn() } },
         event: {
           targetSessionKey: SESSION_KEY,
           runId: RUN_ID,

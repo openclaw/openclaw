@@ -14,7 +14,11 @@ import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
   resolveLauncherStopTimeoutMs,
 } from "./gateway-shutdown-budget.mjs";
-import { nodeRuntimePathEntries, withNodeRuntimePath } from "./node-runtime-env.mjs";
+import {
+  nodeRuntimePathEntries,
+  resolveSystemdUserUnitDir,
+  withNodeRuntimePath,
+} from "./node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
 import { formatNodeSecurityWarning } from "./node-version.mjs";
 import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
@@ -45,7 +49,6 @@ const respawnSignals =
   process.platform === "win32"
     ? ["SIGTERM", "SIGINT", "SIGBREAK"]
     : ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"];
-const respawnSignalForceKillGraceMs = RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
 
 /**
  * Startup-only bootstrap cannot depend on dist or installed packages, so this
@@ -66,6 +69,64 @@ function formatRespawnErrorDetail(error) {
   return firstLine === name ? header + stack.slice(firstLine.length) : `${header}\n${stack}`;
 }
 
+export function resolveRespawnChildExitCode({
+  code,
+  signal,
+  failed,
+  firstForwardedSignal,
+  hardKillBackstopStarted,
+}) {
+  if (failed) {
+    return 1;
+  }
+  if (!signal) {
+    return code ?? 1;
+  }
+  if (process.platform !== "win32") {
+    const signalCode = os.constants.signals[signal];
+    return signalCode ? 128 + signalCode : 1;
+  }
+  if (hardKillBackstopStarted || signal !== firstForwardedSignal) {
+    return 1;
+  }
+  if (signal === "SIGINT") {
+    return 130;
+  }
+  return signal === "SIGTERM" ? 143 : 1;
+}
+
+export function createRespawnEscalation({ stopTimeoutMs, signalChild }) {
+  const signalExitGraceMs = stopTimeoutMs - RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS;
+  const state = { firstForwardedSignal: null, hardKillBackstopStarted: false };
+  let signalExitTimer = null;
+  let signalForceKillTimer = null;
+
+  function schedule(signal) {
+    state.firstForwardedSignal ??= signal;
+    if (signalExitTimer) {
+      return;
+    }
+    signalExitTimer = setTimeout(() => {
+      signalChild("SIGTERM");
+      signalForceKillTimer = setTimeout(() => {
+        state.hardKillBackstopStarted = true;
+        signalChild("SIGKILL");
+      }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
+      signalForceKillTimer.unref?.();
+    }, signalExitGraceMs);
+    signalExitTimer.unref?.();
+  }
+
+  function clear() {
+    clearTimeout(signalExitTimer);
+    clearTimeout(signalForceKillTimer);
+    signalExitTimer = null;
+    signalForceKillTimer = null;
+  }
+
+  return { schedule, clear, state };
+}
+
 /** Resolve true only after the replacement and its stdio close; the caller must return. */
 export const runRespawnedChild = ({ command, args, env }) => {
   // The serving Gateway owns drain and cleanup. Reap a stuck child only in the
@@ -77,69 +138,37 @@ export const runRespawnedChild = ({ command, args, env }) => {
     foreground: isForegroundGatewayRunArgv(process.argv),
     update: isUpdateCommandArgv(process.argv),
   });
-  const signalExitGraceMs = launcherStopTimeoutMs - respawnSignalForceKillGraceMs;
   const stdioIsTerminal = process.stdin.isTTY || process.stdout.isTTY;
   const child = spawn(command, args, {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
     env,
     windowsHide: !stdioIsTerminal,
   });
+  const sendToChild = (message) => child.connected && child.send(message, () => {});
+  const answerForLostParent = () => sendToChild({ type: "openclaw.trial", trial: null });
+  if (process.send) {
+    process.on("message", sendToChild).once("disconnect", answerForLostParent);
+    child.on("message", (message) =>
+      process.connected ? process.send(message, () => {}) : answerForLostParent(),
+    );
+  }
   const listeners = new Map();
-  // Keep signal forwarding and bounded shutdown in sync with src/entry.compile-cache.ts,
-  // which drives src/process/respawn-child-runner.ts. That runner shares this escalation
-  // policy but never wraps a foreground Unix Gateway, so only this launcher's deadline
-  // is the one the serving Gateway derives.
-  let signalExitTimer = null;
-  let signalForceKillTimer = null;
-  let firstForwardedSignal = null;
-  let hardKillBackstopStarted = false;
   let childExited = false;
-  const clearEscalation = () => {
-    if (signalExitTimer) {
-      clearTimeout(signalExitTimer);
-      signalExitTimer = null;
-    }
-    if (signalForceKillTimer) {
-      clearTimeout(signalForceKillTimer);
-      signalForceKillTimer = null;
-    }
-  };
+  const escalation = createRespawnEscalation({
+    stopTimeoutMs: launcherStopTimeoutMs,
+    signalChild(signal) {
+      try {
+        child.kill(signal === "SIGKILL" && process.platform === "win32" ? "SIGTERM" : signal);
+      } catch {}
+    },
+  });
   const detach = () => {
-    clearEscalation();
+    escalation.clear();
+    process.off("message", sendToChild).off("disconnect", answerForLostParent);
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
     }
     listeners.clear();
-  };
-  const forceKillChild = () => {
-    try {
-      child.kill(process.platform === "win32" ? "SIGTERM" : "SIGKILL");
-    } catch {
-      // Best-effort shutdown fallback.
-    }
-  };
-  const requestChildTermination = () => {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // Best-effort shutdown fallback.
-    }
-    signalForceKillTimer = setTimeout(() => {
-      hardKillBackstopStarted = true;
-      forceKillChild();
-      // Completion still belongs to close, after the owned child has been reaped.
-    }, respawnSignalForceKillGraceMs);
-    signalForceKillTimer.unref?.();
-  };
-  const scheduleParentExit = (signal) => {
-    firstForwardedSignal ??= signal;
-    if (signalExitTimer) {
-      return;
-    }
-    signalExitTimer = setTimeout(() => {
-      requestChildTermination();
-    }, signalExitGraceMs);
-    signalExitTimer.unref?.();
   };
   for (const signal of respawnSignals) {
     const listener = () => {
@@ -151,7 +180,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
       } catch {
         // Best-effort signal forwarding.
       }
-      scheduleParentExit(signal);
+      escalation.schedule(signal);
     };
     try {
       process.on(signal, listener);
@@ -173,28 +202,16 @@ export const runRespawnedChild = ({ command, args, env }) => {
       // The process is gone, but its pipes may still be draining. Keep the
       // launcher alive and signal handlers installed until close, without
       // escalating against an exited child or changing its recorded outcome.
-      clearEscalation();
+      escalation.clear();
     });
     child.once("close", (code, signal) => {
       detach();
-      const signalCode = signal && os.constants.signals[signal];
-      const forwardedSignalExitCode =
-        !hardKillBackstopStarted && signal === firstForwardedSignal
-          ? signal === "SIGINT"
-            ? 130
-            : signal === "SIGTERM"
-              ? 143
-              : undefined
-          : undefined;
-      process.exitCode = failed
-        ? 1
-        : signal
-          ? process.platform === "win32"
-            ? (forwardedSignalExitCode ?? 1)
-            : signalCode
-              ? 128 + signalCode
-              : 1
-          : (code ?? 1);
+      process.exitCode = resolveRespawnChildExitCode({
+        code,
+        signal,
+        failed,
+        ...escalation.state,
+      });
       // Preserve the Unix supervisor contract, but only after child and stdio settlement.
       if (!failed && signal && process.platform !== "win32") {
         process.kill(process.pid, signal);
@@ -204,8 +221,8 @@ export const runRespawnedChild = ({ command, args, env }) => {
   });
 };
 
-function readSmallFile(filename, encoding = "utf8") {
-  const resolved = resolveRecoveryPath(filename);
+function readSmallFile(filename, { encoding = "utf8", trustedRoot } = {}) {
+  const resolved = resolveRecoveryPath(filename, undefined, { trustedRoot });
   if (!resolved) {
     return null;
   }
@@ -271,7 +288,7 @@ const WINDOWS_SERVICE_CODEPAGE_LABELS = {
 };
 
 function readWindowsServiceScript(filename) {
-  let buffer = readSmallFile(filename, null);
+  let buffer = readSmallFile(filename, { encoding: null });
   if (!buffer) {
     return null;
   }
@@ -531,7 +548,9 @@ function managedServiceNode(homeDir, env) {
       return null;
     }
     const filename = name.endsWith(".service") ? name : `${name}.service`;
-    const text = readSmallFile(path.join(homeDir, ".config", "systemd", "user", filename));
+    const text = readSmallFile(
+      path.join(resolveSystemdUserUnitDir(homeDir, env.XDG_CONFIG_HOME), filename),
+    );
     const service = text?.split(/^\s*\[Service\]\s*$/m)[1]?.split(/^\s*\[/m)[0];
     const executable = service?.match(/^\s*ExecStart=\s*(?:"((?:[^"\\]|\\.)*)"|(\S+))/m);
     command = (executable?.[1] ?? executable?.[2])?.replace(/\\(.)/g, "$1");
@@ -564,7 +583,8 @@ function directoryNames(directory) {
     return [];
   }
   try {
-    return readdirSync(resolved).toSorted().slice(0, 256);
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort a fresh directory listing before Node admission.
+    return readdirSync(resolved).sort().slice(0, 256);
   } catch {
     return [];
   }
@@ -583,14 +603,16 @@ function resolveNvmDefault(root) {
             name === `v${prefix}` ||
             name.startsWith(`v${prefix}.`),
         )
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh candidates before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
       return version ? path.join(root, "versions", "node", version, "bin", "node") : null;
     }
     if (alias === "lts/*") {
       const versions = directoryNames(path.join(root, "alias", "lts"))
         .map((name) => readSmallFile(path.join(root, "alias", "lts", name))?.trim())
         .filter((value) => value && /^v?\d+\.\d+\.\d+$/.test(value))
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }));
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh aliases before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
       alias = versions[0];
     } else if (/^(?:lts\/)?[A-Za-z0-9_-]+$/.test(alias)) {
       alias = readSmallFile(path.join(root, "alias", alias))?.trim();
@@ -753,6 +775,30 @@ export async function findUsableNodeRuntime({
     reason = "private OpenClaw runtime";
   }
   return nodePath ? { nodePath, reason } : null;
+}
+
+// A converted npm shim forwards before its own runtime check. Only claim the
+// adjacent Windows npm prefix when that package selected this resident launcher.
+export async function recoverWindowsNpmLauncherRuntime(env) {
+  const launcher = globalThis[Symbol.for("openclaw.gitReleaseLauncher")];
+  if (
+    typeof launcher !== "string" ||
+    process.versions.bun ||
+    !formatNodeSecurityWarning(process.versions.node)
+  ) {
+    return false;
+  }
+  const prefix = path.dirname(process.execPath);
+  const root = path.join(prefix, "node_modules", "openclaw");
+  const marker = readSmallFile(path.join(root, ".openclaw-launcher"), {
+    trustedRoot: root,
+  })?.trim();
+  const forwarded = marker && path.isAbsolute(marker) && realNodePath(marker);
+  if (!forwarded || forwarded !== realNodePath(launcher)) {
+    return false;
+  }
+  const hasPrefix = Object.keys(env).some((key) => key.toUpperCase() === "NPM_CONFIG_PREFIX");
+  return recoverNodeRuntime({ env: hasPrefix ? env : { ...env, NPM_CONFIG_PREFIX: prefix } });
 }
 
 /**

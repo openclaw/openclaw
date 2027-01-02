@@ -14,7 +14,6 @@ import { closePreparedModelRuntimeSnapshots } from "../prepared-model-runtime.li
 let stateDir: string;
 
 async function freshCapabilities(scope: string) {
-  // Import fresh per scope so module-level caches cannot mask persistence bugs.
   const module = await importFreshModule<typeof import("./openrouter-model-capabilities.js")>(
     import.meta.url,
     `./openrouter-model-capabilities.js?scope=${scope}`,
@@ -313,7 +312,6 @@ describe("openrouter-model-capabilities", () => {
   });
 
   it("bounds an oversized streamed OpenRouter catalog instead of buffering it whole", async () => {
-    // Bounded reading must cancel before consuming the endless small chunks.
     let pullCount = 0;
     const cancel = vi.fn(async () => undefined);
     const stream = new ReadableStream<Uint8Array>({
@@ -359,7 +357,6 @@ describe("openrouter-model-capabilities", () => {
     const writer = await freshCapabilities("loaded-writer");
     await writer.load(modelId);
 
-    // A cold process has SQLite rows available but must not read them or fetch.
     const reader = await freshCapabilities("loaded-reader");
     expect(reader.loaded(modelId)).toBeUndefined();
     expect(fetchSpy).toHaveBeenCalledOnce();

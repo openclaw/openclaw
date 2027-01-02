@@ -25,7 +25,7 @@ const transport = vi.hoisted(() => ({
   call: vi.fn<(options: CallGatewayOptions) => Promise<unknown>>(),
 }));
 // mock-isolation: Simulate the CLI's absent process-local custody; physical locks,
-// owner selection, Gateway migration handlers and native plugin execution stay real.
+
 vi.mock("../infra/gateway-state-owner.js", async (original) => {
   const actual = await original<typeof import("../infra/gateway-state-owner.js")>();
   return {
@@ -69,7 +69,6 @@ it.each(["accept", "decline", "empty", "lost response", "plan unavailable", "off
     context.getRuntimeConfig = () => fixture.config;
     transport.call.mockImplementation(async (options) => {
       if (mode === "plan unavailable") {
-        // An older Gateway refuses before dispatch because it lacks the required method.
         throw new Error(`Gateway does not support ${options.method}`);
       }
       options.assertDispatchCurrent?.();
@@ -115,9 +114,7 @@ it.each(["accept", "decline", "empty", "lost response", "plan unavailable", "off
     transport.external = mode !== "offline";
     try {
       const prompter = createWizardPrompter({
-        confirm: vi.fn(
-          async ({ message }) => message !== "Set up memory embeddings?" && mode !== "decline",
-        ),
+        confirm: vi.fn(async () => mode !== "decline").mockResolvedValueOnce(false),
       });
       expect(await runMemorySetupFlow(fixture.config, prompter)).toBe(fixture.config);
       const result = await runSetupMemoryImportStep({
@@ -136,7 +133,6 @@ it.each(["accept", "decline", "empty", "lost response", "plan unavailable", "off
       expect(fixture.state.applyCalls).toBe(applied ? 1 : 0);
       const sourcePath = path.join(fixture.root, "source.sqlite");
       if (mode === "plan unavailable") {
-        // The plugin opens its source on load: no owner planned and no local fallback ran.
         await expect(fs.access(sourcePath)).rejects.toThrow();
       } else {
         using database = new DatabaseSync(sourcePath);
@@ -197,7 +193,6 @@ it("lets classic setup pass migration detection while a Gateway owns state", asy
         runtime: createNonExitingRuntime(),
       }),
     ).toEqual({ detections: [], providerDescriptors: [] });
-    // The plugin opens its source on load: detection did not load providers locally.
     await expect(fs.access(path.join(fixture.root, "source.sqlite"))).rejects.toThrow();
     expect(transport.call).not.toHaveBeenCalled();
   } finally {

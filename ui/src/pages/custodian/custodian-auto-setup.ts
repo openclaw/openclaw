@@ -21,7 +21,6 @@ export type { SetupAutoCandidate, SetupAutoResult };
 
 const DISMISSED_KEY = "openclaw.custodian.setup-dismissed.v1:";
 
-/** Connection-owned first-run setup. The Gateway owns selection and verification. */
 export class CustodianAutoSetup {
   result: SetupAutoResult | null = null;
   pending = false;
@@ -127,7 +126,6 @@ export class CustodianAutoSetup {
           this.dismissed = false;
         }
       } else if (!this.result) {
-        // A disconnected request may still be running on the Gateway; rejoin its single flight.
         this.started = false;
       }
     }
@@ -174,7 +172,6 @@ export class CustodianAutoSetup {
   }
 
   retry(): Promise<void> {
-    // Verification and plugin preparation can exceed a minute. The Gateway owns the lifetime.
     return this.run((client) =>
       client.request<SetupAutoResult>("openclaw.setup.auto", {}, { timeoutMs: null }),
     );
@@ -267,9 +264,7 @@ export class CustodianAutoSetup {
     this.dismissed = true;
     try {
       getSafeLocalStorage()?.setItem(this.dismissalKey, "1");
-    } catch {
-      // Dismissal still lasts for this store when browser storage is unavailable.
-    }
+    } catch {}
     this.changed();
   }
 }

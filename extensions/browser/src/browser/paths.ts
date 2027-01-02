@@ -183,7 +183,6 @@ async function resolveUploadPaths({
   return { ok: true, paths };
 }
 
-/** Resolve upload paths and managed media references into existing file paths. */
 export async function resolveExistingUploadPaths(
   options: UploadPathResolutionOptions,
 ): Promise<ExistingPathsResult> {

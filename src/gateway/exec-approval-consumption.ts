@@ -14,7 +14,6 @@ import {
 import type { OperatorApprovalKind } from "./operator-approval-store.js";
 import type { ExecApprovalPreparedConsumption } from "./operator-approval-store.types.js";
 
-/** Prepare consumption using the manager's exact live binding and grace lifecycle. */
 export function prepareExecApprovalConsumption<TPayload>(params: {
   id: string;
   record: ExecApprovalRecord<TPayload>;
@@ -62,7 +61,9 @@ export function prepareExecApprovalConsumption<TPayload>(params: {
         currentGraceAnchorMs === null ||
         currentNowMs - currentGraceAnchorMs >= EXEC_APPROVAL_RESOLVED_ENTRY_GRACE_MS
       ) {
-        throw new ApprovalMutationRefusedError("approval consumption is no longer available");
+        throw new ApprovalMutationRefusedError(
+          "This approval is no longer available. Start a new turn to request approval again.",
+        );
       }
     },
     markCommitted: (record) => {
@@ -77,7 +78,6 @@ export function prepareExecApprovalConsumption<TPayload>(params: {
       ) {
         throw new Error("Committed approval consumption differs from its live owner");
       }
-      // Commit is authoritative even if cancellation arrives before its publication.
       params.record.consumedDecision = "allow-once";
       params.record.consumedAtMs = record.consumedAtMs;
       params.record.consumedBy = record.consumedBy;

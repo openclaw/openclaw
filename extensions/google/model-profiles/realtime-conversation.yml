@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: google-realtime-conversation
+extends: openclaw/base
+appliesTo:
+  providers: [google]
+  runtimes: [embedded]
+  tasks: [realtime]
+  classes: ["openclaw:google-realtime-conversation"]
+spec:
+  common:
+    behavior:
+      realtime:
+        mode: conversation
+        voice: Kore

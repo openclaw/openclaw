@@ -93,7 +93,6 @@ async function expectReadable(pageId: string) {
 }
 
 beforeEach(async () => {
-  // Failed closes remain owned. Isolate each test's registry without a production reset API.
   vi.resetModules();
   launch.mockReset();
   expectedTeardownErrors = [];

@@ -154,6 +154,14 @@ describe("Google Chat reply delivery", () => {
     expectSent(`\`\`\`\nconst answer = 42;\n\`\`\`\nAttachment: ${MEDIA}`);
   });
 
+  it("sends a multibyte reply within the configured character limit once", async () => {
+    const text = "é".repeat(3_000);
+    await deliver({ text }, { limit: 4_000, typing: false });
+
+    expect(mocks.sendGoogleChatMessage).toHaveBeenCalledOnce();
+    expectSent(text);
+  });
+
   it("preserves reference links across configured source chunk boundaries", async () => {
     const replyText = `${"A".repeat(45)} [docs][ref]\n\n[ref]: https://example.com`;
     await deliver({ text: replyText }, { limit: 64, typing: false });

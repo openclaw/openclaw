@@ -1,7 +1,6 @@
 import { expect, vi } from "vitest";
 import { requestUrl } from "../test-helpers/http.js";
 
-/** Capture real request normalization while supplying a fixed wire response. */
 export function captureClawHubResponse(response: Response | (() => Response)) {
   let url: URL;
   let init: RequestInit | undefined;

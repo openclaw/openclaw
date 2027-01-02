@@ -13,14 +13,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.entry.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as sqliteQueries from "../infra/kysely-sync.js";
+import * as sqliteWorker from "../infra/sqlite-worker-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
+import * as execution from "../state/openclaw-agent-execution.js";
 import * as writeAdmissions from "../state/openclaw-agent-write-admission.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
@@ -30,6 +33,7 @@ import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { removePersistedPluginModelCatalogCredentials } from "./plugin-model-catalog-credentials.js";
 import * as pluginModelCatalogExecution from "./plugin-model-catalog-execution.js";
 import {
@@ -183,6 +187,42 @@ describe("SQLite-backed plugin model catalogs", () => {
     });
   });
 
+  it("lets a session join the first catalog save's database creation", async ({ signal }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      agentDir = state.agentDir();
+      const catalog = catalogContents("zai");
+      const storePath = resolveAuthProfileDatabasePath(agentDir);
+      const gate = createEnteredGate();
+      const open = sqliteWorker.openAgentDatabaseSqliteWorkerStore;
+      using opener = vi.spyOn(sqliteWorker, "openAgentDatabaseSqliteWorkerStore");
+      opener.mockImplementationOnce(async (...args) => {
+        await gate.hold();
+        return open(...args);
+      });
+      const saving = replaceCatalogs({ zai: catalog });
+      await gate.waitForEntry(saving, "Catalog save settled before opening the database", signal);
+      using capture = vi.spyOn(execution, "captureOpenClawAgentDatabaseExecution");
+      const writes = Promise.allSettled([
+        upsertSessionEntryCore(
+          { agentId: "main", env: state.env, storePath, sessionKey: "agent:main:first" },
+          { sessionId: "first-session", updatedAt: 1 },
+        ),
+        saving,
+      ]);
+      try {
+        await vi.waitFor(() => expect(capture).toHaveBeenCalled());
+      } finally {
+        gate.release();
+        await writes;
+      }
+      expect(await writes).toMatchObject([
+        { status: "fulfilled", value: { sessionId: "first-session" } },
+        { status: "fulfilled" },
+      ]);
+      expectCatalogs({ zai: catalog });
+    });
+  });
+
   it("refuses malformed UTF-8 catalogs and continues importing healthy owners", () => {
     const source = writeLegacy(catalogContents("broken", "synthetic-key"), "broken");
     const corrupted = Buffer.from(catalogContents("broken", "synthetic-key"));
@@ -282,15 +322,13 @@ describe("SQLite-backed plugin model catalogs", () => {
     const removedKey = "synthetic-uncommitted-credential";
     await replaceCatalogs({ zai: catalogContents("zai") });
     const databasePath = resolveAuthProfileDatabasePath(agentDir);
-    const started = createDeferredCore();
-    const finish = createDeferredCore();
+    const gate = createEnteredGate();
     const waiting = createDeferredCore();
     const publishing = pluginModelCatalogExecution.withPluginModelCatalogWorker(
       { agentId: resolveAuthProfileDatabaseOwnerId(agentDir), path: databasePath },
       false,
       async (scope) => {
-        started.resolve();
-        await finish.promise;
+        await gate.hold();
         await scope.execute({
           type: "catalog.replace",
           input: {
@@ -300,7 +338,7 @@ describe("SQLite-backed plugin model catalogs", () => {
         });
       },
     );
-    await started.promise;
+    await gate.entered;
     const admission = writeAdmissions.runOpenClawAgentWriteAdmissions;
     const locking = vi
       .spyOn(writeAdmissions, "runOpenClawAgentWriteAdmissions")
@@ -319,12 +357,12 @@ describe("SQLite-backed plugin model catalogs", () => {
           removing.then(() => "completed"),
         ]),
       ).toBe("waiting");
-      finish.resolve();
+      gate.release();
       await publishing;
       await removing;
       expectCatalogs({ zai: catalogContents("zai") });
     } finally {
-      finish.resolve();
+      gate.release();
       await Promise.allSettled([publishing, removing]);
       locking.mockRestore();
     }
@@ -634,7 +672,6 @@ describe("SQLite-backed plugin model catalogs", () => {
 
     expectMigration([0, "Legacy provider catalog was claimed before its migration was committed"], {
       beforeLegacyCatalogClaim: (pathname) => {
-        // Doctor's claim hook is synchronous; model the other process's committed refresh.
         withDatabase((database) => updateCatalog(database, refreshed));
         unlinkSync(pathname);
       },
@@ -762,7 +799,6 @@ describe("SQLite-backed plugin model catalogs", () => {
     const unchanged = readCatalogCacheRow("zai");
     const refreshed = catalogContents("fresh");
     const next: Record<string, string> = { zai, ...catalogRows("new") };
-    // Exercise both row and payload batch boundaries without changing JSON semantics.
     next["new-35"] += " ".repeat(1024 * 1024);
     expect(await replaceCatalogs(next)).toMatchObject({ changed: true });
     expect(readCatalogCacheRow("zai")).toEqual(unchanged);

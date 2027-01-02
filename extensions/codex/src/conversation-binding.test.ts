@@ -251,6 +251,7 @@ function conversationClient(
   const client = {
     request,
     getInstanceId: () => clientId,
+    getCloseError: () => undefined,
     ...clientListeners(notifications),
   } as unknown as CodexAppServerClient;
   const notify = (notification: unknown) => {
@@ -598,7 +599,6 @@ async function useRealConfigReader() {
   );
 }
 
-// Incognito handles live in the isolated test home, outside the session-store root.
 afterAll(() => closeOpenClawAgentDatabasesAsync());
 
 beforeEach(() => {
@@ -1753,7 +1753,6 @@ it.each([
     await claimSource();
     return;
   }
-  // A registered source run owns an admitted turn on its session, as in a Gateway run.
   await runInHarnessToolAuthorityForTest(
     {
       ...source,
@@ -2187,5 +2186,3 @@ it("restores the old owner and rolls back a network replacement when unsubscribe
   await expectLiveThread(client, "thread-old");
   await expect(consumeThread(client, "thread-new")).resolves.toBeUndefined();
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

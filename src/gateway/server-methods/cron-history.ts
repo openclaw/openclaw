@@ -146,7 +146,6 @@ export const cronHistoryHandler: GatewayRequestHandler = async (opts) => {
       },
       respond: (ok, payload) => {
         if (!ok) {
-          // Chat errors may name the internally selected session, which the caller cannot see.
           fail();
           return;
         }
@@ -168,7 +167,6 @@ export const cronHistoryHandler: GatewayRequestHandler = async (opts) => {
         ) {
           throw new Error("Invalid run chat history page");
         }
-        // The shared retained-transcript owner still holds current sharing facts here.
         assertCurrent(physical.sessionKey);
         respond(true, result);
       },

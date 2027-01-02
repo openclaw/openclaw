@@ -6,7 +6,6 @@ import { createSqliteWorkerBackend } from "./store.worker.js";
 import { DAY, batchInput, useLogbookFixture } from "./test-fixtures.test-support.js";
 
 const captured = vi.hoisted(() => ({ databases: [] as DatabaseSync[] }));
-// Observe the real native owner; schema setup, SQL, rollback, and close remain real.
 vi.mock("openclaw/plugin-sdk/sqlite-worker-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/sqlite-worker-runtime")>();
   return {

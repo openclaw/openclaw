@@ -24,7 +24,6 @@ const PLUGIN_METADATA_ENV_KEYS = [
   "XDG_CONFIG_HOME",
 ] as const;
 
-/** Compares discovery namespaces without resolving or probing filesystem roots. */
 export function resolvePluginMetadataEnvFingerprint(env: NodeJS.ProcessEnv = process.env): string {
   return hashJson({
     env: Object.fromEntries(

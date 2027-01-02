@@ -1,5 +1,3 @@
-// Vitest gateway isolated config wires module-mocking Gateway tests out of the
-// shared module cache.
 import { defineConfig } from "vitest/config";
 import { gatewayServerIsolatedTestFiles } from "./vitest.gateway-server-paths.mjs";
 import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
@@ -27,9 +25,7 @@ export function createGatewayServerIsolatedVitestConfig(
     test: {
       ...sharedTest,
       name: "gateway-server-isolated",
-      // Keep each file's real or mocked Gateway modules out of neighboring graphs.
       isolate: true,
-      // Real Gateway fixtures own the shared-state broker on the process main thread.
       pool: "forks",
       runner: undefined,
       setupFiles: [resolveRepoRootPath("test/setup.env.ts")],

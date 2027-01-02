@@ -38,7 +38,6 @@ function writeCa() {
   return file;
 }
 
-// Resolve the installed SDK dependency without Bun's bare-undici builtin alias.
 type SocketModeUndici = typeof import("undici");
 function loadSocketModeUndici(): SocketModeUndici {
   const requireFromTest = createRequire(import.meta.url);
@@ -161,7 +160,6 @@ async function echoThroughTrustedChildProcess(options: {
       signal: options.signal,
     },
   );
-  // An abort rejects execFile before the child closes; join it before fixture teardown.
   const closed = new Promise<void>((resolve) => {
     completed.child.once("close", () => resolve());
   });
@@ -170,7 +168,6 @@ async function echoThroughTrustedChildProcess(options: {
   return JSON.parse(stdout) as { ok: true; echoed: string };
 }
 
-// Open a WebSocket the way @slack/socket-mode 3 does and report the outcome.
 function echoThroughSocketModeWebSocket(
   url: string,
   dispatcher: unknown,

@@ -1,0 +1,16 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: deepinfra-speech
+extends: openclaw/base
+appliesTo:
+  providers: [deepinfra]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: af_bella
+        outputFormat: mp3

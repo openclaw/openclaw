@@ -6,11 +6,12 @@ import { expect, it } from "vitest";
 import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { exactButton, polledClipboard } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { recordedToolCall } from "./recorded-tool.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Tool output fidelity",
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
   startServerBeforeBrowser: true,
 });
@@ -69,6 +70,61 @@ async function expandGroups(page: Page, reply: string) {
 }
 
 suite.define(() => {
+  it("keeps resumed tool activity below the opening request before history catches up", async () => {
+    await suite.withPage(
+      { viewport: { width: 1200, height: 820 }, locale: "en-US" },
+      async ({ page }) => {
+        const sessionKey = "agent:main:main";
+        const gateway = await installMockGateway(page, { sessionKey, historyMessages: [] });
+        await page.goto(suite.server.baseUrl + "chat");
+        const prompt = "Inspect the project layout.";
+        await page.locator(".agent-chat__input textarea").fill(prompt);
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        const request = await gateway.waitForRequest("chat.send");
+        const runId = String(asOptionalRecord(request.params)?.idempotencyKey);
+        const message = {
+          role: "user",
+          content: prompt,
+          timestamp: Date.now(),
+          __openclaw: { id: "opening", seq: 1, idempotencyKey: runId + ":user" },
+        };
+        await gateway.emitGatewayEvent("session.message", {
+          sessionKey,
+          messageId: "opening",
+          messageSeq: 1,
+          message,
+        });
+        const user = page.locator(".chat-group.user", { hasText: prompt });
+        await user.waitFor();
+        await gateway.emitGatewayEvent("session.tool", {
+          sessionKey,
+          runId: "resumed",
+          seq: 2,
+          ts: message.timestamp + 100,
+          stream: "tool",
+          data: { phase: "result", toolCallId: "layout", name: "exec", result: "" },
+        });
+        const row = page.locator(".chat-tool-msg-summary", { hasText: "Ran a script" });
+        await row.waitFor();
+        const order = await page.waitForFunction((openingText) => {
+          const rect = (selector: string, text: string) =>
+            Array.from(document.querySelectorAll(selector))
+              .find((element) => element.textContent?.includes(text))
+              ?.getClientRects()[0];
+          const opening = rect(".chat-group.user", openingText);
+          const tool = rect(".chat-tool-msg-summary", "Ran a script");
+          if (opening?.height && tool?.height) {
+            return opening.top < tool.top ? "opening-first" : "tool-first";
+          }
+          return false;
+        }, prompt);
+        if (captureUiProof) {
+          await capture(page, createControlUiE2eArtifactDir("resumed-tool-order"), "transcript");
+        }
+        expect(await order.jsonValue()).toBe("opening-first");
+      },
+    );
+  });
   it("does not call a complete image-only result unavailable", async () => {
     const imageResult = {
       ...result,
@@ -109,6 +165,14 @@ suite.define(() => {
         await gateway.waitForRequest("chat.message.get");
         const panel = page.locator("openclaw-chat-tool-output");
         await panel.locator('.chat-tool-output[aria-busy="false"]').waitFor();
+        if (captureUiProof) {
+          await capture(page, suite.artifactDir, "tool-output-header");
+        }
+        const pane = await page.locator(".side-panel__header:visible").boundingBox();
+        expect(await panel.locator(".sidebar-header").boundingBox()).toMatchObject({
+          x: expect.closeTo(pane!.x, 0),
+          width: expect.closeTo(pane!.width, 0),
+        });
         expect(
           await panel
             .getByText("Full output unavailable. Only the captured output is shown.", {
@@ -234,6 +298,30 @@ suite.define(() => {
     );
   });
 
+  it("copies tool diff omissions without replacing blank context lines", async () => {
+    await suite.withPage(
+      { permissions: ["clipboard-read", "clipboard-write"] },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          historyMessages: [
+            recordedToolCall("notes", "write", { path: "notes.txt", content: "not in the diff" }),
+            {
+              role: "toolResult",
+              toolCallId: "notes",
+              toolName: "write",
+              content: "Updated notes.txt",
+              details: { diff: " 1 title\n 2 \n-3 old\n+3 new\n...\n 8 end\n...(truncated)..." },
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await exactButton(page, "Wrote notes.txt").press("Enter");
+        await exactButton(page.locator(".chat-tool-card"), "Copy").click();
+        await polledClipboard(page).toBe(" title\n \n-old\n+new\n⋯\n end\n⋯");
+      },
+    );
+  });
+
   it("recovers full tool text after history reload and exports exact captured bytes", async () => {
     const artifacts = createControlUiE2eArtifactDir("tool-output-fidelity");
     await suite.withPage(
@@ -270,7 +358,7 @@ suite.define(() => {
               : [];
         });
         expect(historyParams.length).toBeGreaterThan(0);
-        expect(historyParams.every((params) => params?.toolResultMaxChars === 2_000)).toBe(true);
+        expect(historyParams.every((params) => params?.toolResultMaxChars === 512)).toBe(true);
         expect(await page.locator(".chat-tool-msg-body").textContent()).not.toContain("TAIL:");
         await page.getByRole("button", { name: "Show full output", exact: true }).click();
         const request = await gateway.waitForRequest("chat.message.get");

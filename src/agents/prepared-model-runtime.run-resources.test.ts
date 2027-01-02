@@ -35,10 +35,12 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquirePublishedPreparedModelRuntime,
   activateStandalonePreparedModelRuntime,
+  cancelPreparedModelRuntimeRefresh,
   getPreparedModelRuntimeSnapshot,
   loadPublishedGatewayReplyDispatchRuntime,
   publishPreparedModelRuntimeSnapshot,
@@ -255,7 +257,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
           cleanupPluginLoaderFixturesForTest();
           clearPluginMetadataLifecycleCaches();
           await closeOpenClawStateDatabaseAsync();
-          // The original raw producer has no disposer; fixture cleanup owns those handles.
           cleanupNativeFixture(key, registrations);
         }
       },
@@ -295,14 +296,16 @@ it("retains a replaced RUN generation without letting its release retire the rep
       force: true,
     });
     const second = await acquire();
-    expect(first.snapshot === second.snapshot).toBe(false);
+    expect(first.snapshot.catalogOwner).not.toBe(second.snapshot.catalogOwner);
     const replacement = registration(registrations, providerId, old);
     expectRetained(old);
     await first[Symbol.asyncDispose]();
     await expect.poll(() => old.disposals).toBe(1);
     expect(readAnswer(replacement)).toBe(42);
     const third = await acquire();
-    expect(third.snapshot === second.snapshot).toBe(true);
+    expect(third.snapshot.catalogOwner).toBe(second.snapshot.catalogOwner);
+    expect(getPreparedModelRuntimePolicyConfigReader(third.snapshot)?.()).toBe(input.config);
+    expect(getPreparedModelRuntimePolicyConfigReader(second.snapshot)?.()).toBe(input.config);
     await second[Symbol.asyncDispose]();
     expectRetained(replacement);
     await third[Symbol.asyncDispose]();
@@ -354,6 +357,7 @@ it("process close waits for admitted registration disposal and rejects new RUN a
         closing,
         "Process close finished before registration disposal",
       );
+      expect(cancelPreparedModelRuntimeRefresh).not.toThrow();
       expect(readAnswer(original())).toBe(42);
       expect(closed).toBe(false);
       expect(original().instance.retainedWorkCount).toBeGreaterThan(0);
@@ -493,8 +497,6 @@ it("joins registered plugin disposal after cache retirement during catalog acqui
         const cache = getPluginCache();
         resetPluginCache();
         expect(getPluginCacheRetirementSignal(cache).aborted).toBe(true);
-        // Inspection resources have their own cache; final model close must still
-        // join their disposal after the metadata inventory has finished retiring.
         closing = waitForPluginCacheRetirement(true).then(() => {
           metadataRetired.resolve();
           return closePreparedModelRuntimeSnapshots();

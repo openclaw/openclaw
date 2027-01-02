@@ -1,4 +1,3 @@
-// SQLite readers for plugin install indexes produced during E2E scenarios.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -52,27 +51,33 @@ function legacyIndexPath(root = stateDir()) {
   return path.join(root, "plugins", "installs.json");
 }
 
-function readBoundedIndexRow(db, table, keyColumn, key, jsonColumns, columns, summary) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) {
-    return undefined;
-  }
-  let source = `FROM ${table} WHERE ${keyColumn} = ?`;
-  if (summary) {
-    const [records, plugins] = summary;
-    // Project before the byte check: catalogue metadata is irrelevant to upgrade assertions.
-    source = `FROM (SELECT json_object('installRecords', json(${records}), 'plugins', json((
+function indexSummarySql(records, plugins) {
+  return `json_object('installRecords', json(${records}), 'plugins', json((
       SELECT json_group_array(json((
         SELECT json_group_object(field.key, json(plugin.value -> ('$.' || field.key)))
         FROM json_each(plugin.value) AS field
         WHERE field.key IN ('pluginId', 'enabled', 'rootDir')
       ))) FROM json_each(${plugins}) AS plugin
-    ))) AS summary ${source})`;
+    ))) AS summary`;
+}
+
+function readBoundedIndexRow(
+  db,
+  table,
+  keyColumn,
+  key,
+  jsonColumns,
+  columns = "",
+  projection = "",
+) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)) {
+    return undefined;
   }
-  const selectedJsonColumns = summary ? ["summary"] : jsonColumns;
-  const selectedColumns = summary ? "" : columns;
+  const tableSource = `FROM ${table} WHERE ${keyColumn} = ?`;
+  const source = projection ? `FROM (SELECT ${projection} ${tableSource})` : tableSource;
   const row = db
     .prepare(
-      `SELECT ${selectedColumns ? `${selectedColumns},` : ""} ${selectedJsonColumns
+      `SELECT ${columns ? `${columns},` : ""} ${jsonColumns
         .map(
           (column) =>
             `octet_length(${column}) AS ${column}_bytes,
@@ -84,51 +89,72 @@ function readBoundedIndexRow(db, table, keyColumn, key, jsonColumns, columns, su
   if (!row) {
     return undefined;
   }
-  for (const column of selectedJsonColumns) {
+  for (const column of jsonColumns) {
     assertIndexJsonByteLength(row[`${column}_bytes`], `plugin index ${column}`);
   }
   return row;
 }
 
-function readCurrentSqlitePluginIndex(db, summary) {
+function readCurrentSqlitePluginIndex(db, mode) {
+  const summary = mode === "summary";
+  const receipts = mode === "receipts";
   const row = readBoundedIndexRow(
     db,
     "config_machine_state",
     "state_key",
     STATE_KEY,
-    ["value_json"],
+    summary ? ["summary"] : receipts ? ["install_records_json"] : ["value_json"],
     "",
-    summary && [
-      "json_extract(value_json, '$.index.installRecords')",
-      "json_extract(value_json, '$.index.plugins')",
-    ],
+    summary
+      ? indexSummarySql(
+          "json_extract(value_json, '$.index.installRecords')",
+          "json_extract(value_json, '$.index.plugins')",
+        )
+      : receipts
+        ? "value_json -> '$.index.installRecords' AS install_records_json"
+        : "",
   );
   if (!row) {
     return {};
   }
   if (summary) {
     return JSON.parse(row.summary);
+  }
+  if (receipts) {
+    return { installRecords: JSON.parse(row.install_records_json) };
   }
   const value = JSON.parse(row.value_json);
   return value?.index && typeof value.index === "object" ? value.index : {};
 }
 
-function readPreV13SqlitePluginIndex(db, summary) {
+function readPreV13SqlitePluginIndex(db, mode) {
+  const summary = mode === "summary";
+  const receipts = mode === "receipts";
   const row = readBoundedIndexRow(
     db,
     "installed_plugin_index",
     "index_key",
     PRE_V13_INDEX_KEY,
-    ["install_records_json", "plugins_json", "diagnostics_json"],
-    `version, warning, host_contract_version, compat_registry_version,
-     migration_version, policy_hash, generated_at_ms, refresh_reason`,
-    summary && ["install_records_json", "plugins_json"],
+    summary
+      ? ["summary"]
+      : receipts
+        ? ["install_records_json"]
+        : ["install_records_json", "plugins_json", "diagnostics_json"],
+    mode === "full"
+      ? `version, warning, host_contract_version, compat_registry_version,
+     migration_version, policy_hash, generated_at_ms, refresh_reason`
+      : "",
+    summary ? indexSummarySql("install_records_json", "plugins_json") : "",
   );
   if (!row) {
     return {};
   }
   if (summary) {
     return JSON.parse(row.summary);
+  }
+  const installRecords = JSON.parse(row.install_records_json);
+  if (receipts) {
+    return { installRecords };
   }
   return {
     version: Number(row.version),
@@ -139,13 +165,13 @@ function readPreV13SqlitePluginIndex(db, summary) {
     policyHash: row.policy_hash,
     generatedAtMs: Number(row.generated_at_ms),
     ...(row.refresh_reason ? { refreshReason: row.refresh_reason } : {}),
-    installRecords: JSON.parse(row.install_records_json),
+    installRecords,
     plugins: JSON.parse(row.plugins_json),
     diagnostics: JSON.parse(row.diagnostics_json),
   };
 }
 
-function readSqlitePluginIndex(root, summary) {
+function readSqlitePluginIndex(root, mode) {
   const dbPath = sqlitePath(root);
   if (!fs.existsSync(dbPath)) {
     return {};
@@ -154,16 +180,14 @@ function readSqlitePluginIndex(root, summary) {
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
     const schemaVersion = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
-    // v13 retired the wide row. Versioned databases must never cross-read the
-    // other schema; only unversioned E2E fixtures may probe current then legacy.
     if (schemaVersion >= 13) {
-      return readCurrentSqlitePluginIndex(db, summary);
+      return readCurrentSqlitePluginIndex(db, mode);
     }
     if (schemaVersion >= 1) {
-      return readPreV13SqlitePluginIndex(db, summary);
+      return readPreV13SqlitePluginIndex(db, mode);
     }
-    const current = readCurrentSqlitePluginIndex(db, summary);
-    return current.installRecords ? current : readPreV13SqlitePluginIndex(db, summary);
+    const current = readCurrentSqlitePluginIndex(db, mode);
+    return current.installRecords ? current : readPreV13SqlitePluginIndex(db, mode);
   } catch (error) {
     if (error?.code === "ETOOBIG") {
       throw error;
@@ -174,12 +198,11 @@ function readSqlitePluginIndex(root, summary) {
   }
 }
 
-export function readPluginInstallIndex(options = {}) {
+function readPluginIndex(options, mode) {
   const root = options.stateDir ?? stateDir();
-  // Failure diagnostics may inspect the persisted index without consulting config.
   const config =
     options.configPath === null ? {} : readJsonMaybe(options.configPath ?? configPath());
-  const sqliteIndex = readSqlitePluginIndex(root, options.summary);
+  const sqliteIndex = readSqlitePluginIndex(root, mode);
   if (sqliteIndex.installRecords) {
     return sqliteIndex;
   }
@@ -196,8 +219,12 @@ export function readPluginInstallIndex(options = {}) {
   };
 }
 
+export function readPluginInstallIndex(options = {}) {
+  return readPluginIndex(options, options.summary ? "summary" : "full");
+}
+
 export function readPluginInstallRecords(options = {}) {
-  return readPluginInstallIndex(options).installRecords;
+  return readPluginIndex(options, "receipts").installRecords;
 }
 
 export function writePluginInstallIndexForE2E(index, options = {}) {

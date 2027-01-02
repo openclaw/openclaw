@@ -3,7 +3,7 @@ import {
   listMissingMemberRolePresets,
   withMissingMemberRolePresets,
 } from "../gateway/openclaw-id/member-role-presets.js";
-import { readSandboxBackendAvailability } from "../gateway/openclaw-id/sandbox-availability.js";
+import { createRoleSandboxReadinessCheck } from "../gateway/openclaw-id/sandbox-availability.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
@@ -18,7 +18,6 @@ import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
 const CHECK_ID = "core/doctor/member-roles";
 
-/** Offline diagnostics inspect stored membership and use the shared engine availability probe. */
 export const memberRolesCheck: HealthCheck = {
   id: CHECK_ID,
   kind: "core",
@@ -26,7 +25,6 @@ export const memberRolesCheck: HealthCheck = {
   description: "Member role definitions, preset availability, and inactive profile assignments.",
   async detect({ cfg, env }) {
     const roles = cfg.gateway?.roles;
-    // Catalog-free installations keep their existing Doctor behavior; activation seeds their roles.
     if (!roles) {
       return [];
     }
@@ -55,7 +53,6 @@ export const memberRolesCheck: HealthCheck = {
         );
       }
     }
-    // Without a default, stored assignments are active only for linked current members.
     if (
       roles.default === undefined &&
       Object.keys(roles.definitions).length &&
@@ -87,11 +84,10 @@ export const memberRolesCheck: HealthCheck = {
         );
       }
     }
-    // Existing default-enforced Gateways with OpenClaw ID off retain their current diagnostics.
     if (!enabled) {
       return findings;
     }
-    for (const name of listMissingMemberRolePresets(cfg)) {
+    for (const name of listMissingMemberRolePresetRepairs(cfg)) {
       warn(
         "missing-preset",
         `OpenClaw ID preset role "${name}" has no definition.`,
@@ -99,7 +95,9 @@ export const memberRolesCheck: HealthCheck = {
         name,
       );
     }
-    const sandboxUsers: string[] = [];
+    const sandboxUsers = new Map<string, string[]>();
+    const addSandboxUser = (role: string, user: string) =>
+      sandboxUsers.set(role, [...(sandboxUsers.get(role) ?? []), user]);
     for (const [accountId, role] of members ?? []) {
       const definition = Object.hasOwn(roles.definitions, role)
         ? roles.definitions[role]
@@ -112,20 +110,34 @@ export const memberRolesCheck: HealthCheck = {
           accountId,
         );
       } else if (definition.sandbox === "required") {
-        sandboxUsers.push(`member "${accountId}" (role "${role}")`);
+        addSandboxUser(role, `member "${accountId}" (role "${role}")`);
       }
     }
     if (roles.default && roles.definitions[roles.default]?.sandbox === "required") {
-      sandboxUsers.push(`people using the named default "${roles.default}"`);
+      addSandboxUser(roles.default, `people using the named default "${roles.default}"`);
     }
-    if (sandboxUsers.length) {
-      const availability = await readSandboxBackendAvailability(cfg);
-      if (availability.available === false) {
-        const engine = availability.backend === "podman" ? "Podman" : "Docker";
+    const readiness = createRoleSandboxReadinessCheck(cfg);
+    for (const [role, users] of sandboxUsers) {
+      const result = await readiness(roles.definitions[role]!.agents);
+      if (result.ready !== false) {
+        continue;
+      }
+      const engine = result.backend === "podman" ? "Podman" : "Docker";
+      if (result.reason === "engine_unavailable") {
         warn(
           "sandbox-unavailable",
-          `Sandbox required for ${sandboxUsers.join(", ")}, but the configured ${engine} backend is unavailable; their runs will fail.`,
+          `Sandbox required for ${users.join(", ")}, but the configured ${engine} backend is unavailable; their runs will fail.`,
           `Make the configured ${engine} sandbox backend available. Required exec and file tools do not fall back to the host; see https://docs.openclaw.ai/gateway/sandboxing.`,
+          role,
+        );
+      } else {
+        warn(
+          "sandbox-image-missing",
+          `Sandbox required for ${users.join(", ")}, but the sandbox image ${result.image} is missing; their runs will fail.`,
+          result.doctorBuilds
+            ? `Accept Doctor's sandbox image build (openclaw doctor --fix); see https://docs.openclaw.ai/gateway/sandboxing.`
+            : `Build or pull ${result.image} with ${engine}; see https://docs.openclaw.ai/gateway/sandboxing.`,
+          role,
         );
       }
     }
@@ -133,7 +145,18 @@ export const memberRolesCheck: HealthCheck = {
   },
 };
 
-/** Stage an accepted preset repair for Doctor's normal revision-fenced config writer. */
+function listMissingMemberRolePresetRepairs(cfg: DoctorHealthFlowContext["cfg"]) {
+  return cfg.gateway?.roles && isOpenClawIdEnabled(cfg.gateway.openclawId)
+    ? listMissingMemberRolePresets(cfg)
+    : [];
+}
+
+export function hasMemberRolePresetRepair(
+  ctx: Pick<DoctorHealthFlowContext, "cfg" | "sourceConfigValid">,
+): boolean {
+  return ctx.sourceConfigValid && listMissingMemberRolePresetRepairs(ctx.cfg).length > 0;
+}
+
 export async function runMemberRolesHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   let findings = await memberRolesCheck.detect({
     mode: "doctor",
@@ -143,8 +166,7 @@ export async function runMemberRolesHealth(ctx: DoctorHealthFlowContext): Promis
   });
   const missing = findings.filter(({ requirement }) => requirement === "missing-preset");
   if (
-    missing.length &&
-    ctx.sourceConfigValid &&
+    hasMemberRolePresetRepair(ctx) &&
     (await ctx.prompter.confirmAutoFix({
       message: `Add missing OpenClaw ID role presets (${missing.map(({ target }) => target).join(", ")})? The config file is rewritten as JSON and comments are removed. Existing definitions, default, and assignments are preserved.`,
       initialValue: false,

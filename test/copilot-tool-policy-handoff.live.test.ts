@@ -4,7 +4,7 @@ import type {
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createNativeCopilotPolicyHarnessFixtureForTest,
   makeUserTurnRecorder,
@@ -19,7 +19,7 @@ import { clearAgentHarnesses, registerAgentHarness } from "../src/agents/harness
 import { runAgentHarnessAttempt } from "../src/agents/harness/selection.js";
 import { AuthStorage, ModelRegistry } from "../src/agents/sessions/index.js";
 import { replaceSessionEntry } from "../src/config/sessions/session-accessor.js";
-import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
+import { useAgentDatabaseDirectories } from "../src/state/openclaw-agent-db-lifecycle.test-support.js";
 
 const gatewayFixture = vi.hoisted(() => {
   const calls: Array<{ method: string; params: unknown }> = [];
@@ -65,11 +65,10 @@ type CopilotLiveAttemptParams = EmbeddedRunAttemptParams &
     profileVersion: string;
   };
 
-afterEach(async () => {
+const tempDirs = useAgentDatabaseDirectories(async () => {
   clearAgentHarnesses();
   await Promise.all(harnesses.splice(0).map((fixture) => fixture.dispose()));
 });
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function createHostCapabilities(): AgentHarnessAttemptParamsV2["hostCapabilities"] {
   return Object.freeze({

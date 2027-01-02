@@ -2,13 +2,13 @@ import type { PluginCompatRecord } from "./types.js";
 
 export const REPLY_TOOL_AUTHORITY_COMPAT_RECORD = {
   code: "reply-tool-authority-sync-preparation",
-  status: "deprecated",
+  status: "removal-pending",
   owner: "sdk",
   deprecated: "2026-10-04",
   warningStarts: "2026-10-04",
   removeAfter: "2026-12-31",
   replacement:
-    "Await the Async reply-operation, fingerprint, and V2 queue companions. Question dispatchers await authority.assertCurrentAsync after transport preparation and assert current authority immediately before I/O. Released synchronous contracts remain through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+    "Await the Async reply-operation, fingerprint, and V2 queue companions. Question dispatchers await authority.assertCurrentAsync after transport preparation and assert current authority immediately before I/O. Released synchronous contracts remain through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
   docsPath: "/plugins/sdk-migration/how-to-migrate#await-reply-tool-authority",
   surfaces: [
     "EmbeddedRunAttemptParams.replyOperation",

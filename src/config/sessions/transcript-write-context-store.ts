@@ -5,7 +5,6 @@ import type {
 import type { RunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
-import { runWithCliHistoryWriter } from "./cli-history-boundary.js";
 import type {
   SessionTranscriptContextVersion,
   SessionTranscriptWriteScope,
@@ -15,6 +14,7 @@ import type { SessionEntryCohortReader } from "./session-entry-read-runtime.type
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 import type { InitialSessionTranscriptWriter } from "./session-transcript-writer.types.js";
+import type { StorageWait } from "./storage-wait.js";
 import type { SessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 import type { SessionEntry } from "./types.js";
 
@@ -56,19 +56,16 @@ export type OwnedSessionTranscriptWriteContext = {
   sessionKey?: string;
   sessionTarget?: SessionTranscriptWriteTarget;
   initialWriter?: InitialSessionTranscriptWriter;
-  /** A committed first writer retained only while its terminal outcome is appended. */
   settledInitialWriter?: InitialSessionTranscriptWriter;
   sessionReader?: SessionEntryCohortReader;
   sessionActor?: {
     actor: SessionActor;
     toolUsageRecorder?: RunToolUsageRecorder;
-    /** Retain the physical database owner, independently of the logical session agent. */
+    storageWait?: StorageWait;
     database: Readonly<OpenClawAgentDatabaseOptions & { agentId: string; path: string }>;
   };
-  /** Revalidate the captured owner, including an absent writer, inside each commit. */
   assertCommitAllowed?: SessionSourceAssertion;
   withTranscriptWrite: <T>(run: () => Promise<T> | T) => Promise<T>;
-  /** Terminal bookkeeping through the retained writer after restart cancels execution. */
   withRestartAbortWrite?: <T>(write: () => Promise<T>) => Promise<T>;
   metadataPublication?: { current?: MetadataPublication };
 };
@@ -83,7 +80,6 @@ export const ownedTranscriptWriteContext = new AsyncContext<
   OwnedSessionTranscriptWriteContext & { sourcePublication?: TranscriptSourcePublication }
 >(Symbol("ownedTranscriptWriteContext"));
 
-/** Runs detached work without retaining an attempt-owned transcript context. */
 export function runWithoutOwnedSessionTranscriptWrites<T>(run: () => T): T {
-  return ownedTranscriptWriteContext.exit(() => runWithCliHistoryWriter(undefined, run));
+  return ownedTranscriptWriteContext.exit(run);
 }

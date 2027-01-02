@@ -26,7 +26,6 @@ function createDoctorAgentLeaseRefusal(
   } = {},
 ): DoctorMaintenanceRefusalError {
   const message = `Doctor could not enter maintenance. ${detail} Stop the Gateway and other OpenClaw processes or reboot, then rerun openclaw doctor --fix.`;
-  // Local PIDs aid inspection; persisted/public failure facts keep their existing redaction contract.
   const holders = ownerPids.length
     ? ` Observed lease holder PID${ownerPids.length === 1 ? "" : "s"} ${ownerPids.slice(0, 3).join(", ")}${ownerPids.length > 3 ? ", ..." : "."}`
     : "";
@@ -50,10 +49,6 @@ export async function preflightExternalDoctorAgentLease(
   updateRepair: boolean,
   signal = resolveSqliteInspectionSignal(),
 ): Promise<void> {
-  // An external parent may leave the serving Gateway running. Diagnose an
-  // active agent lease before that Gateway's lifecycle lock masks it.
-  // This negative-only observation grants no maintenance authority: both
-  // coordinators and the held-owner lease assertion remain mandatory.
   const { readActiveOpenClawAgentDatabaseLeasesReadOnly } =
     await import("../state/openclaw-agent-db-lease-inspection.js");
   let ownerPids: number[] = [];
@@ -74,16 +69,11 @@ export async function preflightExternalDoctorAgentLease(
       throw error;
     }
     signal?.throwIfAborted();
-    // Diagnostic failure is not admission. The mandatory held-owner
-    // check below still classifies unreadable state and unknown errors.
   }
   if (ownerPids.length === 0) {
     return;
   }
   if (updateRepair) {
-    // Published updaters select this external policy after stopping the Gateway
-    // themselves. With no live Gateway, the lease belongs to a transient process
-    // that admission waits for without holding state.
     const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
     const gateway = await readActiveGatewayLockIdentity({ env, requireInspection: true }).catch(
       (error: unknown) => {
@@ -100,7 +90,6 @@ export async function preflightExternalDoctorAgentLease(
   throw createDoctorAgentLeaseRefusal(env, { ownerPids });
 }
 
-/** The caller holds both lifecycle coordinators; this check never opens a state writer. */
 export async function assertDoctorAgentLeaseAdmission(
   env: NodeJS.ProcessEnv,
   signal = resolveSqliteInspectionSignal(),
@@ -121,8 +110,7 @@ export async function assertDoctorAgentLeaseAdmission(
     if (error instanceof OpenClawAgentDatabaseLeaseActiveError) {
       throw createDoctorAgentLeaseRefusal(env, { cause: error, ownerPids: error.ownerPids });
     }
-    // Classify unreadable state under the held owners without opening a writer.
-    const { preflightOpenClawDatabaseSchemas } =
+    const { preflightOpenClawDatabaseSchemas, getOpenClawDatabaseReadinessFailure } =
       await import("../state/openclaw-database-preflight.js");
     const schemas = await preflightOpenClawDatabaseSchemas({
       env,
@@ -131,24 +119,19 @@ export async function assertDoctorAgentLeaseAdmission(
     });
     const unreadable = schemas.indeterminate.find((database) => database.kind === "state");
     if (unreadable) {
-      throw new DoctorUnreadableStateDatabaseError(unreadable.path, unreadable.reason);
+      throw new DoctorUnreadableStateDatabaseError(unreadable.path, unreadable.reason, {
+        cause: getOpenClawDatabaseReadinessFailure(unreadable),
+      });
     }
     throw error;
   }
 }
 
 function describeHolders(pids: readonly number[]) {
-  // Failure facts are bounded; three PIDs identify the holders well enough.
   const shown = pids.length > 3 ? `${pids.slice(0, 3).join(", ")}, ...` : pids.join(", ");
   return `OpenClaw ${pids.length === 1 ? "process" : "processes"} ${shown}`;
 }
 
-/**
- * Admits Doctor maintenance once no other process holds an agent database lease.
- * Update-time Doctor releases everything the attempt acquired and waits until the
- * deadline it shares with state contention: a lease holder must write shared state
- * to close its database, which Doctor's maintenance ownership would refuse.
- */
 export async function admitDoctorAgentLeases(params: {
   state: {
     readonly env: NodeJS.ProcessEnv;
@@ -163,7 +146,6 @@ export async function admitDoctorAgentLeases(params: {
 }): Promise<void> {
   const { readActiveOpenClawAgentDatabaseLeasesReadOnly } =
     await import("../state/openclaw-agent-db-lease-inspection.js");
-  // Doctor never waits for a lease it holds itself.
   const foreignHolders = (pids: readonly number[]) =>
     pids.length > 0 && !pids.includes(process.pid) ? pids : undefined;
   const startedAt = performance.now();
@@ -195,7 +177,6 @@ export async function admitDoctorAgentLeases(params: {
       holders = foreign;
       deadlineMs ??= await resolveDoctorMaintenanceWaitDeadlineMs(params.state.env);
       if (performance.now() >= deadlineMs) {
-        // Keep the lease cause, not the inner refusal, so one failure fact is reported.
         throw waited
           ? createDoctorAgentLeaseRefusal(params.state.env, {
               cause,
@@ -205,7 +186,6 @@ export async function admitDoctorAgentLeases(params: {
       }
       waited = true;
     }
-    // Holding no OpenClaw lock lets the holder record its close.
     const releaseFailure = await params.state.release();
     if (releaseFailure) {
       throw releaseFailure;
@@ -246,7 +226,6 @@ export async function admitDoctorAgentLeases(params: {
           throw error;
         }
         params.signal.throwIfAborted();
-        // An observation grants nothing; the held-owner check classifies failures.
         break;
       }
       if (!foreignHolders(live)) {

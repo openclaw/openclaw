@@ -89,13 +89,18 @@ it.each([false, true])("retains classification and deduplicates commands: %s", a
   }
 });
 
-it.each([false, true])(
-  "records a late-delivered /stop before the next turn's row (active run: %s)",
-  async (active) => {
+it.each([
+  { active: false, scope: "per-sender" },
+  { active: true, scope: "per-sender" },
+  { active: true, scope: "global" },
+] as const)(
+  "records a late-delivered /stop before the next turn's row: %j",
+  async ({ active, scope }) => {
     const state = await createOpenClawTestState({ label: "stop-transcript", applyEnv: false });
     onTestFinished(() => state.cleanup());
     const storePath = state.path("sessions.json");
-    const sessionKey = "agent:main:telegram:direct:1001";
+    const routedKey = scope === "global" ? "agent:main:main" : "agent:main:telegram:direct:1001";
+    const sessionKey = scope === "global" ? "global" : routedKey;
     const target = { agentId: "main", storePath, sessionKey, sessionId: "stop-session" };
     await upsertSessionEntry({ ...target, entry: { sessionId: target.sessionId, updatedAt: 1 } });
     const persisted = createDeferred();
@@ -131,7 +136,6 @@ it.each([false, true])(
       operation.attachBackend({
         kind: "embedded",
         isStreaming: () => true,
-        // Input accepted after Stop's selection waits for the stopped run to clear.
         cancel: () => {
           startNextTurn();
           queueMicrotask(() => operation.complete());
@@ -152,7 +156,7 @@ it.each([false, true])(
       dispatcher,
       run: () =>
         dispatchReplyFromConfig({
-          cfg: { session: { store: storePath } },
+          cfg: { session: { scope, store: storePath } },
           dispatcher,
           ctx: {
             Body: "/stop",
@@ -163,8 +167,8 @@ it.each([false, true])(
             ChatType: "direct",
             From: "telegram:1001",
             To: "telegram:2002",
-            SessionKey: sessionKey,
-            MessageSid: `stop-${String(active)}`,
+            SessionKey: routedKey,
+            MessageSid: `stop-${scope}-${String(active)}`,
           },
         }),
     });
@@ -175,7 +179,6 @@ it.each([false, true])(
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
-    // A turn admitted while the ack is still in flight writes ahead of the Stop's exchange.
     if (started) {
       await persisted.promise;
     }
@@ -185,7 +188,47 @@ it.each([false, true])(
     expect(
       entries.map(({ message }) => String(Reflect.get(message, "idempotencyKey")).split(":")[0]),
     ).toEqual(["command-input", "command-reply", "next-turn"]);
-    // The next turn starts only after the exchange is recorded, not merely delivered.
     expect(rowsAtStart).toBe(2);
   },
 );
+
+it("records native /stop in the slash chat when it targets the global chat", async () => {
+  const state = await createOpenClawTestState({ label: "native-stop", applyEnv: false });
+  onTestFinished(() => state.cleanup());
+  const storePath = state.path("sessions.json");
+  const source = { agentId: "main", storePath, sessionKey: "agent:main:telegram:slash:1001" };
+  for (const [sessionKey, sessionId] of [
+    [source.sessionKey, "slash-session"],
+    ["global", "global-session"],
+  ] as const) {
+    await upsertSessionEntry({ ...source, sessionKey, entry: { sessionId, updatedAt: 1 } });
+  }
+  const dispatcher = createReplyDispatcher({ deliver: async () => ({ visibleReplySent: true }) });
+  await withReplyDispatcher({
+    dispatcher,
+    run: () =>
+      dispatchReplyFromConfig({
+        cfg: { session: { scope: "global", store: storePath } },
+        dispatcher,
+        ctx: {
+          Body: "/stop",
+          CommandBody: "/stop",
+          CommandSource: "native",
+          CommandAuthorized: true,
+          Provider: "telegram",
+          Surface: "telegram",
+          ChatType: "direct",
+          From: "telegram:1001",
+          To: "telegram:2002",
+          SessionKey: source.sessionKey,
+          CommandTargetSessionKey: "agent:main:main",
+          MessageSid: "native-stop",
+        },
+      }),
+  });
+  const entries = await readVisibleSessionTranscriptMessageEntries({
+    ...source,
+    sessionId: "slash-session",
+  });
+  expect(entries.map(({ message }) => message.role)).toEqual(["user", "assistant"]);
+});

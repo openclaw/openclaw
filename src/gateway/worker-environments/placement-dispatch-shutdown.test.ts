@@ -3,7 +3,6 @@ import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createRecoveryService } from "./placement-dispatch-test-harness.js";
 import { expectPlacement } from "./placement-lifecycle.test-support.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
-import { deriveEnvironmentIntent } from "./service-contract.js";
 import * as support from "./service.test-support.js";
 
 describe("worker placement shutdown cancellation", () => {
@@ -31,7 +30,8 @@ describe("worker placement shutdown cancellation", () => {
         },
       });
       const environments = support.createService(provider);
-      const destroy = vi.spyOn(environments, "destroy");
+      const reclaim = vi.spyOn(environments, "reclaim");
+      const destroyLease = vi.spyOn(provider, "destroy");
       const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
       const dispatch = await createRecoveryService(placements, environments, () => shutdown);
 
@@ -41,9 +41,10 @@ describe("worker placement shutdown cancellation", () => {
 
       expectPlacement(placements, "failed");
       expect(placements.get(REQUEST.sessionId)?.terminalAtMs).not.toBeNull();
-      expect(destroy).toHaveBeenCalledExactlyOnceWith(
-        deriveEnvironmentIntent(`session-dispatch:${REQUEST.sessionId}:1`).environmentId,
-      );
+      const environmentId = placements.get(REQUEST.sessionId)!.environmentId!;
+      expect(reclaim).toHaveBeenCalledExactlyOnceWith(environmentId);
+      expect(destroyLease).toHaveBeenCalledWith(expect.objectContaining({ leaseId: "lease-1" }));
+      expect(environments.get(environmentId)?.state).toBe("destroyed");
     },
   );
 });

@@ -8,7 +8,6 @@ export function createGatewayCronHeartbeatSummary(params: {
   prepareStoreKey: () => Promise<string>;
   isStopped: () => boolean;
 }) {
-  // Store revisions also cover SDK writes that do not emit cron events.
   let summary: { cfg: OpenClawConfig; revision: number; jobs: CronJob[] } | undefined;
   return {
     async read(cfg: OpenClawConfig) {

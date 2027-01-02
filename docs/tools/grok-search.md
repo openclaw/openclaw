@@ -6,15 +6,13 @@ read_when:
 title: "Grok search"
 ---
 
-OpenClaw supports Grok as a `web_search` provider, using xAI web-grounded
-responses to produce AI-synthesized answers backed by live search results
-with citations.
+Grok answers `web_search` queries with one AI-written answer, backed by live search
+results and citations from xAI.
 
-Grok web search prefers an existing xAI OAuth sign-in when one is available.
-If no OAuth profile exists, the same xAI API key also powers the built-in
-`x_search` tool for X (formerly Twitter) post search and the `code_execution`
-tool. Storing the key at `plugins.entries.xai.config.webSearch.apiKey` also
-lets OpenClaw reuse it as a fallback for the bundled xAI model provider.
+Grok uses your xAI OAuth sign-in when you have one, or an xAI API key. The same
+credential also powers the `x_search` tool for X (formerly Twitter) posts and the
+`code_execution` tool. A key stored at `plugins.entries.xai.config.webSearch.apiKey`
+is also a fallback for the bundled xAI model provider.
 
 For post-level X metrics (reposts, replies, bookmarks, views), use
 [`x_search`](/tools/web#x_search) with the exact post URL or status ID
@@ -22,23 +20,15 @@ instead of a broad search query.
 
 ## Onboarding and configure
 
-Choosing **Grok** during `openclaw onboard` or `openclaw configure --section
-web` lets OpenClaw reuse an existing xAI OAuth profile without prompting for
-a separate web-search key. Without OAuth, it falls back to xAI API-key setup.
+Choose **Grok** during `openclaw onboard` or `openclaw configure --section web`.
+OpenClaw reuses an existing xAI OAuth profile, or asks for an API key if there is none.
 
-OpenClaw then offers a follow-up step to enable `x_search` with the same xAI
-credential. That follow-up:
-
-- only appears after you choose Grok for `web_search`
-- is not a separate top-level web-search provider choice
-- can optionally set the `x_search` model in the same flow
-
-Skip it to enable or change `x_search` later in config.
+It then offers to enable `x_search` with the same credential and to set its model. You
+can skip this and configure `x_search` later.
 
 ## Sign in or get an API key
 
-The `xai` plugin that provides Grok web search ships with OpenClaw, so there is
-no `openclaw plugins install` step. Start at the credential you already have.
+The `xai` plugin ships with OpenClaw, so you do not need to install it.
 
 <Steps>
   <Step title="Use xAI OAuth">
@@ -96,33 +86,23 @@ no `openclaw plugins install` step. Start at the credential you already have.
 `plugins.entries.xai.config.webSearch.apiKey`. For a gateway install, put env
 vars in `~/.openclaw/.env`.
 
-## How it works
-
-Grok uses xAI web-grounded responses to synthesize answers with inline
-citations, similar to Gemini's Google Search grounding approach.
+<a id="how-it-works" />
 
 ## Supported parameters
 
-Grok search supports `query`. `count` is accepted for shared `web_search`
-compatibility, but Grok always returns one synthesized answer with citations
-rather than an N-result list. Provider-specific filters are not supported.
+Grok supports `query`. `count` is accepted, but Grok always returns one synthesized
+answer. Filters are not supported.
 
-Grok defaults to a 60 second timeout because xAI Responses web-grounded
-searches can run longer than the shared `web_search` default. This budget
-includes credential preparation, the search request, and authentication
-recovery. Override it with `tools.web.search.timeoutSeconds`.
+The default timeout is 60 seconds. Change it with `tools.web.search.timeoutSeconds`.
 
-OAuth refresh failures remain authentication errors rather than being reported
-as a missing API key. If a refresh cannot recover, sign in again with
-`openclaw models auth login --provider xai --method oauth`; increasing the search
-timeout does not repair an unavailable credential.
+If the OAuth sign-in cannot be refreshed, sign in again with
+`openclaw models auth login --provider xai --method oauth`.
 
 ## Base URL overrides
 
-Set `plugins.entries.xai.config.webSearch.baseUrl` to route Grok web search
-through an operator proxy or xAI-compatible Responses endpoint. OpenClaw
-posts to `<baseUrl>/responses` after trimming trailing slashes. `x_search`
-falls back to the same `webSearch.baseUrl` unless
+Set `plugins.entries.xai.config.webSearch.baseUrl` to route Grok web search through a
+proxy or an xAI-compatible Responses endpoint. OpenClaw posts to
+`<baseUrl>/responses`. `x_search` uses the same URL unless
 `plugins.entries.xai.config.xSearch.baseUrl` is set.
 
 ## Related

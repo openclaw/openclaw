@@ -25,14 +25,10 @@ export type SandboxBackendManager = {
 export type CreateSandboxBackendParams = {
   sessionKey: string;
   scopeKey: string;
-  /** Runtime IDs already registered for this backend and scope, newest first. */
   registeredRuntimeIds?: readonly string[];
-  /** Durable runtime generation selected by core for a reserving backend. */
   runtimeId?: string;
-  /** Synchronously recheck this generation immediately before runtime side effects. */
   assertRuntimeCurrent?: () => void;
   workspaceDir: string;
-  /** Prepared managed projection; retain its exact mount owner before allocation. */
   workspaceSource?: "managed-worktree";
   agentWorkspaceDir: string;
   skillsWorkspaceDir?: string;
@@ -45,7 +41,6 @@ export type SandboxBackendFactory = (
   params: CreateSandboxBackendParams,
 ) => Promise<SandboxBackendHandle>;
 
-/** Version 1 of the reserved-runtime capability, with required live owner authority. */
 export type CreateReservedSandboxBackendParamsV1 = CreateSandboxBackendParams & {
   runtimeId: string;
   assertRuntimeCurrent: () => void;
@@ -55,7 +50,6 @@ export type ReservedSandboxBackendFactoryV1 = (
   params: CreateReservedSandboxBackendParamsV1,
 ) => Promise<SandboxBackendHandle>;
 
-/** Resolve the runtime workdir without creating or starting the backend. */
 export type SandboxBackendWorkdirResolver = (params: CreateSandboxBackendParams) => string;
 
 export type SandboxBackendRegistration = SandboxBackendFactory | RegisteredSandboxBackend;
@@ -63,16 +57,13 @@ export type SandboxBackendRegistration = SandboxBackendFactory | RegisteredSandb
 export type RegisteredSandboxBackend = {
   manager?: SandboxBackendManager;
   resolveWorkdir?: SandboxBackendWorkdirResolver;
-  /** Static backend features available before a runtime is provisioned. */
   capabilities?: {
-    /** Can project host-owned directories read-only into the execution environment. */
     readOnlyResourceMounts?: boolean;
   };
 } & (
   | { factory: SandboxBackendFactory; reserveRuntimeId?: undefined }
   | {
       factory: ReservedSandboxBackendFactoryV1;
-      /** Generate a fresh candidate ID without allocating provider resources. */
       reserveRuntimeId: (params: CreateSandboxBackendParams) => string;
     }
 );

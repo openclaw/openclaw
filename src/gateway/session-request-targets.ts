@@ -1,4 +1,3 @@
-// Runtime targets can consult run state; keep them out of session-sharing input helpers.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { validateAgentWaitParams } from "../../packages/gateway-protocol/src/index.js";
@@ -12,7 +11,6 @@ import {
   resolveTalkSessionTargetInput,
 } from "./session-sharing-target-input.js";
 
-/** Undefined means the request's complete session target set is not known. */
 export function resolveSessionRequestTargets(params: {
   method: string;
   requestParams: unknown;
@@ -27,7 +25,6 @@ export function resolveSessionRequestTargets(params: {
     return session ? [{ sessionKey: session.sessionKey, agentId: session.agentId }] : undefined;
   }
   const request = asOptionalRecord(params.requestParams);
-  // These operations can select a transcript or destination absent from the sharing targets.
   if (
     (params.method === "agent" && normalizeOptionalString(request?.sessionId)) ||
     params.method === "sessions.fork" ||

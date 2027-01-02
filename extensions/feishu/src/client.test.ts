@@ -34,6 +34,7 @@ type ClientModule = typeof import("./client.js");
 type HttpInstanceLike = {
   request: (options?: Record<string, unknown>) => Promise<unknown>;
   get: (url: string, options?: Record<string, unknown>) => Promise<unknown>;
+  post: (url: string, data: Record<string, unknown>) => Promise<unknown>;
 };
 type ClientOptions = { httpInstance: HttpInstanceLike; domain: number; agent?: unknown };
 const { clientCtorMock, wsClientCtorMock } = vi.hoisted(() => {
@@ -44,16 +45,19 @@ const { clientCtorMock, wsClientCtorMock } = vi.hoisted(() => {
   return { clientCtorMock: makeConstructor(), wsClientCtorMock: makeConstructor() };
 });
 const proxyAgentInstance = vi.hoisted(() => ({ proxied: true, destroy: vi.fn() }));
-const proxyAgentCtorMock = vi.hoisted(() => vi.fn(() => proxyAgentInstance));
+const resolveProxyAgent = vi.hoisted(() =>
+  vi.fn<() => Promise<typeof proxyAgentInstance | undefined>>(),
+);
 const mockBaseHttpInstance = vi.hoisted(() => ({
   defaults: {},
   request: vi.fn(async (_options: Record<string, unknown>) => ({})),
+  post: vi.fn().mockResolvedValue({}),
   get: vi.fn().mockResolvedValue({}),
   interceptors: { request: { use: vi.fn() } },
 }));
-const proxyEnvKeys = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] as const;
 let createFeishuClient: ClientModule["createFeishuClient"];
 let createFeishuWSClient: ClientModule["createFeishuWSClient"];
+let userAgentHeaders: { "User-Agent": string };
 let withFeishuRequestContext: (typeof import("./send-context.js"))["withFeishuRequestContext"];
 
 const baseAccount: ResolvedFeishuAccount = {
@@ -75,9 +79,10 @@ function createHttpInstance(
 }
 
 function expectProxyRequest(url: string) {
-  expect(proxyAgentCtorMock).toHaveBeenCalledTimes(1);
+  expect(resolveProxyAgent).toHaveBeenCalledTimes(1);
   expect(mockBaseHttpInstance.request).toHaveBeenCalledWith({
     url,
+    headers: userAgentHeaders,
     timeout: FEISHU_HTTP_TIMEOUT_MS,
     httpAgent: proxyAgentInstance,
     httpsAgent: proxyAgentInstance,
@@ -86,7 +91,8 @@ function expectProxyRequest(url: string) {
 }
 
 beforeAll(() => {
-  vi.doMock("@larksuiteoapi/node-sdk", () => ({
+  vi.doMock("@larksuiteoapi/node-sdk", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@larksuiteoapi/node-sdk")>()),
     AppType: { SelfBuild: "self" },
     Domain: { Feishu: 0, Lark: 1 },
     LoggerLevel: { info: "info" },
@@ -95,21 +101,21 @@ beforeAll(() => {
     EventDispatcher: vi.fn(),
     defaultHttpInstance: mockBaseHttpInstance,
   }));
-  vi.doMock("@openclaw/proxyline", () => ({
-    createAmbientNodeProxyAgent: proxyAgentCtorMock,
-    hasAmbientNodeProxyConfigured: vi.fn(() =>
-      Boolean(proxyEnvKeys.map((key) => process.env[key]).find((value) => value !== undefined)),
-    ),
+  vi.doMock("openclaw/plugin-sdk/extension-shared", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("openclaw/plugin-sdk/extension-shared")>()),
+    resolveAmbientNodeProxyAgent: resolveProxyAgent,
   }));
 });
 
 beforeEach(async () => {
-  for (const key of [...proxyEnvKeys, FEISHU_HTTP_TIMEOUT_ENV_VAR, "OPENCLAW_PROXY_ACTIVE"]) {
-    vi.stubEnv(key, undefined);
-  }
+  resolveProxyAgent.mockReset().mockResolvedValue(undefined);
+  vi.stubEnv(FEISHU_HTTP_TIMEOUT_ENV_VAR, undefined);
+  vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
   vi.clearAllMocks();
   vi.resetModules();
-  ({ createFeishuClient, createFeishuWSClient } = await import("./client.js"));
+  const client = await import("./client.js");
+  ({ createFeishuClient, createFeishuWSClient } = client);
+  userAgentHeaders = { "User-Agent": client.getFeishuUserAgent() };
   ({ withFeishuRequestContext } = await import("./send-context.js"));
 });
 
@@ -117,7 +123,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 afterAll(() => {
   vi.doUnmock("@larksuiteoapi/node-sdk");
-  vi.doUnmock("@openclaw/proxyline");
+  vi.doUnmock("openclaw/plugin-sdk/extension-shared");
   vi.resetModules();
 });
 
@@ -139,7 +145,7 @@ describe("Feishu custom HTTPS API domains", () => {
     await httpInstance.request({
       url: `${sdkOrigin}${path}`,
       method: "POST",
-      headers,
+      headers: Object.freeze({ ...headers, "user-agent": "caller" }),
       data: file
         ? { file_type: "stream", file_name: "proof.txt", file: bytes }
         : { image_type: "message", image: bytes },
@@ -149,7 +155,7 @@ describe("Feishu custom HTTPS API domains", () => {
       url: `${file ? customDomain.slice(0, -1) : sdkOrigin}${path}`,
       timeout: FEISHU_HTTP_TIMEOUT_MS,
     });
-    expect(delegated.headers).toEqual(headers);
+    expect(delegated.headers).toEqual({ ...headers, ...userAgentHeaders });
     const form = delegated.data as FormData;
     expect(form).toBeInstanceOf(FormData);
     expect(form.get(`${field}_type`)).toBe(file ? "stream" : "message");
@@ -162,7 +168,10 @@ describe("Feishu custom HTTPS API domains", () => {
   it("does not rewrite an unrelated request origin", async () => {
     const url = "https://open.feishu.cn.evil.test/open-apis/im/v1/messages";
     await createCustomDomainHttpInstance("custom-domain-external").get(url);
-    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, { timeout: FEISHU_HTTP_TIMEOUT_MS });
+    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, {
+      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      headers: userAgentHeaders,
+    });
   });
 
   it("keeps independent account transport origins isolated", async () => {
@@ -182,7 +191,7 @@ describe("Feishu custom HTTPS API domains", () => {
   });
 
   it("routes WebSocket discovery through its configured origin and proxy", async () => {
-    process.env.HTTPS_PROXY = "http://upper-https:8002";
+    resolveProxyAgent.mockResolvedValueOnce(proxyAgentInstance);
     await createFeishuWSClient({
       ...baseAccount,
       accountId: "custom-domain-websocket",
@@ -198,6 +207,7 @@ describe("Feishu custom HTTPS API domains", () => {
     expect(mockBaseHttpInstance.request).toHaveBeenCalledWith({
       url: "https://private.feishu.test:8443/reverse-proxy/callback/ws/endpoint",
       method: "post",
+      headers: userAgentHeaders,
       timeout: FEISHU_HTTP_TIMEOUT_MS,
       httpAgent: proxyAgentInstance,
       httpsAgent: proxyAgentInstance,
@@ -210,7 +220,11 @@ describe("Feishu custom HTTPS API domains", () => {
     const url = "https://open.larksuite.com/open-apis/im/v1/messages";
     expect(clientCtorMock.mock.lastCall![0].domain).toBe(1);
     await http.get(url);
-    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, { timeout: FEISHU_HTTP_TIMEOUT_MS });
+    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, {
+      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      headers: userAgentHeaders,
+    });
+    expect(mockBaseHttpInstance.interceptors.request.use).not.toHaveBeenCalled();
   });
 });
 
@@ -277,6 +291,24 @@ describe("createFeishuClient HTTP timeout", () => {
     },
   );
 
+  it("does not dispatch a cold token POST if the caller retires at the SDK handoff", async () => {
+    const http = createHttpInstance("token-handoff");
+    const caller = new AbortController();
+    const refusal = new Error("route lookup cancelled");
+    effectGate.prepare = async () => caller.abort(refusal);
+    try {
+      await expect(
+        withFeishuRequestContext(
+          () => caller.signal.throwIfAborted(),
+          () => http.post(`${sdkOrigin}/open-apis/auth/v3/tenant_access_token/internal`, {}),
+        ),
+      ).rejects.toBe(refusal);
+      expect(mockBaseHttpInstance.post).not.toHaveBeenCalled();
+    } finally {
+      effectGate.prepare = undefined;
+    }
+  });
+
   it("leaves non-POST requests on the SDK multipart serialization path", async () => {
     const httpInstance = createHttpInstance("multipart-upload-other-GET");
     const data = { file_name: "drive.txt", file: Buffer.from("drive") };
@@ -292,7 +324,7 @@ describe("createFeishuClient HTTP timeout", () => {
   });
 
   it("overrides request-level agents while managed proxy mode is active", async () => {
-    process.env.HTTPS_PROXY = "http://upper-https:8002";
+    resolveProxyAgent.mockResolvedValueOnce(proxyAgentInstance);
     process.env.OPENCLAW_PROXY_ACTIVE = "1";
     const httpInstance = createHttpInstance("http-proxy-managed-agent");
     await httpInstance.request({
@@ -303,12 +335,8 @@ describe("createFeishuClient HTTP timeout", () => {
     expectProxyRequest("https://example.com/api");
   });
 
-  it("fails closed when managed proxy agent creation fails", async () => {
-    process.env.HTTPS_PROXY = "http://upper-https:8002";
+  it("fails closed when the managed proxy resolver returns no agent", async () => {
     process.env.OPENCLAW_PROXY_ACTIVE = "1";
-    proxyAgentCtorMock.mockImplementationOnce(() => {
-      throw new Error("proxy agent failed");
-    });
 
     const httpInstance = createHttpInstance("http-proxy-managed-failure");
     await expect(httpInstance.request({ url: "https://example.com/api" })).rejects.toThrow(

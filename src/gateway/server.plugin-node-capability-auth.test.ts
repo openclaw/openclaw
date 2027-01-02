@@ -93,10 +93,7 @@ async function closeServer(
   );
 }
 
-async function listen(
-  server: ReturnType<typeof createServer>,
-  address: ListenOptions = { host: "127.0.0.1", port: 0 },
-) {
+async function listen(server: ReturnType<typeof createServer>, address: ListenOptions) {
   const sockets = new Set<Socket>();
   server.on("connection", (socket) => {
     sockets.add(socket);
@@ -317,7 +314,6 @@ async function withCanvasGatewayHarness(
         return false;
       }
       canvasWss.handleUpgrade(req, socket, head, (ws) => {
-        // Let the client observe a successful open before the harness closes.
         setImmediate(() => ws.close());
       });
       return true;
@@ -633,8 +629,6 @@ describe("gateway plugin node capability auth", () => {
           await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
           await expectWsRejected(url, {}, 401);
 
-          // A draining Gateway must refuse new desktop observers like every other
-          // core upgrade; otherwise restart/suspension leaks long-lived sockets.
           const draining = mintToken();
           markGatewayRestartDraining();
           try {

@@ -1,9 +1,11 @@
-// Prepared sends use the shipped Discord adapters with only network I/O substituted.
-// Plugin-action fallbacks and the capture consumer are synthetic; source matching,
-// transcript writes, accepted-turn publication and history reconciliation are real.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi, type Mock } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
+import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { mergeSessionTranscriptContext } from "../../channels/inbound-event/session-transcript-context.runtime.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -14,6 +16,7 @@ import {
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
+  type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import {
   readTranscriptEventId,
@@ -26,12 +29,43 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
+import { loadWebMedia } from "../../media/web-media.js";
+import { createNoisyPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { buildDeliveryResult } from "../command/delivery-result.js";
+import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
+import { isDeliveredMessagingToolResult } from "../embedded-agent-message-tool-source-reply.js";
+import { visibleMessagingToolEvidence } from "../embedded-agent-messaging-evidence.js";
+import {
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+} from "../embedded-agent-messaging-extraction.js";
 import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
+import {
+  expectComplete,
+  resolveTerminal,
+  textAssistant,
+} from "../embedded-agent-runner/run/terminal-resolution.test-support.js";
+import {
+  consumeEmbeddedToolReceipt,
+  recordEmbeddedToolReceipt,
+} from "../embedded-agent-runner/tool-send-receipts.js";
+import {
+  createSubscribedSessionHarness,
+  emitMessageStartAndEndForAssistantText,
+  emitToolRun,
+} from "../embedded-agent-subscribe.e2e-harness.js";
+import { handleToolExecutionStart } from "../embedded-agent-subscribe.handlers.tools.start.js";
+import {
+  createTestContext,
+  endTool,
+} from "../embedded-agent-subscribe.handlers.tools.test-support.js";
 import {
   drainPendingContextEngineTurnsBeforeRun,
   finalizeAcceptedContextEngineTurn,
@@ -41,6 +75,8 @@ import {
   createTurnEngine,
   createTurnLease,
 } from "../harness/context-engine-turn.test-support.js";
+import { createTelemetry, recordTelemetry } from "../harness/tool-result-facts.test-support.js";
+import { readToolResultDetails } from "../tool-result-error.js";
 import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import {
@@ -63,13 +99,20 @@ const createDiscordSender = () =>
     channelId: "12345",
   }));
 
-function historyContext(): FinalizedMsgContext {
-  return {
+async function assistantMessages(scope: SessionTranscriptRuntimeTarget) {
+  return (await loadTranscriptEvents(scope))
+    .map(readTranscriptEventMessage)
+    .filter((msg) => msg?.role === "assistant");
+}
+async function expectPendingHistory(scope: SessionTranscriptRuntimeTarget, pending: boolean) {
+  const ctx: FinalizedMsgContext = {
     Body: 'reply only "61"',
     CommandAuthorized: false,
     SessionTranscriptContext: { historyLimit: 10, historyKind: "recent" },
     InboundHistory: [request],
   };
+  await mergeSessionTranscriptContext({ ...scope, ctx });
+  expect(ctx.InboundHistory).toEqual(pending ? [request] : []);
 }
 
 afterEach(() => {
@@ -82,12 +125,18 @@ async function withLocalSource(
   mode: SourceReplyDeliveryMode,
   run: (fixture: {
     tool: ReturnType<typeof createMessageTool>;
-    scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+    scope: SessionTranscriptRuntimeTarget;
+    workspaceDir: string;
     handleAction: Mock<() => Promise<ReturnType<typeof jsonResult>>>;
     sendDiscord: ReturnType<typeof createDiscordSender>;
     capture: () => Promise<ReturnType<typeof createCommitTurn>>;
   }) => Promise<void>,
-  options: { prepared?: boolean; finalByDefault?: boolean; preparedText?: string } = {},
+  options: {
+    prepared?: boolean;
+    coreMedia?: boolean;
+    finalByDefault?: boolean;
+    preparedText?: string;
+  } = {},
 ) {
   await withOpenClawTestState(
     { layout: "state-only", prefix: "local-source-reply-" },
@@ -119,21 +168,18 @@ async function withLocalSource(
           config: { resolveAccount: () => ({ enabled: true }), isConfigured: () => true },
         }),
         actions: {
-          describeMessageTool: () => ({ actions: ["send"] }),
-          supportsAction: ({ action }) => action === "send",
+          describeMessageTool: () => ({ actions: ["send", "edit", "delete"] }),
+          supportsAction: ({ action }) => ["send", "edit", "delete"].includes(action),
           resolveExecutionMode: () => "local",
           handleAction,
-          ...(options.prepared
-            ? {
-                prepareSendPayload:
-                  options.preparedText === undefined
-                    ? prepareSendPayload
-                    : async (ctx) => ({
-                        ...(await prepareSendPayload(ctx)),
-                        text: options.preparedText,
-                      }),
+          prepareSendPayload: options.prepared
+            ? async (ctx) => {
+                const prepared = await prepareSendPayload(ctx);
+                return options.preparedText === undefined
+                  ? prepared
+                  : { ...prepared, text: options.preparedText };
               }
-            : {}),
+            : undefined,
         },
         messaging: {
           normalizeTarget: (target) => target.replace(/^channel:/, ""),
@@ -142,19 +188,30 @@ async function withLocalSource(
             hint: "<channel id>",
           },
         },
-        outbound: options.prepared
+        outbound: options.coreMedia
           ? {
-              ...discordPlugin.outbound,
-              deliveryMode: "direct",
-              sendPayload: (ctx) => sendPayload({ ...ctx, deps: { sendDiscord } }),
-              sendText: (ctx) => sendText({ ...ctx, deps: { sendDiscord } }),
-            }
-          : {
               deliveryMode: "direct",
               sendText: async () => {
-                throw new Error("unexpected core send");
+                throw new Error("unexpected text-only send");
               },
-            },
+              sendMedia: async (ctx) => ({
+                channel: "discord",
+                ...(await sendDiscord(ctx.to, ctx.text, ctx)),
+              }),
+            }
+          : options.prepared
+            ? {
+                ...discordPlugin.outbound,
+                deliveryMode: "direct",
+                sendPayload: (ctx) => sendPayload({ ...ctx, deps: { sendDiscord } }),
+                sendText: (ctx) => sendText({ ...ctx, deps: { sendDiscord } }),
+              }
+            : {
+                deliveryMode: "direct",
+                sendText: async () => {
+                  throw new Error("unexpected core send");
+                },
+              },
       } satisfies ChannelPlugin);
       await replaceSessionEntry(scope, sessionEntry);
       const input = await persistUserTurnTranscript({
@@ -192,6 +249,7 @@ async function withLocalSource(
       try {
         await run({
           scope,
+          workspaceDir: state.workspaceDir,
           handleAction,
           sendDiscord,
           tool: createMessageTool({
@@ -261,27 +319,23 @@ it.each(["automatic", "message_tool_only"] as const)(
         });
       }
       expect(handleAction).toHaveBeenCalledTimes(2);
-      const messages = (await loadTranscriptEvents(scope)).map(readTranscriptEventMessage);
-      const answers = messages.filter((message) => message?.role === "assistant");
-      expect(answers).toHaveLength(1);
-      expect(answers[0]).toMatchObject({
-        content: [{ type: "text", text: "60" }],
-        openclawDeliveryMirror: {
-          kind: "message-tool-source-reply",
-          final: true,
-          sourceTurnId,
-          toolCallId: "send-60",
+      const content = [{ type: "text", text: "60" }];
+      expect(await assistantMessages(scope)).toMatchObject([
+        {
+          content,
+          openclawDeliveryMirror: {
+            kind: "message-tool-source-reply",
+            final: true,
+            sourceTurnId,
+            toolCallId: "send-60",
+          },
         },
-      });
+      ]);
       const commitTurn = await capture();
       expect(commitTurn).toHaveBeenCalledOnce();
       expect(commitTurn.mock.calls[0]?.[0].messages).toMatchObject([
         { role: "user", content: request.body },
-        {
-          role: "assistant",
-          content: [{ type: "text", text: "60" }],
-          openclawDeliveryMirror: { final: true },
-        },
+        { role: "assistant", content, openclawDeliveryMirror: { final: true } },
       ]);
       expect(
         await readRecentUserAssistantTurnsForSession({
@@ -292,24 +346,24 @@ it.each(["automatic", "message_tool_only"] as const)(
         { role: "user", text: request.body, messageId: request.messageId },
         { role: "assistant", text: "60", isCompletedAnswer: true },
       ]);
-      const ctx = historyContext();
-      await mergeSessionTranscriptContext({ ...scope, ctx });
-      expect(ctx.InboundHistory).toEqual([]);
+      await expectPendingHistory(scope, false);
     });
   },
 );
 
 it.each([
-  { final: undefined, finalByDefault: undefined, preparedText: undefined },
-  { final: true, finalByDefault: undefined, preparedText: undefined },
-  { final: true, finalByDefault: false, preparedText: "prepared 60" },
+  { complete: true },
+  { final: true, complete: true },
+  { final: true, finalByDefault: false, preparedText: "prepared 60", complete: true },
+  { final: false, complete: false },
+  { finalByDefault: false, complete: false },
 ])(
-  "records a shipped Discord core send ($final/$finalByDefault)",
-  async ({ final, finalByDefault, preparedText }) => {
+  "records a prepared Discord send ($final/$finalByDefault) as complete=$complete",
+  async ({ final, finalByDefault, preparedText, complete }) => {
     await withLocalSource(
       "automatic",
       async ({ tool, scope, handleAction, sendDiscord, capture }) => {
-        const deliveredText = preparedText ?? "60";
+        const text = preparedText ?? "60";
         const result = await tool.execute("send-60", {
           action: "send",
           message: "60",
@@ -317,65 +371,191 @@ it.each([
         });
         expect(result.details).toMatchObject({ via: "direct", deliveryStatus: "sent" });
         expect(sendDiscord).toHaveBeenCalledOnce();
-        expect(sendDiscord.mock.calls[0]?.slice(0, 2)).toEqual(["channel:12345", deliveredText]);
+        expect(sendDiscord.mock.lastCall?.slice(0, 2)).toEqual(["channel:12345", text]);
         expect(handleAction).not.toHaveBeenCalled();
-        const answers = (await loadTranscriptEvents(scope))
-          .map(readTranscriptEventMessage)
-          .filter((message) => message?.role === "assistant");
-        expect(answers).toHaveLength(1);
-        expect(answers[0]).toMatchObject({
-          content: [{ type: "text", text: deliveredText }],
-          openclawDeliveryMirror: { final: true, sourceTurnId, toolCallId: "send-60" },
-        });
-        const committed = await capture();
-        expect(committed.mock.calls[0]?.[0].messages).toContainEqual(
-          expect.objectContaining({
-            role: "assistant",
-            content: [{ type: "text", text: deliveredText }],
-          }),
-        );
-        const ctx = historyContext();
-        await mergeSessionTranscriptContext({ ...scope, ctx });
-        expect(ctx.InboundHistory).toEqual([]);
+        const content = [{ type: "text", text }];
+        expect(await assistantMessages(scope)).toMatchObject([
+          {
+            content,
+            openclawDeliveryMirror: { final: complete, sourceTurnId, toolCallId: "send-60" },
+          },
+        ]);
+        if (complete) {
+          const committed = await capture();
+          expect(committed.mock.calls[0]?.[0].messages).toContainEqual(
+            expect.objectContaining({ role: "assistant", content }),
+          );
+        } else {
+          expect(result.details).not.toMatchObject({
+            messageDelivery: { sourceReplyDelivered: true },
+          });
+        }
+        await expectPendingHistory(scope, !complete);
       },
       { prepared: true, finalByDefault, preparedText },
     );
   },
 );
 
-it.each([
-  { final: false, finalByDefault: undefined },
-  { final: undefined, finalByDefault: false },
-])(
-  "does not complete a prepared progress send ($final/$finalByDefault)",
-  async ({ final, finalByDefault }) => {
-    await withLocalSource(
-      "automatic",
-      async ({ tool, scope, sendDiscord }) => {
-        const result = await tool.execute("progress", {
-          action: "send",
-          message: "60",
-          ...(final === undefined ? {} : { final }),
+it("uses only progress still visible on this input and route for the automatic final", async () => {
+  const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+  operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+  onTestFinished(() => operation.complete());
+  const observedOperation = { ...operation };
+  const channel = "discord",
+    channelId = "12345",
+    target = "channel:12345";
+  const requested = "Before the hook.",
+    delivered = "Checks passed.",
+    edited = "Now running.";
+  const transport = { prepared: true, preparedText: delivered };
+  await withLocalSource(
+    "automatic",
+    async ({ tool, sendDiscord, handleAction }) => {
+      const { ctx } = createTestContext();
+      const native = createTelemetry();
+      ctx.consumeToolSendReceipt = (id) => consumeEmbeddedToolReceipt(ctx, id);
+      async function invoke(toolCallId: string, params: Record<string, unknown>) {
+        const args = { channel, target, ...params };
+        const call = { toolName: "message", toolCallId };
+        await handleToolExecutionStart(ctx, { type: "tool_execution_start", ...call, args });
+        const result = await tool.execute(toolCallId, args);
+        const pending = extractMessagingToolSend("message", args);
+        const facts = { toolName: "message", args, result };
+        const delivery = readEmbeddedMessageDeliveryFact(
+          readToolResultDetails(result)?.messageDelivery,
+        );
+        recordTelemetry({
+          ...facts,
+          telemetry: native,
+          messagingDelivered: delivery
+            ? delivery.status === "settled"
+            : isDeliveredMessagingToolResult(facts),
+          messagingTarget: pending ? extractMessagingToolSendResult(pending, result) : undefined,
         });
-        expect(sendDiscord).toHaveBeenCalledOnce();
-        expect(result.details).not.toMatchObject({
-          messageDelivery: { sourceReplyDelivered: true },
+        recordEmbeddedToolReceipt(ctx, toolCallId, result.details, true);
+        await endTool(ctx, { ...call, result: { details: {} } });
+      }
+      async function finish(
+        answer: string,
+        mode: SourceReplyDeliveryMode = "automatic",
+        confirm = true,
+        pending = false,
+      ) {
+        const { messagingToolSentTexts, messagingToolSentTargets } = ctx.state;
+        const resolved = await resolveTerminal({
+          assistant: textAssistant(answer),
+          attemptOverrides: { messagingToolSentTexts, messagingToolSentTargets },
+          finalAssistantVisibleText: answer,
+          payloadsWithToolMedia: [{ text: answer }],
+          sourceReplyDeliveryState: pending ? "pending" : "missing",
+          runParams: {
+            confirmSourceProgress: confirm || undefined,
+            replyOperation: observedOperation,
+            sourceReplyDeliveryMode: mode,
+          },
         });
-        const answers = (await loadTranscriptEvents(scope))
-          .map(readTranscriptEventMessage)
-          .filter((message) => message?.role === "assistant");
-        expect(answers).toHaveLength(1);
-        expect(answers[0]).toMatchObject({
-          openclawDeliveryMirror: { final: false, sourceTurnId },
-        });
-        const ctx = historyContext();
-        await mergeSessionTranscriptContext({ ...scope, ctx });
-        expect(ctx.InboundHistory).toEqual([request]);
-      },
-      { prepared: true, finalByDefault },
-    );
-  },
-);
+        expectComplete(resolved);
+        return resolved.result;
+      }
+      async function expectVisible(text: string, visible: boolean, originatingTo = target) {
+        const result = await finish(text);
+        expect(result.sourceReplyDeliveryState).toBe(visible ? "delivered" : "missing");
+        for (const { messagingToolSentTargets, messagingToolSentTexts: sentTexts } of [
+          result,
+          visibleMessagingToolEvidence(
+            native.messagingToolSentTargets,
+            native.messagingToolSentTexts,
+          ),
+        ]) {
+          if (transport.preparedText !== edited) {
+            expect(JSON.stringify({ messagingToolSentTargets, sentTexts })).not.toContain(edited);
+          }
+          const remaining = filterMessagingToolReplyPayload({
+            payload: { text },
+            messageProvider: channel,
+            originatingTo,
+            messagingToolSentTargets,
+            sentTexts,
+          });
+          expect(remaining).toEqual(visible && originatingTo === target ? [] : [{ text }]);
+        }
+        return result;
+      }
+      async function mutate(
+        action: "edit" | "delete",
+        messageId: string,
+        text?: string,
+        physicalChannel = channelId,
+      ) {
+        handleAction.mockResolvedValueOnce(
+          Object.assign(jsonResult({ ok: true }), {
+            [Symbol.for("openclaw.messageAction.appliedMutation")]: {
+              channelId: physicalChannel,
+              messageId,
+              text,
+            },
+          }),
+        );
+        await invoke(action + messageId, { action, messageId, message: text });
+      }
+      async function send(id: string, message: string) {
+        sendDiscord.mockResolvedValueOnce({ channelId, messageId: id });
+        await invoke(id, { action: "send", final: false, message });
+        expect(sendDiscord.mock.lastCall?.slice(0, 2)).toEqual([target, transport.preparedText]);
+      }
+      await send("first", requested);
+      expect(operation.sourceReplyDelivered).toBe(false);
+      const result = await expectVisible(requested, false);
+      expect(JSON.stringify(result)).not.toContain(delivered);
+      expect(
+        JSON.stringify(buildDeliveryResult({ result, meta: result.meta, payloads: [] })),
+      ).not.toContain(delivered);
+      await expectVisible(delivered + "\n", true);
+      await expectVisible(delivered.toLowerCase(), false);
+      await expectVisible(delivered, true, "channel:67890");
+      for (const [mode, confirm, pending, expected] of [
+        ["message_tool_only", true, false, "missing"],
+        ["automatic", false, false, "missing"],
+        ["automatic", true, true, "pending"],
+      ] as const) {
+        expect((await finish(delivered, mode, confirm, pending)).sourceReplyDeliveryState).toBe(
+          expected,
+        );
+      }
+      await send("second", delivered);
+      await mutate("edit", "first", edited);
+      await expectVisible(edited, true);
+      await expectVisible(delivered, true);
+      await mutate("delete", "second");
+      await expectVisible(delivered, false);
+      await mutate("edit", "first", edited);
+      await expectVisible(edited, true);
+      expect(JSON.stringify(native)).not.toContain(edited);
+      await mutate("edit", "first", delivered);
+      await expectVisible(edited, false);
+      await mutate("edit", "first", edited);
+      await mutate("delete", "first", undefined, "67890");
+      await expectVisible(edited, true);
+      handleAction.mockResolvedValueOnce(jsonResult({ ok: false, error: "not_found" }));
+      await invoke("not-found", { action: "edit", messageId: "first", message: delivered });
+      handleAction.mockRejectedValueOnce(new Error("write rejected"));
+      await expect(invoke("rejected", { action: "delete", messageId: "first" })).rejects.toThrow(
+        "write rejected",
+      );
+      await invoke("preview", { action: "delete", messageId: "first", dryRun: true });
+      await expectVisible(edited, true);
+      await mutate("delete", "first");
+      await expectVisible(edited, false);
+      transport.preparedText = edited;
+      await send("new", edited);
+      await expectVisible(edited, true);
+      operation.markSteeredInputAccepted({ inboundAudio: false });
+      expect((await finish(edited)).sourceReplyDeliveryState).toBe("missing");
+    },
+    transport,
+  );
+});
 
 it("does not persist a failed prepared send or complete its source", async () => {
   await withLocalSource(
@@ -386,14 +566,8 @@ it("does not persist a failed prepared send or complete its source", async () =>
         "transport unavailable",
       );
       expect(sendDiscord).toHaveBeenCalledOnce();
-      expect(
-        (await loadTranscriptEvents(scope))
-          .map(readTranscriptEventMessage)
-          .filter((message) => message?.role === "assistant"),
-      ).toEqual([]);
-      const ctx = historyContext();
-      await mergeSessionTranscriptContext({ ...scope, ctx });
-      expect(ctx.InboundHistory).toEqual([request]);
+      expect(await assistantMessages(scope)).toEqual([]);
+      await expectPendingHistory(scope, true);
     },
     { prepared: true },
   );
@@ -428,15 +602,265 @@ it.each([
   await withLocalSource("automatic", async ({ tool, scope, handleAction }) => {
     handleAction.mockResolvedValue(jsonResult(receipt));
     await tool.execute("not-final", { action: "send", message: "60", final: true, ...args });
-    const answers = (await loadTranscriptEvents(scope))
-      .map(readTranscriptEventMessage)
-      .filter((message) => message?.role === "assistant");
-    expect(answers).toHaveLength(stored);
-    if (stored) {
-      expect(answers[0]).toMatchObject({ openclawDeliveryMirror: { final: false } });
-    }
-    const ctx = historyContext();
-    await mergeSessionTranscriptContext({ ...scope, ctx });
-    expect(ctx.InboundHistory).toEqual([request]);
+    const progress = { openclawDeliveryMirror: { final: false } };
+    expect(await assistantMessages(scope)).toMatchObject(stored ? [progress] : []);
+    await expectPendingHistory(scope, true);
   });
 });
+
+const sentMediaDigestsKey = Symbol.for("openclaw.messageDelivery.sentMediaDigests");
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+function loadSentMedia(
+  sendDiscord: ReturnType<typeof createDiscordSender>,
+  maxBytes?: number,
+  loaded?: (buffer: Buffer) => Promise<void>,
+) {
+  sendDiscord.mockImplementation(async (_target, _text, options) => {
+    const { mediaUrl, ...access } = options as { mediaUrl: string } & NonNullable<
+      Parameters<typeof buildOutboundMediaLoadOptions>[0]
+    >;
+    const media = await loadWebMedia(
+      mediaUrl,
+      buildOutboundMediaLoadOptions({ ...access, maxBytes }),
+    );
+    await loaded?.(media.buffer);
+    return { messageId: "answer-60", channelId: "12345" };
+  });
+}
+
+it.each([
+  { change: "rewritten", streaming: false, arrives: true },
+  { change: "rewritten", streaming: true, arrives: true },
+  { change: "unchanged", streaming: false, arrives: false },
+  { change: "unchanged", streaming: true, arrives: false },
+  { change: "optimized", streaming: false, arrives: false },
+  { change: "deleted", streaming: false, arrives: false },
+  { change: "resized", streaming: false, arrives: true },
+  ...(process.platform === "win32" ? [] : [{ change: "piped", streaming: false, arrives: false }]),
+])(
+  "delivers a repeated $change file from the final answer: $arrives (streaming=$streaming)",
+  async ({ change, streaming, arrives }) => {
+    await withLocalSource(
+      "automatic",
+      async ({ tool, scope, workspaceDir, sendDiscord }) => {
+        const image = change === "optimized";
+        const file = path.join(workspaceDir, image ? "report.png" : "report.txt");
+        const first = image ? createNoisyPngBuffer(256, 256) : Buffer.from("first version\n");
+        await fs.mkdir(workspaceDir, { recursive: true });
+        await fs.writeFile(file, first);
+        const uploads: Buffer[] = [];
+        loadSentMedia(sendDiscord, image ? 60_000 : undefined, async (buffer) => {
+          uploads.push(buffer);
+        });
+
+        const text = "Here is the report.";
+        const args = { action: "send", channel: "discord", target: "channel:12345" };
+        const params = { ...args, message: text, media: file, final: false };
+        const result = await tool.execute("send-file", params);
+        expect(uploads).toHaveLength(1);
+        expect(uploads[0]?.equals(first)).toBe(!image);
+
+        const onBlockReply = vi.fn();
+        const { emit, subscription } = createSubscribedSessionHarness({
+          runId,
+          currentChannelId: "12345",
+          currentMessagingTarget: "12345",
+          messageChannel: "discord",
+          ...(streaming ? { onBlockReply, blockReplyBreak: "message_end" as const } : {}),
+        });
+        emitToolRun({
+          emit,
+          toolName: "message",
+          toolCallId: "send-file",
+          args: params,
+          isError: false,
+          result,
+        });
+        await vi.waitFor(() =>
+          expect(subscription.getMessagingToolSentTargets()).toMatchObject([
+            { mediaUrls: expect.arrayContaining([file]) },
+          ]),
+        );
+
+        if (change === "rewritten") {
+          await fs.writeFile(file, "third version\n");
+        } else if (change === "resized") {
+          await fs.writeFile(file, "a much longer version\n");
+        } else if (change === "deleted" || change === "piped") {
+          await fs.rm(file);
+        }
+        if (change === "piped") {
+          execFileSync("mkfifo", [file]);
+        }
+        const finalText = change === "piped" ? "The report is done." : text;
+        emitMessageStartAndEndForAssistantText({ emit, text: finalText });
+        await subscription.waitForPendingEvents();
+        expect(onBlockReply).not.toHaveBeenCalled();
+
+        const { replyPayloads } = await buildReplyPayloads({
+          payloads: [{ text: finalText, mediaUrls: [file] }],
+          blockStreamingEnabled: streaming,
+          blockReplyPipeline: null,
+          replyToMode: "off",
+          messageProvider: "discord",
+          originatingTo: "channel:12345",
+          messagingToolSentTexts: subscription.getMessagingToolSentTexts(),
+          messagingToolSentMediaUrls: subscription.getMessagingToolSentMediaUrls(),
+          messagingToolSentTargets: subscription.getMessagingToolSentTargets(),
+        });
+        expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+          arrives ? [file] : [],
+        );
+        if (change === "piped") {
+          expect(replyPayloads.map((payload) => payload.text)).toEqual([finalText]);
+        }
+
+        for (const saved of [
+          JSON.stringify(result),
+          JSON.stringify(structuredClone(result)),
+          JSON.stringify(subscription.getMessagingToolSentTargets()),
+          JSON.stringify(await loadTranscriptEvents(scope)),
+        ]) {
+          expect(saved).not.toContain(sha256(first));
+        }
+      },
+      { prepared: true, coreMedia: true },
+    );
+  },
+);
+
+it("keeps the contents of two parallel sends of one path apart", async () => {
+  await withLocalSource(
+    "automatic",
+    async ({ tool, workspaceDir, sendDiscord }) => {
+      const file = path.join(workspaceDir, "report.txt");
+      await fs.mkdir(workspaceDir, { recursive: true });
+      await fs.writeFile(file, "first version\n");
+      const firstLoaded = Promise.withResolvers<void>();
+      const secondLoaded = Promise.withResolvers<void>();
+      loadSentMedia(sendDiscord, undefined, async (buffer) => {
+        if (buffer.toString() === "first version\n") {
+          firstLoaded.resolve();
+          await secondLoaded.promise;
+        } else {
+          secondLoaded.resolve();
+        }
+      });
+      const send = (id: string) =>
+        tool.execute(id, { action: "send", message: id, media: file, final: false });
+      const first = send("first");
+      await firstLoaded.promise;
+      await fs.writeFile(file, "second version\n");
+      const results = await Promise.all([first, send("second")]);
+      const digests = results.map((result) => {
+        const delivery = readToolResultDetails(result)?.messageDelivery as Record<
+          symbol,
+          ReadonlyMap<string, string> | undefined
+        >;
+        return delivery[sentMediaDigestsKey]?.get(file);
+      });
+      expect(digests[0]).toBeDefined();
+      expect(digests[0]).not.toContain(sha256("second version\n"));
+      expect(digests[1]).toBe(`15:${sha256("second version\n")}`);
+    },
+    { prepared: true, coreMedia: true },
+  );
+});
+
+const textBlock = { blocks: [{ type: "text", text: "Block." }] };
+
+it.each([
+  { name: "one delivered file", sends: [["media"]], settled: true },
+  { name: "two delivered files", sends: [["media"], ["media"]], settled: true },
+  {
+    name: "a refused file whose caption and block arrive",
+    sends: [["text"]],
+    block: true,
+    settled: false,
+  },
+  { name: "a file the channel replaces with text", sends: [["text"]], settled: false },
+  { name: "a file without a receipt", sends: [[]], settled: false },
+  {
+    name: "two files of which only the first arrives",
+    sends: [["media", "media"], ["text"]],
+    settled: false,
+  },
+  {
+    name: "a file sent as a buffer that never arrives",
+    sends: [["text"]],
+    buffer: true,
+    settled: false,
+  },
+] as { name: string; sends: string[][]; settled: boolean; block?: true; buffer?: true }[])(
+  "settles the final answer after $name: $settled",
+  async ({ sends, settled, block, buffer }) => {
+    await withLocalSource(
+      "automatic",
+      async ({ tool, workspaceDir, sendDiscord }) => {
+        await fs.mkdir(workspaceDir, { recursive: true });
+        const files = sends.map((_, index) => path.join(workspaceDir, `report-${index}.txt`));
+        await Promise.all(files.map((file) => fs.writeFile(file, `contents of ${file}\n`)));
+        loadSentMedia(sendDiscord);
+        const load = sendDiscord.getMockImplementation()!;
+        const pending = [...sends];
+        sendDiscord.mockImplementation(async (...args) => {
+          const sent = await load(...args);
+          const parts = pending
+            .shift()!
+            .map((kind, index) => ({ platformMessageId: `${kind}-${index}`, kind, index }));
+          const platformMessageIds = parts.map((part) => part.platformMessageId);
+          return parts.length
+            ? { ...sent, receipt: { parts, platformMessageIds, sentAt: 1 } }
+            : sent;
+        });
+        const params = {
+          action: "send",
+          channel: "discord",
+          target: "channel:12345",
+          message: "Caption.",
+          final: false,
+          ...(block ? { presentation: textBlock } : {}),
+          ...(buffer
+            ? { buffer: Buffer.from("contents\n").toString("base64"), filename: "report.txt" }
+            : { mediaUrls: files }),
+        };
+        const result = await tool.execute("send-file", params);
+        expect(pending).toEqual([]);
+        const { emit, subscription } = createSubscribedSessionHarness({
+          runId,
+          currentChannelId: "12345",
+          currentMessagingTarget: "12345",
+          messageChannel: "discord",
+        });
+        emitToolRun({
+          emit,
+          toolName: "message",
+          toolCallId: "send-file",
+          args: params,
+          isError: false,
+          result,
+        });
+        await vi.waitFor(() => expect(subscription.getMessagingToolSentTargets()).toHaveLength(1));
+        const messagingToolSentTargets = subscription.getMessagingToolSentTargets();
+
+        const onDeliveredTerminalDuplicate = vi.fn();
+        await buildReplyPayloads({
+          payloads: [{ mediaUrls: files }],
+          blockStreamingEnabled: false,
+          blockReplyPipeline: null,
+          replyToMode: "off",
+          messageProvider: "discord",
+          originatingTo: "channel:12345",
+          messagingToolSentTexts: subscription.getMessagingToolSentTexts(),
+          messagingToolSentMediaUrls: subscription.getMessagingToolSentMediaUrls(),
+          messagingToolSentTargets,
+          onDeliveredTerminalDuplicate,
+        });
+        expect(onDeliveredTerminalDuplicate).toHaveBeenCalledTimes(settled ? 1 : 0);
+        expect(messagingToolSentTargets[0]?.allMediaDelivered ?? false).toBe(settled);
+      },
+      { prepared: true, coreMedia: true },
+    );
+  },
+);

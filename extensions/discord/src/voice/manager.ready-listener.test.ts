@@ -1,4 +1,3 @@
-// Discord tests cover manager.ready listener plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { GatewayDispatchEvents } from "../internal/discord.js";
 import {
@@ -47,10 +46,11 @@ describe("DiscordVoiceReadyListener", () => {
     const listener = new DiscordVoiceGuildCreateListener({
       refreshGuildRoster,
       reconcileAutoJoinGuild,
+      updateChannelNames: vi.fn(),
     } as unknown as ConstructorParameters<typeof DiscordVoiceGuildCreateListener>[0]);
 
     await expect(
-      listener.handle({ id: "g1", unavailable: false } as never, {} as never),
+      listener.handle({ id: "g1", unavailable: false, channels: [] } as never, {} as never),
     ).resolves.toBeUndefined();
 
     expect(listener.type).toBe(GatewayDispatchEvents.GuildCreate);

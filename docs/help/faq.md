@@ -6,10 +6,7 @@ read_when:
 title: "FAQ"
 ---
 
-Quick answers plus deeper troubleshooting for real-world setups (local dev, VPS, multi-agent, OAuth/API keys, model failover). For runtime diagnostics, see [Troubleshooting](/gateway/troubleshooting). For the full config reference, see [Configuration](/gateway/configuration).
-
-This page is an index. The day-to-day FAQ is split across thirteen pages, one per
-topic. The triage ladder stays on this page; open the page that matches your question.
+Find your topic below, or start with the quick checks if something is broken. For the full config reference, see [Configuration](/gateway/configuration).
 
 | Page                                                                                       | Read it when                                                                    |
 | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
@@ -34,19 +31,19 @@ topic. The triage ladder stays on this page; open the page that matches your que
     ```bash
     openclaw status
     ```
-    Fast local summary: OS + update, Gateway/service reachability, agents/sessions, provider config + runtime issues (when the Gateway is reachable).
+    Shows the version, whether the Gateway is reachable, agents and sessions, and provider problems.
   </Step>
-  <Step title="Pasteable report (safe to share)">
+  <Step title="Review the diagnostic report">
     ```bash
     openclaw status --all
     ```
-    Read-only diagnosis with a log tail (tokens redacted).
+    A read-only report with recent log lines. Tokens are redacted, but hostnames, agent names, and local paths can remain. Remove identifying details before sharing.
   </Step>
-  <Step title="Daemon + port state">
+  <Step title="Service and port state">
     ```bash
     openclaw gateway status
     ```
-    Shows supervisor runtime vs RPC reachability, the check target URL, and which config the service likely used.
+    Shows whether the service runs, whether the CLI can connect, and which config the service uses.
   </Step>
   <a id="deep-probes" />
 
@@ -54,48 +51,48 @@ topic. The triage ladder stays on this page; open the page that matches your que
     ```bash
     openclaw status --deep
     ```
-    Live Gateway health check, including channel checks when supported (requires a reachable Gateway). See [Health](/gateway/health).
+    Checks the running Gateway, including channels. See [Health](/gateway/health).
   </Step>
   <Step title="Tail the latest log">
     ```bash
     openclaw logs --follow
     ```
-    If RPC is down, fall back to:
+    If the Gateway is down, read the file:
     ```bash
     tail -f "${OPENCLAW_STATE_DIR:-$HOME/.openclaw}/logs/openclaw-$(date +%F).log"
     # Named profile example:
     tail -f "${OPENCLAW_STATE_DIR:-$HOME/.openclaw-dev}/logs/openclaw-dev-$(date +%F).log"
     ```
-    File logs are separate from service logs; see [Logging](/logging) and [Troubleshooting](/gateway/troubleshooting).
+    File logs are separate from service logs; see [Logging](/gateway/logging) and [Troubleshooting](/gateway/troubleshooting).
   </Step>
   <Step title="Run the doctor (repairs)">
     ```bash
     openclaw doctor
     ```
-    Repairs/migrates config and state, then runs health checks. See [Doctor](/gateway/doctor).
+    Repairs config and state, then runs health checks. See [Doctor](/gateway/doctor).
   </Step>
-  <Step title="Gateway snapshot (WS-only)">
+  <Step title="Gateway health snapshot">
     ```bash
     openclaw health --json
     openclaw health --verbose   # shows the target URL + config path on errors
     ```
-    Asks the running Gateway for a full snapshot. See [Health](/gateway/health).
+    Needs a running Gateway. See [Health](/gateway/health).
   </Step>
 </Steps>
 
 ## Quick start and first-run setup
 
-First-run Q&A - install, onboard, auth routes, subscriptions, initial failures - lives on the [First-run FAQ](/help/faq-first-run).
+See the [First-run FAQ](/help/faq-first-run) for install, onboarding, sign-in, and early failures.
 
 ## Models, failover, and auth profiles
 
-Model Q&A - defaults, selection, aliases, switching, failover, auth profiles - lives on the [Models FAQ](/help/faq-models).
+See the [Models FAQ](/help/faq-models) for model selection, failover, and auth profiles.
 
 ## Miscellaneous
 
 <AccordionGroup>
   <Accordion title='What is the default model for Anthropic with an API key?'>
-    Credentials and model selection are separate. Setting `ANTHROPIC_API_KEY` (or storing an Anthropic API key in auth profiles) enables authentication, but the actual default model is whatever you configure in `agents.defaults.model.primary` (for example `anthropic/claude-sonnet-4-6` or `anthropic/claude-opus-4-6`). `No credentials found for profile "anthropic:default"` means the Gateway could not find Anthropic credentials in the SQLite auth stores available to the running agent.
+    `ANTHROPIC_API_KEY` only signs you in; it does not choose a model. The model is what you set in `agents.defaults.model.primary`, for example `anthropic/claude-opus-4-6`. For `No credentials found for profile "anthropic:default"`, see the [Models FAQ](/help/faq-models#model-failover-and-all-models-failed).
   </Accordion>
 </AccordionGroup>
 
@@ -103,11 +100,9 @@ Model Q&A - defaults, selection, aliases, switching, failover, auth profiles - l
 
 Still stuck? For official OpenClaw support, visit [community.openclaw.ai](https://community.openclaw.ai/). For reproducible product or documentation bugs, use the [GitHub issue chooser](https://github.com/openclaw/openclaw/issues/new/choose). Report security vulnerabilities privately through the [security policy](https://github.com/openclaw/openclaw/blob/main/SECURITY.md).
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-Every question heading from the previous single-page version keeps its anchor
-here, so an existing link such as `/help/faq#where-things-live-on-disk` still
-resolves. Each entry points at the page that now holds the answer.
+## All questions
 
 - <a id="what-is-openclaw%3F" /><a id="what-is-openclaw" />[What is OpenClaw?](/help/faq/what-is-openclaw#what-is-openclaw)
 - <a id="what-is-openclaw-in-one-paragraph" />[What is OpenClaw, in one paragraph?](/help/faq/what-is-openclaw#what-is-openclaw-in-one-paragraph)

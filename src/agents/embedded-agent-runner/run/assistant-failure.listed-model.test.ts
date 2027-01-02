@@ -17,7 +17,6 @@ const REJECTED_COPY =
   "The provider lists this model but rejected a chat request. It may not be a chat model, or it isn't enabled for this account. Choose another model.";
 const MODEL = "fixture-listed-model";
 
-// Live OpenAI and Google AI Studio bodies; model ids are synthetic, request ids and headers removed.
 const MODEL_DOES_NOT_EXIST = {
   name: "OpenAI Responses 404 model does not exist",
   status: 404,
@@ -55,7 +54,6 @@ const REJECTIONS = [
   },
 ];
 
-// The shapes each catalog owner publishes: OpenAI `modelIdCatalog`, Google `listedModelIds`.
 function listing(provider: string, modelIds: string[]): ProviderCatalogOutcome[] {
   return [
     provider === "google"

@@ -10,6 +10,7 @@ import {
   GATEWAY_SUSPEND_UNAVAILABLE_REASON,
 } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { isGatewaySuspendDrainActive } from "../infra/gateway-suspend-coordinator.js";
 import {
   getGatewayRestartDrainSignal,
   getGatewaySuspendAdmissionPhase,
@@ -47,15 +48,12 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   if (!isRecord(params.requestParams)) {
     return null;
   }
+  const suspendDrainActive = isGatewaySuspendDrainActive();
+  if (params.admission !== "continuation" && !suspendDrainActive && !isGatewayRestartDraining()) {
+    return null;
+  }
   const request = params.requestParams;
   if (params.client?.connect.role === "node") {
-    if (
-      params.admission !== "continuation" &&
-      getGatewaySuspendAdmissionPhase() !== "draining" &&
-      !isGatewayRestartDraining()
-    ) {
-      return null;
-    }
     const invokeId =
       params.method === "node.invoke.progress"
         ? request.invokeId
@@ -74,7 +72,6 @@ export function runGatewayPendingWorkContinuation<T>(params: {
   }
   if (
     params.admission === "continuation" ||
-    (getGatewaySuspendAdmissionPhase() !== "draining" && !isGatewayRestartDraining()) ||
     params.client?.connect.role !== "operator" ||
     typeof request.id !== "string"
   ) {
@@ -85,6 +82,14 @@ export function runGatewayPendingWorkContinuation<T>(params: {
     return questionManager && canSelectQuestion(questionManager, request.id, params.client)
       ? questionManager.runPendingContinuation(request.id, params.run)
       : null;
+  }
+  if (params.method === "approval.get" && suspendDrainActive) {
+    return (
+      params.context.execApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.pluginApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      params.context.systemAgentApprovalManager?.runPendingContinuation(request.id, params.run) ??
+      null
+    );
   }
   const manager =
     params.method === "exec.approval.resolve"
@@ -125,7 +130,6 @@ export function workAdmissionUnavailableError(method: string) {
   );
 }
 
-/** Cancels passive waiters without abandoning their owner's admitted writes. */
 export async function runWithGatewayObservationScope<T>(
   method: string,
   run: (retainRoot: () => void) => T | Promise<T>,
@@ -142,7 +146,6 @@ export async function runWithGatewayObservationScope<T>(
       : setTimeout(() => work.beginClose(timeoutError), timeoutMs);
   timer?.unref?.();
   const rootHold: { release: (() => void) | null } = { release: null };
-  // Authorization precedes admission; the envelope hands off its root before invoking work.
   const retainRoot = () => {
     work.signal.throwIfAborted();
     rootHold.release ??= retainGatewayRootWorkAdmissionContinuation();
@@ -160,7 +163,6 @@ export async function runWithGatewayObservationScope<T>(
   try {
     work.signal.throwIfAborted();
     const pending = work.track(() => run(retainRoot));
-    // Respond on the read deadline; retain custody below until accepted work settles.
     const result = await (timer ? racePromiseWithAbortSignal(pending, work.signal) : pending);
     work.signal.throwIfAborted();
     return result;

@@ -15,7 +15,6 @@ import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// This fixture exercises Git's POSIX executable bit and real symbolic links.
 it.skipIf(process.platform === "win32")(
   "matches full captures across Git deltas, empty directories and staged-input membership",
   async () => {
@@ -127,10 +126,8 @@ it.skipIf(process.platform === "win32")(
         expect.arrayContaining([edited, renamed, destination, deleted, executable]),
       );
       expect(changedPaths).not.toContain(stagedFile);
-      // Validation permits these installer bytes; Git never owns or reports them.
       await write(installerFile, `installer ${round}\n`);
       expect(changedPaths).not.toContain(installerFile);
-      // Installer-created empty directories have no entry in either Git tree.
       if (round > 0) {
         await fs.rmdir(path.join(root, `generated-empty-${round - 1}`));
       }

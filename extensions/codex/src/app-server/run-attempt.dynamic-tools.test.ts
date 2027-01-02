@@ -1,7 +1,11 @@
+import path from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { runWithAgentHarnessUserInputContinuation } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createProcessPollDeliveryContract,
   createRequiredExecRuntimeContract,
+  createPluginReloadTurnFixture,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import {
   hasPendingInternalDiagnosticEvent,
@@ -17,24 +21,34 @@ import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-sna
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { createDynamicToolCall, textToolResult } from "./dynamic-tools.test-support.js";
+import { CodexAppServerEventProjector } from "./event-projector.js";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
+import * as waitInput from "./native-wait-input.js";
 import {
   flattenCodexDynamicToolFunctions,
+  CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   type CodexDynamicToolCallParams,
   type CodexThreadStartParams,
 } from "./protocol.js";
 import { turnCompleted } from "./protocol.test-helpers.js";
+import { answerCompleted } from "./run-attempt-continuity.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createTestParams,
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
+  createResumeHarness,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
   tempDir,
+  threadStartResult,
 } from "./run-attempt-test-harness.js";
+import {
+  attachSqliteSessionTarget,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
 
 function callTool(
   harness: ReturnType<typeof createStartedThreadHarness>,
@@ -118,6 +132,126 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it.each([
+    { late: false, status: "answered" },
+    { late: true, status: "answered" },
+    { late: "checkpoint", status: "answered" },
+    { late: "receipt", status: "answered" },
+    { late: true, status: "ready_to_verify" },
+    { late: true, status: "action_unresolved" },
+  ])(
+    "retains only accepted late user input for continuation ($late, $status)",
+    async ({ late, status }) => {
+      const pending = pendingTool("ask_user", "Color: Blue", { status });
+      const params = createTestParams();
+      await attachSqliteSessionTarget(
+        params,
+        path.join(tempDir, "question.sqlite"),
+        params.sessionId,
+      );
+      const checkpoint = createDeferred<void>();
+      const releaseCheckpoint = createDeferred<void>();
+      onTestFinished(() => {
+        pending.finish();
+        releaseCheckpoint.resolve();
+      });
+      if (late === "checkpoint") {
+        const recorded = vi.spyOn(
+          CodexAppServerEventProjector.prototype,
+          "recordDynamicToolResult",
+        );
+        recorded.mockImplementationOnce(function (this: CodexAppServerEventProjector, result) {
+          recorded.mockRestore();
+          this.recordDynamicToolResult(result);
+          const flush = this.transcriptCheckpoint.flush.bind(this.transcriptCheckpoint);
+          vi.spyOn(this.transcriptCheckpoint, "flush").mockImplementationOnce(async (...args) => {
+            checkpoint.resolve();
+            await releaseCheckpoint.promise;
+            await flush(...args);
+          });
+        });
+      }
+      const continuation: { input?: readonly string[] } = {};
+      const { harness, run } = await runWithAgentHarnessUserInputContinuation(
+        (input) => {
+          continuation.input = input;
+        },
+        () => startTool(pending.tool, params),
+      );
+      await run.waitForTurnAccepted();
+      const response = callTool(harness, "ask_user", "question-answer");
+      await pending.started;
+      if (late === true) {
+        await harness.notify(answerCompleted("Which color should I use?"));
+      }
+      pending.finish();
+      if (late === "checkpoint") {
+        await checkpoint.promise;
+        await harness.notify(answerCompleted("Which color should I use?"));
+        releaseCheckpoint.resolve();
+      }
+      expectToolResult(await response, "Color: Blue");
+      if (late === "receipt") {
+        await harness.notify(answerCompleted("Which color should I use?"));
+      }
+      if (!late) {
+        await harness.notify({
+          method: "item/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              type: "dynamicToolCall",
+              id: "question-answer",
+              tool: "ask_user",
+              arguments: {},
+              status: "completed",
+              ...toolResponse("Color: Blue"),
+            },
+          },
+        });
+        await harness.notify(answerCompleted("I will use Blue."));
+      }
+      const result = await run;
+      expect(result).not.toHaveProperty("unconsumedUserInput");
+      if (late && status !== "action_unresolved") {
+        expect(continuation.input?.map((input) => JSON.parse(input))).toEqual([
+          { tool: "ask_user", arguments: {}, result: toolResponse("Color: Blue") },
+        ]);
+      } else {
+        expect(continuation.input).toBeUndefined();
+      }
+      const continues = late !== false && status !== "action_unresolved";
+      expect(Boolean(result.assistantTranscriptOwned)).toBe(!continues);
+      const messages = await readTranscriptMessagesByIdentity(params);
+      expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
+      if (continues) {
+        expect(messages).not.toContainEqual(
+          expect.objectContaining({ __openclaw: expect.objectContaining({ runTerminal: true }) }),
+        );
+      }
+      expect(pending.tool.execute).toHaveBeenCalledOnce();
+      expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
+    },
+  );
+
+  it("keeps a pending tool result when Codex completes silently before the tool", async () => {
+    const pending = pendingTool("lookup", "found");
+    const { harness, run } = await startTool(pending.tool);
+    await run.waitForTurnAccepted();
+    const request = callTool(harness, "lookup", "lookup-1");
+    await pending.started;
+    await harness.notify(answerCompleted("NO_REPLY"));
+    await setImmediate();
+    pending.finish();
+    await request;
+    const result = await run;
+    expect(readAttemptTerminal(result).promptError).toBeNull();
+    expect(result.messagesSnapshot).toContainEqual(
+      expect.objectContaining({ role: "toolResult", toolCallId: "lookup-1", isError: false }),
+    );
+  });
+
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
     const task = createRuntimeDynamicTool("managed_task");
     task.parameters = {
@@ -249,8 +383,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
   });
 
   it("prepares hosted search policy for a recovered dashboard turn", async () => {
-    // Restart recovery resumes Control UI sessions before the Gateway projection
-    // serves their just-rewritten rows, so policy must prepare its own facts.
     vi.stubEnv("OPENCLAW_STATE_DIR", `${tempDir}/state`);
     const sessionKey = "agent:main:dashboard:recovered";
     const harness = createStartedThreadHarness();
@@ -274,7 +406,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
 
   it("retains a required command as one native pending call until terminal collection", async () => {
     const command = createRequiredExecRuntimeContract();
-    // Keep fixture I/O from spending the attempt clock before the command starts.
     const { harness, run } = await startTool(
       { ...command.tool, name: "sandbox_exec" },
       { clock: true },
@@ -322,7 +453,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       },
       { harness, clock: true },
     );
-    // Protocol acceptance owns this test; host I/O must not spend the execution watchdog.
     try {
       await Promise.race([
         turnStarted.promise,
@@ -387,7 +517,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     });
     try {
       await harness.waitForMethod("turn/start");
-      // Start I/O on real time; control only the active tool's deadline.
       vi.useFakeTimers();
       let settled = false;
       const response = callTool(harness, "secrets", "credential-wait", {
@@ -446,6 +575,139 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
         .filter((event) => "toolCallId" in event && event.toolCallId === "call-echo-audit")
         .map((event) => event.type),
     ).toEqual(["tool.execution.started", "tool.execution.completed"]);
+  });
+
+  it.each(["text", "tool", "read", "collector"])(
+    "settles or hands over native %s during a pending reload after unused lease yield",
+    async (kind) => {
+      await using reload = createPluginReloadTurnFixture();
+      const tool = createRuntimeDynamicTool(kind === "collector" ? "structured_output" : "report");
+      tool.execute = vi.fn(async () => ({
+        ...textToolResult("finished"),
+        terminate: kind !== "read",
+      }));
+      const { harness, run } = await startTool(tool, reload.callbacks);
+      await run.waitForTurnAccepted();
+      expect(await reload.reserve()).toEqual({ pending: true, retained: 0, calls: 1 });
+      if (kind !== "text") {
+        await harness.notify({
+          method: "rawResponseItem/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: {
+              type: "function_call",
+              call_id: "final",
+              name: tool.name,
+              arguments: "{}",
+              namespace: CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
+            },
+          },
+        });
+        await expect(callTool(harness, tool.name, "final")).resolves.toMatchObject({
+          success: true,
+        });
+        await harness.notify({
+          method: "rawResponse/completed",
+          params: {
+            threadId: "thread-1",
+            turnId: "turn-1",
+            responseId: "response-final",
+          },
+        });
+        await setImmediate();
+      } else {
+        await harness.notify(answerCompleted("finished"));
+      }
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      const result = await run;
+      expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
+      expect(result.pluginRuntimeRefreshMessages !== undefined).toBe(kind === "read");
+      expect(reload.continuesAfterAttempt()).toBe(kind === "read");
+      expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+      if (kind !== "text") {
+        expect(tool.execute).toHaveBeenCalledOnce();
+        expect(
+          result.messagesSnapshot.filter(
+            (message) => message.role === "toolResult" && message.toolCallId === "final",
+          ),
+        ).toHaveLength(1);
+      } else {
+        expect(result.assistantTexts).toContain("finished");
+      }
+    },
+  );
+
+  it("checks a resumed wait against the call that returned a terminal tool result", async () => {
+    const tool = createRuntimeDynamicTool("report");
+    tool.execute = vi
+      .fn()
+      .mockResolvedValueOnce(textToolResult("progress"))
+      .mockResolvedValueOnce({ ...textToolResult("finished"), terminate: true });
+    const params = createTestParams();
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    setCodexTestToolFactory(params, () => [tool]);
+    setCodexTestModelSupportsTools(params, true);
+    onTestFinished(await bindProductionHarnessHostCapabilitiesForTest(params));
+    const warm = createStartedThreadHarness(undefined, { persistedThreads: [] });
+    const first = runCodexAppServerAttempt(params);
+    await first.waitForTurnAccepted();
+    await completeRun(warm, first);
+    warm.close();
+
+    const read = vi
+      .fn<NonNullable<Awaited<ReturnType<typeof waitInput.openNativeWaitInputWindow>>>>()
+      .mockResolvedValue(["wait-1"]);
+    using open = vi.spyOn(waitInput, "openNativeWaitInputWindow").mockResolvedValue(read);
+    const harness = createResumeHarness("thread-1", async (method) => {
+      if (method === "thread/resume") {
+        const result = threadStartResult("thread-1");
+        return {
+          ...result,
+          thread: { ...result.thread, path: "/workspace/codex/sessions/rollout-thread-1.jsonl" },
+        };
+      }
+      return undefined;
+    });
+    const run = runCodexAppServerAttempt(params);
+    try {
+      await run.waitForTurnAccepted();
+      expect(open).toHaveBeenCalledOnce();
+      await harness.notify({
+        method: "item/completed",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          item: {
+            type: "collabAgentToolCall",
+            tool: "wait",
+            id: "wait-1",
+            status: "completed",
+            senderThreadId: "thread-1",
+            receiverThreadIds: ["worker"],
+            agentsStates: { worker: { status: "completed", message: "reading" } },
+          },
+        },
+      });
+      await expect(callTool(harness, "report", "progress")).resolves.toMatchObject({
+        success: true,
+      });
+      expect(read).not.toHaveBeenCalled();
+      await expect(callTool(harness, "report", "final")).resolves.toMatchObject({ success: true });
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          threadId: "thread-1",
+          turnId: "turn-1",
+          callId: "final",
+          tool: "report",
+        }),
+        new Set(["wait-1"]),
+      );
+    } finally {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      harness.close();
+      await run;
+    }
   });
 
   it("emits normalized tool progress around app-server dynamic tool requests", async () => {

@@ -2,17 +2,12 @@ import { listen } from "../reactive/listener.ts";
 import { createVelocityTracker, rubberBand } from "./gesture.ts";
 import { SHEET_SPRING, springEasing } from "./spring.ts";
 
-/** Downward release speed (px/s) that dismisses regardless of distance. */
 const DISMISS_VELOCITY = 400;
-/** Pulled fraction of the sheet's height that dismisses a slow release. */
 const DISMISS_FRACTION = 0.25;
+const FINISH_GRACE_MS = 100;
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/**
- * Slides a bottom sheet off the screen with the sheet spring, fading its backdrop, and
- * resolves when it is gone. `velocity` (px/s, downward) continues a release gesture.
- */
 export async function slideSheetOut(
   surface: HTMLElement,
   backdrop: HTMLElement | undefined,
@@ -29,17 +24,34 @@ export async function slideSheetOut(
   );
   surface.style.pointerEvents = "none";
   const timing = { duration: durationMs, easing, fill: "forwards" } as const;
-  backdrop?.animate([{ opacity: getComputedStyle(backdrop).opacity }, { opacity: 0 }], timing);
-  await surface
-    .animate([{ transform: `translateY(${from}px)` }, { transform: "translateY(100%)" }], timing)
-    .finished.catch(() => undefined);
+  const fade = backdrop?.animate(
+    [{ opacity: getComputedStyle(backdrop).opacity }, { opacity: 0 }],
+    timing,
+  );
+  const slide = surface.animate(
+    [{ transform: `translateY(${from}px)` }, { transform: "translateY(100%)" }],
+    timing,
+  );
+  await Promise.race([
+    slide.finished.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, durationMs + FINISH_GRACE_MS);
+    }),
+  ]);
+  if (slide.playState === "idle") {
+    return;
+  }
+  surface.style.transform = "translateY(100%)";
+  for (const animation of [slide, ...surface.getAnimations()]) {
+    animation.finish();
+  }
+  slide.cancel();
+  if (backdrop) {
+    backdrop.style.opacity = "0";
+    fade?.cancel();
+  }
 }
 
-/**
- * Lets people swipe a bottom sheet down by its grabber, as on iOS: the sheet follows the
- * finger, resists upward pulls, and on release either springs back or slides away at the
- * finger's speed before `dismiss` runs.
- */
 export function bindSheetDismissGesture(options: {
   surface: HTMLElement;
   handle: HTMLElement;

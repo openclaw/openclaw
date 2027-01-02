@@ -38,7 +38,6 @@ describe.skipIf(process.platform === "win32")("release slot recognition", () => 
     fixture.linkTo("r1");
 
     expect(resolveUpdateInstallRoot(fixture.slot)).toBe(fixture.slot);
-    // A start through the bin launcher reaches the release by its real path.
     expect(resolveOpenClawInstallationRootSync(first, fixture.launcher)).toBe(fixture.slot);
 
     const capture = await capturePackageReleaseSlot(fixture.slot);
@@ -54,14 +53,12 @@ describe.skipIf(process.platform === "win32")("release slot recognition", () => 
 
     expect(fs.realpathSync(fixture.slot)).toBe(second);
     expect(resolveUpdateInstallRoot(fixture.slot)).toBe(fixture.slot);
-    // The selected release is the same installation by its real path; a deselected one is not.
     expect(resolveUpdateInstallRoot(second)).toBe(fixture.slot);
     expect(resolveUpdateInstallRoot(first)).toBe(first);
     expect(updateInstallRootsMatch(fixture.slot, second)).toBe(true);
     expect(updateInstallRootsMatch(second, fixture.slot)).toBe(true);
     expect(updateInstallRootsMatch(fixture.slot, first)).toBe(false);
     expect(resolveOpenClawInstallationRootSync(second, fixture.launcher)).toBe(fixture.slot);
-    // A process still running the deselected release is not the installation.
     expect(resolveOpenClawInstallationRootSync(first, fixture.launcher)).toBe(first);
   });
 
@@ -77,7 +74,6 @@ describe.skipIf(process.platform === "win32")("release slot recognition", () => 
       checkout,
     );
 
-    // A hidden name under releases/ is never a release.
     const hidden = fixture.addRelease(".stage", "2026.12.1");
     fixture.linkTo(".stage");
     expect(readPackageReleaseSlotSync(fixture.slot)).toBeNull();
@@ -110,7 +106,6 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
     if (capture.kind !== "link") {
       throw new Error("expected a link");
     }
-    // Another writer repoints the link after capture.
     fixture.linkTo("r3");
 
     await expect(
@@ -196,11 +191,9 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
     const fixture = createPackageReleasePrefixFixture(dir);
     fixture.writePlainPackage("2026.11.3", "build-old");
     const before = await capturePackageReleaseSlot(fixture.slot);
-    // A platform without an exchange route adopts with two renames.
     mockProcessPlatform("freebsd");
     const rename = fsp.rename.bind(fsp);
     let renames = 0;
-    // The directory moves into releases/; every later rename fails.
     vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
       renames += 1;
       if (renames > 1) {
@@ -224,7 +217,6 @@ describe.skipIf(process.platform === "win32")("release link lifecycle", () => {
       .readdirSync(fixture.globalRoot)
       .find((name) => name.startsWith(".openclaw.release-link-"));
     expect(leftover).toBeDefined();
-    // The documented recovery restores the unchanged package.
     fs.renameSync(path.join(fixture.globalRoot, leftover!), fixture.slot);
     expect(await readPackageReleaseIdentity(fixture.slot)).toMatchObject({
       identity: before.identity,

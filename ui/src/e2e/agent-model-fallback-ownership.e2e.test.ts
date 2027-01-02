@@ -10,6 +10,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { openAgentFallbackChain } from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI agent model fallback ownership",
@@ -81,7 +82,6 @@ suite.define(() => {
       await gateway.waitForRequest("config.get");
       const agentPicker = page.locator(".settings-sidebar__agent openclaw-agent-select");
       await agentPicker.locator(".agent-select__trigger").click();
-      // Switching agents is the user action under test; the Tools panel must survive it.
       await agentPicker
         .locator(".agent-select__option[data-agent-option]")
         .filter({ hasText: "Writer" })
@@ -107,12 +107,11 @@ suite.define(() => {
       }
 
       await page.getByText(writerWorkspace, { exact: true }).waitFor();
-      const primaryTrigger = page.locator(
-        'openclaw-select-picker:has([role="listbox"][aria-label^="Primary model"]) .picker-select__trigger',
-      );
+      const editor = page.locator("openclaw-agents-page");
+      const primaryTrigger = editor.getByRole("button", { name: /^Model:/ });
       await expectText(primaryTrigger).toContain(primaryModel);
 
-      const fallbacks = page.locator("openclaw-multi-select.agent-fallbacks");
+      const fallbacks = await openAgentFallbackChain(editor);
       await fallbacks.waitFor({ timeout: 10_000 });
       await expect
         .poll(() =>

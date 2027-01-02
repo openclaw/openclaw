@@ -8,7 +8,6 @@ import { DebugOverlayFrame } from "./debug-overlay-frame-view.tsx";
 const key = "openclaw.debug-overlay.position";
 
 async function frameAnimation(panel: HTMLElement) {
-  // Runs after the layout's own frame callback, which the preceding render queued.
   await new Promise(requestAnimationFrame);
   const animations = panel.getAnimations();
   expect(animations).toHaveLength(1);
@@ -51,14 +50,12 @@ it.runIf("__vitest_browser__" in globalThis)(
     const animate = panel.animate.bind(panel);
     vi.spyOn(panel, "animate").mockImplementation((keyframes, options) => {
       const animation = animate(keyframes, options);
-      // Own the native clock before a slow frame can finish the animation.
       animation.pause();
       return animation;
     });
     renderFrame("expanded", <div role="status">Loading diagnostics…</div>);
     const animation = await frameAnimation(panel);
 
-    // The expanded frame has a fixed height, so swapping its body keeps the target.
     renderFrame("expanded", <section>Gateway: No active runs.</section>);
     const current = await frameAnimation(panel);
     expect(animation.playState).toBe("paused");

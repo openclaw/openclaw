@@ -1,8 +1,14 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
-import { readBackupEngineImage } from "./database-engine/physical-store-inspection.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
+import {
+  readBackupEngineImage,
+  readEngineAnchorIdentity,
+} from "./database-engine/physical-store-inspection.js";
 import type { BackupEngine } from "./database-engine/physical-store.js";
 import type { DatabasePortPluginOwners } from "./database-engine/port-descriptor.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import type { PreparedSqliteSnapshotSource } from "./sqlite-readonly-location.types.js";
 import {
@@ -62,8 +68,6 @@ export function readUpdatePhysicalDatabaseObservation(
     ) {
       throw error;
     }
-    // The coherent private image already established the engine. A later generation
-    // failure removes rollback authority, but does not require another engine image.
     return { engine, generation: err(error) };
   }
 }
@@ -110,13 +114,11 @@ export async function readUpdatePhysicalDatabaseGenerations(
   return Object.assign(result, await readUpdatePostgresDatabaseGenerations(postgres, pluginOwners));
 }
 
-/** Re-reads after capture; a matching receipt avoids a private image. */
 export async function rereadUpdatePhysicalDatabaseGeneration(
   pathname: string,
   receipt?: SqliteDatabaseGenerationReceipt,
   pluginOwners?: DatabasePortPluginOwners,
 ): Promise<{ generation?: string; emptyReaderAlternate?: string }> {
-  // A failed reuse propagates: the caller keeps manual recovery instead of copying again.
   const unchanged = receipt && readUnchangedUpdateDatabaseGeneration(pathname, receipt);
   if (unchanged) {
     return { generation: unchanged };
@@ -136,34 +138,60 @@ export async function rereadUpdatePhysicalDatabaseGeneration(
 export async function readUpdatePhysicalDatabaseGenerationPair(
   paths: readonly string[],
   pluginOwners?: DatabasePortPluginOwners,
+  inspectEngine = readBackupEngineImage,
+  digests?: Parameters<typeof readUpdateDatabaseGenerationPair>[2],
 ) {
-  // A drained source's failed observation classifies again from its private copy.
   const postgres = new Set<string>();
-  // Classify the captured image without reacquiring the live source family.
-  const result = readUpdateDatabaseGenerationPair(paths, (imagePath, sourcePath) => {
-    if (readBackupEngineImage(imagePath, sourcePath).engine === "postgres") {
-      postgres.add(sourcePath);
-    }
-  });
+  const result = readUpdateDatabaseGenerationPair(
+    paths,
+    (imagePath, sourcePath) => {
+      if (inspectEngine(imagePath, sourcePath).engine === "postgres") {
+        postgres.add(sourcePath);
+      }
+    },
+    digests,
+  );
   const fingerprints = await readUpdatePostgresDatabaseGenerations([...postgres], pluginOwners);
   Object.assign(result.committed, fingerprints);
   Object.assign(result.physical, fingerprints);
   return result;
 }
 
-/** Only the recorded 9.33-line parent sends an unmarked restore inspection. */
-export async function isLegacyUpdateGenerationRequest(env: NodeJS.ProcessEnv): Promise<boolean> {
-  const { findActiveUpdateRun } = await import("./update-run-reader.js");
+export async function readUnmarkedUpdatePhysicalDatabaseGenerations(input: {
+  paths: readonly string[];
+  stateDir: string;
+  pluginOwners?: DatabasePortPluginOwners;
+}) {
   const { readUpdateRunDriver, sameUpdateRunDriver } = await import("./update-run-driver.js");
-  const run = findActiveUpdateRun({ env });
-  if (run?.status !== "running" || !["2026.9.33", "2026.9.34"].includes(run.before.version ?? "")) {
-    return false;
-  }
+  const { readActiveUpdateRun } = await import("./update-run-read.kernel.js");
   const parent = readUpdateRunDriver(process.ppid);
-  return (
-    parent !== undefined &&
-    [run.origin.driver, ...(run.origin.previousDrivers ?? [])].some(
-      (driver) => driver && sameUpdateRunDriver(driver, parent),
-    )
+  const shared = resolvePathViaExistingAncestorSync(
+    resolveOpenClawStateSqlitePath({ ...process.env, OPENCLAW_STATE_DIR: input.stateDir }),
   );
+  let physical: boolean | undefined;
+  const inspectEngine = (imagePath: string, sourcePath: string) => {
+    if (!parent || resolvePathViaExistingAncestorSync(sourcePath) !== shared) {
+      return readBackupEngineImage(imagePath, sourcePath);
+    }
+    using db = openNodeSqliteDatabase(imagePath, { readOnly: true });
+    const engine = readEngineAnchorIdentity(db, sourcePath);
+    const run = engine.engine === "sqlite" && readActiveUpdateRun(db);
+    physical = Boolean(
+      run &&
+      /^2026\.9\.(?:[7-9]|3[3-7])$/u.test(run.before.version ?? "") &&
+      [run.origin.driver, ...(run.origin.previousDrivers ?? [])].some(
+        (owner) => owner && sameUpdateRunDriver(owner, parent),
+      ),
+    );
+    return engine;
+  };
+  const pair = await readUpdatePhysicalDatabaseGenerationPair(
+    input.paths,
+    input.pluginOwners,
+    inspectEngine,
+  );
+  if (parent && physical === undefined) {
+    readUpdateDatabaseGeneration(shared, inspectEngine);
+  }
+  return physical ? pair.physical : pair.committed;
 }

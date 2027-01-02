@@ -8,13 +8,12 @@ import {
   createUpdatesViewProps as createProps,
 } from "./updates.test-support.ts";
 
-let container: ReturnType<typeof createUpdatesViewDom>["container"];
 let mountUpdates: ReturnType<typeof createUpdatesViewDom>["mountUpdates"];
-let row: ReturnType<typeof createUpdatesViewDom>["row"];
+let now: ReturnType<typeof createUpdatesViewDom>["now"];
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  ({ container, row, mountUpdates } = createUpdatesViewDom());
+  ({ now, mountUpdates } = createUpdatesViewDom());
 });
 
 describe("running update status", () => {
@@ -69,27 +68,76 @@ describe("running update status", () => {
       mountUpdates(
         createProps({ updateBusy: true, update, statusRead: new Promise<boolean>(() => {}) }),
       );
-      expect(row("Status").textContent).toContain("Updating · Staging");
+      const current = now();
+      expect(current.dataset.tone).toBe("accent");
+      expect(current.querySelector('[data-step="prepare"]')?.getAttribute("aria-current")).toBe(
+        "step",
+      );
       if (scenario === "read error") {
-        expect(row("Status").textContent).toContain("update.runs.get timed out");
+        expect(current.textContent).toContain("update.runs.get timed out");
       } else if (scenario === "separate campaign") {
-        expect(row("Status").textContent).not.toContain("Waiting for active work");
-        expect(row("Status").querySelector("[role='timer']")).toBeNull();
-        expect(row("Status").textContent).not.toContain("aaaaaaaa");
-        expect(row("Current step").textContent).toContain("build");
-        expect(row("Update target").querySelector("code")?.title).toBe("b".repeat(40));
-        expect(row("Last progress").querySelector("time")?.dateTime).toBe(
-          "1970-01-01T00:00:00.900Z",
+        expect(current.querySelector(".updates-event__title")?.textContent).toBe(
+          "Updating to bbbbbbb",
         );
-        const queued = row("Automatic update");
-        expect(queued.textContent).toContain("Waiting for active work · forced update in 12:41");
-        expect(queued.textContent).toContain("aaaaaaaa");
-        expect(queued.querySelector("[role='timer']")?.getAttribute("aria-live")).toBe("off");
+        expect(current.textContent).not.toContain("aaaaaaaa");
+        const queued = current.querySelector("[role='timer']");
+        expect(queued?.textContent).toBe("Next: Waiting for active work · forced update in 12:41");
+        expect(queued?.getAttribute("aria-live")).toBe("off");
       } else {
-        expect(row("Update target").textContent).toContain("2026.9.2");
-        expect(container.textContent).not.toContain("Automatic updateWaiting");
-        expect(() => row("Automatic update")).toThrow("Missing settings row");
-        expect(() => row("Current step")).toThrow("Missing settings row");
+        expect(current.querySelector(".updates-event__title")?.textContent).toBe(
+          "Updating to 2026.9.2",
+        );
+        expect(current.querySelector("[role='timer']")).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    { state: "scheduled", connected: true, live: true, restartScheduled: true },
+    { state: "fresh", connected: true, live: true, restartScheduled: false },
+    { state: "retained", connected: true, live: false, restartScheduled: false },
+    { state: "disconnected", connected: false, live: false, restartScheduled: false },
+  ] as const)(
+    "agrees with the run owner on a $state restart",
+    ({ state, connected, live, restartScheduled }) => {
+      const run = createUpdateRunFixture({
+        phase: "restarting",
+        steps: [
+          { step: "activating", status: "completed", startedAtMs: 100, endedAtMs: 200 },
+          { step: "restarting", status: "in_progress", startedAtMs: 200 },
+        ],
+      });
+      mountUpdates(
+        createProps({
+          connected,
+          updateBusy: true,
+          update: {
+            updateRun: run,
+            updateRunLive: live,
+            updateRunRestartScheduled: restartScheduled,
+          },
+        }),
+      );
+      const current = now();
+      const title = current.querySelector(".updates-event__title")?.textContent;
+      const restartStep = current.querySelector('[data-step="restart"]')?.textContent;
+      expect(current.dataset.tone).toBe(connected ? "accent" : "warn");
+      expect(title).toBe(
+        state === "scheduled"
+          ? "Restart scheduled · the Gateway is still running"
+          : "Gateway is restarting",
+      );
+      expect(restartStep).toContain(
+        {
+          scheduled: "Waiting to restart",
+          fresh: "so far",
+          retained: "In progress",
+          disconnected: "Gateway offline",
+        }[state],
+      );
+      expect(restartStep).not.toContain(state === "fresh" ? "Offline" : "so far");
+      if (state !== "disconnected") {
+        expect(restartStep).not.toContain("Offline");
       }
     },
   );

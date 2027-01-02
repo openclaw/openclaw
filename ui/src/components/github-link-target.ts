@@ -30,7 +30,6 @@ export function parseGitHubItemPath(url: URL): GitHubItemTarget | null {
 }
 
 export function parseGitHubLinkTarget(href: string): (GitHubItemTarget & { href: string }) | null {
-  // Anchors resolve relative links; the stream scanner supplies absolute URLs.
   const url = URL.parse(href);
   const match = url ? matchGitHubItemUrl(url) : null;
   return match && url ? { ...itemTarget(match), href: url.href } : null;

@@ -625,8 +625,6 @@ export function registerBoundaryFinalizationControls({
         if (scenario === "unsettled-child") {
           command.mockRejectedValueOnce(uncertain);
         }
-        // Drive the real service and command catch boundaries. Only transport setup
-        // and the compensation leaf are inert; no definition or process is mutated.
         mocks.restartService.mockImplementationOnce((params) =>
           actual.maybeRestartService({
             ...params,

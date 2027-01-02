@@ -216,7 +216,7 @@ it("rejects repair receipts after non-manifest bytes change in either package tr
 
 const packageIdentity = (version: string, buildId: string) => ({ version, build: { buildId } });
 function completeEvidence() {
-  const installed = { ...packageIdentity("2026.9.11", "next"), manifest: "next-manifest" };
+  const expected = packageIdentity("2026.9.11", "next");
   const preserved = { exitCode: 0, retainedBytesPreserved: true, settingsPreserved: true };
   return {
     status: "passed",
@@ -230,15 +230,45 @@ function completeEvidence() {
     },
     repair: { ...preserved, candidateUnchanged: true },
     repeatRepair: { exitCode: 0, settingsPreserved: true },
-    nextUpdate: { ...preserved, expected: installed, installed },
+    nextUpdate: {
+      ...preserved,
+      expected,
+      repairRunId: "repair-run",
+      run: {
+        runId: "next-run",
+        status: "running",
+        phase: "activating",
+        target: { version: "2026.9.11" },
+        before: { version: "2026.9.10" },
+        steps: [
+          { step: "prepare:pack", status: "completed" },
+          { step: "prepare:install", status: "completed" },
+          { step: "candidate-release-check", status: "completed" },
+          { step: "activating", status: "in_progress" },
+        ],
+      },
+      serving: packageIdentity("2026.9.10", "candidate"),
+      servingUnchanged: true,
+    },
+    activation: {
+      run: {
+        runId: "next-run",
+        status: "succeeded",
+        phase: "finished",
+        after: { version: "2026.9.11" },
+      },
+      serving: { version: "2026.9.11", buildId: "next" },
+      retainedBytesPreserved: true,
+      settingsPreserved: true,
+    },
     targetSelector: "installed-candidate",
   };
 }
 
-it("requires a distinct real next update and preservation, not just successful repair", () => {
+it("requires preparation beside the unchanged serving package, then verified activation", () => {
   expect(() => assertPackageRecoveryEvidence(completeEvidence())).not.toThrow();
   let evidence = completeEvidence();
-  evidence.nextUpdate.installed = { ...evidence.nextUpdate.installed, version: "2026.9.10" };
+  evidence.nextUpdate.serving.version = "2026.9.11";
   expect(() => assertPackageRecoveryEvidence(evidence)).toThrow();
   evidence = completeEvidence();
   evidence.nextUpdate.retainedBytesPreserved = false;
@@ -263,4 +293,90 @@ it("requires a distinct real next update and preservation, not just successful r
   expect(() => assertPackageRecoveryEvidence(stranded)).not.toThrow();
   stranded.firstHop.reason = "package-install-failed";
   expect(() => assertPackageRecoveryEvidence(stranded)).toThrow();
+});
+
+const validEvidence = completeEvidence();
+type RecoveryEvidence = typeof validEvidence;
+
+it.each([
+  [
+    "repair run reuse",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.runId = "repair-run";
+    },
+  ],
+  [
+    "premature success",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.status = "succeeded";
+    },
+  ],
+  [
+    "wrong pending phase",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.phase = "finished";
+    },
+  ],
+  [
+    "wrong target",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.target.version = "2026.9.10";
+    },
+  ],
+  [
+    "incomplete preparation",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.steps = value.nextUpdate.run.steps.map((step) =>
+        step.step === "prepare:install" ? { ...step, status: "in_progress" } : step,
+      );
+    },
+  ],
+  [
+    "missing candidate check",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.run.steps = value.nextUpdate.run.steps.filter(
+        (step) => step.step !== "candidate-release-check",
+      );
+    },
+  ],
+  [
+    "changed serving bytes",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.servingUnchanged = false;
+    },
+  ],
+  [
+    "changed settings",
+    (value: RecoveryEvidence) => {
+      value.nextUpdate.settingsPreserved = false;
+    },
+  ],
+  [
+    "wrong serving release",
+    (value: RecoveryEvidence) => {
+      value.activation.serving.version = "2026.9.10";
+    },
+  ],
+  [
+    "unrelated activation receipt",
+    (value: RecoveryEvidence) => {
+      value.activation.run.runId = "another-run";
+    },
+  ],
+  [
+    "unfinished activation",
+    (value: RecoveryEvidence) => {
+      value.activation.run.phase = "activating";
+    },
+  ],
+  [
+    "failed activation",
+    (value: RecoveryEvidence) => {
+      value.activation.run.status = "failed";
+    },
+  ],
+] as const)("rejects %s in recovery evidence", (_label, corrupt) => {
+  const evidence = completeEvidence();
+  corrupt(evidence);
+  expect(() => assertPackageRecoveryEvidence(evidence)).toThrow();
 });

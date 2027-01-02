@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelAuthStatusProvider } from "../../api/types.ts";
@@ -12,7 +12,7 @@ import {
   renderComposerFixture,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
-import { ContextNotice } from "./components/chat-composer-context.tsx";
+import { ChatComposerContextPanel, ContextNotice } from "./components/chat-composer-context.tsx";
 
 type ComposerOverrides = Parameters<typeof renderComposerFixture>[0];
 
@@ -23,7 +23,7 @@ function renderComposer({
 }: ComposerOverrides & {
   session?: Partial<GatewaySessionRow>;
   authProfileId?: string | null;
-} = {}) {
+}) {
   const controls = createComposerControlsFixture();
   controls.model.accountSelection = {
     kind: "shared",
@@ -50,7 +50,6 @@ const compactButton = (root: ParentNode) =>
   root.querySelector<HTMLButtonElement>(".context-usage__actions .chat-context__compact");
 const statsTitle = (root: ParentNode) =>
   part(root, 'usage [role="cell"][title]')?.getAttribute("title");
-const defaultSessions = () => ({ sessions: [], defaults: { contextTokens: 200_000 } });
 const textContents = (root: ParentNode, selector: string) =>
   [...root.querySelectorAll(selector)].map((element) => element.textContent);
 
@@ -88,7 +87,7 @@ function planProvider(
 const planUsage = (providers: ModelAuthStatusProvider[]) => ({
   modelAuthStatusResult: { ts: Date.now(), providers },
 });
-const assistant = (overrides: Record<string, unknown> = {}) => ({
+const assistant = (overrides: Record<string, unknown>) => ({
   role: "assistant",
   content: "hello",
   provider: "openai",
@@ -98,6 +97,13 @@ const assistant = (overrides: Record<string, unknown> = {}) => ({
 const weekly = (provider: string, displayName: string, usedPercent: number) =>
   planProvider(provider, displayName, [["Week", usedPercent]]);
 
+beforeAll(async () => {
+  await Promise.all([
+    ChatComposerContextPanel.preload(),
+    import("./components/chat-composer-quota-metrics.tsx"),
+  ]);
+});
+
 afterEach(async () => {
   await resetComposerFixture();
 });
@@ -105,15 +111,15 @@ afterEach(async () => {
 describe("renderChatComposer context usage", () => {
   it("reads provider costs only while the usage popover is open", () => {
     let costReads = 0;
-    const message = (output: number) => ({
+    const message = (output: number, cacheWrite: number) => ({
       role: "assistant",
       provider: "example",
       get cost() {
         costReads += 1;
-        return { output };
+        return { input: 0, output, cacheRead: 0, cacheWrite };
       },
     });
-    const [messages, setMessages] = createSignal([message(0.01)]);
+    const [messages, setMessages] = createSignal([message(0.01, 0.02)]);
     const view = mountSolid(() =>
       createComponent(ContextNotice, {
         session: sessionRow({ estimatedCostUsd: 0.03 }),
@@ -131,15 +137,15 @@ describe("renderChatComposer context usage", () => {
       expect(costReads).toBe(0);
       toggle();
       expect(view.container.textContent).toContain("$0.03");
-      expect(statsTitle(view.container)).toBe("Output $0.01");
+      expect(statsTitle(view.container)).toBe("Output $0.01 · Cache write $0.02");
       expect(costReads).toBe(1);
       toggle();
-      setMessages([message(0.02)]);
+      setMessages([message(0.02, 0.01)]);
       flush();
       expect(costReads).toBe(1);
       toggle();
       expect(view.container.textContent).toContain("$0.03");
-      expect(statsTitle(view.container)).toBe("Output $0.02");
+      expect(statsTitle(view.container)).toBe("Output $0.02 · Cache write $0.01");
       expect(costReads).toBe(2);
     } finally {
       view.unmount();
@@ -325,6 +331,35 @@ describe("renderChatComposer context usage", () => {
     }
   });
 
+  it.each(["empty", "invalid budget", "valid budget", "unknown account"])(
+    "keeps the context trigger visibility correct without token data: %s",
+    (scenario) => {
+      const provider = planProvider("openai", "OpenAI", [], {
+        usage: {
+          billing:
+            scenario === "empty"
+              ? []
+              : [
+                  {
+                    type: "budget",
+                    used: 2,
+                    limit: scenario === "valid budget" ? 10 : 0,
+                    unit: "USD",
+                  },
+                ],
+        },
+      });
+      const container = renderComposer({
+        session: { modelProvider: "openai", totalTokens: undefined },
+        authProfileId: scenario === "unknown account" ? null : "openai",
+        providerUsage: planUsage([provider]),
+      });
+      expect(Boolean(contextRingFor(container))).toBe(
+        scenario === "valid budget" || scenario === "unknown account",
+      );
+    },
+  );
+
   it("omits empty or invalid subscription quotas and clamps displayed window usage", async () => {
     const providers = [
       planProvider("anthropic", "Claude", []),
@@ -361,19 +396,21 @@ describe("renderChatComposer context usage", () => {
     }
   });
 
-  it("uses response provenance only when the session provider is absent", () => {
+  it("does not take a provider from transcript replies", () => {
     const session = sessionRow({
       model: "gateway-injected",
-      modelProvider: "openclaw" as string | undefined,
+      modelProvider: "openclaw",
       estimatedCostUsd: 0.03,
     });
     const composerProps = {
       messages: [
         { role: "user", content: "hi" },
-        assistant({ cost: { input: 0.01, output: 0.02 }, responseModel: "gpt-5.5" }),
+        assistant({
+          cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0 },
+          responseModel: "gpt-5.5",
+        }),
       ],
       selectedSession: session,
-      sessions: { ...defaultSessions(), sessions: [session] },
       providerUsage: planUsage([weekly("anthropic", "Claude", 25), weekly("openai", "OpenAI", 72)]),
     };
     const providerNames = (container: HTMLElement) =>
@@ -381,13 +418,13 @@ describe("renderChatComposer context usage", () => {
         row.getAttribute("data-provider-icon"),
       );
 
-    const container = renderComposer(composerProps as never);
+    const container = renderComposer(composerProps);
 
     expect(providerNames(container)).toEqual([]);
     expect(statsTitle(container)).toBe("Input $0.01 · Output $0.02");
 
     session.modelProvider = undefined;
-    expect(providerNames(renderComposer(composerProps as never))).toEqual(["codex"]);
+    expect(providerNames(renderComposer(composerProps))).toEqual([]);
   });
 
   it("selects the authoritative account regardless of response order", async () => {
@@ -443,7 +480,6 @@ describe("renderChatComposer context usage", () => {
         estimatedCostUsd: 0.03,
         modelProvider: "openai",
       },
-      sessions: defaultSessions() as never,
       providerUsage: planUsage([
         planProvider("github-copilot", "Copilot", [["Day", 41]], { type: "token" }),
       ]),
@@ -458,7 +494,6 @@ describe("renderChatComposer context usage", () => {
   });
 
   it("leaves calls without a cache split out of the run cache rate", () => {
-    // A provider that reports prompt tokens without a cache split.
     const unmeasured = (state: string) =>
       assistant({
         usage: { input: 1_000, cacheRead: 0, cacheWrite: 0, cacheTelemetry: { state } },
@@ -468,14 +503,67 @@ describe("renderChatComposer context usage", () => {
         renderComposer({
           session: { estimatedCostUsd: 0.01 },
           messages: [{ role: "user", content: "hi" }, ...calls],
-          sessions: defaultSessions() as never,
         }),
         'usage [data-chat-usage-row="run"]',
       )?.textContent;
     const measured = assistant({ usage: { input: 10, cacheRead: 990, cacheWrite: 0 } });
+    const missing = assistant({ usage: { input: 1_000, cacheWrite: 0 } });
+    expect(run(missing)).not.toContain("%");
+    expect(run(missing, measured)).toContain("99.00%");
     expect(run(measured, unmeasured("available"))).toContain("49.50%");
     expect(run(measured, unmeasured("unavailable"))).toContain("99.00%");
     expect(run(unmeasured("unavailable"))).not.toContain("%");
+  });
+
+  it("keeps measured cache hits without borrowing interrupted call costs", () => {
+    const messages = [
+      { role: "user", content: "hi" },
+      assistant({
+        usage: { input: 10, cacheRead: 990, cacheWrite: 0 },
+        cost: { input: 0.01, output: 0.02 },
+      }),
+      assistant({
+        usage: { input: 1000, usageReport: { state: "unavailable" } },
+        cost: { output: 9 },
+      }),
+    ];
+    const selector = '[data-chat-usage-row="run"] [role="cell"]';
+    const priced = renderComposer({
+      session: { estimatedCostUsd: 0.03 },
+      messages,
+    });
+    expect(textContents(priced, selector)).toEqual(["99.00%", "$0.03"]);
+    expect(statsTitle(priced)).toBeUndefined();
+    const unknown = renderComposer({ session: {}, messages });
+    expect(textContents(unknown, selector)).toEqual(["99.00%"]);
+    expect(statsTitle(unknown)).toBeUndefined();
+  });
+
+  it("uses measured tokens inside a mixed turn without showing an incomplete cost breakdown", () => {
+    const messages = [
+      { role: "user", content: "hi" },
+      assistant({
+        usage: { input: 1000, cacheRead: 0, cacheTelemetry: { state: "unavailable" } },
+        cost: { output: 9 },
+      }),
+      assistant({
+        usage: {
+          input: 110,
+          cacheRead: 90,
+          cacheWrite: 0,
+          cacheTelemetry: { state: "unavailable" },
+          cacheUnmeasuredInput: 100,
+          cost: { input: 0.01, output: 1 },
+        },
+        cost: { output: 0.02 },
+      }),
+    ];
+    const view = renderComposer({ session: { estimatedCostUsd: 0.03 }, messages });
+    expect(textContents(view, '[data-chat-usage-row="run"] [role="cell"]')).toEqual([
+      "90.00%",
+      "$0.03",
+    ]);
+    expect(statsTitle(view)).toBeUndefined();
   });
 
   it("omits the cost tooltip when every recorded cost is zero", () => {
@@ -493,7 +581,6 @@ describe("renderChatComposer context usage", () => {
           usage: { cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         }),
       ],
-      sessions: defaultSessions() as never,
     });
 
     expect(part(container, 'usage [role="cell"][title]')).toBeNull();
@@ -502,18 +589,19 @@ describe("renderChatComposer context usage", () => {
 
   it("offers a secondary Compact beside View context in every popover state", () => {
     const onCompact = vi.fn();
-    const render = (overrides: ComposerOverrides & { session?: Partial<GatewaySessionRow> }) =>
-      compactButton(
-        renderComposer({ sessions: defaultSessions() as never, onCompact, ...overrides }),
+    const highUsage = { totalTokens: 190_000 };
+    const state = (overrides: ComposerOverrides & { session?: Partial<GatewaySessionRow> }) => {
+      const button = compactButton(renderComposer({ session: highUsage, onCompact, ...overrides }));
+      return (
+        button && {
+          label: button.textContent,
+          filled: button.classList.contains("chat-context__compact--high"),
+          disabled: button.disabled,
+          busy: button.getAttribute("aria-busy"),
+          title: button.title,
+        }
       );
-    const state = (button: HTMLButtonElement | null) =>
-      button && {
-        label: button.textContent,
-        filled: button.classList.contains("chat-context__compact--high"),
-        disabled: button.disabled,
-        busy: button.getAttribute("aria-busy"),
-        title: button.title,
-      };
+    };
     const ready = {
       label: "Compact",
       filled: false,
@@ -522,33 +610,25 @@ describe("renderChatComposer context usage", () => {
       title: "Summarizes older messages to free up space.",
     };
 
-    expect(compactButton(renderComposer({ session: { totalTokens: 190_000 } }))).toBeNull();
-    // Near the limit the ring carries the warning; the action stays secondary.
+    expect(compactButton(renderComposer({ session: highUsage }))).toBeNull();
     for (const session of [
       { totalTokens: 40_000 },
-      { totalTokens: 190_000 },
-      { totalTokens: 190_000, totalTokensFresh: false },
+      highUsage,
+      { ...highUsage, totalTokensFresh: false },
     ]) {
-      expect(state(render({ session }))).toEqual(ready);
+      expect(state({ session })).toEqual(ready);
     }
-    expect(state(render({ session: { totalTokens: 190_000 }, runActive: true }))).toEqual({
+    expect(state({ runActive: true })).toEqual({
       ...ready,
       disabled: true,
       title: "Available after this reply finishes.",
     });
-    expect(state(render({ session: { totalTokens: 190_000 }, connected: false }))).toEqual({
-      ...ready,
-      disabled: true,
-    });
-    // A compaction the pane already tracks (runtime or another surface) reads as busy.
+    expect(state({ connected: false })).toEqual({ ...ready, disabled: true });
     expect(
-      state(
-        render({
-          session: { totalTokens: 190_000 },
-          runActive: true,
-          compactionStatus: { phase: "active", runId: "run-1", startedAt: 1, completedAt: null },
-        }),
-      ),
+      state({
+        runActive: true,
+        compactionStatus: { phase: "active", runId: "run-1", startedAt: 1, completedAt: null },
+      }),
     ).toEqual({ ...ready, label: "Compacting", disabled: true, busy: "true" });
     expect(onCompact).not.toHaveBeenCalled();
   });
@@ -558,7 +638,6 @@ describe("renderChatComposer context usage", () => {
     const onCompact = vi.fn(() => pending.promise);
     const container = renderComposer({
       session: { totalTokens: 190_000 },
-      sessions: defaultSessions() as never,
       onCompact,
     });
     const details = container.querySelector<HTMLDetailsElement>(".context-usage details")!;
@@ -587,7 +666,6 @@ describe("renderChatComposer context usage", () => {
           totalTokens: 190_000,
           ...(totalTokensFresh === false ? { totalTokensFresh } : {}),
         },
-        sessions: defaultSessions() as never,
       });
       const ring = contextRingFor(container);
       expect(ring?.getAttribute("aria-label")).toBe(
@@ -600,5 +678,31 @@ describe("renderChatComposer context usage", () => {
         expect(container.textContent).not.toContain("Compact");
       }
     }
+  });
+
+  it("shows the prompt cache time as a usage row, never beside the ring", () => {
+    const now = Date.now();
+    const cacheRow = (root: ParentNode) =>
+      root.querySelector('.context-usage__usage [data-chat-usage-row="prompt-cache"]');
+    const cell = (root: ParentNode) => cacheRow(root)?.querySelector<HTMLElement>('[role="cell"]');
+
+    const warm = renderComposer({ session: { promptCacheExpiresAt: now + 3 * 60_000 + 12_000 } });
+    expect(warm.querySelector(".context-usage > :not(details)")).toBeNull();
+    expect(cacheRow(warm)?.querySelector('[role="rowheader"]')?.textContent).toBe("Prompt cache");
+    expect(cell(warm)?.textContent).toMatch(/^warm for 3:1[12]$/);
+    expect(cell(warm)?.tagName).toBe("B");
+
+    const long = renderComposer({ session: { promptCacheExpiresAt: now + 2 * 3_600_000 } });
+    expect(cell(long)?.textContent).toMatch(/^warm until \d/);
+
+    for (const [overrides, text] of [
+      [{ session: { promptCacheExpiresAt: now - 1 } }, "expired"],
+      [{ session: { promptCacheExpiresAt: now + 60_000 }, runActive: true }, "—"],
+    ] as const) {
+      const container = renderComposer(overrides);
+      expect(cell(container)?.textContent).toBe(text);
+      expect(cell(container)?.tagName).toBe("SPAN");
+    }
+    expect(cacheRow(renderComposer({ session: {} }))).toBeNull();
   });
 });

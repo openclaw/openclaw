@@ -68,12 +68,14 @@ vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOrigina
   executeAgentTurn: runtime.execute,
 }));
 
-function createRequestClients() {
+function createRequestClients(native = false) {
   const profile = ensureGatewayOwnerProfile("Gateway Owner");
   const client = {
     ...createOperatorWsClient({
       connId: "prestart-owner",
-      clientInfo: { id: "openclaw-control-ui", mode: "webchat" },
+      clientInfo: native
+        ? { id: "openclaw-macos", mode: "ui" }
+        : { id: "openclaw-control-ui", mode: "webchat" },
       scopes: ["operator.write"],
     }),
     usesSharedGatewayAuth: true,
@@ -113,6 +115,7 @@ function clearFixture(storePath: string, sessionKey?: string) {
   if (sessionKey) {
     clearSessionQueues(
       [sessionKey],
+      "reset",
       captureSessionTarget({ storeScope: storePath, sessionKey, agentId: "main" }),
     );
   }
@@ -141,7 +144,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
     const steerAccepted = createDeferred();
     const steerDeclined = createDeferred();
     const releaseSteerCommit = createDeferred();
-    const steerTerminal = createDeferred();
+    const steerTerminal = createDeferred<Record<string, unknown>>();
     const followupStarted = createDeferred();
     const releaseFollowup = createDeferred();
     const queuedSettled = createDeferred();
@@ -161,6 +164,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
     let deadline: (() => void) | undefined;
     let backingRun: Promise<void> | undefined;
     const longTool = injection === "long-tool";
+    let toolSignal: AbortSignal | undefined;
     const toolStarted = createDeferred();
     const provider = holdAssistantResponse("Original work completed.");
     const nativeSession =
@@ -171,7 +175,9 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
                 ? [
                     {
                       ...createStubTool("hold"),
-                      execute: async () => {
+                      interruptible: true,
+                      execute: async (_id, _params, abortSignal) => {
+                        toolSignal = abortSignal;
                         toolStarted.resolve();
                         await releaseSteerCommit.promise;
                         return { content: [{ type: "text", text: "Tool complete" }], details: {} };
@@ -183,19 +189,21 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
           ).session
         : undefined;
     const originalSetTimeout = globalThis.setTimeout;
-    const timerSpy =
-      injection === "withdrawn"
-        ? vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
-            if (delay === 120_000) {
-              deadline = () => callback(...args);
-            }
-            return originalSetTimeout(callback, delay, ...args);
-          })
-        : undefined;
+    using mocks = new DisposableStack();
+    if (injection === "withdrawn") {
+      mocks.use(
+        vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+          if (delay === 120_000) {
+            deadline = () => callback(...args);
+          }
+          return originalSetTimeout(callback, delay, ...args);
+        }),
+      );
+    }
     let clock = 0;
-    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    mocks.use(vi.spyOn(performance, "now").mockImplementation(() => clock));
     const logGateway = { ...createSubsystemLogger("test/gateway"), info: vi.fn() };
-    const { client, clients, getClientConnIds } = createRequestClients();
+    const { client, clients, getClientConnIds } = createRequestClients(longTool);
     const context = {
       getClientConnIds,
       logGateway,
@@ -219,12 +227,11 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
           (payload.state === "final" || payload.state === "error" || payload.state === "aborted")
         ) {
           earlyTerminals.push(consumed.length === 0);
-          steerTerminal.resolve();
+          steerTerminal.resolve(payload);
         }
       }),
     };
-    const request = { context, client };
-    // Read through the public handler with the same live custody and physical session.
+    const request = { context, client, gatewayScope: true };
     const readInputCustody = async () => {
       const response = await directSessionReq<{
         pendingInputs: ChatPendingInputsPage;
@@ -244,28 +251,27 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         queuedCount: history.pendingInputs.queuedCount,
       };
     };
-    const pendingCustody = async (queued = false, soft = false) => {
+    const pendingCustody = async (soft = false) => {
       const custody = await readInputCustody();
       const check = soft ? expect.soft : expect;
-      if (!queued) {
-        check(custody.input).not.toHaveProperty("queued");
-      }
+      check(custody.input).not.toHaveProperty("queued");
       check(custody.receipt).toEqual({
         runId: steerRunId,
         state: "pending",
-        ...(queued ? { queued: true } : {}),
       });
-      check(custody.queuedCount).toBe(queued ? 1 : 0);
+      check(custody.queuedCount).toBe(0);
       return custody;
     };
     const createWorktree = captureMethodCall("createWithOutcome")(ManagedWorktreeService.prototype);
-    const worktreeSpy = vi
-      .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
-      .mockImplementation(async function (this: ManagedWorktreeService, params) {
-        preparing.resolve();
-        await releaseWorkspace.promise;
-        return createWorktree(this, params);
-      });
+    mocks.use(
+      vi
+        .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
+        .mockImplementation(async function (this: ManagedWorktreeService, params) {
+          preparing.resolve();
+          await releaseWorkspace.promise;
+          return createWorktree(this, params);
+        }),
+    );
     runtime.execute.mockImplementation(async ({ followupRun, opts, replyOperation }) => {
       const runId = expectDefined(opts?.runId, "runtime run ID");
       if (!operation) {
@@ -369,7 +375,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       }
       return successfulChatTurn(runId, "Included the regression proof.");
     });
-    // Observe custody without replacing dispatch, reply preparation, or queue policy.
     dispatchInboundMessageMock.mockImplementation(async (raw: unknown) => {
       const params = raw as Parameters<typeof dispatchInboundMessage>[0];
       if (params.replyOptions?.runId === steerRunId) {
@@ -427,6 +432,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
           sessionKey,
           message: steerText,
           queueMode: "steer",
+          deliver: false,
           idempotencyKey: steerRunId,
         },
         request,
@@ -439,7 +445,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       );
       steerSource = steerEntry;
       expect(earlyTerminals).toEqual([]);
-      // The source is reserved, but workspace preparation has not deferred it to the queue.
       if (!longTool) {
         expect(steerEntry.input.custody.enqueued).not.toBe(true);
       }
@@ -456,12 +461,11 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       if (!longTool) {
         await withinTest(inputQueued.promise, signal);
       }
-      // Steering can park before reply preparation reaches the runtime.
       await withinTest(runtimeStarted.promise, signal);
       expect(isRpcSourceQueued(rpcSourceTesting.get(steerRunId))).toBe(true);
       expect(operation?.phase).toBe("running");
       expectUnconsumed();
-      await pendingCustody(false, true);
+      await pendingCustody(true);
       attachBackend.resolve();
       await withinTest(
         (injection === "accepted" || nativeSession ? steerAccepted : steerDeclined).promise,
@@ -473,11 +477,13 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       if (injection === "accepted" || longTool) {
         if (longTool) {
           expect(nativeSession?.getSteeringMessages()).toHaveLength(1);
+          expect(toolSignal?.aborted).toBe(false);
         }
-        // Accepted steering retains cancellation custody but is not a follow-up queue item.
-        await pendingCustody(false, true);
+        await pendingCustody(true);
         releaseSteerCommit.resolve();
-        await withinTest(steerTerminal.promise, signal);
+        const terminal = await withinTest(steerTerminal.promise, signal);
+        expect(terminal.state).toBe("final");
+        expect(terminal.message).toBeUndefined();
         expect(consumed).toEqual([
           { runId: createdSession.runId, text: expect.stringContaining(steerText) },
         ]);
@@ -503,13 +509,15 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
             }),
           );
         }
-        // The real dispatch finalizer publishes this change before the parent can reply.
         await withinTest(dispatchSettled.promise, signal);
-        const fallback = await pendingCustody(true);
-        expect(fallback.input).toMatchObject({ runId: steerRunId, state: "queued", queued: true });
+        const fallback = await pendingCustody();
+        expect(fallback.input).toMatchObject({
+          runId: steerRunId,
+          state: "queued",
+          steerNow: { status: "blocked" },
+        });
         expect(runtime.execute).toHaveBeenCalledOnce();
         expectUnconsumed();
-        // Let the queued input finish its debounce before releasing the active run.
         clock += 500;
         provider.release();
         await backingRun;
@@ -530,7 +538,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         );
       }
       expect(getFollowupQueueDepth(sessionKey)).toBe(0);
-      // Independent requests can finish in either order; each keeps its own disposition.
       await vi.waitFor(() =>
         expect(
           logGateway.info.mock.calls
@@ -554,22 +561,19 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
       if (steerSource) {
         requestRpcSourceCancellation(steerSource, "test cleanup");
       }
-      const released = captureSessionControllerSettlement({
-        scope: storePath,
-        identities: [sessionKey],
-      });
+      const released = sessionKey
+        ? captureSessionControllerSettlement({ scope: storePath, identities: [sessionKey] })
+        : undefined;
       releaseWorkspace.resolve();
       attachBackend.resolve();
       releaseSteerCommit.resolve();
       releaseFollowup.resolve();
-      timerSpy?.mockRestore();
       provider.release();
       await backingRun;
       clearFixture(storePath, sessionKey);
       operation?.complete();
       releaseRun.resolve();
       await released;
-      worktreeSpy.mockRestore();
       resetFixture(clients);
       if (sessionKey) {
         const owned = await managedWorktrees.findLiveByOwner("session", sessionKey);
@@ -582,7 +586,6 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         }
       }
       testState.agentConfig = undefined;
-      now.mockRestore();
     }
     assertNoRetainedSessionSharingReads();
   },
@@ -620,7 +623,7 @@ test("queues a fresh follow-up while stopped preparation still owns the reply sl
       }
     }),
   };
-  const request = { client, context };
+  const request = { client, context, gatewayScope: true };
   runtime.execute.mockImplementation(async ({ followupRun, opts, replyOperation }) => {
     const runId = expectDefined(opts?.runId, "runtime run ID");
     if (!operation) {
@@ -629,7 +632,6 @@ test("queues a fresh follow-up while stopped preparation still owns the reply sl
         once: true,
       });
       preparationStarted.resolve();
-      // Model execution has not begun; asynchronous workspace setup still owns the attempt.
       await releasePreparation.promise;
       operation.abortSignal.throwIfAborted();
     } else {
@@ -688,10 +690,9 @@ test("queues a fresh follow-up while stopped preparation still owns the reply sl
     expect(operation?.result).toMatchObject({ kind: "aborted", code: "aborted_by_user" });
     expectSingleUserInput(storePath, sessionKey, followupText);
   } finally {
-    const released = captureSessionControllerSettlement({
-      scope: storePath,
-      identities: [sessionKey],
-    });
+    const released = sessionKey
+      ? captureSessionControllerSettlement({ scope: storePath, identities: [sessionKey] })
+      : undefined;
     releasePreparation.resolve();
     clearFixture(storePath, sessionKey);
     await Promise.all([released, stopping]);

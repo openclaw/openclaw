@@ -3,8 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as cleanupTimeout from "../plugins/host-hook-cleanup-timeout.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -23,7 +24,6 @@ import {
   startTestGatewayServer,
 } from "./test-helpers.server.js";
 
-// Automatic metadata repair owns the same lease as this fixture's manual reload.
 vi.mock("./server-runtime-services.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./server-runtime-services.js")>()),
   scheduleGatewayPostReadyMaintenance: () => {},
@@ -34,10 +34,10 @@ installGatewayTestHooks({ scope: "suite" });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 installInstanceBindingConfigIo();
 
-it("reports plugin reload status and serves metadata throughout an admitted call drain", async (ctx) => {
+it("stays ready and serves metadata throughout an admitted call drain", async (ctx) => {
   const { signal } = ctx;
   const fixture = await prepareInstanceBindingFixture(tempDirs.make("openclaw-drain-readers-"));
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   fixture.coordinator.heldCall = { entered: entered.resolve, completion: release.promise };
   const config = JSON.parse(await fs.readFile(fixture.configPath, "utf8"));
@@ -74,8 +74,6 @@ it("reports plugin reload status and serves metadata throughout an admitted call
     await waitForGatewayStartup(claim.port);
     socket = await connectWebchatClient({ port: claim.port, scopes: ["operator.admin"] });
     const connected = socket;
-    // Complete catalog acquisition before holding a call: retained acquisition
-    // drains before call quiescence and may legitimately change reader status.
     const refreshed = await rpcReq<{ pendingProviders?: string[] }>(connected, "models.list", {
       agentId: "main",
       refresh: true,
@@ -97,6 +95,12 @@ it("reports plugin reload status and serves metadata throughout an admitted call
       expect(response.ok).toBe(true);
       return response.payload?.pluginReload;
     };
+    const expectReady = async () => {
+      const response = await fetch(`http://127.0.0.1:${claim.port}/readyz`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ready: true });
+    };
+    await expectReady();
     expect(await readReloadStatus()).toBeUndefined();
     const before = await reads();
     const registry = getActivePluginRegistry();
@@ -104,8 +108,7 @@ it("reports plugin reload status and serves metadata throughout an admitted call
     assert(record);
     const instance = getPluginInstance(record);
     assert(instance);
-    const draining = createDeferredCore();
-    // Expire only this drain observation; native Gateway owners keep their clocks.
+    const draining = createTestCheckpoint();
     const within = settlement.settlesWithin;
     const withCleanupDeadline = cleanupTimeout.withPluginHostCleanupTimeout;
     drainObservations.push(
@@ -130,14 +133,11 @@ it("reports plugin reload status and serves metadata throughout an admitted call
         ),
     );
     held = rpcReq(connected, "instanceBinding.hold", {}, 120_000);
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        held.then((result) => {
-          expect(result.ok, JSON.stringify(result)).toBe(true);
-        }),
-        "held plugin call settled before entering its handler",
-      ),
+    await entered.waitBefore(
+      held.then((result) => {
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+      }),
+      "held plugin call settled before entering its handler",
       signal,
     );
     let reloadSettled = false;
@@ -150,16 +150,11 @@ it("reports plugin reload status and serves metadata throughout an admitted call
       reloadSettled = true;
       return result;
     });
-    await withinTest(
-      awaitGateBeforeSettlement(
-        draining.promise,
-        reloading.then((result) => {
-          throw new Error(
-            `plugins.reload settled before entering drain: ${JSON.stringify(result)}`,
-          );
-        }),
-        "plugin reload settled before entering drain",
-      ),
+    await draining.waitBefore(
+      reloading.then((result) => {
+        throw new Error(`plugins.reload settled before entering drain: ${JSON.stringify(result)}`);
+      }),
+      "plugin reload settled before entering drain",
       signal,
     );
     expect(await readReloadStatus()).toMatchObject({
@@ -169,6 +164,7 @@ it("reports plugin reload status and serves metadata throughout an admitted call
       reason: expect.stringContaining("New agent runs wait"),
     });
     expect(instance.acceptingCalls).toBe(false);
+    await expectReady();
     const during = await withinTest(reads(), signal);
     expect(reloadSettled).toBe(false);
     expect(getActivePluginRegistry()).toBe(registry);
@@ -181,6 +177,7 @@ it("reports plugin reload status and serves metadata throughout an admitted call
     expect(getActivePluginRegistry()).toBe(registry);
     expect(instance.acceptingCalls).toBe(true);
     expect(await readReloadStatus()).toBeUndefined();
+    await expectReady();
     const after = await reads();
     expect(after).toEqual(before);
     release.resolve();

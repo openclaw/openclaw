@@ -23,12 +23,11 @@ type TerminationChild = Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "
 
 export function createCommandTerminationController(params: {
   child: TerminationChild;
-  /** Remote process identity arrives before a pending termination can target its tree. */
   spawned?: Promise<number | null | void>;
   cancelController: AbortController;
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
-  processTree?: { mode: "graceful" } | { mode: "force" };
+  processTree?: { mode: "graceful" } | { mode: "force" } | { mode: "attached" };
   killGraceMs: number;
   killSignal?: NodeJS.Signals | number;
   isChildExited: () => boolean;
@@ -72,16 +71,13 @@ export function createCommandTerminationController(params: {
           timeout: WINDOWS_TASKKILL_TIMEOUT_MS,
         }),
       );
-    } catch {
-      // Best-effort Windows cleanup still joins every attempted helper.
-    }
+    } catch {}
   };
   const startWindowsTermination = (childPid: number, graceful: boolean): void => {
     const taskkills: Promise<unknown>[] = [];
     windowsTerminationPromise = (async () => {
       if (graceful) {
         taskkills.push(spawnTaskkill(["/PID", String(childPid), "/T"]));
-        // Awaited cleanup stays live after both the child and taskkill handles close.
         await sleep(params.killGraceMs);
         if (isDirectChildAlive()) {
           taskkills.push(spawnTaskkill(["/PID", String(childPid), "/T", "/F"]));
@@ -89,8 +85,6 @@ export function createCommandTerminationController(params: {
       } else {
         taskkills.push(spawnTaskkill(["/PID", String(childPid), "/T", "/F"]));
       }
-      // Failed helpers still join here before root cancellation; a sibling taskkill
-      // may still be enumerating descendants through that live PID.
       await Promise.allSettled(taskkills);
       if (!params.isCommandSettled()) {
         params.cancelController.abort();
@@ -101,7 +95,6 @@ export function createCommandTerminationController(params: {
   const terminate = (): boolean => {
     if (awaitingSpawn) {
       terminateWhenSpawned = true;
-      // The live direct handle still authorizes graceful cancellation during birth preparation.
       if (params.child.pid === undefined || !isDirectChildAlive()) {
         return false;
       }
@@ -109,13 +102,34 @@ export function createCommandTerminationController(params: {
     const childPid = params.child.pid;
     const directChildAlive = isDirectChildAlive();
     if (process.platform === "win32" && !directChildAlive) {
-      // taskkill /T requires a live root PID. Retrying a dead, reusable PID can
-      // target an unrelated tree; stronger ownership requires a spawn-time Job Object.
       return false;
     }
     if (params.processTree && typeof childPid === "number") {
       if (process.platform === "win32") {
         startWindowsTermination(childPid, params.processTree.mode !== "force");
+        return true;
+      }
+      if (params.processTree.mode === "attached") {
+        if (processTreeSettlement) {
+          return true;
+        }
+        const tree = directChildAlive
+          ? terminateProcessTree(childPid, { detached: false, graceMs: params.killGraceMs })
+          : undefined;
+        if (!tree) {
+          return false;
+        }
+        const graceEnd = performance.now() + params.killGraceMs;
+        processTreeSettlement = (async () => {
+          while (!tree.exited()) {
+            if (performance.now() >= graceEnd + COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS) {
+              cleanup = "uncertain";
+              return;
+            }
+            await sleep(25);
+          }
+          cleanup = performance.now() < graceEnd ? "cooperative" : "forced";
+        })();
         return true;
       }
       const force =
@@ -148,7 +162,6 @@ export function createCommandTerminationController(params: {
         cleanup = "forced";
         terminateProcessTree(childPid, { force: true, detached: true });
         scheduleAdoptedChildZombieReapAfterExit(params.child, true);
-        // Signal delivery is not exit. Observe only this group; never re-signal a retired PID.
         cleanup =
           (await waitForCommandProcessGroupExit(childPid, async () => {
             const current = await readCommandProcessStartTime(childPid);
@@ -157,7 +170,6 @@ export function createCommandTerminationController(params: {
             ? "forced"
             : "uncertain";
       };
-      // Kernel absence remains an immediate result; denied probes are joined below.
       if (!directChildAlive && isProcessGroupGoneByKernel(childPid)) {
         return false;
       }
@@ -178,7 +190,6 @@ export function createCommandTerminationController(params: {
             cleanup = "uncertain";
             return;
           }
-          // Keep the final identity check adjacent to delivery after async observation.
           if (isProcessGroupGoneByKernel(childPid)) {
             return;
           }
@@ -234,14 +245,13 @@ export function createCommandTerminationController(params: {
     if (!abortDeferred) {
       params.cancelController.abort();
     } else {
-      // Async tree observation can confirm absence after cancellation deferred its abort.
       void settle().then(
         () => {
           if (!params.isCommandSettled()) {
             params.cancelController.abort();
           }
         },
-        () => {}, // The caller retains the settlement failure.
+        () => {},
       );
     }
   };
@@ -254,7 +264,6 @@ export function createCommandTerminationController(params: {
         originalStart = observed instanceof Promise ? await observed : observed;
         awaitingSpawn = false;
         if (terminateWhenSpawned) {
-          // The runner owns cancellation; an ordinary early exit only requests tree settlement.
           terminate();
         }
       },
