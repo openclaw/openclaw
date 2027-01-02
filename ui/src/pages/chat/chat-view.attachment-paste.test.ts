@@ -88,14 +88,19 @@ function deferFileReaders() {
   return readers;
 }
 
-function attachFile(container: Element, file: File, entry: "clipboard" | "file picker" | "drop") {
+function attachFile(
+  container: Element,
+  file: File,
+  entry: "clipboard" | "file picker" | "drop",
+  clipboardText = "",
+) {
   if (entry === "clipboard") {
     const paste = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(paste, "clipboardData", {
       value: {
         files: [file],
-        items: [{ type: file.type, getAsFile: () => file }],
-        getData: () => "",
+        items: [{ kind: "file", type: file.type, getAsFile: () => file }],
+        getData: (type: string) => (type === "text/plain" ? clipboardText : ""),
       },
     });
     getComposerTextarea(container).dispatchEvent(paste);
@@ -114,6 +119,32 @@ function attachFile(container: Element, file: File, entry: "clipboard" | "file p
 }
 
 describe("chat attachment paste", () => {
+  it("stages a pasted PDF and leaves its filename out of the draft", async () => {
+    const onAttachmentsChange = vi.fn();
+    const container = renderChatView({ onAttachmentsChange });
+    const textarea = getComposerTextarea(container);
+    const file = new File(["%PDF-1.4\n"], "report.pdf", { type: "application/pdf" });
+    textarea.focus();
+
+    attachFile(container, file, "clipboard", file.name);
+
+    await waitForFast(() => {
+      expect({
+        draft: textarea.value,
+        attachments: onAttachmentsChange.mock.lastCall?.[0] ?? [],
+      }).toEqual({
+        draft: "",
+        attachments: [
+          expect.objectContaining({
+            fileName: file.name,
+            mimeType: file.type,
+            sizeBytes: file.size,
+          }),
+        ],
+      });
+    });
+  });
+
   it("removes upload controls and rejects file paste/drop while preserving plain text paste", async () => {
     const uploadConfig = createApplicationConfigCapability({ resourceBasePath: "" });
     const onAttachmentsChange = vi.fn();
