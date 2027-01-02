@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
@@ -24,8 +23,8 @@ import {
 } from "../shared/pid-alive.js";
 import { sleep } from "../utils.js";
 import {
+  canParkCurrentLaunchAgent,
   isCurrentProcessInsideLaunchdService,
-  readEnclosingLaunchdServicePid,
 } from "./launchd-current-service.js";
 import {
   execLaunchctl,
@@ -356,15 +355,10 @@ export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
   const serviceEnv = process.env as GatewayServiceEnv;
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(serviceEnv);
-  const servicePid = await readEnclosingLaunchdServicePid(label);
-  if (servicePid === undefined) {
-    return false;
-  }
-  const ownPid = process.env.OPENCLAW_LAUNCHER_IPC === "1" ? process.ppid : process.pid;
-  if (servicePid !== ownPid && !normalizeOptionalString(process.env.OPENCLAW_WRAPPER)) {
-    return false;
-  }
   const serviceTarget = `${domain}/${label}`;
+  if (!(await canParkCurrentLaunchAgent(serviceTarget))) {
+    return false;
+  }
   const disable = await execLaunchctl(["disable", serviceTarget]);
   if (disable.code !== 0) {
     throw new Error(

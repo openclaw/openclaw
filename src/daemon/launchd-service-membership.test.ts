@@ -464,20 +464,47 @@ describe("launchd process ancestry guards", () => {
     },
   );
 
-  it.each([
-    ["the job itself", process.pid, {}],
-    ["the launcher's Gateway", process.ppid, { OPENCLAW_LAUNCHER_IPC: "1" }],
-    ["started by the service's wrapper", 4242, { OPENCLAW_WRAPPER: "/tmp/wrapper" }],
-  ] as const)("parks its own service when it is %s", async (_process, pid, extra) => {
-    state.printOutput = ["state = running", `pid = ${pid}`].join("\n");
-    getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, pid]));
-
-    using _ = vi.spyOn(process, "env", "get").mockReturnValue({ ...ENV, ...extra });
+  it("parks the job itself without a plist", async () => {
+    state.printOutput = ["state = running", `pid = ${process.pid}`].join("\n");
+    getSelfAndAncestorPidsSync.mockReturnValue(new Set([process.pid]));
+    using _ = vi.spyOn(process, "env", "get").mockReturnValue(ENV);
     await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(true);
-
     expectServiceCalls("print", "disable");
-    expect(park).toHaveBeenCalledWith({ env: { ...ENV, ...extra }, waitForPid: process.pid });
+    expect(park).toHaveBeenCalledWith({ env: ENV, waitForPid: process.pid });
   });
+
+  it.each([
+    ["different state dir", { ...ENV, OPENCLAW_STATE_DIR: "/tmp/scratch-gateway" }],
+    [
+      "different config path",
+      { ...ENV, OPENCLAW_CONFIG_PATH: "/tmp/scratch-gateway/openclaw.json" },
+    ],
+    [
+      "different HOME",
+      { HOME: "/tmp/scratch-home", OPENCLAW_STATE_DIR: "/tmp/scratch-home/.openclaw" },
+    ],
+    ["matching settings", ENV],
+    ["inherited wrapper", { ...ENV, OPENCLAW_WRAPPER: "/tmp/wrapper" }],
+    ["inherited launcher marker", { ...ENV, OPENCLAW_LAUNCHER_IPC: "1" }],
+  ] as const)(
+    "refuses to park a parent LaunchAgent from a descendant (%s)",
+    async (_case, descendantEnv) => {
+      getSelfAndAncestorPidsSync.mockReturnValue(new Set([...launchdCallerPids, 4242]));
+      setGatewayPlist([
+        "/usr/local/bin/node",
+        "/opt/openclaw/dist/index.js",
+        "gateway",
+        "--port",
+        "18789",
+      ]);
+
+      using _ = vi.spyOn(process, "env", "get").mockReturnValue(descendantEnv);
+      await expect(parkCurrentLaunchAgentForMaintenance()).resolves.toBe(false);
+
+      expectServiceCalls("print");
+      expect(park).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["install", "uninstall"] as const)(
     "refuses %s without env markers with a Gateway ancestor",

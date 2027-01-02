@@ -8,6 +8,10 @@ import {
   packageReleasePrefixOfRoot,
   readPackageReleaseSlotSync,
 } from "./package-release-slot-path.js";
+import {
+  runtimeProcessExternalPackageEntrypoints,
+  runtimeProcessGatewayEntrypointNames,
+} from "./runtime-process-manifest.js";
 
 const GIT_RELEASE_DIR = "git-install";
 
@@ -147,11 +151,16 @@ export function resolveGitReleaseEntrypointForForwardingTree(
   checkDeadline?: () => void,
 ): string | null {
   const resolved = path.resolve(entrypoint);
+  const dir = path.dirname(resolved);
+  const entry = path.basename(resolved);
   const tree =
-    path.basename(resolved) === "openclaw.mjs"
-      ? path.dirname(resolved)
-      : path.basename(resolved) === "index.js" && path.basename(path.dirname(resolved)) === "dist"
-        ? path.dirname(path.dirname(resolved))
+    entry === runtimeProcessExternalPackageEntrypoints.cliLauncher
+      ? dir
+      : runtimeProcessGatewayEntrypointNames.some(
+            (key) =>
+              runtimeProcessExternalPackageEntrypoints[key] === `${path.basename(dir)}/${entry}`,
+          )
+        ? path.dirname(dir)
         : null;
   if (!tree) {
     return null;

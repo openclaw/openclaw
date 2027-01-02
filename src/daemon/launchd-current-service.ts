@@ -1,6 +1,14 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { getSelfAndAncestorPidsSync } from "../infra/restart-stale-pids.js";
-import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
+import { getCliParentPid } from "../../cli-parent-lifetime.mjs";
+import {
+  getSelfAndAncestorPidsSync,
+  inspectSelfAndAncestorPidsSync,
+} from "../infra/restart-stale-pids.js";
+import {
+  probeLaunchAgentState,
+  readLoadedLaunchAgentState,
+  resolveLaunchAgentGuiDomain,
+} from "./launchd-runtime.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
 import {
   inspectServiceProcessMembershipSync,
@@ -49,4 +57,54 @@ export async function readEnclosingLaunchdServicePid(label: string): Promise<num
     throw new ServiceInspectionError("service-membership-unverified");
   }
   return undefined;
+}
+
+export async function canParkCurrentLaunchAgent(serviceTarget: string): Promise<boolean> {
+  const probe = await probeLaunchAgentState(serviceTarget);
+  if (probe.state === "unknown" || (probe.state === "running" && !probe.runtime.pid)) {
+    throw new ServiceInspectionError("service-membership-unverified");
+  }
+  if (probe.state !== "running" || !probe.runtime.pid || probe.runtime.pid <= 1) {
+    return false;
+  }
+  const pid = probe.runtime.pid;
+  if (pid === process.pid) {
+    return true;
+  }
+  const parent = process.ppid;
+  const respawned = getCliParentPid() === parent;
+  if (respawned && pid === parent) {
+    return true;
+  }
+  const wrapper = normalizeOptionalString(process.env.OPENCLAW_WRAPPER);
+  const launcherIpc = process.env.OPENCLAW_LAUNCHER_IPC === "1";
+  if (!launcherIpc && wrapper && pid === parent) {
+    const loaded = await readLoadedLaunchAgentState(process.env);
+    return (
+      loaded.launchAgent?.target === serviceTarget &&
+      loaded.runtime?.pid === pid &&
+      loaded.command?.programArguments[0] === wrapper &&
+      loaded.command.environment?.OPENCLAW_WRAPPER === wrapper &&
+      process.ppid === parent
+    );
+  }
+  if (!launcherIpc || !process.connected || !process.send) {
+    return false;
+  }
+
+  if (pid !== parent) {
+    if (!respawned || parent <= 1) {
+      return false;
+    }
+    const { complete, pids } = inspectSelfAndAncestorPidsSync(undefined, {
+      requireVerifiedParent: true,
+      throughPid: pid,
+    });
+    const [, relay, launcher] = pids;
+    if (!complete || relay !== parent || launcher !== pid) {
+      return false;
+    }
+  }
+  const { canParkReleaseLauncher } = await import("./launchd-maintenance.js");
+  return canParkReleaseLauncher(serviceTarget, pid, parent);
 }
