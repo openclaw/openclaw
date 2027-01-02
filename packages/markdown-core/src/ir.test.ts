@@ -170,6 +170,22 @@ it("retains zero-length blockquote ownership", () => {
   expect(sliceMarkdownIR(withText, 0, withText.text.length).blocks).toBeUndefined();
 });
 
+it("keeps option numbers across gaps in a loose ordered list", () => {
+  const source = "1. Who?\n\n2. Photo ok?\n\n27. Yes\n28. No";
+  const ir = markdownToIR(source);
+  expect(ir.text).toBe("1. Who?\n\n2. Photo ok?\n\n27. Yes\n\n28. No");
+  expect(
+    ir.listItems?.map(({ listMarker }) => ir.text.slice(listMarker?.start, listMarker?.end)),
+  ).toEqual(["1. ", "2. ", "27. ", "28. "]);
+});
+
+it("continues automatic numbering after a jump without changing the parent list", () => {
+  const source = "1. Parent\n   1. First\n   9. Ninth\n   1. Next\n1. Another";
+  expect(markdownToIR(source).text).toBe(
+    "1. Parent\n  1. First\n  9. Ninth\n  10. Next\n2. Another",
+  );
+});
+
 it("retains CommonMark content indentation after wide marker padding", () => {
   const source = "-     code";
   const item = markdownToIR(source).listItems?.[0];

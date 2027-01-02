@@ -86,6 +86,23 @@ describe("markdownToTelegramRichBlocks", () => {
     expect(rendered.plainText).toBe("• [ ] todo\n• [x] done");
   });
 
+  it("keeps skipped option numbers with their labels in native lists and text fallbacks", () => {
+    const source = "1. Start\n27. **Yes**\n28. No";
+    const rendered = markdownToTelegramRichBlocks(source);
+    expect(rendered.blocks).toEqual([
+      {
+        type: "list",
+        items: [
+          { type: "1", value: 1, blocks: [paragraph("Start")] },
+          { type: "1", value: 27, blocks: [paragraph({ type: "bold", text: "Yes" })] },
+          { type: "1", value: 28, blocks: [paragraph("No")] },
+        ],
+      },
+    ]);
+    expect(rendered.plainText).toBe("1. Start\n27. Yes\n28. No");
+    expect(markdownToTelegramHtml(source)).toBe("1. Start\n27. <b>Yes</b>\n28. No");
+  });
+
   it("keeps the classic sendMessage list path byte-identical", () => {
     expect(markdownToTelegramHtml("- [ ] todo\n- [x] done\n\n4. fourth\n5. fifth")).toBe(
       "• [ ] todo\n• [x] done\n\n4. fourth\n5. fifth",
@@ -498,11 +515,14 @@ describe("rich message plan wiring", () => {
     expectBudget(pageBlocks(pages), "nesting", 15);
   });
 
-  it("preserves ordinary ordered lists across recursive block chunks", () => {
-    const text = Array.from({ length: 250 }, (_, index) => `${index + 1}. item ${index + 1}`).join(
-      "\n",
+  it.each([
+    ["consecutive", 0],
+    ["nonconsecutive", 1000],
+  ] as const)("preserves %s list numbers across recursive block chunks", (_, gap) => {
+    const numbers = Array.from({ length: 250 }, (_, index) =>
+      index < 125 ? index + 1 : index + 1 + gap,
     );
-
+    const text = numbers.map((number) => `${number}. item ${number}`).join("\n");
     const chunks = pagesFor(text);
     const lists = chunks
       .flatMap((chunk) => chunk.richMessage?.blocks ?? [])
@@ -510,9 +530,7 @@ describe("rich message plan wiring", () => {
 
     expect(chunks.length).toBeGreaterThan(1);
     expectBudget(pageBlocks(chunks), "blocks", 500);
-    expect(lists.flatMap((list) => list.items).map((item) => item.value)).toEqual(
-      Array.from({ length: 250 }, (_, index) => index + 1),
-    );
+    expect(lists.flatMap((list) => list.items).map((item) => item.value)).toEqual(numbers);
     expect(chunks.flatMap((chunk) => chunk.degradationReasons ?? [])).toEqual([]);
   });
 

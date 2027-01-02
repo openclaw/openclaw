@@ -599,6 +599,7 @@ function appendNestedListSeparator(state: RenderState) {
 
 function appendListPrefix(
   state: RenderState,
+  token: MarkdownToken,
   isTask: boolean,
 ): MarkdownListItemWithMetadata | undefined {
   const stack = state.env.listStack;
@@ -606,7 +607,9 @@ function appendListPrefix(
   if (!top) {
     return undefined;
   }
-  top.index += 1;
+  if (top.type === "ordered") {
+    top.index = Math.max(top.index + 1, Number(token.info ?? 0));
+  }
   const itemStart = state.text.length;
   const indent = "  ".repeat(Math.max(0, stack.length - 1));
   const prefix = top.type === "ordered" ? `${top.index}. ` : "• ";
@@ -1050,7 +1053,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         const leadingInline =
           tokens[tokenIndex + 1]?.type === "paragraph_open" ? tokens[tokenIndex + 2] : undefined;
         const isTask = leadingInline?.type === "inline" && leadingInline.taskListMarker === true;
-        const item = appendListPrefix(state, isTask);
+        const item = appendListPrefix(state, token, isTask);
         if (item) {
           recordListSourceMetadata(state, item, token);
           state.openListItems.push(item);
