@@ -1,7 +1,6 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
-import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
@@ -17,27 +16,16 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatTimeMs } from "../../lib/format.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import {
-  ModelProviderIcon,
-  useProviderDisplayLabel,
-} from "../../lib/reactive/provider-presentation.tsx";
 import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
 import type { JSX } from "../../types/solid-elements.js";
-import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
+import "../../styles/model-providers.css";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import { DefaultModels } from "./default-models-view.tsx";
-import { HowToStart, type HowToStartAnswer } from "./how-to-start.tsx";
-import { ProviderCatalog } from "./provider-catalog.tsx";
-import {
-  ApiKeyInput,
-  configMutationDisabled,
-  createKeyReplacement,
-  ProviderRow,
-  UnconnectedProviderRow,
-} from "./provider-row.tsx";
+import { HowToStart } from "./how-to-start.tsx";
+import type { ModelProviderLogin } from "./login-controller.ts";
+import { configMutationDisabled, ProviderRow, UnconnectedProviderRow } from "./provider-row.tsx";
 import {
   hasVerifiedProvider,
   isProviderUsable,
@@ -49,117 +37,48 @@ import type { ModelProvidersViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerSettingsEnglish);
 registerRouteSubtitlesEnglish();
 
-function AddProvider(props: ModelProvidersViewProps) {
-  const displayLabel = useProviderDisplayLabel();
-  const busy = () => Boolean(props.busy.add);
-  const disabled = () => configMutationDisabled(props) || busy();
-  const replacement = createKeyReplacement(
-    props,
-    () => (props.addProviderOpen && !props.addStartChat ? props.addProviderId : ""),
-    () => props.addProviderProfileId,
-  );
-  const provider = () =>
-    props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
-  const description = () => {
-    const label = replacement.label();
-    const shared = replacement.shared();
-    const agent = props.credentialAgentLabel;
-    if (props.addStartChat || replacement.needsChoice() || shared === undefined) {
-      return label ?? t("modelProviders.credentials.label", { agent });
-    }
-    const scope = shared
-      ? t("modelProviders.apiKey.shared")
-      : t("modelProviders.apiKey.agentOnly", { agent });
-    return label ? `${label} · ${scope}` : scope;
-  };
+export function ModelProviderAccountRecovery(props: { controller: ModelProviderLogin }) {
+  const recovery = createMemo(() => props.controller.recoveryView());
   return (
-    <Show when={props.addProviderOpen}>
-      <openclaw-modal-dialog
-        label={t(
-          props.addProviderProfileId
-            ? "modelProviders.apiKey.replaceNamed"
-            : "modelProviders.add.title",
-        )}
-        onModal-cancel={(event: Event) => {
-          event.preventDefault();
-          if (!busy()) {
-            props.onAddProviderToggle();
-          }
-        }}
-      >
-        <div class="oc-dialog model-setup-wizard" data-models-key-dialog>
-          <div class="oc-dialog__header">
-            <h2 class="oc-dialog__title">
-              <ModelProviderIcon provider={props.addProviderId} class="model-providers__icon" />{" "}
-              {provider()?.displayName ?? displayLabel(props.addProviderId)}
-            </h2>
-            <IconButton
-              size={28}
-              class="oc-dialog__close"
-              icon="x"
-              label={t("common.close")}
-              tooltip={false}
-              disabled={busy()}
-              onClick={() => props.onAddProviderToggle()}
-            />
-            <div class="oc-dialog__description">
-              <p>{description()}</p>
-            </div>
-          </div>
-          <div class="oc-dialog__body model-setup-wizard__body">
-            <Show when={!props.addStartChat}>
-              {replacement.picker(disabled())}
-              <ApiKeyInput
-                value={props.addProviderKey}
-                disabled={disabled()}
-                labelOnly
-                onInput={props.onAddProviderKeyChange}
-              />
-            </Show>
-            {renderMutationMessage(props.messages.add)}
-          </div>
-          <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
-            <button class="btn" disabled={busy()} onClick={() => props.onAddProviderToggle()}>
-              {t(props.addStartChat ? "common.close" : "common.cancel")}
-            </button>
-            <Show
-              when={props.addStartChat}
-              fallback={
-                <button
-                  class="btn primary"
-                  disabled={
-                    disabled() ||
-                    replacement.needsChoice() ||
-                    !props.addProviderId ||
-                    !props.addProviderKey.trim()
-                  }
-                  onClick={() => props.onAddProvider(props.modelRequired, replacement.profileId())}
-                >
-                  {props.busy["check:add"]
-                    ? t("modelProviders.apiKey.checking")
-                    : busy()
-                      ? t("modelProviders.saving")
-                      : t(
-                          replacement.label()
-                            ? "modelProviders.apiKey.replaceNamed"
-                            : "modelProviders.add.save",
-                        )}
-                </button>
-              }
-            >
-              {(model) => (
-                <button
-                  class="btn primary"
-                  disabled={busy()}
-                  onClick={() => props.onAddStartChat()}
-                >
-                  {t("modelProviders.login.startChat", { model: model().name })}
-                </button>
-              )}
-            </Show>
-          </openclaw-modal-actions>
-        </div>
-      </openclaw-modal-dialog>
+    <Show when={recovery()}>
+      {(current) => (
+        <InlineAlert tone="warning" role="status" data-models-account-recovery>
+          <p>{t("modelProviders.login.missingSelection", { model: current().model })}</p>
+          <button
+            class="btn"
+            data-models-recover-account
+            disabled={current().disabled}
+            onClick={() => current().onChoose()}
+          >
+            {t("modelProviders.login.chooseAccount")}
+          </button>
+        </InlineAlert>
+      )}
+    </Show>
+  );
+}
+
+export function ProviderInventoryError(
+  props: Pick<ModelProvidersViewProps, "error" | "refreshing" | "onRefresh"> & {
+    retryLabel?: string;
+  },
+) {
+  return (
+    <Show when={props.error}>
+      {(error) => (
+        <SettingsGroup>
+          {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
+          <button
+            type="button"
+            class="btn btn--sm"
+            aria-label={props.retryLabel}
+            disabled={props.refreshing}
+            onClick={() => props.onRefresh()}
+          >
+            {t("common.retry")}
+          </button>
+        </SettingsGroup>
+      )}
     </Show>
   );
 }
@@ -178,18 +97,6 @@ function renderProviderNoticeRow(text: string, detail?: string) {
 }
 
 export function ModelProviders(props: ModelProvidersViewProps) {
-  const connected = createMemo(() => {
-    const ids = new Set<string>();
-    for (const card of props.cards) {
-      if (!isProviderUsable(card) || providerSignInRejected(card)) {
-        continue;
-      }
-      for (const id of [card.id, ...card.credentialProviderIds]) {
-        ids.add(canonicalModelAuthProviderId(id));
-      }
-    }
-    return ids;
-  });
   const providerSetUp = () => props.cards.some(isProviderUsable);
   const first = createMemo<boolean | undefined>((previous) =>
     props.providerDetailsReady === false || props.loading ? previous : !providerSetUp(),
@@ -234,13 +141,11 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
-  const [startAnswer, setStartAnswer] = createSignal<HowToStartAnswer>();
-  let catalogSearch: HTMLInputElement | undefined;
   // A link to one provider or AI already found on this Gateway skips the question. Once asked, it
   // stays until a model is selected: a saved sign-in whose first reply failed is not a finished
   // setup, also after a reload.
   const canStartFree = () =>
-    props.freeProvider !== undefined && !props.providerQuery && !props.agentModelRef;
+    props.freeProvider !== undefined && !props.providerQuery && props.modelRequired;
   const unfinished = () =>
     first() === true ||
     (first() === false &&
@@ -260,7 +165,6 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     canStartFree() && !needsStart() && props.aiAlreadyFound === undefined && unfinished();
   const settingUp = () => first() === true || needsStart();
   const canAskHowToStart = () => needsStart() && !props.error;
-  const asksHowToStart = createMemo(() => canAskHowToStart() && startAnswer() === undefined);
   const connectDisabled = () =>
     configMutationDisabled(props) ||
     props.loginBusy ||
@@ -270,69 +174,25 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <HowToStart
       freeProvider={props.freeProvider?.label ?? ""}
       freeDisabled={connectDisabled()}
-      discoverDisabled={props.discoverDisabled}
-      onAnswer={(answer) => {
-        setStartAnswer(answer);
-        onSettled(() => catalogSearch?.focus({ preventScroll: true }));
-      }}
+      discoverDisabled={props.discoverDisabled || !props.canMutate}
+      onAnswer={(answer) => props.onBrowseProviders(answer)}
       onStartFree={() => props.onStartFree?.()}
-      onDiscover={() => props.onDiscover()}
+      onDiscover={() => props.onBrowseProviders("local")}
     />
   );
-  const listedAnswer = () => (needsStart() ? startAnswer() : undefined);
-  const catalogProviders = createMemo(() => {
-    const answer = listedAnswer();
-    return answer
-      ? props.catalogProviders.filter((provider) =>
-          answer === "api-key"
-            ? provider.apiKeyProviders.length > 0 ||
-              provider.choices.some((choice) => choice.kind === "secret")
-            : provider.choices.some((choice) => choice.kind !== "secret"),
-        )
-      : props.catalogProviders;
-  });
-  const catalog = () => (
-    <ProviderCatalog
-      providers={catalogProviders()}
-      connected={connected()}
-      first={settingUp()}
-      description={
-        listedAnswer() === "subscription"
-          ? t("modelProviders.start.subscriptionDescription")
-          : undefined
-      }
-      agentLabel={props.credentialAgentLabel}
-      disabled={connectDisabled()}
-      loading={props.loading}
-      providerQuery={props.providerQuery}
-      searchRef={(element) => {
-        catalogSearch = element;
-        props.catalogSearchRef(element);
-      }}
-      onConnect={props.onCatalogConnect}
-      onDiscover={props.onDiscover}
-      discoverDisabled={props.discoverDisabled}
-      onBack={
-        canAskHowToStart() && startAnswer() !== undefined
-          ? () => setStartAnswer(undefined)
-          : undefined
-      }
-    />
+  const startOptions = () => (
+    <>
+      <Show when={findingAi()}>
+        <div class="model-providers__loading">
+          <SettingsLoadingSkeleton rows={2} />
+        </div>
+      </Show>
+      <Show when={canAskHowToStart()}>{howToStart()}</Show>
+    </>
   );
   const providerDetails = () => (
     <>
-      <Show when={props.loading && first() === false}>
-        <SettingsLoadingSkeleton rows={2} />
-      </Show>
-      <Show
-        when={
-          !props.loading &&
-          (props.cards.length > 0 ||
-            props.error ||
-            props.providerUsageFailed ||
-            props.providerUsageStalled)
-        }
-      >
+      <Show when={!props.loading} fallback={<SettingsLoadingSkeleton rows={2} />}>
         <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
           <ProviderAccess {...props} />
         </div>
@@ -346,7 +206,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <>
       <SettingsPage carapace>
         {props.accountRecovery}
-        {props.firstRunSetup?.(findingAi)}
+        {props.firstRunSetup?.summary}
         <Show when={signedInNoModels()}>
           <InlineAlert tone="warning" role="status" data-model-readiness="no-models">
             {t("modelProviders.readiness.signedInNoModels")}
@@ -356,24 +216,16 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           {defaults()}
         </Show>
         <Show
-          when={first() !== undefined && !findingAi()}
+          when={first() !== undefined}
           fallback={
             <div class="model-providers__loading">
               <SettingsLoadingSkeleton rows={2} />
             </div>
           }
         >
-          <For
-            each={
-              asksHowToStart()
-                ? [howToStart]
-                : settingUp()
-                  ? [catalog, providerDetails]
-                  : [providerDetails, catalog]
-            }
-          >
-            {(renderSection) => renderSection()}
-          </For>
+          {props.firstRunSetup?.resultsBelow
+            ? [providerDetails(), startOptions()]
+            : [startOptions(), providerDetails()]}
           {props.providerUsageStalled ? (
             <InlineAlert tone="warning" role="status">
               {t("usage.providerUsage.stalled")}
@@ -381,7 +233,6 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           ) : undefined}
         </Show>
       </SettingsPage>
-      <AddProvider {...props} />
     </>
   );
 }
@@ -398,6 +249,9 @@ function ProviderAccess(props: ModelProvidersViewProps) {
       ),
     ),
   );
+  const filterable = createMemo<boolean>(
+    (shown) => shown === true || props.cards.length > 6 || Boolean(search()),
+  );
   const groups = createMemo(() => {
     const ranked = matchingCards().toSorted((a, b) => a.displayName.localeCompare(b.displayName));
     return {
@@ -413,9 +267,6 @@ function ProviderAccess(props: ModelProvidersViewProps) {
           time: formatTimeMs(props.updatedAt, { hour: "numeric", minute: "2-digit" }),
         })
       : undefined;
-  const filterable = createMemo<boolean>(
-    (shown) => shown === true || props.cards.length > 6 || Boolean(search()),
-  );
   return (
     <SettingsSection
       carapace
@@ -437,6 +288,19 @@ function ProviderAccess(props: ModelProvidersViewProps) {
             disabled={props.refreshing}
             onClick={() => props.onRefresh()}
           />
+          <button
+            type="button"
+            class="btn btn--sm primary"
+            data-models-add-provider
+            disabled={props.discoverDisabled}
+            onClick={() => props.onDiscover()}
+          >
+            {t(
+              props.canViewProfiles
+                ? "modelProviders.catalog.add"
+                : "modelProviders.catalog.browse",
+            )}
+          </button>
         </>
       }
     >
@@ -451,69 +315,65 @@ function ProviderAccess(props: ModelProvidersViewProps) {
           />
         </label>
       </Show>
-      <div class="model-providers__provider-list">
-        <Show when={props.error}>
-          {(error) => (
+      <Show
+        when={
+          props.cards.length > 0 ||
+          props.error ||
+          props.providerUsageFailed ||
+          props.providerUsageStalled
+        }
+      >
+        <div class="model-providers__provider-list">
+          <ProviderInventoryError {...props} />
+          {props.providerUsageFailed ? (
             <SettingsGroup>
-              {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
-              <button
-                type="button"
-                class="btn btn--sm"
-                disabled={props.refreshing}
-                onClick={() => props.onRefresh()}
-              >
-                {t("common.retry")}
-              </button>
+              {renderProviderNoticeRow(t("usage.providerUsage.unavailable"))}
             </SettingsGroup>
-          )}
-        </Show>
-        {props.providerUsageFailed ? (
-          <SettingsGroup>
-            {renderProviderNoticeRow(t("usage.providerUsage.unavailable"))}
-          </SettingsGroup>
-        ) : undefined}
-        <Show when={connected().length > 0}>
-          <SettingsGroup carapace>
-            <ul class="provider-list">
-              <For each={connected()} keyed={(card) => card.id}>
-                {(card) => (
-                  <ProviderRow
-                    {...props}
-                    card={card()}
-                    revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
-                  />
-                )}
-              </For>
-            </ul>
-          </SettingsGroup>
-        </Show>
-        <Show when={unconnected().length > 0}>
-          <section class="settings-section provider-list__section">
-            <h3 class="settings-section__heading">{t("modelProviders.row.notConnected")}</h3>
+          ) : undefined}
+          <Show when={connected().length > 0}>
             <SettingsGroup carapace>
-              <ul class="provider-list provider-list--quiet">
-                <For each={unconnected()} keyed={(card) => card.id}>
-                  {(card) => <UnconnectedProviderRow {...props} card={card()} />}
+              <ul class="provider-list">
+                <For each={connected()} keyed={(card) => card.id}>
+                  {(card) => (
+                    <ProviderRow
+                      {...props}
+                      card={card()}
+                      revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
+                    />
+                  )}
                 </For>
               </ul>
             </SettingsGroup>
-          </section>
-        </Show>
-        {props.cards.length > 0 && matchingCards().length === 0 ? (
-          <SettingsEmpty message={t("modelProviders.noMatches")} />
-        ) : undefined}
-      </div>
+          </Show>
+          <Show when={unconnected().length > 0}>
+            <section class="settings-section provider-list__section">
+              <h3 class="settings-section__heading">{t("modelProviders.row.notConnected")}</h3>
+              <SettingsGroup carapace>
+                <ul class="provider-list provider-list--quiet">
+                  <For each={unconnected()} keyed={(card) => card.id}>
+                    {(card) => <UnconnectedProviderRow {...props} card={card()} />}
+                  </For>
+                </ul>
+              </SettingsGroup>
+            </section>
+          </Show>
+          {props.cards.length > 0 && matchingCards().length === 0 ? (
+            <SettingsEmpty message={t("modelProviders.noMatches")} />
+          ) : undefined}
+        </div>
+      </Show>
     </SettingsSection>
   );
 }
 
 export function renderModelProvidersPageShell(props: {
+  firstRun?: boolean;
   body: JSX.Element;
   login: JSX.Element;
   loginMessage?: ModelProviderRowMessage;
 }): JSX.Element {
   return (
-    <ShellLayoutBoundary traits={{ settingsPage: true }}>
+    <ShellLayoutBoundary traits={{ settingsPage: true, modelProvidersFirstRun: props.firstRun }}>
       <SettingsPageHeader
         title={t("routeTitles.modelProviders")}
         subtitle={

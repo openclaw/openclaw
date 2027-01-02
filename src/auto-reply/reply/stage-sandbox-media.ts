@@ -43,9 +43,11 @@ import { allocateHostInputRoot, getMediaDir, saveMediaBuffer } from "../../media
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { CONFIG_DIR } from "../../utils.js";
+import { getGroupThreadTurn } from "../group-thread-context.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../templating.js";
 
 const SCP_STDERR_TAIL_CHARS = 16_384;
+const DOWNLOAD_ID = /(^input-|---)[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?=(?:\.[^.]*)?$)/iu;
 
 export type StageSandboxMediaResult = {
   staged: ReadonlyMap<number, string>;
@@ -209,6 +211,22 @@ async function stageSandboxMediaIntoWorkspace(
     return EMPTY_STAGE_RESULT;
   }
 
+  const messageId =
+    normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid);
+  const groupTurn = getGroupThreadTurn();
+  const reuseScope =
+    messageId && !remoteBridge && (sandbox || effectiveWorkspaceDir === workspaceDir)
+      ? [
+          sessionKey,
+          ctx.OriginatingChannel ?? channel,
+          ctx.AccountId,
+          ctx.OriginatingTo ?? ctx.To ?? ctx.From,
+          ctx.MessageThreadId,
+          ctx.SenderId ?? ctx.From,
+          messageId,
+          ...(groupTurn && groupTurn.round > 1 ? [groupTurn.messageId] : []),
+        ]
+      : undefined;
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
   const staged = new Map<number, string>();
   await using _ = {
@@ -256,26 +274,30 @@ async function stageSandboxMediaIntoWorkspace(
       console.warn(`Inbound media staging skipped for ${source}: source path is not allowed`);
       continue;
     }
-    const fileName = allocateStagedFileName(source, usedNames);
-    const relativeDest = path.posix.join(inputDirectory, fileName);
-    const dest = path.join(effectiveWorkspaceDir, relativeDest);
+    const fileName = reuseScope
+      ? reusableStagedFileName(source)
+      : allocateStagedFileName(source, usedNames);
+    const entryDirectory = reuseScope ? stagedInputDirectory(crypto.randomUUID()) : inputDirectory;
+    const relativeDest = path.posix.join(entryDirectory, fileName);
+    let stagedDest = relativeDest;
     let downloadedMediaUri: string | undefined;
     const stageSource = async (sourcePath: string) => {
       if (!remoteBridge) {
-        await runWorkspaceFilesystemOperation(
+        stagedDest = await runWorkspaceFilesystemOperation(
           {
             kind: "stage-input",
             dir: effectiveWorkspaceDir,
             sourcePath,
             destination: relativeDest,
-            prepareDirectory: stagingReady ? undefined : inputDirectory,
+            prepareDirectory: stagingReady ? undefined : entryDirectory,
+            reuseKey: reuseScope && JSON.stringify([...reuseScope, entry.index]),
             maxBytes: streamedStagingMaxBytes,
           },
           { filesystem, assertHost: assertCurrent },
           undefined,
           abortSignal,
         );
-        stagingReady = true;
+        stagingReady = !reuseScope;
         return;
       }
       {
@@ -418,7 +440,7 @@ async function stageSandboxMediaIntoWorkspace(
       continue;
     }
 
-    const stagedPath = sandbox ? relativeDest : dest;
+    const stagedPath = sandbox ? stagedDest : path.join(effectiveWorkspaceDir, stagedDest);
     staged.set(entry.index, stagedPath);
     const originalUrl = media[entry.index]?.url;
     const rewritesUrl = await isUrlAliasForStagedSource({
@@ -595,6 +617,12 @@ async function isAllowedSourcePath(params: {
     logVerbose(`Blocking attempt to stage media from outside media directory: ${params.source}`);
     return false;
   }
+}
+
+function reusableStagedFileName(source: string): string {
+  return stagedInputFileName(path.basename(source)).replace(DOWNLOAD_ID, (_, prefix: string) =>
+    prefix === "---" ? "" : `${prefix}attachment`,
+  );
 }
 
 function allocateStagedFileName(source: string, usedNames: Set<string>): string {

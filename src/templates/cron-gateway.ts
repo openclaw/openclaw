@@ -52,7 +52,11 @@ export function createTemplateCronGateway(
         creator = await captureCreator?.(normalized, config);
         await assertValidCronCreateDelivery(
           config,
-          { ...normalized, createdActor: creator?.createdActor },
+          {
+            ...normalized,
+            createdActor: creator?.createdActor,
+            sourceConversation: creator?.sourceConversation,
+          },
           cron.getDefaultAgentId(),
         );
         guard();

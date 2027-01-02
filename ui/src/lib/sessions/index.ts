@@ -639,6 +639,8 @@ export function createSessionCapability(
         parseAgentSessionKey(eventInfo?.key)?.agentId ??
         (typeof payload?.agentId === "string" ? payload.agentId : undefined),
       primarySnapshotApplied,
+      bindingsLoaded:
+        event.event === "sessions.changed" && payload?.reason === "cron-bindings-loaded",
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
       workingOwners:

@@ -144,14 +144,20 @@ export abstract class ChatPaneStateOwner {
   composerFloat: HTMLElement | null = null;
   private composerActivityLayout: ComposerActivityLayout | null = null;
   protected readonly onActivityPillsLayout = (layout: ComposerActivityLayout, detached = false) => {
-    if (detached && this.composerActivityLayout?.strip !== layout.strip) {
+    if (
+      this.inputRegion === "dock" ||
+      (detached && this.composerActivityLayout?.strip !== layout.strip)
+    ) {
       return;
     }
     this.composerActivityLayout = detached ? null : layout;
     this.syncComposerGeometry();
   };
+  private get hasFloatingComposer(): boolean {
+    return this.inputRegion === "dock" || this.usesMobileHost;
+  }
   private syncComposerGeometry(): void {
-    if (this.usesMobileHost) {
+    if (this.hasFloatingComposer) {
       this.transcript.syncViewportGeometry();
     }
   }
@@ -219,6 +225,12 @@ export abstract class ChatPaneStateOwner {
     this.chatState.addCleanup(
       this.context.overlays?.subscribe((snapshot) => {
         if (this.state) {
+          const queue = this.state.chatSessionApprovalQueue;
+          const settledId = snapshot.settledApprovalId;
+          if (queue?.some(({ id }) => id === settledId)) {
+            this.state.chatSessionApprovalQueue = queue.filter(({ id }) => id !== settledId);
+            chatRunPresentation(this.state).publish();
+          }
           this.reconcileWaitingApprovalSnapshot(snapshot.approvalQueue);
         }
       }) ?? (() => {}),
@@ -392,8 +404,7 @@ export abstract class ChatPaneStateOwner {
                 (item) =>
                   item.sendRunId === runId &&
                   item.sendAttempts === 0 &&
-                  item.sendState === "waiting-reconnect" &&
-                  !item.retryAbortedAttempt,
+                  item.sendState === "waiting-reconnect",
               ) === true,
           }
         : null,
@@ -521,8 +532,9 @@ export abstract class ChatPaneStateOwner {
   }
   readonly transcript = createChatTranscript(() => this.paneId, {
     geometryEventTarget: this.element,
-    getComposerFloat: () => (this.usesMobileHost ? this.composerFloat : null),
-    getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
+    getComposerFloat: () => (this.hasFloatingComposer ? this.composerFloat : null),
+    getComposerActivityLayout: () =>
+      this.inputRegion === "dock" ? "stack" : this.composerActivityLayout,
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),
     onRequestStart: () => this.requestHistoryStart(),

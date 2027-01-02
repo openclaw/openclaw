@@ -12,13 +12,16 @@ struct ChatSentMessageTests {
 
     private func transcript(
         _ rows: [String],
+        sessionKey: String = "main",
         live: [[String: Any]] = [],
-        activity: [OpenClawChatHistoryActivity] = []) async throws
+        activity: [OpenClawChatHistoryActivity] = [],
+        profileID: @escaping @MainActor () -> String? = { nil }) async throws
         -> (ChatTranscriptPresentation, OpenClawChatViewModel)
     {
         let model = OpenClawChatViewModel(
-            sessionKey: "main",
-            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+            sessionKey: sessionKey,
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots),
+            displayProfileID: profileID)
         let wire = try JSONDecoder().decode(
             [AnyCodable].self, from: Data("[\(([Self.user] + rows).joined(separator: ","))]".utf8))
         await model.replaceMessages(OpenClawChatViewModel.decodeMessages(wire, activity: activity))
@@ -108,7 +111,7 @@ struct ChatSentMessageTests {
             defer { model.detachTransport() }
             #expect(Self.sent(transcript) == [ChatSentMessage(
                 text: "Pick the toast fix", action: "sent", sessionKey: Self.target, label: nil, hasReply: false,
-                uncertainty: nil)])
+                error: nil, runID: nil)])
             #expect(transcript.rows.count == 3, "The question, the message and the answer; no empty work row")
             #expect(Self.tools(transcript).isEmpty)
         }
@@ -118,7 +121,9 @@ struct ChatSentMessageTests {
         (#"{"status":"queued"}"#, "queued"),
         (#"{"status":"started","retained":{"acceptance":"not_accepted"}}"#, "deferred"),
         (#"{"status":"timeout","sentBeforeError":true}"#, "replyTimedOut"),
-        (#"{"status":"unknown"}"#, "unconfirmed"),
+        (#"{"status":"accepted","targetDisposition":"steered"}"#, "queued"),
+        (#"{"status":"started"}"#, "queued"),
+        (#"{"status":"error","sentBeforeError":true}"#, "queued"),
     ])
     func `a message that may still arrive keeps its state`(receipt: String, action: String) async throws {
         let (transcript, model) = try await self.transcript(
@@ -128,13 +133,281 @@ struct ChatSentMessageTests {
         #expect(Self.tools(transcript).isEmpty)
     }
 
+    @Test func `a message that was not sent gives the reason without the advice for the agent`() async throws {
+        let receipt = #"{"status":"error","notSent":true,"error":"The chat is full.\n\nFor the agent"}"#
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: true), Self.answer])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(sent.error == "The chat is full.")
+        #expect(model.recipient(of: sent).sentTitle == "Message not sent")
+        #expect(Self.tools(transcript).isEmpty)
+    }
+
     @Test(arguments: ["timeout", "error"])
-    func `an unclear delivery gives the reason without the advice for the agent`(status: String) async throws {
+    func `a message whose reply failed gives the reason without the advice for the agent`(
+        status: String) async throws
+    {
         let receipt = #"{"status":"\#(status)","sentBeforeError":true,"error":"The run failed.\n\nFor the agent"}"#
         let (transcript, model) = try await self.transcript(
             [Self.call("s1"), Self.result("s1", receipt, failed: status == "error"), Self.answer])
         defer { model.detachTransport() }
-        #expect(Self.sent(transcript).map(\.uncertainty) == ["The run failed."])
+        #expect(Self.sent(transcript).map(model.error) == ["The run failed."])
+    }
+
+    @Test func `a message sent again elsewhere no longer counts as failed`() async throws {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: true), Self.answer])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(model.error(of: sent) == "The chat is full.")
+        for (state, title) in [("pending", "Queued message"), ("consumed", "Sent message")] {
+            let answer = #"{"inputReceipts":[{"runId":"r1","state":"pending","cancelled":true},"#
+                + #"{"runId":"r1:resend","state":"\#(state)"}]}"#
+            await model.settle(sent, sentAt: nil, access: OpenClawForwardedSessionAccess(
+                generation: 1, readSend: { _, _ in Data(answer.utf8) }, canRead: { _ in true }))
+            #expect(model.recipient(of: sent).sentTitle == title)
+            #expect(model.error(of: sent) == nil)
+        }
+    }
+
+    @Test(arguments: [
+        (#"{"inputReceipts":[{"runId":"r1","state":"pending"}],"sessionCreatedAt":1}"#, "Queued message"),
+        (#"{"inputReceipts":[{"runId":"r1","state":"consumed"}],"sessionCreatedAt":1}"#, "Sent message"),
+        (#"{"inputReceipts":[{"runId":"r1","state":"pending","cancelled":true}]}"#, "Message not sent"),
+        (#"{"inputReceipts":[],"sessionCreatedAt":null}"#, "Chat deleted"),
+        (#"{"inputReceipts":[],"sessionCreatedAt":1795640001500}"#, "Chat deleted"),
+        (#"{"inputReceipts":[{"runId":"r1","state":"consumed"}],"sessionCreatedAt":1795640001500}"#, "Sent message"),
+        (#"{"messages":[]}"#, "Queued message"),
+    ])
+    func `a queued message shows what became of it`(answer: String, title: String) async throws {
+        let (transcript, model) = try await self.transcript([
+            Self.call("s1"),
+            Self.result("s1", #"{"status":"accepted","targetDisposition":"steered","runId":"r1"}"#),
+            Self.answer,
+        ])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(model.recipient(of: sent).sentTitle == "Queued message")
+        var reads: [String] = []
+        let access = OpenClawForwardedSessionAccess(
+            generation: 1,
+            readSend: { key, runID in
+                reads.append("\(key) \(runID)")
+                return Data(answer.utf8)
+            },
+            canRead: { _ in true })
+        await model.settle(sent, sentAt: 1_795_640_001_000, access: access)
+        #expect(model.recipient(of: sent).sentTitle == title)
+        #expect((model.recipient(of: sent).link == nil) == (title == "Chat deleted"))
+        #expect(reads == ["\(Self.target) r1"])
+        await model.settle(sent, sentAt: 1_795_640_001_000, access: access)
+        #expect(reads.count == (["Queued message", "Message not sent"].contains(title) ? 2 : 1))
+    }
+
+    enum Resend: CaseIterable {
+        case delivered, unchecked, noChat, resentElsewhere, answerLost, refused, refusedUnchecked, gatewayRefused,
+             archived
+    }
+
+    @Test(arguments: Resend.allCases)
+    func `Send again checks the other chat and sends at most once`(_ kind: Resend) async throws {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: true), Self.answer])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        var reads = 0
+        var resent = false
+        var messages: [OpenClawSentMessageResender.Message] = []
+        var refresh: (() async -> Void)?
+        let access = OpenClawForwardedSessionAccess(
+            generation: 1,
+            readSend: { _, _ in
+                reads += 1
+                let read = reads
+                await Task.yield()
+                if kind == .unchecked, read == 2 { return nil }
+                if kind == .noChat, read == 2 { return Data(#"{"messages":[],"inputReceipts":[]}"#.utf8) }
+                if kind == .refusedUnchecked, read == 3 { return nil }
+                if kind == .resentElsewhere, read == 2 { resent = true }
+                let inputs = resent ? #"{"runId":"r1:resend","state":"pending"}"# : ""
+                return Data(#"{"inputReceipts":[\#(inputs)],"sessionId":"s9","sessionCreatedAt":1}"#.utf8)
+            },
+            resender: OpenClawSentMessageResender(isAllowed: { true }, send: {
+                messages.append($0)
+                if kind == .refused {
+                    await refresh?()
+                    #expect(!model.canResend(sent))
+                }
+                if kind == .archived || kind == .gatewayRefused {
+                    throw GatewayResponseError(
+                        method: "chat.send",
+                        code: "INVALID_REQUEST",
+                        message: kind == .gatewayRefused ? "The chat is full." :
+                            "Session \"agent:main:other\" is archived. Restore it before starting new work.",
+                        details: nil)
+                }
+                if kind != .refused, kind != .refusedUnchecked { resent = true }
+                if kind != .delivered { throw URLError(.timedOut) }
+            }),
+            canRead: { _ in true })
+        refresh = { await model.settle(sent, sentAt: 1_795_640_001_000, access: access) }
+        #expect(!model.canResend(sent))
+        await refresh?()
+        #expect(model.canResend(sent))
+        let taps = (0..<2).map { _ in
+            Task { await model.resend(sent, sentAt: 1_795_640_001_000, access: access) }
+        }
+        for tap in taps {
+            await tap.value
+        }
+
+        let isSent = ![.unchecked, .noChat, .resentElsewhere].contains(kind)
+        #expect(messages.map(\.runID) == (isSent ? ["r1:resend"] : []))
+        #expect(messages.allSatisfy {
+            $0.sessionKey == Self.target && $0.sessionID == "s9" && $0.text == "Pick the toast fix"
+        })
+        let isOpen = [.unchecked, .noChat, .refused, .refusedUnchecked, .gatewayRefused, .archived].contains(kind)
+        #expect(model.recipient(of: sent).sentTitle == (isOpen ? "Message not sent" : "Queued message"))
+        #expect(model.canResend(sent) == isOpen)
+        #expect((model.errorText != nil) == isOpen)
+        #expect((model.errorText == "Couldn’t send the message. Try again.")
+            == [.refused, .gatewayRefused].contains(kind))
+        #expect((model.errorText == "That chat is archived. Restore it, then send again.") == (kind == .archived))
+        guard isOpen else { return }
+        await model.resend(sent, sentAt: 1_795_640_001_000, access: access)
+        #expect(messages.map(\.runID) == Array(repeating: "r1:resend", count: isSent ? 2 : 1))
+    }
+
+    @Test func `Send again stays with the profile the card was read with`() async throws {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        var profile = "ada"
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: true), Self.answer], profileID: { profile })
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        var sends = 0
+        func access(_ generation: UInt64) -> OpenClawForwardedSessionAccess {
+            OpenClawForwardedSessionAccess(
+                generation: generation,
+                readSend: { _, _ in Data(#"{"inputReceipts":[],"sessionId":"s9","sessionCreatedAt":1}"#.utf8) },
+                resender: OpenClawSentMessageResender(isAllowed: { true }, send: { _ in sends += 1 }),
+                canRead: { _ in true })
+        }
+        await model.settle(sent, sentAt: nil, access: access(1))
+        #expect(model.canResend(sent))
+
+        profile = "grace"
+        await model.resend(sent, sentAt: nil, access: access(2))
+        #expect(sends == 0)
+        #expect(!model.canResend(sent))
+
+        profile = "ada"
+        await model.settle(sent, sentAt: nil, access: access(3))
+        #expect(model.canResend(sent))
+        await model.resend(sent, sentAt: nil, access: access(3))
+        #expect(sends == 1)
+    }
+
+    @Test(arguments: [
+        ("/new", true, #","sessionId":"s9","sessionCreatedAt":1"#),
+        ("Pick the toast fix", false, #","sessionId":"s9","sessionCreatedAt":1"#),
+        ("Pick the toast fix", true, ""),
+    ])
+    func `Send again is not offered for a command, without the right to send or for an unread chat`(
+        text: String, isAllowed: Bool, chat: String) async throws
+    {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        let (transcript, model) = try await self.transcript([
+            Self.call("s1", "sessions_send", #"{"sessionKey":"\#(Self.target)","message":"\#(text)"}"#),
+            Self.result("s1", receipt, failed: true), Self.answer,
+        ])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        await model.settle(sent, sentAt: nil, access: OpenClawForwardedSessionAccess(
+            generation: 1,
+            readSend: { _, _ in Data(#"{"inputReceipts":[]\#(chat)}"#.utf8) },
+            resender: OpenClawSentMessageResender(isAllowed: { isAllowed }, send: { _ in }),
+            canRead: { _ in true }))
+        #expect(!model.canResend(sent))
+    }
+
+    @Test(arguments: ["main", "research"])
+    func `a message to a main chat follows that chat under its full key`(agent: String) async throws {
+        let call = Self.call("s1", "sessions_send", #"{"sessionKey":"main","message":"Pick the toast fix"}"#)
+        let (transcript, model) = try await self.transcript([
+            call, Self.result("s1", #"{"status":"accepted","targetDisposition":"queued","runId":"r1"}"#), Self.answer,
+        ], sessionKey: "agent:\(agent):dashboard:1")
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(sent.sessionKey == "main")
+        #expect(model.isUnsettled(sent, changedKey: "agent:\(agent):main"))
+        #expect(!model.isUnsettled(sent, changedKey: "agent:other:main"))
+        #expect(!model.isUnsettled(sent, changedKey: Self.target))
+        var reads: [String] = []
+        await model.settle(sent, sentAt: nil, access: OpenClawForwardedSessionAccess(
+            generation: 1,
+            readSend: { key, _ in
+                reads.append(key)
+                return nil
+            },
+            canRead: { _ in true }))
+        #expect(reads == ["agent:\(agent):main"])
+    }
+
+    @Test func `a message accepted behind a busy chat is followed until it was read`() async throws {
+        let (transcript, model) = try await self.transcript([
+            Self.call("s1"),
+            Self.result("s1", #"{"status":"accepted","targetDisposition":"queued","runId":"r1"}"#),
+            Self.answer,
+        ])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(model.recipient(of: sent).sentTitle == "Sent message")
+        for (state, title) in [("pending", "Queued message"), ("consumed", "Sent message")] {
+            #expect(model.isUnsettled(sent))
+            let answer = #"{"inputReceipts":[{"runId":"r1","state":"\#(state)"}],"sessionCreatedAt":1}"#
+            await model.settle(sent, sentAt: 1_795_640_001_000, access: OpenClawForwardedSessionAccess(
+                generation: 1, readSend: { _, _ in Data(answer.utf8) }, canRead: { _ in true }))
+            #expect(model.recipient(of: sent).sentTitle == title)
+        }
+        #expect(!model.isUnsettled(sent))
+    }
+
+    private static func dispatchedLong(_ text: String) throws -> [String] {
+        let omitted = #""[Nested tool input omitted: exceeds display limit]""#
+        var rows = try Self.dispatched("s1", #"{"status":"accepted","sessionKey":"\#(Self.target)"}"#)
+        rows[0] = rows[0].replacingOccurrences(of: "Pick the toast fix", with: text)
+        rows[1] = rows[1].replacingOccurrences(of: Self.arguments, with: omitted)
+        #expect(rows[0].contains(text) && rows[1].contains(omitted))
+        return rows
+    }
+
+    @Test func `a message too long to save twice is shown in full`() async throws {
+        let text = String(repeating: "Long ", count: 2000) + "end"
+        let (transcript, model) = try await self.transcript(Self.dispatchedLong(text) + [Self.answer])
+        defer { model.detachTransport() }
+        #expect(Self.sent(transcript).map(\.text) == [text])
+        #expect(Self.sent(transcript).map(\.sessionKey) == [Self.target])
+        #expect(Self.tools(transcript).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func `long messages with the same call ID keep their own text`(hasSecondCall: Bool) async throws {
+        var second = try Self.dispatchedLong("Second message")
+        if !hasSecondCall { second.removeFirst() }
+        second = ([Self.user] + second + [Self.answer]).map {
+            $0.replacingOccurrences(of: Self.run, with: "run-second")
+                .replacingOccurrences(of: #""id":"ask""#, with: #""id":"ask-second""#)
+                .replacingOccurrences(of: #""id":"answer""#, with: #""id":"answer-second""#)
+                .replacingOccurrences(of: #""id":"s1-"#, with: #""id":"s1-second-"#)
+        }
+        let (transcript, model) = try await self.transcript(
+            Self.dispatchedLong("First message") + [Self.answer] + second)
+        defer { model.detachTransport() }
+        #expect(Self.sent(transcript).map(\.text) == ["First message"] + (hasSecondCall ? ["Second message"] : []))
     }
 
     @Test func `a message sent beside a repeated failure stays`() async throws {
@@ -220,5 +493,43 @@ struct ChatSentMessageTests {
         let source = try model.recipient(of: #require(Self.sent(transcript).first))
         #expect(source.sentTitle == "Sent message to Toasts board")
         #expect(source.link == OpenClawChatSessionLink.key(Self.target))
+    }
+
+    @Test(.timeLimit(
+        .minutes(1))) func `Send again does nothing once the account behind the card changed`() async throws
+    {
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, sendIndex in
+            guard sendIndex > 0, let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: "{}")))
+        })
+        let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        let gatewayID = "manual|send-again-\(UUID().uuidString)|1"
+        app.connectedGatewayID = gatewayID
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
+        try await app.operatorSession.connect(
+            url: #require(URL(string: "ws://send-again.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        let message = OpenClawSentMessageResender.Message(
+            sessionKey: Self.target, sessionID: "s9", text: "Pick the toast fix", runID: "r1:resend")
+        let resender = app.sentMessageResender
+        let before = socket.snapshotSendCount()
+        try await resender.send(message)
+        #expect(socket.snapshotSendCount() == before + 1)
+
+        app.apply(.dropped, to: .operator, route: nil)
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        let changed = socket.snapshotSendCount()
+        await #expect(throws: URLError.self) { try await resender.send(message) }
+        #expect(await resender.isAllowed() == false)
+        #expect(socket.snapshotSendCount() == changed)
+        await app.operatorSession.disconnect()
     }
 }

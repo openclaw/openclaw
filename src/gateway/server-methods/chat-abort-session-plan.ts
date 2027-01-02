@@ -6,16 +6,19 @@ import { captureExecRequestCancellation } from "../../agents/bash-process-contro
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
+import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
+  getExistingSessionControllerMailbox,
   isSessionControllerSourceQueued,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import {
+  getRpcSourceIdentity,
   isRpcSourceQueued,
   isRpcSourceRegistered,
   saveQueuedAgentStops,
@@ -39,11 +42,14 @@ import {
   isExplicitRunStopSource,
   notifySessionRunStopped,
 } from "../../sessions/session-run-stopped.js";
+import { isRequestedChatStop } from "../chat-abort-diagnostics.js";
 import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
+  waitForUserStopPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
+import { SENDER_WITHOUT_PROFILE } from "../queued-chat-input-admission.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
@@ -93,20 +99,6 @@ export function prepareChatSessionAbort(
         !(params.preserveSideRuns && identity.turnKind === "btw")));
   const includesUnboundActions =
     params.stopSource === "client-session" || params.stopSource === "channel-user";
-  const commands = captureExecRequestCancellation(
-    {
-      sessionKey: params.sessionKey,
-      sessionId:
-        params.requiredSessionId ??
-        (params.stopSource === "operator-revocation" ? params.sessionId : undefined),
-      agentId: params.agentId,
-    },
-    (identity) =>
-      (identity.sessionId !== undefined ||
-        params.sessionId === undefined ||
-        (includesUnboundActions && identity.sessionAction === true)) &&
-      acceptsRequest(identity),
-  );
   const waitingTurns = captureWaitingRestartTurns(
     {
       sessionKeys: isExplicitRunStopSource(params.stopSource) ? sessionKeys : [],
@@ -156,7 +148,6 @@ export function prepareChatSessionAbort(
     ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
   );
   const queuedPlan = selectAuthorizedRpcSourceRuns(keepQueued ? [] : queuedSources, authority);
-  const ownsQueue = !selectAuthorizedRpcSourceRuns(queuedSources, authority).hasUnauthorizedRuns;
   const {
     authorizedRuns,
     matchedRunIds: matchedActiveRunIds,
@@ -182,6 +173,33 @@ export function prepareChatSessionAbort(
     hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
   const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
+  const commands = captureExecRequestCancellation(
+    {
+      sessionKey: params.sessionKey,
+      sessionId:
+        params.requiredSessionId ??
+        (params.stopSource === "operator-revocation" ? params.sessionId : undefined),
+      agentId: params.agentId,
+    },
+    (identity) =>
+      (identity.sessionId !== undefined ||
+        params.sessionId === undefined ||
+        (includesUnboundActions && identity.sessionAction === true)) &&
+      acceptsRequest(identity) &&
+      !(
+        keepQueued &&
+        queuedSources.some(({ runId, entry }) => {
+          if (targetByInput.has(entry.input)) {
+            return false;
+          }
+          const queued = getRpcSourceIdentity(entry);
+          return (
+            matchesExecRequestTurn(identity, { runId, sessionId: queued.sessionId }) &&
+            queued.storePath === identity.storePath
+          );
+        })
+      ),
+  );
   const candidates = captureSessionControllerStop({
     targets,
     resolveGatewayContext,
@@ -197,28 +215,27 @@ export function prepareChatSessionAbort(
     ? []
     : candidates.operations.filter(operationInIncarnation);
   const rpcInputs = new Set(listRpcSourceEntries().map(([, entry]) => entry.input));
-  const refusedInputs = new Set(
-    candidateInputs.filter((input) => {
-      const adapter = input.sourceAdapter;
-      return (
-        !rpcInputs.has(input) &&
-        !adapter?.requester?.deviceId &&
-        !adapter?.requester?.connectionId &&
-        !(
-          params.includeProtectedRuns !== true &&
-          (adapter?.controlUiVisible === false ||
-            (params.preserveSideRuns && adapter?.turnKind === "btw"))
-        ) &&
-        !canRequesterAbortChatRun(
-          {
-            requester: adapter?.requester,
-            initiatingPersonalOperator: inputStartedBy(input, adapter),
-          },
-          requester,
-        )
-      );
-    }),
-  );
+  const refusesStop = (input: SessionControllerInput) => {
+    const adapter = input.sourceAdapter;
+    return (
+      !rpcInputs.has(input) &&
+      !adapter?.requester?.deviceId &&
+      !adapter?.requester?.connectionId &&
+      !(
+        params.includeProtectedRuns !== true &&
+        (adapter?.controlUiVisible === false ||
+          (params.preserveSideRuns && adapter?.turnKind === "btw"))
+      ) &&
+      !canRequesterAbortChatRun(
+        {
+          requester: adapter?.requester,
+          initiatingPersonalOperator: inputStartedBy(input, adapter),
+        },
+        requester,
+      )
+    );
+  };
+  const refusedInputs = new Set(candidateInputs.filter(refusesStop));
   const isBareOperation = (operation: ReplyOperation) =>
     !candidates.inputs.some((input) => input.claim?.operation === operation);
   const canStopOperation = (operation: ReplyOperation) =>
@@ -279,11 +296,12 @@ export function prepareChatSessionAbort(
   );
   const terminalWrites: Promise<unknown>[] = [];
   const persistSessionAbort = createSessionAbortPersistence({
+    chatRunState: params.context.chatRunState,
+    stopRequested: isRequestedChatStop(params.diagnosticReason),
     sessionKey: params.sessionKey,
     agentId: params.agentId,
     lifecycleRevision: session?.entry?.lifecycleRevision,
     lifecycleGeneration: getAgentEventLifecycleGeneration(),
-    startedAt: session?.entry?.startedAt,
     stopReason: params.stopReason,
     assertCurrent: params.assertCurrent,
   });
@@ -350,9 +368,49 @@ export function prepareChatSessionAbort(
         return result;
       }
     }
-    if (ownsQueue) {
+    const waitingSends = targets
+      .flatMap(
+        (target) => getExistingSessionControllerMailbox(target.sessionKey, target)?.entries ?? [],
+      )
+      .filter(
+        (input) =>
+          input.sentByChat &&
+          !rpcInputs.has(input) &&
+          isSessionControllerSourceQueued(input) &&
+          matchesGateway(input) &&
+          inIncarnation(input),
+      );
+    const waiting = [
+      ...queuedSources.flatMap(({ entry }) =>
+        entry.adapter.kind === "agent" && !entry.input.sentByChat ? [] : [entry.input],
+      ),
+      ...waitingSends,
+    ].filter((input) => !targetByInput.has(input));
+    const pausesOnlyFor =
+      requester.isAdmin || requester.sessionAuthority
+        ? undefined
+        : requester.personalAuthority?.profileId;
+    const held = waiting.filter((input) => {
+      const initiatingPersonalOperator = inputStartedBy(input);
+      return pausesOnlyFor && initiatingPersonalOperator
+        ? initiatingPersonalOperator.profileId === pausesOnlyFor
+        : canRequesterAbortChatRun(
+            { requester: input.sourceAdapter?.requester, initiatingPersonalOperator },
+            requester,
+          );
+    });
+    if (
+      pausesOnlyFor ||
+      (held.length === waiting.length && (held.length || canRequesterAbortChatRun({}, requester)))
+    ) {
+      const holdsSendersWithoutProfile =
+        canRequesterAbortChatRun({}, requester) &&
+        waiting.every((input) => inputStartedBy(input) || held.includes(input));
       params.onStopAuthorized?.(
-        queuedSources.flatMap(({ entry }) => (entry.adapter.kind === "agent" ? [] : [entry.input])),
+        held,
+        pausesOnlyFor
+          ? [pausesOnlyFor, ...(holdsSendersWithoutProfile ? [SENDER_WITHOUT_PROFILE] : [])]
+          : undefined,
       );
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
@@ -525,15 +583,18 @@ export function prepareChatSessionAbort(
       }
       params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
+      const explicitStop = isExplicitRunStopSource(params.stopSource);
       const [worker, terminal, exec, waiting] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
-          Promise.all([
-            ...terminalWrites,
-            ...capturedTargets
-              .filter(({ runId }) => abortedRunIds.has(runId))
-              .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
-          ]),
+          Promise.all(
+            [
+              ...terminalWrites,
+              ...capturedTargets
+                .filter(({ runId }) => abortedRunIds.has(runId))
+                .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
+            ].map((write) => (explicitStop ? waitForUserStopPersistence(write) : write)),
+          ),
           commands.settle(),
           waitingTurns.settle(),
         ]),

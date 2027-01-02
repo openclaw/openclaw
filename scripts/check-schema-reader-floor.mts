@@ -18,19 +18,18 @@ import { isRecord } from "./lib/record-shared.mjs";
 import {
   SCHEMA_READER_FLOOR_ALLOWLIST_FILES,
   SCHEMA_READER_FLOOR_ENGINE_FILES,
-  SCHEMA_READER_FLOOR_GUARD_FILES,
   SCHEMA_READER_FLOOR_SQL_FILES,
   SCHEMA_READER_FLOOR_STEP_FILES,
   SCHEMA_READER_FLOOR_VERSION_FILE,
 } from "./lib/schema-reader-floor-files.mjs";
 import {
+  LANDING,
   evaluateSchemaReaderFloor,
   type CompatibilityExports,
   type FloorSide,
   type SchemaFamily,
 } from "./lib/schema-reader-floor.mts";
 import { readSqliteSchemaCatalog } from "./lib/sqlite-schema-catalog.mts";
-import { classifyValidationPaths } from "./lib/typecheck-inert.mts";
 
 type Modules = Map<string, Record<string, unknown>>;
 
@@ -368,7 +367,7 @@ export async function checkAgentPortFloorOwners(
       descriptor.writeSqliteMinReader !== writeAgentSqliteMinReader
     ) {
       messages.push(
-        `schema-reader-floor: the agent port descriptor for schema ${version} does not use \`readAgentPortMinReader\` and \`writeAgentSqliteMinReader\` from \`src/infra/database-engine/agent-port-floor.ts\`, so a port could publish the descriptor version as the floor. Reference those two functions. If the change is intended, a maintainer lands this PR by hand.`,
+        `schema-reader-floor: the agent port descriptor for schema ${version} does not use \`readAgentPortMinReader\` and \`writeAgentSqliteMinReader\` from \`src/infra/database-engine/agent-port-floor.ts\`, so a port could publish the descriptor version as the floor. Reference those two functions. ${LANDING}`,
       );
     }
   }
@@ -381,18 +380,12 @@ async function main() {
     throw new Error("Usage: pnpm check:schema-reader-floor <base-ref>");
   }
   const started = performance.now();
-  const { remaining: changedGuardFiles } = classifyValidationPaths(
-    base,
-    SCHEMA_READER_FLOOR_GUARD_FILES,
-    "src/state/openclaw-agent-db-schema-helpers.ts",
-    repoRoot,
-  );
   const baseSides = await readBaseFloorSides(base);
   const headSides = await readHeadFloorSides();
   const simulation = await simulateAgentReaderFloors(baseSides.agent, headSides.agent.version);
   console.log(`schema-reader-floor: agent SQLite simulation (${simulation.seconds.toFixed(3)}s).`);
   const messages = [
-    ...evaluateSchemaReaderFloor({ base: baseSides, head: headSides, changedGuardFiles }),
+    ...evaluateSchemaReaderFloor({ base: baseSides, head: headSides }),
     ...simulation.messages,
     ...(await checkAgentPortFloorOwners()),
   ];

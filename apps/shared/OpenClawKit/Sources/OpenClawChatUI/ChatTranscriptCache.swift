@@ -110,6 +110,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     private var sendOwnership: OpenClawChatSendOwnership?
     private var pendingEnqueues = 0
     let databases: OpenClawClientDatabases
+    nonisolated let projectCatalog = ChatProjectCatalog()
     public nonisolated let gatewayID: String
     private(set) var isRetired = false
     private var hasRecoveredInterruptedSends = false

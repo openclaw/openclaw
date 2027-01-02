@@ -96,6 +96,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     canUpdate: true,
     canInstall: true,
     loading: state.skillsLoading,
+    offlineStable: value("offlineStable", false),
     error: state.skillsError,
     onFilterChange: () => undefined,
     onStatusFilterChange: () => undefined,

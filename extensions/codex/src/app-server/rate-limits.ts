@@ -1,4 +1,5 @@
 import {
+  asSafeIntegerInRange,
   MAX_DATE_TIMESTAMP_MS,
   resolveExpiresAtMsFromEpochSeconds,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -170,17 +171,59 @@ export function summarizeCodexRateLimits(
   nowMs = Date.now(),
 ): string | undefined {
   const snapshots = collectCodexRateLimitSnapshots(value).filter(snapshotHasDisplayableData);
-  if (snapshots.length === 0) {
-    return undefined;
-  }
   const summaries = snapshots
     .slice(0, 4)
     .map((snapshot) => summarizeRateLimitSnapshot(snapshot, nowMs))
     .filter((summary): summary is string => summary !== undefined);
+  const count = readResetCount(value);
+  if (count && count > 0) {
+    const expiry = earliestKnownResetExpiry(value, nowMs);
+    const suffix = expiry
+      ? ` (earliest known expires ${formatCalendarResetTime(expiry, nowMs)})`
+      : "";
+    summaries.push(`Banked resets: ${count} available${suffix}`);
+  }
   if (summaries.length === 0) {
     return undefined;
   }
   return [summaries.join("; "), reserveUsageNotice(snapshots)].filter(Boolean).join(". ");
+}
+
+function readResetCount(value: unknown): number | undefined {
+  return isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+    ? asSafeIntegerInRange(value.rateLimitResetCredits.availableCount, { min: 0 })
+    : undefined;
+}
+
+function earliestKnownResetExpiry(value: JsonValue | undefined, nowMs: number): number | undefined {
+  const credits =
+    isJsonObject(value) && isJsonObject(value.rateLimitResetCredits)
+      ? value.rateLimitResetCredits.credits
+      : undefined;
+  let earliest: number | undefined;
+  for (const credit of Array.isArray(credits) ? credits : []) {
+    if (
+      !isJsonObject(credit) ||
+      !normalizeOptionalString(credit.id) ||
+      credit.status !== "available" ||
+      credit.resetType !== "codexRateLimits" ||
+      typeof credit.expiresAt !== "number" ||
+      !Number.isSafeInteger(credit.expiresAt)
+    ) {
+      continue;
+    }
+    const expiresAt = resolveExpiresAtMsFromEpochSeconds(credit.expiresAt, {
+      maxMs: MAX_DATE_TIMESTAMP_MS,
+    });
+    if (
+      expiresAt !== undefined &&
+      expiresAt > nowMs &&
+      (earliest === undefined || expiresAt < earliest)
+    ) {
+      earliest = expiresAt;
+    }
+  }
+  return earliest;
 }
 
 export function hasCodexRateLimitSnapshots(value: JsonValue | undefined): boolean {

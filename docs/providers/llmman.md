@@ -682,7 +682,7 @@ default image-understanding model:
     | `LLMMAN_PEERS`              | Peer daemons for aggregation                                                                         |
     | `LLMMAN_DEBUG`              | `1` prints the GPU check result                                                                      |
 
-    When `LLMMAN_CONTEXT_LENGTH` is unset for GGUF, llmman uses `262144` or the trained context if smaller, and on out-of-memory halves it down to 16,384. On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` shows loaded models; `llmman stop <model>` unloads one.
+    Without `LLMMAN_CONTEXT_LENGTH`, GGUF uses the trained context (maximum `262144`), halving it on out-of-memory errors (minimum 16,384). On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` lists loaded models. Default threads derive from the CPU quota. With [`api: "ollama"`](#ollama-compatible-api), run `llmman stop <model>` after changing `params.num_thread`.
 
     In OpenClaw, `contextWindow` declares the model window and `contextTokens` caps active input; keep both at or below the server context.
 

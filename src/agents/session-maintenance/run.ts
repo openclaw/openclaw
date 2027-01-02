@@ -32,7 +32,7 @@ import {
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import {
   getGatewayRestartDrainSignal,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayDetachedWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -320,7 +320,7 @@ export function scheduleSessionMaintenance(
           () =>
             owner.run({
               admit: (runAdmitted) =>
-                runWithGatewayIndependentRootWorkAdmission(
+                runWithGatewayDetachedWorkAdmission(
                   async () =>
                     await withSessionTurn(
                       {
@@ -330,6 +330,7 @@ export function scheduleSessionMaintenance(
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
                         projectSessionActive: false,
+                        optionalMaintenance: true,
                       },
                       async (operation, operationSignal) => {
                         if (!operation) {

@@ -10,6 +10,7 @@ import type { CompactionSettings } from "../../packages/agent-core/src/harness/c
 import { compactionSummaryMaxTokens } from "../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { filterHeartbeatTranscriptArtifacts } from "../auto-reply/heartbeat-filter.js";
+import { savesMemoryNotes } from "../auto-reply/reply/memory-flush-plan.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
@@ -916,6 +917,7 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
   owner?: string;
   nearHistoryGuard?: boolean;
+  lastingFacts?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
@@ -987,6 +989,7 @@ async function summarizeIdleSession(params: {
       undefined,
       preparation.latestUnresolvedUserRequest,
     ),
+    lastingFacts: params.lastingFacts,
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       if (estimateVariableRequestTokens([], instruction) > compaction.instructionTokens) {
         const error = "the history, instruction and summary exceed the context window";
@@ -1382,6 +1385,7 @@ async function processCandidate(
   if (summarize) {
     onSummary();
   }
+  const notesNeedOwner = entry.chatType === "direct" && Boolean(getMemoryProviderRuntime());
   let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -1391,6 +1395,14 @@ async function processCandidate(
         requester,
         workspaceDir,
         compaction: summarize,
+        lastingFacts:
+          notesNeedOwner &&
+          savesMemoryNotes({
+            cfg,
+            contextWindowTokens: summarize.contextWindow,
+            sessionKey: candidate.sessionKey,
+            writable: true,
+          }),
         series,
         expiresAt,
         signal: writing?.signal ?? signal,
@@ -1452,7 +1464,6 @@ async function processCandidate(
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
     const { personalProfile, ...summary } = outcome.summary;
-    const notesNeedOwner = entry.chatType === "direct" && Boolean(getMemoryProviderRuntime());
     const idle: PromptCacheIdleCompaction = {
       source,
       ...preparation.prefix,
@@ -1814,13 +1825,12 @@ export async function startEarlySummary(
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
     return undefined;
   }
-  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
-  if (unclaimed?.notesUnclaimed) {
-    delete unclaimed.notesUnclaimed;
-    await racePromiseWithAbortSignal(unclaimed.done, signal);
+  if (!turn && !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+    state.nearHistoryGuard.delete(key);
+    return undefined;
   }
   for (const [paused, until] of state.earlyPausedUntil) {
     if (until <= Date.now()) {
@@ -1830,6 +1840,12 @@ export async function startEarlySummary(
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   if (!session) {
     return undefined;
+  }
+  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
+  if (unclaimed?.notesUnclaimed) {
+    delete unclaimed.notesUnclaimed;
+    await racePromiseWithAbortSignal(unclaimed.done, signal);
+    return startEarlySummary(candidate, signal);
   }
   let nearHistoryGuard =
     !compacting && (turn ? state.nearHistoryGuard.has(key) : state.nearHistoryGuard.delete(key));
@@ -1939,7 +1955,7 @@ export async function takeCompactionSummary(params: {
   const cfg = getRuntimeConfig();
   const candidate = { ...params.candidate, dueAtMs: 0 };
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
-  if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
+  if (isIdleSummaryDisabled(cfg)) {
     return undefined;
   }
   let promptTokens = 0;

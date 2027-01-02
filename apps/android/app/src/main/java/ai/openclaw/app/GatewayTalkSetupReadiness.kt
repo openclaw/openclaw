@@ -13,6 +13,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
+/** Progress of a setup check the person started after a Talk tap found no ready provider. */
+internal enum class TalkSetupCheck { Needed, Checking, Ready }
+
 /** Talk-button admission. Native covers device speech; it does not require a realtime provider. */
 enum class TalkLaunchRoute {
   Realtime,

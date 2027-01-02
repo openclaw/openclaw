@@ -31,7 +31,10 @@ import type {
   PreparedSessionSourceAssertion,
   AsyncSessionSourceCheck,
 } from "./session-source-authority.js";
-import { composeSessionSourceAssertion } from "./session-source-authority.js";
+import {
+  bindExactSessionEntryCheck,
+  composeSessionSourceAssertion,
+} from "./session-source-authority.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import {
@@ -361,6 +364,12 @@ async function prepareSessionEntryCurrentCheck(
               },
             }
           : undefined;
+      if (entryCurrent && !nativeSource && !params.isActive && !params.alternatives) {
+        bindExactSessionEntryCheck(preparedSource, {
+          path: entryCurrent.source.path,
+          sessionKey: target.sessionKey,
+        });
+      }
       const isCurrentAsync: AsyncSessionSourceCheck = Object.assign(async () => check(), {
         sessionSource: preparedSource,
       });
