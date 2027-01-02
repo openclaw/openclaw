@@ -11,11 +11,8 @@ import { statePostgresRuntime } from "../../state/postgres-schema.generated/runt
 import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
-import {
-  APPLICATION_NAME_BYTES,
-  createNamedPostgresClient,
-  POSTGRES_APPLICATION_NAME_IF_EMPTY,
-} from "../postgres-application-name.js";
+import { APPLICATION_NAME_BYTES, createNamedPostgresClient } from "../postgres-application-name.js";
+import { queryBackendWorking } from "./backend-activity.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
 import type {
@@ -442,14 +439,9 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     let answered = false;
     const check = async () => {
       await probe.connect();
-      const { rows } = await probe.query<{ working: boolean }>(
-        `SELECT ${POSTGRES_APPLICATION_NAME_IF_EMPTY}, ` +
-          "state = 'active' AND wait_event_type IS DISTINCT FROM 'Client' AS working " +
-          "FROM pg_stat_activity WHERE pid = $2",
-        [`openclaw:${store}:${process.pid}`, pid],
-      );
+      const working = await queryBackendWorking(probe, pid, store);
       answered = true;
-      return rows[0]?.working === true;
+      return working;
     };
     let bound: ReturnType<typeof setTimeout> | undefined;
     try {
