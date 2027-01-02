@@ -574,3 +574,38 @@ it("stores the live notice by default and a generic notice when history details 
     clearRuntimeConfigSnapshot();
   }
 });
+
+it("records a text-tool-call warning only via explicit notice and summaryAsTitle metadata", async () => {
+  const warning =
+    "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call. Please try again or use a model with native tool calling.";
+  for (const explicit of [true, false]) {
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      const saved = report.selectReport(undefined);
+      if (explicit) {
+        expect(saved?.content).toBe(warning);
+        expect(saved?.details).toMatchObject({
+          summaryAsTitle: true,
+          presentation: { title: warning },
+        });
+      } else {
+        expect(saved?.content).toBe("Your request couldn't be completed.");
+        expect(saved?.details).not.toHaveProperty("summaryAsTitle");
+      }
+      return { ok: true, value: undefined };
+    });
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:text-tool-call",
+        sessionId: "text-tool-call",
+      },
+      runId: "failed-run",
+      error: warning,
+      ...(explicit ? { notice: warning, summaryAsTitle: true as const } : {}),
+    });
+  }
+});

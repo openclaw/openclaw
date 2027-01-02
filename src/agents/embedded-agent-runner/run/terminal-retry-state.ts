@@ -20,6 +20,7 @@ export type EmbeddedRunTerminalRetryState = {
   emptyResponseAttempts: number;
   textToolCallAttempts: number;
   pendingTextToolCallName?: string;
+  allowLiteralTextToolCallConfirmation?: boolean;
   missingAssistantAttempts: number;
   compactionContinuationAttempts: number;
   beforeFinalizeRevisionAttempts: number;

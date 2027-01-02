@@ -53,6 +53,12 @@ export const CUT_OFF_SUMMARY_NOTICE_TEXT =
   "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
 export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+export const TEXT_TOOL_CALL_FAILURE_TEXT =
+  "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call.";
+
+export function isTextToolCallFailureNotice(text: string | undefined): boolean {
+  return typeof text === "string" && text.startsWith(TEXT_TOOL_CALL_FAILURE_TEXT);
+}
 
 const SILENT_MODEL_TEXT = "The model didn't answer before this request's time limit.";
 export const silentModelNotice = (toolsRan: boolean, chatDeleted = false) =>

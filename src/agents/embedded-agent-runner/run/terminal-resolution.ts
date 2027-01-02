@@ -21,6 +21,7 @@ import {
   formatProviderRefusalText,
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
+import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -46,6 +47,7 @@ import {
   createMissingReplyNotice,
   isHostMissingReplyNoticeText,
   isOptionalTopLevelSettleWake,
+  isTextToolCallFailureNotice,
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
@@ -76,6 +78,7 @@ import {
   DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT,
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
   hasRecordedCollectorResult,
+  isDeliveredTextToolCallLiteralExampleTag,
   isRejectedBeforeDispatch,
   resolveNonVisibleTurnRetryInstructions,
   resolveSettledToolBatchEvidence,
@@ -159,16 +162,35 @@ export async function resolveEmbeddedRunTerminal(input: {
   contextRecoveryState: EmbeddedRunContextRecoveryState;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
+  const { externalAbort, promptError } = projectAgentRunAttemptTerminal(attempt.terminal);
+  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
+  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
   const pendingToolName = retryState.pendingTextToolCallName;
+  const literalToolCallConfirmed = Boolean(
+    pendingToolName &&
+    retryState.allowLiteralTextToolCallConfirmation &&
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !promptError &&
+    !attempt.lastToolError &&
+    attempt.toolMetas.length === 0 &&
+    !attempt.clientToolCalls?.length &&
+    isDeliveredTextToolCallLiteralExampleTag(
+      input.prepared.finalAssistantRawText ?? attempt.assistantTexts.join("\n"),
+    ),
+  );
   if (
     pendingToolName &&
-    (resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
+    (literalToolCallConfirmed ||
+      resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
       attempt.clientToolCalls?.some((call) => call.name === pendingToolName))
   ) {
     retryState.pendingTextToolCallName = undefined;
+    retryState.allowLiteralTextToolCallConfirmation = undefined;
   }
   const textToolCallAttempt =
-    attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName);
+    !literalToolCallConfirmed &&
+    (attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName));
   const completionAttempt =
     textToolCallAttempt && !attempt.textToolCallAttempt
       ? { ...attempt, textToolCallAttempt: true }
@@ -176,9 +198,6 @@ export async function resolveEmbeddedRunTerminal(input: {
   const replyExpectation = resolveReplyExpectation(runParams);
   const runLogContext = `runId=${runParams.runId} sessionId=${runParams.sessionId}`;
   const modelLogContext = `${runLogContext} provider=${input.activeErrorContext.provider}/${input.activeErrorContext.model}`;
-  const { externalAbort, promptError } = projectAgentRunAttemptTerminal(attempt.terminal);
-  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
-  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(input.terminalState.outcome);
   const { signalOwnedInterruption } = input.terminalState;
   const payloadsForTerminalPath =
@@ -201,6 +220,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     isOptionalTopLevelSettleWake(runParams) &&
     (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
   const emptyAssistantReplyIsSilent =
+    literalToolCallConfirmed ||
     quietSettleWake ||
     shouldTreatEmptyAssistantReplyAsSilent({
       terminalReplyExpectation: replyExpectation,
@@ -208,6 +228,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     });
   const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
   const authoredSilenceRequiresResult =
+    !literalToolCallConfirmed &&
     replyExpectation === "result-required" &&
     !collectorResultRecorded &&
     classifyAssistantTurn(terminalFacts).silent;
@@ -217,9 +238,16 @@ export async function resolveEmbeddedRunTerminal(input: {
   const toolUseWithoutCall =
     input.attemptAssistant?.stopReason === "toolUse" &&
     !input.attemptAssistant.content.some((block) => block.type === "toolCall");
+  const deliveredTextToolCall =
+    textToolCallAttempt &&
+    input.prepared.replyDeliveryState === "delivered" &&
+    isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider);
+  const allowLiteralToolCallExample =
+    deliveredTextToolCall && runParams.trigger !== "cron" && retryState.textToolCallAttempts === 0;
   const replyRecoverySuppressed =
+    literalToolCallConfirmed ||
     continuationPending ||
-    input.prepared.replyDeliveryState !== "missing" ||
+    (input.prepared.replyDeliveryState !== "missing" && !deliveredTextToolCall) ||
     collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
@@ -238,6 +266,7 @@ export async function resolveEmbeddedRunTerminal(input: {
           executionContract: input.executionContract,
           terminalReplyExpectation: replyExpectation,
           replyDeliveryState: input.prepared.replyDeliveryState,
+          allowLiteralToolCallExample,
           ...terminalFacts,
           settledToolPayloadCount: countSettledTurnDeliveryPayloads({
             payloads: input.prepared.payloadsForVisibleCompletion,
@@ -290,6 +319,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     retryState[emptyResponseRetryCounter] += 1;
     if (attempt.textToolCallName) {
       retryState.pendingTextToolCallName = attempt.textToolCallName;
+      retryState.allowLiteralTextToolCallConfirmation = allowLiteralToolCallExample || undefined;
     }
     sessionPromptState.activateInternalPrompt(nextEmptyResponseRetryInstruction);
     log.warn(
@@ -431,6 +461,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
+    literalToolCallConfirmed,
     intentionalTerminalCompletion: intentionalTerminalCompletion
       ? terminalPendingYield && !quietSettleWake
         ? "pending-yield"
@@ -446,6 +477,7 @@ async function completeEmbeddedRun(
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
+    literalToolCallConfirmed?: boolean;
     intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
@@ -459,19 +491,26 @@ async function completeEmbeddedRun(
   const { promptError } = projectAgentRunAttemptTerminal(input.attempt.terminal);
   const terminalFailure =
     promptError ?? terminalOutcome.error ?? input.incompleteTurnText ?? MISSING_REPLY_NOTICE_TEXT;
-  const storageFailureText = renderStorageFailureSummary(
-    classifyGatewayStorageFailure(terminalFailure),
-  );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
-  const notice = renderAgentHarnessPreflightUserMessage(promptError);
+  const storageFailureText = renderStorageFailureSummary(
+    classifyGatewayStorageFailure(terminalFailure) ??
+      classifyGatewayStorageFailure(terminalAssistant),
+  );
+  const preflightNotice = renderAgentHarnessPreflightUserMessage(promptError);
   const providerRefusalText =
     !terminalAborted &&
     !terminalTimedOut &&
-    !notice &&
+    !preflightNotice &&
     terminalAssistant &&
     isProviderRefusalAssistantError(terminalAssistant)
       ? formatProviderRefusalText(terminalAssistant)
       : undefined;
+  const notice =
+    preflightNotice ??
+    storageFailureText ??
+    (!providerRefusalText && isTextToolCallFailureNotice(input.incompleteTurnText)
+      ? input.incompleteTurnText
+      : undefined);
   const providerRefusalMessage =
     providerRefusalText &&
     (input.replayState.hadPotentialSideEffects ||
@@ -620,7 +659,9 @@ async function completeEmbeddedRun(
   const incompleteText =
     input.terminalToolPresentation && input.incompleteTurnText !== undefined
       ? input.terminalToolPresentation.concat("\n\n", input.incompleteTurnText)
-      : (input.incompleteTurnText ?? (error ? storageFailureText : undefined));
+      : storageFailureText && isTextToolCallFailureNotice(input.incompleteTurnText)
+        ? storageFailureText
+        : (input.incompleteTurnText ?? (error ? storageFailureText : undefined));
   const agentTerminal =
     error &&
     !terminalAborted &&
@@ -728,10 +769,13 @@ async function completeEmbeddedRun(
         finalPromptText: input.attempt.finalPromptText,
         finalAssistantVisibleText:
           sourceFinal?.text ??
-          (isMissingReplyNotice ? undefined : input.prepared.finalAssistantVisibleText),
-        finalAssistantRawText: isMissingReplyNotice
-          ? undefined
-          : input.prepared.finalAssistantRawText,
+          (isMissingReplyNotice || input.literalToolCallConfirmed
+            ? undefined
+            : input.prepared.finalAssistantVisibleText),
+        finalAssistantRawText:
+          isMissingReplyNotice || input.literalToolCallConfirmed
+            ? undefined
+            : input.prepared.finalAssistantRawText,
         replayInvalid,
         ...(input.replayState.hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         livenessState,

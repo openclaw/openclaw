@@ -20,7 +20,10 @@ import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
-import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
+import {
+  renderAssistantRequestFailureCopy,
+  renderStorageFailureSummary,
+} from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import {
   GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
@@ -30,6 +33,7 @@ import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint
 import {
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+  TEXT_TOOL_CALL_FAILURE_TEXT,
 } from "../../reply-completion.js";
 import {
   hasCommittedMessagingToolDeliveryEvidence,
@@ -171,10 +175,6 @@ export function resolveIncompleteTurnNotice(params: {
     return null;
   }
 
-  const textToolCallFailureText = textToolCallAttempt
-    ? "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call."
-    : undefined;
-
   const stopReason = assistant?.stopReason;
   if (
     !textToolCallAttempt &&
@@ -207,6 +207,17 @@ export function resolveIncompleteTurnNotice(params: {
     return { text: formatUserFacingAssistantErrorText(assistant) };
   }
   const preflightFailureText = renderAgentHarnessPreflightUserMessage(promptError);
+  const storageFailureText = renderStorageFailureSummary(
+    classifyGatewayStorageFailure(promptError) ?? classifyGatewayStorageFailure(assistant),
+  );
+  const providerRefusalFailure = Boolean(assistant && isProviderRefusalAssistantError(assistant));
+  const textToolCallFailureText =
+    textToolCallAttempt &&
+    preflightFailureText === undefined &&
+    storageFailureText === undefined &&
+    !providerRefusalFailure
+      ? TEXT_TOOL_CALL_FAILURE_TEXT
+      : undefined;
   const failureFacts =
     promptError && preflightFailureText === undefined
       ? resolveReplyFailoverFacts(
@@ -216,8 +227,9 @@ export function resolveIncompleteTurnNotice(params: {
         )
       : undefined;
   const promptFailureText =
-    textToolCallFailureText ??
     preflightFailureText ??
+    storageFailureText ??
+    textToolCallFailureText ??
     (failureFacts
       ? (failureFacts.requestFailureText ??
         failureFacts.providerRequestError?.userMessage ??
@@ -243,9 +255,9 @@ export function resolveIncompleteTurnNotice(params: {
       : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
     const failureText =
-      textToolCallFailureText ??
       preflightFailureText ??
-      (classifyGatewayStorageFailure(promptError) ? promptFailureText : undefined) ??
+      storageFailureText ??
+      textToolCallFailureText ??
       assistantFailureText ??
       promptFailureText ??
       suppressedReasoningText;
@@ -253,13 +265,16 @@ export function resolveIncompleteTurnNotice(params: {
       ? { text: withToolSideEffectsNotice(failureText) }
       : resolveMissingReplyNotice(true);
   }
+  if (preflightFailureText !== undefined) {
+    return { text: preflightFailureText };
+  }
+  if (storageFailureText !== undefined) {
+    return { text: storageFailureText };
+  }
   if (textToolCallFailureText) {
     return {
       text: `${textToolCallFailureText} Please try again or use a model with native tool calling.`,
     };
-  }
-  if (preflightFailureText !== undefined) {
-    return { text: preflightFailureText };
   }
   if (assistantFailureText !== undefined) {
     return { text: assistantFailureText };

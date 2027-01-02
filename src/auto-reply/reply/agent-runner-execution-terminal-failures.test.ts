@@ -2,10 +2,18 @@ import { assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
+import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
+import {
+  expectComplete,
+  makeTerminalInput,
+  textAssistant,
+} from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
+import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import {
   CUT_OFF_SUMMARY_NOTICE_TEXT,
   MISSING_REPLY_NOTICE_TEXT,
@@ -26,6 +34,7 @@ import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifec
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
 import { WorkerRunnerUnavailableError } from "../../gateway/worker-environments/tunnel-contract.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   markGatewayRestartDraining,
@@ -245,8 +254,140 @@ it("records a started harness failure's own explanation in chat history", async 
     expect(history.at(-1)).toMatchObject({
       openclawRunError: { runId: result.runId, summary: notice },
     });
+    expect(history.at(-1)?.openclawRunError).not.toHaveProperty("summaryAsTitle");
   });
 });
+
+it("records a repeated text tool call warning as a title notice in chat history", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const notice =
+      "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call. Please try again or use a model with native tool calling.";
+    state.runWithModelFallbackMock.mockResolvedValueOnce({
+      result: {
+        payloads: [{ text: notice, isError: true }],
+        meta: { error: { kind: "incomplete_turn", message: notice, notice } },
+      },
+      provider: "ollama",
+      model: "qwen2.5:3b",
+      attempts: [],
+    });
+    const result = await runRawTurn({
+      ...createRunAgentTurnParams(createFollowupRun(target)),
+      sessionKey: target.sessionKey,
+    });
+    const [terminal] = terminalEvents(result.runId);
+    assert(terminal);
+    expect(terminal.data).toMatchObject({
+      phase: "error",
+      error: notice,
+      errorNotice: notice,
+      summaryAsTitle: true,
+    });
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "text tool call warning" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: {
+        runId: result.runId,
+        summary: notice,
+        summaryAsTitle: true,
+        presentation: { title: notice },
+      },
+    });
+  });
+});
+
+it.each(["storage", "preflight"] as const)(
+  "persists the real %s explanation in chat history when a text-tool-call corrective retry fails",
+  async (kind) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const printedCall = '```json\n{"name":"write","arguments":{"path":"proof.txt"}}\n```';
+      const first = makeTerminalInput({
+        assistant: textAssistant(printedCall, { stopReason: "stop" }),
+        attemptOverrides: {
+          assistantTexts: [printedCall],
+          textToolCallAttempt: true,
+          textToolCallName: "write",
+        },
+        payloadsWithToolMedia: [{ text: printedCall }],
+        replyDeliveryState: "delivered",
+        runParams: { messageChannel: "webchat" },
+      });
+      await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+
+      const storageError = Object.assign(new Error("SQLITE_FULL: database or disk is full"), {
+        code: "SQLITE_FULL",
+      });
+      const expectedSummary =
+        kind === "storage"
+          ? renderStorageFailureSummary(classifyGatewayStorageFailure(storageError))!
+          : "Fixture ACP could not complete this turn because permission was not granted.";
+      const retryError =
+        kind === "storage"
+          ? storageError
+          : new AgentHarnessPreflightError("403 permission denied", {
+              userMessage: expectedSummary,
+            });
+      const second = makeTerminalInput({
+        assistant: undefined,
+        attemptOverrides: {
+          assistantTexts: [],
+          textToolCallAttempt: false,
+          terminal: { kind: "failed", error: retryError, source: "prompt" },
+        },
+        payloadsWithToolMedia: [],
+        replyDeliveryState: "missing",
+        runParams: { messageChannel: "webchat" },
+        retryState: { ...first.retryState },
+      });
+      const resolved = await resolveEmbeddedRunTerminal(second);
+      expectComplete(resolved);
+
+      state.runWithModelFallbackMock.mockResolvedValueOnce({
+        result: resolved.result,
+        provider: "ollama",
+        model: "qwen2.5:3b",
+        attempts: [],
+      });
+      const result = await runRawTurn({
+        ...createRunAgentTurnParams(createFollowupRun(target)),
+        sessionKey: target.sessionKey,
+      });
+      const [terminal] = terminalEvents(result.runId);
+      assert(terminal);
+      expect(terminal.data).toMatchObject({
+        phase: "error",
+        error: expectedSummary,
+      });
+      expect(terminal.data).not.toHaveProperty("summaryAsTitle");
+
+      await patchSessionEntryCore(target, () => ({
+        lifecycleRunId: result.runId,
+        activeWriterRunId: result.runId,
+      }));
+      await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+      const history = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, {
+          mode: "full",
+          reason: `corrective retry ${kind} failure`,
+        }),
+      );
+      expect(history.at(-1)).toMatchObject({
+        openclawRunError: { runId: result.runId, summary: expectedSummary },
+      });
+      expect(history.at(-1)?.openclawRunError).not.toHaveProperty("summaryAsTitle");
+    });
+  },
+);
 
 it.each([
   {
