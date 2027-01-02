@@ -348,7 +348,11 @@ export function commitSessionEntryPatch(
     commit,
     undefined,
     false,
-    sessionEntryPatchKeys(input, input.sources?.map((source) => source.sessionKey) ?? []),
+    input.sources?.some((source) =>
+      source.conversationAlternatives?.some((alternative) => alternative.length > 0),
+    )
+      ? undefined
+      : sessionEntryPatchKeys(input, input.sources?.map((source) => source.sessionKey) ?? []),
   );
 }
 
