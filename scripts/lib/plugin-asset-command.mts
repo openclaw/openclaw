@@ -4,11 +4,16 @@ const PLUGIN_ASSET_HOOK_TIMEOUT_MS = 600_000;
 
 export async function runPluginAssetCommand(params: {
   command: string;
+  uiBuildTmp?: string;
   cwd: string;
   pluginId: string;
   phase: "build" | "copy" | "package";
 }): Promise<number> {
   const { TSX_TSCONFIG_PATH: _toolingTsconfig, ...env } = process.env;
+  delete env.OPENCLAW_BUNDLED_UI_BUILD_TMP;
+  if (params.uiBuildTmp) {
+    env.OPENCLAW_BUNDLED_UI_BUILD_TMP = params.uiBuildTmp;
+  }
   try {
     return await runManagedCommand({
       bin: params.command,

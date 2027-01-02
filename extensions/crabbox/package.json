@@ -31,8 +31,8 @@
     },
     "controlUi": "./browser/index.tsx",
     "assetScripts": {
-      "build": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/crabbox",
-      "copy": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/crabbox --copy",
+      "build": "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/crabbox",
+      "copy": "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/crabbox --copy",
       "buildOutputs": [
         "dist/openclaw.plugin.json"
       ]

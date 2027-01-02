@@ -182,9 +182,18 @@ process.stdout.write("/out/openclaw.tgz\\n");`,
 });
 
 it("dispatches discovered build hooks and propagates their failure", async () => {
-  const { rootDir } = pluginAssetFixture();
+  const { rootDir } = pluginAssetFixture({
+    build: "cd ../.. && node scripts/build-plugin-control-ui.mts extensions/canvas",
+  });
   const failure = Object.assign(new Error("joined timeout"), { code: "ETIMEDOUT" });
-  const run = vi.spyOn(managedCommands, "runManagedCommand").mockRejectedValueOnce(failure);
+  let tmp: string | undefined;
+  const run = vi
+    .spyOn(managedCommands, "runManagedCommand")
+    .mockImplementationOnce(async ({ env }) => {
+      tmp = env?.OPENCLAW_BUNDLED_UI_BUILD_TMP;
+      expect(tmp && fs.existsSync(tmp)).toBe(true);
+      throw failure;
+    });
   try {
     await expect(
       assets.runBundledPluginAssetHooks({ phase: "build", rootDir }),
@@ -192,6 +201,7 @@ it("dispatches discovered build hooks and propagates their failure", async () =>
       code: "ETIMEDOUT",
       cause: failure,
     });
+    expect(tmp && fs.existsSync(tmp)).toBe(false);
   } finally {
     run.mockRestore();
   }
