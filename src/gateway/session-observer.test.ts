@@ -4,7 +4,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { defaultPrepareModel } from "./session-observer-model.js";
+import * as observerModel from "./session-observer-model.js";
 import {
   advanceAndFlush as advance,
   broadcastDigest as lastDigest,
@@ -66,7 +66,7 @@ it("runs the watched session's utility model, profile and CLI route when the age
       },
     },
     readSession: vi.fn(() => entry),
-    prepareModel: vi.fn(defaultPrepareModel),
+    prepareModel: vi.fn(observerModel.defaultPrepareModel),
   });
   await startAndAddToolNotes(harness.observer);
   expect(harness.readSession).toHaveBeenCalledOnce();
@@ -298,12 +298,18 @@ it("suspends when hidden and resumes on the next event after becoming visible", 
 
   harness.observer.setConnectionVisibility("conn-1", false);
   expect(harness.observer.getCompanionSnapshot("agent:main:session-1").notes).toEqual([]);
+  const matches = vi.spyOn(observerModel, "isSameSessionObserverLifecycle");
   await addToolNotes(harness);
+  expect(matches).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(12_000);
   expect(harness.completeModel).toHaveBeenCalledOnce();
 
   harness.observer.setConnectionVisibility("conn-1", true);
   await addToolNotes(harness);
+  expect(matches).toHaveBeenCalledWith(
+    expect.objectContaining({ runId: "run-1" }),
+    expect.objectContaining({ sessionId: "session-id" }),
+  );
   await advance(12_000);
 
   expect(harness.completeModel).toHaveBeenCalledTimes(2);
