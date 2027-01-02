@@ -21,6 +21,7 @@ const { values } = parseArgs({
     warmup: { type: "string", default: "5" },
     durable: { type: "boolean", default: false },
     append: { type: "boolean", default: false },
+    "worker-refresh": { type: "boolean", default: false },
     matrix: { type: "boolean", default: false },
   },
 });
@@ -49,6 +50,7 @@ assert(
   "Node 26 allocation counter required",
 );
 assert(!values.append || values.durable, "--append requires --durable");
+assert(!values["worker-refresh"] || values.durable, "--worker-refresh requires --durable");
 assert(!values.matrix || (values.append && values.durable), "--matrix requires --append --durable");
 assert(!values.matrix || selectedWrites === undefined, "--writes cannot be combined with --matrix");
 const ownerUrl = new URL("../../src/agents/code-mode-session-store.ts", import.meta.url);
@@ -71,6 +73,10 @@ const {
 }: typeof import("../../src/agents/code-mode-session-store.js") = await import(ownerUrl.href);
 assert(replaced, "Native owner source was not loaded");
 const { SessionManager } = await import("../../src/agents/sessions/session-manager.js");
+const changes = values["worker-refresh"]
+  ? (await import("../../src/sessions/session-row-changes.js")).sessionChanges
+  : undefined;
+
 async function measure(
   manager: ReturnType<typeof SessionManager.inMemory>,
   fixture = { entries: selectedEntries, keys: selectedKeys, valueBytes: selectedValueBytes },
@@ -144,6 +150,7 @@ async function measure(
   }
 
   async function replay() {
+    changes?.emit({ all: true, scope: "worker-environments" });
     const run = access();
     try {
       await run.cell.load("missing-key");
@@ -247,6 +254,7 @@ async function measure(
     JSON.stringify({
       storeModule,
       durable: values.durable,
+      ...(changes ? { workerRefresh: true } : {}),
       append: values.append,
       appended,
       sourceSha256: createHash("sha256").update(source).digest("hex"),
