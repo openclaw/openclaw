@@ -327,6 +327,7 @@ private struct ChatProjectList: View {
                     .padding(.bottom, 16)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .id(self.term)
             }
         }
         .modifier(ChatSafeAreaBar(edge: .bottom) {
@@ -551,8 +552,9 @@ private func projectRow(
             projectIcon
         } else {
             Image(systemName: symbol)
-                .font(OpenClawChatTypography.body(size: 19, weight: .regular, relativeTo: .body))
-                .frame(width: 19)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 19, height: 19)
                 .accessibilityHidden(true)
         }
         VStack(alignment: .leading, spacing: 3) {
