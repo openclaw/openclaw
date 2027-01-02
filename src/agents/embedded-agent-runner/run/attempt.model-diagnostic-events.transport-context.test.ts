@@ -3,6 +3,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import type { SimpleStreamOptions } from "@openclaw/llm-core";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Api } from "openclaw/plugin-sdk/llm";
+import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createAiTransportHost, runWithAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
@@ -15,6 +16,7 @@ import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../../../llm/model-transport-context.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import {
   pickFallbackThinkingLevel,
   resolveThinkingRetry,
@@ -91,7 +93,7 @@ describe("model stream transport context", () => {
 
   it.each([
     {
-      name: "skips an equivalent offer after a direct passive dispatch",
+      name: "skips an equivalent offer through the bundled Anthropic prefill wrapper",
       direct: true,
       effort: "minimal",
       offer: "low",
@@ -111,6 +113,23 @@ describe("model stream transport context", () => {
       effort: "minimal",
       offer: "off, low",
       offAlias: true,
+      expected: undefined,
+    },
+    {
+      name: "ranks a distinct mandatory effort after rejecting the offered minimum",
+      direct: true,
+      effort: "minimal",
+      offer: "low, medium",
+      mappedLow: true,
+      expected: "low",
+    },
+    {
+      name: "keeps an already tried logical alias unavailable for a mandatory retry",
+      direct: true,
+      effort: "minimal",
+      offer: "low, medium",
+      mappedLow: true,
+      triedLow: true,
       expected: undefined,
     },
     {
@@ -144,12 +163,13 @@ describe("model stream transport context", () => {
   ] as const)("$name", async (testCase) => {
     const model = makeProviderModelFixture<"anthropic-messages">({
       id: "claude-sonnet-5-5",
-      provider: "fixture-messages",
+      provider: "mappedLow" in testCase ? "fixture-messages" : "anthropic",
       api: "anthropic-messages",
       baseUrl: "https://messages.example.test",
       reasoning: true,
       params: { claudeCapabilities: { disabledThinking: true } },
       ...("offAlias" in testCase ? { thinkingLevelMap: { off: "low" } } : {}),
+      ...("mappedLow" in testCase ? { thinkingLevelMap: { low: "medium" } } : {}),
     });
     const requests: Request[] = [];
     const message =
@@ -182,7 +202,21 @@ describe("model stream transport context", () => {
           ? (payload) => Object.assign(payload as object, { max_tokens: 1024 })
           : undefined,
     };
-    const stream = wrap(createAnthropicMessagesTransportStreamFn(), {
+    const transport = createAnthropicMessagesTransportStreamFn();
+    const { wrapAnthropicProviderStream } = await loadBundledPluginFacade<{
+      wrapAnthropicProviderStream: (params: ProviderWrapStreamFnContext) => StreamFn;
+    }>({ pluginId: "anthropic", artifactBasename: "api.ts" });
+    const selected =
+      "mappedLow" in testCase
+        ? transport
+        : wrapAnthropicProviderStream({
+            config: {},
+            provider: model.provider,
+            modelId: model.id,
+            sourceApi: model.api,
+            streamFn: transport,
+          });
+    const stream = wrap(selected, {
       provider: model.provider,
       model: model.id,
       api: model.api,
@@ -212,15 +246,19 @@ describe("model stream transport context", () => {
     if ("offAlias" in testCase) {
       eligible.push("off");
     }
+    const attempted: ThinkLevel[] = [testCase.effort];
+    if ("triedLow" in testCase) {
+      attempted.push("low");
+    }
     const retry = {
       ...rejection,
       responseApi: result.api,
       model,
-      attempted: new Set<ThinkLevel>([testCase.effort]),
+      attempted: new Set(attempted),
       canRetry: (level: ThinkLevel) => eligible.includes(level),
     };
     expect(resolveThinkingRetry(retry)?.level).toBe(
-      "onlyMinimal" in testCase
+      "onlyMinimal" in testCase || "triedLow" in testCase
         ? undefined
         : "offAlias" in testCase
           ? "off"
@@ -230,15 +268,17 @@ describe("model stream transport context", () => {
     );
     const next = pickFallbackThinkingLevel(retry);
     expect(next).toBe(testCase.expected);
-    if ("onlyMinimal" in testCase) {
-      assert(next === "minimal");
+    if ("onlyMinimal" in testCase || ("mappedLow" in testCase && !("triedLow" in testCase))) {
+      assert(next === ("onlyMinimal" in testCase ? "minimal" : "low"));
       await send(next);
       expect(requests).toHaveLength(2);
       const [, retryRequest] = requests;
       assert(retryRequest);
-      expect(await retryRequest.json()).toMatchObject({ output_config: { effort: "low" } });
+      expect(await retryRequest.json()).toMatchObject({
+        output_config: { effort: "mappedLow" in testCase ? "medium" : "low" },
+      });
     }
-    expect([...retry.attempted]).toEqual([testCase.effort]);
+    expect([...retry.attempted]).toEqual(attempted);
   });
 
   it.each([undefined, 0, 2])(

@@ -458,19 +458,29 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
   onStripped?: (stripped: number) => void,
   wrapperOptions?: Parameters<typeof createPayloadPatchStreamWrapper>[2],
 ): StreamFn {
-  return createPayloadPatchStreamWrapper(
-    baseStreamFn,
-    ({ payload, model, context, options }) => {
-      if (restorePausedSearchReplay(context.messages?.at(-1), model, options)) {
-        return;
-      }
-      const stripped = stripTrailingAnthropicAssistantPrefillWhenThinking(payload);
-      if (stripped > 0) {
-        onStripped?.(stripped);
-      }
-    },
-    wrapperOptions,
-  );
+  const underlying = baseStreamFn ?? streamSimple;
+  return (model, context, options) => {
+    if (wrapperOptions?.shouldPatch && !wrapperOptions.shouldPatch({ model, context, options })) {
+      return underlying(model, context, options);
+    }
+    return streamWithPayloadPolicy(
+      underlying,
+      model,
+      context,
+      options,
+      (payload) => {
+        if (restorePausedSearchReplay(context.messages?.at(-1), model, options)) {
+          return;
+        }
+        const stripped = stripTrailingAnthropicAssistantPrefillWhenThinking(payload);
+        if (stripped > 0) {
+          onStripped?.(stripped);
+        }
+      },
+      undefined,
+      { preservesCanonicalMessagesEffort: true },
+    );
+  };
 }
 
 /** @internal Resolve the same template the Chat Completions payload policy will send. */

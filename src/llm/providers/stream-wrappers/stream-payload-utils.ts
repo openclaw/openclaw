@@ -33,7 +33,8 @@ type CopyObserver = {
   issued(input: Record<string, unknown>): void;
   replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
 };
-type CopyPolicy = {
+type PayloadPolicy = {
+  preservesCanonicalMessagesEffort?: true;
   reconcileCopy?: (payload: Record<string, unknown>, restore: () => void) => void;
   observe?: () => CopyObserver;
 };
@@ -66,16 +67,14 @@ export function streamWithPayloadPolicy(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
-  copyPolicy?: CopyPolicy,
+  policy?: PayloadPolicy,
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
   const observe =
-    copyPolicy?.observe && hasMutableModelPayloadHook(originalOnPayload)
-      ? copyPolicy.observe
-      : undefined;
+    policy?.observe && hasMutableModelPayloadHook(originalOnPayload) ? policy.observe : undefined;
   let observer: CopyObserver | undefined;
-  const incoming = copyPolicy?.reconcileCopy && patchOptions?.[copiedEffortClears]?.();
+  const incoming = policy?.reconcileCopy && patchOptions?.[copiedEffortClears]?.();
   return underlying(model, context, {
     ...options,
     ...(observe && { [copiedEffortClears]: () => (observer ??= observe()).copies }),
@@ -89,8 +88,8 @@ export function streamWithPayloadPolicy(
             if (edited) {
               observer?.replaced(edited, replacement);
             }
-            if (copyPolicy?.reconcileCopy && edited && incoming?.get(edited) === replacement) {
-              copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
+            if (policy?.reconcileCopy && edited && incoming?.get(edited) === replacement) {
+              policy.reconcileCopy(replacement, () => patchPayload(replacement));
             } else {
               patchPayload(replacement);
             }
@@ -110,6 +109,7 @@ export function streamWithPayloadPolicy(
         },
       ),
       originalOnPayload,
+      policy?.preservesCanonicalMessagesEffort ? () => true : undefined,
     ),
   });
 }

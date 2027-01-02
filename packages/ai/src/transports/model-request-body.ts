@@ -182,7 +182,7 @@ export function modelRequestBodyState(
 
 const modelResponseRequestBodyContinuity = new WeakMap<
   Response,
-  false | { vertexPrediction: boolean; direct: boolean }
+  false | { pathname: string | undefined; direct: boolean }
 >();
 
 export function recordModelResponseRequestBodyContinuity(
@@ -192,24 +192,12 @@ export function recordModelResponseRequestBodyContinuity(
 ): void {
   modelResponseRequestBodyContinuity.set(
     response,
-    finalUrl === undefined
-      ? false
-      : { vertexPrediction: isVertexMessagesPrediction(finalUrl), direct },
+    finalUrl === undefined ? false : { pathname: URL.parse(finalUrl)?.pathname, direct },
   );
 }
 
 function modelFetchUrl(input: RequestInfo | URL): URL | null {
   return URL.parse(input instanceof Request ? input.url : input.toString());
-}
-
-function isVertexMessagesPrediction(url: string): boolean {
-  const pathname = URL.parse(url)?.pathname;
-  return (
-    pathname !== undefined &&
-    /\/projects\/[^/]+\/locations\/[^/]+\/publishers\/anthropic\/models\/(?!count-tokens:)[^/]+:(?:streamRawPredict|rawPredict)$/u.test(
-      pathname,
-    )
-  );
 }
 
 function readSerializedMessagesThinking(
@@ -269,7 +257,7 @@ export function withModelRequestBodyBytes(
   fetch: typeof globalThis.fetch,
   observeMessages?: {
     canonicalProjection: boolean;
-    allowVertexModelInUrl?: boolean;
+    modelInRequestPath?: (pathname: string) => boolean;
     forwardsToNativeFetch?: boolean;
   },
 ): typeof globalThis.fetch {
@@ -297,15 +285,15 @@ export function withModelRequestBodyBytes(
       const continuity =
         modelResponseRequestBodyContinuity.get(response) ??
         (usesNativeFetch && !response.redirected && modelFetchUrl(input)?.href === response.url
-          ? { vertexPrediction: isVertexMessagesPrediction(response.url), direct: true }
+          ? { pathname: URL.parse(response.url)?.pathname, direct: true }
           : false);
       if (continuity) {
         const method = init?.method ?? (input instanceof Request ? input.method : undefined);
         const request = readSerializedMessagesThinking(
           body,
-          observeMessages.allowVertexModelInUrl === true &&
-            method?.toUpperCase() === "POST" &&
-            continuity.vertexPrediction,
+          method?.toUpperCase() === "POST" &&
+            continuity.pathname !== undefined &&
+            observeMessages.modelInRequestPath?.(continuity.pathname) === true,
         );
         if (request) {
           recordSelectedMessagesRequest(

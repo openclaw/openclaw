@@ -5,7 +5,6 @@ import {
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AnthropicEffort } from "../../../packages/ai/src/provider-options.js";
-import { supportsClaudeAdaptiveThinking } from "../../../packages/ai/src/providers/anthropic-model-contract.js";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
 import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
 import { resolveAnthropicWireApi } from "../../../packages/ai/src/transports/anthropic-messages-api.js";
@@ -88,8 +87,7 @@ function selectAllowedLevel(
   const messagesModel =
     rejectedEffort &&
     params.model &&
-    resolveAnthropicWireApi(params.model.api) === "anthropic-messages" &&
-    supportsClaudeAdaptiveThinking(params.model)
+    resolveAnthropicWireApi(params.model.api) === "anthropic-messages"
       ? { ...params.model, api: "anthropic-messages" as const }
       : undefined;
   // The managed Completions transport can redirect a tool turn to Responses.
@@ -235,20 +233,15 @@ function selectAllowedLevel(
   for (const { level, effort } of candidates) {
     if (
       !effort ||
+      (messagesModel && (attempted.has(effort) || triedLevel(level))) ||
       (advertised.size && !advertised.has(effort) && !(binary && advertised.has(level)))
     ) {
       continue;
     }
     const rank = THINKING_LEVEL_RANKS[ALL_THINKING_LEVELS.find((id) => id === effort) ?? level];
-    if (
-      !minimum ||
-      rank < minimum.rank ||
-      (messagesModel && rank === minimum.rank && triedLevel(minimum.level) && !triedLevel(level))
-    ) {
+    if (!minimum || rank < minimum.rank) {
       minimum = { level, effort, rank };
     }
   }
-  return minimum && !attempted.has(minimum.effort) && !triedLevel(minimum.level)
-    ? minimum.level
-    : undefined;
+  return minimum && !attempted.has(minimum.effort) ? minimum.level : undefined;
 }

@@ -102,6 +102,12 @@ async function* iterateAnthropicEvents(
 
 const stockMessagesOptions = new WeakSet<object>();
 
+function isVertexMessagesPredictionPath(pathname: string): boolean {
+  return /\/projects\/[^/]+\/locations\/[^/]+\/publishers\/anthropic\/models\/(?!count-tokens:)[^/]+:(?:streamRawPredict|rawPredict)$/u.test(
+    pathname,
+  );
+}
+
 export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStreamOptions> = (
   model,
   context,
@@ -109,7 +115,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
 ) => {
   const stream = new AssistantMessageEventStream();
   const observeMessages = {
-    allowVertexModelInUrl: options?.createClient !== undefined,
+    modelInRequestPath: options?.createClient ? isVertexMessagesPredictionPath : undefined,
     canonicalProjection:
       options !== undefined &&
       stockMessagesOptions.has(options) &&

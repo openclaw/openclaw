@@ -368,7 +368,7 @@ function readProviderFailure(value: unknown, message: string): SelectedProviderF
 type ProviderFailureState = {
   projections: WeakMap<object, ProviderErrorProjection>;
   credentialSources: WeakMap<SelectedProviderFailure, WeakRef<object>>;
-  messagesRequests?: WeakMap<SelectedProviderFailure, LiveMessagesRequest>;
+  messagesRequests?: WeakMap<object, LiveMessagesRequest>;
 };
 
 const providerFailureStateKey = Symbol.for("openclaw.ai.providerFailureState.v1");
@@ -398,7 +398,7 @@ function isCredentialProjectionFrom(selected: SelectedProviderFailure, source: u
 
 function readLiveMessagesRequest(
   source: unknown,
-  failure: SelectedProviderFailure,
+  failure: object,
 ): LiveMessagesRequest | undefined {
   const receipt = readFailureData(source, selectedMessagesRequest);
   if (receipt === undefined) {
@@ -411,8 +411,11 @@ function readLiveMessagesRequest(
 export function readRejectedMessagesEffort(
   source: Partial<ApiRejection>,
 ): AnthropicEffort | undefined {
-  const failure = readFailureData(source, selectedFailure) as SelectedProviderFailure | undefined;
-  const live = failure && readLiveMessagesRequest(source, failure);
+  const failure = readFailureData(source, selectedFailure);
+  const live =
+    typeof failure === "object" && failure !== null
+      ? readLiveMessagesRequest(source, failure)
+      : undefined;
   return live?.direct && live.receipt.canonicalProjection && live.receipt.thinking === "adaptive"
     ? live.receipt.effort
     : undefined;
