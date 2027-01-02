@@ -1124,7 +1124,13 @@ export async function syncWorkspaceSkills(params: {
         const folder = path.dirname(usage.readPath);
         const expected = generation?.revision ?? usage.sourceRevision;
         try {
-          const host = owner && !verifyOnly ? await readSyncedSkillHost(folder) : undefined;
+          const destination = path.basename(folder);
+          const originalHost =
+            owner && !verifyOnly
+              ? (guestCopies.find(
+                  (copy) => copy.destination === destination && copy.revision === expected,
+                )?.host ?? (await readSyncedSkillHost(folder)))
+              : undefined;
           const files = await readSkillBundleTree(folder);
           const bundle = prepareSkillBundle(files);
           assertCurrent?.();
@@ -1135,17 +1141,22 @@ export async function syncWorkspaceSkills(params: {
           }
           const { signal } = admissionBudget();
           signal.throwIfAborted();
-          const destination = path.basename(folder);
           const request = { destination, files: bundle.files, signal };
           const matches = (row: SyncedGuestCopy) =>
             row.owner === owner && row.destination === destination;
           const known = guestCopies.find(matches);
           const recordCopy = async (receipt: string) => {
             assertCurrent?.();
-            if (!owner || !host || !isSkillRuntimeReceipt(receipt)) {
+            if (!owner || !originalHost || !isSkillRuntimeReceipt(receipt)) {
               throw new Error("Skill publication requires a scoped guest receipt.");
             }
-            const copy = { owner, destination, revision: bundle.revision, receipt, host };
+            const copy = {
+              owner,
+              destination,
+              revision: bundle.revision,
+              receipt,
+              host: originalHost,
+            };
             const previous = guestCopies.findIndex(matches);
             if (previous < 0) {
               guestCopies.push(copy);

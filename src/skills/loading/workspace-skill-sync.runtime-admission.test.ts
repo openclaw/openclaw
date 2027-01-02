@@ -1668,57 +1668,82 @@ describe("registered guests upgrading a released workspace", () => {
     },
   );
 
-  it("recovers an unacknowledged guest publication on the next sync", async () => {
-    const f = await createFixture();
-    const receipt = "e".repeat(64) + "-" + "f".repeat(64);
-    const publish = vi
-      .fn<PublishSkill>()
-      .mockResolvedValue("verified")
-      .mockImplementationOnce(async (request) => {
-        await request.checkpoint!(receipt);
-        throw new Error("lost after guest activation");
+  it.each(["before", "after"])(
+    "recovers an unacknowledged guest publication lost %s activation",
+    async (when) => {
+      const f = await createFixture();
+      const receipt = "e".repeat(64) + "-" + "f".repeat(64);
+      const fresh = "a".repeat(64) + "-" + "b".repeat(64);
+      const publish = vi
+        .fn<PublishSkill>()
+        .mockImplementation(async (request) => {
+          if (when === "after") {
+            return "verified" as const;
+          }
+          await request.checkpoint!("c".repeat(64) + "-" + "d".repeat(64));
+          return { created: fresh };
+        })
+        .mockImplementationOnce(async (request) => {
+          await request.checkpoint!(receipt);
+          throw new Error(`lost ${when} guest activation`);
+        });
+      const retire = vi.fn();
+      const managedRemote = {
+        ...guest("guest-activation"),
+        skillRuntimeTransport: {
+          publicationScope: "gateway",
+          prepare: async () => {},
+          runCommand: vi.fn(),
+          publish,
+          retire,
+        },
+      };
+      f.selection.backend = managedRemote;
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        container: managedRemote.runtimeId,
+        family: "node",
+        executable: "/bin/node",
       });
-    const retire = vi.fn();
-    const managedRemote = {
-      ...guest("guest-activation"),
-      skillRuntimeTransport: {
-        publicationScope: "gateway",
-        prepare: async () => {},
-        runCommand: vi.fn(),
-        publish,
-        retire,
-      },
-    };
-    f.selection.backend = managedRemote;
-    f.admission.mockResolvedValue({
-      kind: "installed",
-      container: managedRemote.runtimeId,
-      family: "node",
-      executable: "/bin/node",
-    });
-    expect(await f.sync()).toEqual([]);
-    const { destination } = publish.mock.calls[0]![0];
-    const manifest = JSON.parse(
-      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
-    );
-    expect(manifest.runtime?.guestCopies).toEqual([
-      expect.objectContaining({ destination, receipt }),
-    ]);
-    expect(await f.sync()).toHaveLength(1);
-    expect(publish.mock.calls.at(-1)![0]).toMatchObject({ destination, knownReceipt: receipt });
-    f.config.skills!.entries = { demo: { enabled: false } };
-    expect(await f.sync()).toEqual([]);
-    await retireWorkspaceSkillGenerations({
-      qualified: [],
-      targetWorkspaceDir: f.target,
-      managedRemote,
-      assertCurrent: () => {},
-      retire: async (run) => run(() => {}),
-    });
-    expect(retire).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ destination, receipt }),
-    );
-  });
+      expect(await f.sync()).toEqual([]);
+      const { destination } = publish.mock.calls[0]![0];
+      const manifest = JSON.parse(
+        await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+      );
+      expect(manifest.runtime?.guestCopies).toEqual([
+        expect.objectContaining({ destination, receipt }),
+      ]);
+      const folder = path.join(f.target, "skills", destination);
+      const saved = path.join(f.target, "original");
+      if (when === "before") {
+        await fs.rename(folder, saved);
+        await fs.cp(saved, folder, { recursive: true });
+      }
+      expect(await f.sync()).toHaveLength(1);
+      expect(publish.mock.calls.at(-1)![0]).toMatchObject({ destination, knownReceipt: receipt });
+      f.config.skills!.entries = { demo: { enabled: false } };
+      expect(await f.sync()).toEqual([]);
+      const cleanup = () =>
+        retireWorkspaceSkillGenerations({
+          qualified: [],
+          targetWorkspaceDir: f.target,
+          managedRemote,
+          assertCurrent: () => {},
+          retire: async (run) => run(() => {}),
+        });
+      await cleanup();
+      if (when === "before") {
+        await fs.access(folder);
+        await fs.rm(folder, { recursive: true });
+        await fs.rename(saved, folder);
+        await cleanup();
+      }
+      expect(retire).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ destination, receipt: when === "before" ? fresh : receipt }),
+      );
+      await expect(fs.access(folder)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 
   it("refuses unscoped publication and checkpoints created receipts before selection", async () => {
     const f = await createFixture();
