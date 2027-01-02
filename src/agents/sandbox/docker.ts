@@ -32,6 +32,7 @@ import {
   sandboxInspectionSignal,
   verifyDockerDaemon,
   matchesDockerDaemon,
+  sharedDockerRecovery,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
 import {
@@ -210,9 +211,7 @@ async function ensureSandboxContainerLifecycle<T>(
     (params.scopeKey === "shared" || existingRegistryEntry.backendTarget) &&
     !matchesDockerDaemon(existingRegistryEntry, params.dockerTarget, params.dockerDaemonId)
   ) {
-    throw new Error(
-      "Cannot verify the original Docker daemon. Restore its recorded target or explicitly recreate the sandbox.",
-    );
+    throw new Error(sharedDockerRecovery(existingRegistryEntry));
   }
   if (
     existingRegistryEntry?.runtimeState === "removing" ||
@@ -327,6 +326,7 @@ async function ensureSandboxContainerLifecycle<T>(
     engine,
     mountPlan,
     state.exists ? state.mounts : undefined,
+    params.dockerTarget ? existingRegistryEntry : undefined,
   );
   params.assertCurrent?.();
   phases.mark("attempt.setup.sandbox.backend.config_match");

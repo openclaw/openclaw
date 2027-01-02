@@ -45,6 +45,7 @@ import {
   bindDockerPersistentTarget,
   dockerPersistentTargetToEngineTarget,
   matchesDockerDaemon,
+  sharedDockerRecovery,
 } from "./docker-persistent-target.js";
 import {
   buildSandboxCreateArgs,
@@ -279,9 +280,7 @@ async function ensureSandboxBrowserContainer(
       );
     }
     if (!matchesDockerDaemon(previous, target, selected?.dockerDaemonId)) {
-      throw new Error(
-        "Restore the original Docker daemon and recreate the shared browser by exact runtime name before retrying.",
-      );
+      throw new Error(sharedDockerRecovery(previous, true));
     }
   }
   params.assertCurrent?.();
@@ -339,6 +338,7 @@ async function ensureSandboxBrowserContainer(
     engine,
     mountPlan,
     state.exists ? state.mounts : undefined,
+    target ? previous : undefined,
   );
   params.assertCurrent?.();
   const expectedHash = computeSandboxBrowserConfigHash({

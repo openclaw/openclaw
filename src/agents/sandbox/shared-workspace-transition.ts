@@ -8,12 +8,21 @@ import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import {
   resolveDockerSourceNamespace,
+  sharedSourcesOverlapWorkspace,
   translateSandboxMountSources,
 } from "./docker-mount-source.js";
-import { sandboxInspectionSignal, verifyDockerDaemon } from "./docker-persistent-target.js";
+import {
+  bindSelectedDockerDaemon,
+  sandboxInspectionSignal,
+  verifyDockerDaemon,
+} from "./docker-persistent-target.js";
 import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import { hasSandboxPersistentExecCustody } from "./persistent-exec.js";
-import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
+import {
+  bindPodmanSandboxEngine,
+  resolvePodmanSandboxRuntimeInfo,
+  validateSandboxContainerEngineTarget,
+} from "./podman-runtime.js";
 import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
@@ -23,6 +32,74 @@ import {
 } from "./registry.js";
 
 type SharedRuntime = Awaited<ReturnType<typeof readSharedSandboxMounts>>[number];
+
+export async function findSharedParent(
+  backend: SandboxContainerEngine["id"],
+  dir: string,
+  shared: boolean,
+  signal: AbortSignal,
+) {
+  const docker =
+    backend === "docker" ? await bindSelectedDockerDaemon(undefined, signal) : undefined;
+  const engine =
+    docker?.engine ?? bindPodmanSandboxEngine((await resolvePodmanSandboxRuntimeInfo()).target);
+  const result = await execContainer(
+    engine,
+    [
+      "ps",
+      "--all",
+      "--no-trunc",
+      "--format",
+      "{{.ID}} {{.Names}}",
+      "--filter",
+      "label=openclaw.sandbox=1",
+      "--filter",
+      "label=openclaw.sessionKey=shared",
+    ],
+    { signal },
+  );
+  for (const row of result.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
+    signal.throwIfAborted();
+    const [id, containerName] = row.split(" ");
+    if (
+      !id ||
+      !/^[a-f0-9]{64}$/u.test(id) ||
+      !containerName ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(containerName)
+    ) {
+      throw new Error("Cannot identify the shared sandbox.");
+    }
+    const state = await containerState(engine, containerName, {
+      strict: true,
+      retention: true,
+      signal,
+    });
+    if (!state.exists || state.id !== id || !state.sandbox || !state.shared) {
+      throw new Error("The shared sandbox changed during inspection.");
+    }
+    if (
+      state.stopped &&
+      state.canRetain &&
+      !(await hasSandboxPersistentExecCustody({ containerName }))
+    ) {
+      continue;
+    }
+    if (
+      await sharedSourcesOverlapWorkspace(
+        state.mounts.filter((mount) => mount.type === "bind").map((mount) => mount.source),
+        dir,
+        shared,
+        (await resolveDockerSourceNamespace(engine)) ?? "local",
+      )
+    ) {
+      return id;
+    }
+  }
+  if (docker) {
+    await verifyDockerDaemon(engine, docker.dockerDaemonId, signal);
+  }
+  return undefined;
+}
 
 export async function inspectSharedParent(
   runtime: SharedRuntime,

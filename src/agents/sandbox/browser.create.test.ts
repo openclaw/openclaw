@@ -8,6 +8,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { computeSandboxBrowserConfigHash } from "./config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig, resolveSandboxConfigForAgent } from "./config.js";
 import {
@@ -216,7 +217,15 @@ function reuseCreatedBrowser(running = true) {
     exists: true,
     running,
     id: "a".repeat(64),
-    mounts: [],
+    mounts: collectDockerFlagValues(requireDockerCreateArgs(), "-v").map((bind) => {
+      const parsed = expectDefined(splitSandboxBindSpec(bind), "browser mount");
+      return {
+        type: "bind",
+        source: parsed.host,
+        destination: parsed.container,
+        writable: !parsed.options.split(",").includes("ro"),
+      };
+    }),
     configHash: entry.configHash,
     sandbox: true,
     shared: true,
@@ -298,12 +307,20 @@ it.each(["none", "rw"] as const)(
     });
     const row = reuseCreatedBrowser(workspaceAccess !== "rw");
     if (workspaceAccess === "rw") {
+      const released = {
+        ...row,
+        sharedWorkspaceAccess: undefined,
+        backendTarget: undefined,
+        instanceId: undefined,
+      };
+      registryMocks.readBrowserRegistry.mockResolvedValueOnce({ entries: [released] });
+      dockerMocks.execDocker.mockClear();
+      await expect(create()).rejects.toThrow(/bind-original.*--browser/);
+      expect(dockerMocks.execDocker).not.toHaveBeenCalled();
       registryMocks.readBrowserRegistry.mockResolvedValue({
         entries: [
           {
-            ...row,
-            sharedWorkspaceAccess: undefined,
-            backendTarget: undefined,
+            ...released,
             dockerDaemonId: target.daemonId,
           },
         ],

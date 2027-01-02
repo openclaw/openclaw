@@ -17,7 +17,8 @@ import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import type { SandboxMountPlan, SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
 import { readPrivateSandboxRoots } from "./registry.js";
-import { resolveSandboxWorkspaceDir } from "./shared.js";
+import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
+import { matchesSandboxWorkspaceRoot, resolveSandboxWorkspaceDir } from "./shared.js";
 import { normalizeMountContainerPath } from "./workspace-mounts.js";
 
 export type { SandboxMountPlan } from "./mount-plan.prepare.js";
@@ -62,7 +63,27 @@ export async function assertSharedSandboxMountPlan(
   engine: SandboxContainerEngine,
   plan: SandboxMountPlan,
   retained?: readonly InspectedSandboxMount[],
+  previous?: SandboxRegistryEntry | SandboxBrowserRegistryEntry | null,
 ) {
+  if (previous?.dockerDaemonId && !previous.backendTarget && !previous.instanceId) {
+    if (
+      params.scopeKey !== "shared" ||
+      params.cfg.workspaceAccess !== "rw" ||
+      !previous.workspaceDir ||
+      !retained ||
+      !(await matchesSandboxWorkspaceRoot(previous.workspaceDir, [params.workspaceDir])) ||
+      (await compareSandboxMountPlan({
+        engine,
+        containerName: previous.containerName,
+        plan,
+        mounts: retained,
+      })) !== "match"
+    ) {
+      throw new Error(
+        "Cannot verify the original Docker workspace. Restore the original container and mounts before retrying.",
+      );
+    }
+  }
   if (params.scopeKey !== "shared" || params.cfg.workspaceAccess === "rw") {
     return;
   }

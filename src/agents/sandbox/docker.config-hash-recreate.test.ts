@@ -7,6 +7,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
+import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { createSandboxContainerTestHarness } from "./docker.create.test-helpers.js";
 import { collectDockerFlagValues } from "./test-args.js";
 import type { SandboxConfig } from "./types.js";
@@ -322,16 +323,60 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
   });
 
-  it("reopens a daemon-bound shared primary through the same Unix daemon", async () => {
+  it("guides an unbound shared primary to bind-original without claiming a lookalike", async () => {
     const configHash = await computeTestSandboxHash(hashInput(cfg, workspaceDir));
     spawnState.labelHash = configHash;
-    recordContainer(cfg, { instanceId: "c".repeat(64), configHash, workspaceDir });
-    await ensure({
-      dockerDaemonId: undefined,
-      dockerTarget: { kind: "docker", daemonId: "fixture", endpoint: "unix:///tmp/fixture.sock" },
-    });
+    recordContainer(cfg, { dockerDaemonId: undefined, configHash, workspaceDir });
+    await expect(ensure()).rejects.toThrow(/bind-original/);
     expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, "c".repeat(64)])(
+    "reopens a daemon-bound shared primary through the same Unix daemon (%s)",
+    async (instanceId) => {
+      const configHash = await computeTestSandboxHash(hashInput(cfg, workspaceDir));
+      spawnState.labelHash = configHash;
+      recordContainer(cfg, { instanceId, configHash, workspaceDir });
+      const reopen = () =>
+        ensure({
+          dockerDaemonId: undefined,
+          dockerTarget: {
+            kind: "docker",
+            daemonId: "fixture",
+            endpoint: "unix:///tmp/fixture.sock",
+          },
+        });
+      if (!instanceId) {
+        spawnState.mounts = JSON.stringify([mount(path.dirname(workspaceDir), "/workspace")]);
+        await expect(reopen()).rejects.toThrow(/original Docker workspace/);
+        expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+      }
+      const { prepareSandboxMountPlan } = await import("./mount-plan.js");
+      const plan = await prepareSandboxMountPlan({
+        engine: DOCKER_SANDBOX_ENGINE,
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        workspaceAccess: "rw",
+        workdir: cfg.docker.workdir,
+      });
+      spawnState.mounts = JSON.stringify(
+        plan.binds.map((bind) => {
+          const parsed = splitSandboxBindSpec(bind);
+          if (!parsed) {
+            throw new Error("Expected a workspace bind");
+          }
+          return mount(parsed.host, parsed.container, !parsed.options.split(",").includes("ro"));
+        }),
+      );
+      await reopen();
+      expectNoMutation();
+      expect(registryMocks.updateRegistry.mock.calls.at(-1)?.[0]).toMatchObject({
+        instanceId: "c".repeat(64),
+        backendTarget: { key: "docker:fixture" },
+      });
+    },
+  );
 
   it("retains a shared Docker replacement with the same config label and a different ID", async () => {
     spawnState.labelHash = "same";

@@ -100,9 +100,10 @@ For browser containers and other backends, stop the Gateway and use `openclaw sa
 
 ### `openclaw sandbox bind-original`
 
-Use this as the host administrator when a shared Docker sandbox or browser still mounts
-the old workspace root and its registration has no recorded Docker origin. This records
-the original daemon and container IDs. It leaves the container and files in place.
+Use this as the host administrator when a shared Docker sandbox or browser has a
+registration without a recorded Docker origin. This can include a working `rw`
+workspace. The command records the original daemon and container IDs and leaves
+the container and files in place.
 
 1. Finish active work and stop the Gateway. In a local terminal, use `openclaw sandbox list`
    or `openclaw sandbox list --browser` to identify the registration.
@@ -116,8 +117,9 @@ the original daemon and container IDs. It leaves the container and files in plac
    ```
 
 4. Confirm only if the displayed registration and both IDs match. Restart the Gateway and
-   open a chat. OpenClaw checks the runtime again before stopping and keeping it for
-   [file recovery](/gateway/sandboxing/workspace-access#shared-workspaces).
+   open a chat. OpenClaw can reuse an unchanged `rw` container. If the original still
+   mounts the old shared root, OpenClaw checks it again before stopping and keeping
+   it for [file recovery](/gateway/sandboxing/workspace-access#shared-workspaces).
 
 ### `openclaw sandbox retire-orphan`
 

@@ -249,6 +249,36 @@ function resolveSandboxSelection(
   };
 }
 
+export function configuredSandboxRoots(cfg?: OpenClawConfig) {
+  const roots = new Set([
+    cfg?.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
+  ]);
+  for (const other of Object.values(cfg?.agents?.entries ?? {})) {
+    if (other?.sandbox?.workspaceRoot) {
+      roots.add(other.sandbox.workspaceRoot);
+    }
+  }
+  return roots;
+}
+
+export function sharedSandboxEngines(cfg?: OpenClawConfig) {
+  const defaults = cfg?.agents?.defaults?.sandbox;
+  const engines = new Set<"docker" | "podman">();
+  for (const agent of [undefined, ...Object.values(cfg?.agents?.entries ?? {})]) {
+    const sandbox = agent?.sandbox;
+    if (resolveSandboxSelection(defaults, sandbox).scope === "shared") {
+      const backend = resolveSandboxBackendId({
+        agentBackend: sandbox?.backend,
+        globalBackend: defaults?.backend,
+      });
+      if (backend === "docker" || backend === "podman") {
+        engines.add(backend);
+      }
+    }
+  }
+  return engines;
+}
+
 export function resolveSandboxRuntimeSettings(
   globalSandbox?: AgentSandboxConfig,
   agentSandbox?: AgentSandboxConfig,
@@ -336,18 +366,13 @@ export function resolveSandboxConfigForAgent(
   );
   const scopedAgentSandbox = scope === "shared" ? undefined : agentSandbox;
   const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
-  const roots = new Set<string>();
+  let roots: Set<string> | undefined;
   if (
     scope === "shared" &&
     (mounts.workspaceAccess !== "rw" ||
       (mounts.backend !== "docker" && mounts.backend !== "podman"))
   ) {
-    roots.add(agent?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT);
-    for (const other of Object.values(cfg?.agents?.entries ?? {})) {
-      if (other?.sandbox?.workspaceRoot) {
-        roots.add(other.sandbox.workspaceRoot);
-      }
-    }
+    roots = configuredSandboxRoots(cfg);
     roots.delete(mounts.workspaceRoot);
   }
 
@@ -359,7 +384,7 @@ export function resolveSandboxConfigForAgent(
     scope,
     workspaceAccess: mounts.workspaceAccess,
     workspaceRoot: mounts.workspaceRoot,
-    ...(roots.size ? { additionalWorkspaceRoots: [...roots] } : {}),
+    ...(roots?.size ? { additionalWorkspaceRoots: [...roots] } : {}),
     dockerTmpfsSource:
       scopedAgentSandbox?.docker?.tmpfs === undefined && agent?.docker?.tmpfs === undefined
         ? "default"

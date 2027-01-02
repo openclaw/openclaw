@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -23,6 +24,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
+import { configuredSandboxRoots, sharedSandboxEngines } from "./config.js";
 import {
   assertSharedDockerAbsent,
   assertSharedDockerIdentity,
@@ -170,7 +172,23 @@ export async function resolveSandboxWorkspaceRefusal(
 ): Promise<string | undefined> {
   options.abortSignal?.throwIfAborted();
   if (!options.direct && (await isSandboxWorkspaceLink(dir))) {
-    return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
+    const target =
+      scopeKey && scopeKey !== "shared" ? await fs.realpath(dir).catch(() => undefined) : undefined;
+    if (
+      !target ||
+      (await sharedSourcesOverlapWorkspace([target], path.dirname(dir), false, "local", [
+        ...(await readPrivateSandboxRoots([
+          ...configuredSandboxRoots(options.config),
+          ...(options.additionalWorkspaceRoots ?? []),
+        ])),
+        ...listAgentWorkspaceDirs(options.config ?? {}),
+        ...(options.agentWorkspaceDir ? [options.agentWorkspaceDir] : []),
+      ]))
+    ) {
+      return scopeKey === "shared"
+        ? `The shared sandbox folder at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`
+        : `Check the symbolic link at ${dir}. Restore its private folder outside sandbox roots and agent workspaces before retrying.`;
+    }
   }
   if (scopeKey === "shared" && !options.direct) {
     const agentDirs = [
@@ -196,21 +214,19 @@ export async function resolveSandboxWorkspaceRefusal(
     return "Keep the shared workspace separate from private workspace roots. Move the overlapping workspaceRoot before retrying.";
   }
   const runtimes = await readSharedSandboxMounts();
-  if (!runtimes.length) {
-    return undefined;
-  }
-  const seconds = options.config?.agents?.defaults?.timeoutSeconds;
-  for (const runtime of runtimes) {
-    const label = `shared ${runtime.kind} "${runtime.entry.containerName}"`;
+  const inspectionSignal = () => {
+    const seconds = options.config?.agents?.defaults?.timeoutSeconds;
     const deadline = AbortSignal.timeout(
       resolveAgentTimeoutMs({
         overrideSeconds:
           seconds !== undefined && Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : 5,
       }),
     );
-    const signal = options.abortSignal
-      ? AbortSignal.any([options.abortSignal, deadline])
-      : deadline;
+    return options.abortSignal ? AbortSignal.any([options.abortSignal, deadline]) : deadline;
+  };
+  for (const runtime of runtimes) {
+    const label = `shared ${runtime.kind} "${runtime.entry.containerName}"`;
+    const signal = inspectionSignal();
     try {
       const legacy = scopeKey === "shared" ? legacySharedWorkspaceSource(runtime.entry) : undefined;
       if (
@@ -247,16 +263,36 @@ export async function resolveSandboxWorkspaceRefusal(
       }
     } catch {
       options.abortSignal?.throwIfAborted();
+      if (
+        !runtime.entry.backendTarget &&
+        !runtime.entry.dockerDaemonId &&
+        (runtime.kind === "browser" || runtime.entry.backendId === "docker")
+      ) {
+        const { sharedDockerRecovery } = await import("./docker-persistent-target.js");
+        return `Cannot verify the ${label}. ${sharedDockerRecovery(runtime.entry, runtime.kind === "browser")}`;
+      }
       if (await isRecordedParent(runtime.entry, dir)) {
-        const unbound =
-          !runtime.entry.backendTarget &&
-          !runtime.entry.dockerDaemonId &&
-          (runtime.kind === "browser" || runtime.entry.backendId === "docker");
-        return unbound
-          ? `Cannot verify the ${label}. Restore the original Docker connection and use openclaw sandbox bind-original on the original host.`
-          : `Cannot verify the ${label}. Check the original engine, active commands and container restart and removal settings before retrying.`;
+        return `Cannot verify the ${label}. Check the original engine, active commands and container restart and removal settings before retrying.`;
       }
       return `Cannot verify mounts for the ${label}. Check the original container engine connection. ${sharedSandboxRecovery(runtime.kind === "browser")}`;
+    }
+  }
+  if (!options.direct) {
+    for (const backend of sharedSandboxEngines(options.config)) {
+      const signal = inspectionSignal();
+      try {
+        const { findSharedParent } = await import("./shared-workspace-transition.js");
+        const id = await racePromiseWithAbortSignal(
+          () => findSharedParent(backend, dir, scopeKey === "shared", signal),
+          signal,
+        );
+        if (id) {
+          return `An unregistered shared ${backend} sandbox (${id}) still mounts this workspace. Ask its owner to verify the original, finish active work, disable automatic restart and keep it stopped before retrying.`;
+        }
+      } catch {
+        options.abortSignal?.throwIfAborted();
+        return `Cannot check shared ${backend} mounts. Restore the original engine connection and retry.`;
+      }
     }
   }
   return undefined;

@@ -180,9 +180,30 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         const sandbox = cfg.agents!.defaults!.sandbox!;
         sandbox.mode = "all";
         sandbox.scope = "shared";
+        using discovery = vi
+          .spyOn(
+            await import("../../agents/sandbox/shared-workspace-transition.js"),
+            "findSharedParent",
+          )
+          .mockResolvedValue(undefined);
+        discovery.mockResolvedValueOnce("f".repeat(64));
+        await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
         const shared = await ok("list", { sessionKey: adminKey }, admin);
         expect(path.dirname(shared.root)).toBe(state.path("sandboxes"));
         expect(shared.root).not.toBe(layout.workspaceDir);
+        const external = state.path("guest-disk");
+        await fs.rename(layout.workspaceDir, external);
+        await fs.symlink(external, layout.workspaceDir, "junction");
+        await expectContent("guest.txt", "guest work");
+        await fs.unlink(layout.workspaceDir);
+        await fs.mkdir(shared.root, { recursive: true });
+        await fs.symlink(shared.root, layout.workspaceDir, "junction");
+        await expect(error("list")).resolves.toMatchObject({ code: "FORBIDDEN" });
+        await fs.unlink(layout.workspaceDir);
+        await fs.rename(external, layout.workspaceDir);
+        await fs.rmdir(shared.root);
         await updateRegistry({
           sessionKey: "shared",
           backendTarget: {

@@ -34,7 +34,7 @@ import * as podman from "./podman-runtime.js";
 import { updateBrowserRegistry, updateRegistry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "./runtime-status.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import { resolveSandboxWorkspaceDir, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import {
   ensureSandboxWorkspaceLayout,
@@ -293,6 +293,9 @@ describe("sandbox workspace preparation", () => {
       const uid = expectDefined(process.geteuid?.(), "host user");
       const user = `${uid + 2}:1000`;
       const { prepare } = await setup(user);
+      using discovery = vi
+        .spyOn(await import("./shared-workspace-transition.js"), "findSharedParent")
+        .mockResolvedValue(undefined);
       using runtime = vi.spyOn(podman, "resolvePodmanSandboxRuntimeInfo");
       using filesystem = vi.spyOn(workspaceFilesystem, "runWorkspaceFilesystemOperation");
       const open = async (rootless: boolean, key = "local") => {
@@ -310,6 +313,7 @@ describe("sandbox workspace preparation", () => {
         return expectDefined(copy?.sharedNative, "shared workspace preparation").user;
       };
       expect(await open(false)).toBe(user);
+      expect(discovery.mock.calls[0]?.[0]).toBe("podman");
       expect(await open(true)).toBe(String(uid));
       expect(await open(true, "socket:other")).toBeUndefined();
     },
@@ -632,6 +636,27 @@ describe("sandbox workspace preparation", () => {
       expect(timeout).toHaveBeenCalledWith(ms);
       expect(daemon.mock.calls.at(-1)?.[1]).toBe(inspect.mock.calls.at(-1)?.[2]?.signal);
     }
+  });
+
+  it("reopens a private workspace on another disk and refuses a redirect into the team folder", async () => {
+    const { sandbox, dir, prepare } = await setup();
+    const disk = path.join(path.dirname(sandbox), "private-disk");
+    await fs.mkdir(sandbox);
+    await fs.mkdir(disk);
+    await fs.writeFile(path.join(disk, "note"), "old");
+    await fs.symlink(disk, dir, "junction");
+    expect(await fs.readFile(path.join((await prepare()).workspaceDir, "note"), "utf8")).toBe(
+      "old",
+    );
+    await fs.writeFile(path.join(dir, "reply"), "new");
+    expect(await fs.realpath((await prepare()).workspaceDir)).toBe(await fs.realpath(disk));
+    expect(await fs.readFile(path.join(disk, "reply"), "utf8")).toBe("new");
+    await fs.unlink(dir);
+    const team = resolveSandboxWorkspaceDir(sandbox, "shared");
+    await fs.mkdir(team);
+    await fs.symlink(team, dir, "junction");
+    await expect(prepare()).rejects.toThrow(/symbolic link/i);
+    expect(await fs.readdir(team)).toEqual([]);
   });
 
   it("leaves a redirected workspace and its target alone", async () => {

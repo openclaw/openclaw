@@ -40,12 +40,22 @@ export function dockerPersistentTargetFromEngineTarget(
 
 export class SharedDockerIdentityError extends Error {}
 
+type DockerOrigin = {
+  backendTarget?: SandboxContainerEngineTarget;
+  dockerDaemonId?: string;
+  instanceId?: string;
+};
+
+export function sharedDockerRecovery(entry: DockerOrigin, browser = false) {
+  const recovery =
+    entry.backendTarget || entry.dockerDaemonId || entry.instanceId
+      ? "Restore the recorded connection and original container before retrying."
+      : `Have a host administrator verify the original container and run openclaw sandbox bind-original${browser ? " --browser" : ""} on the original host.`;
+  return `Cannot verify the original Docker daemon. ${recovery}`;
+}
+
 export function matchesDockerDaemon(
-  entry: {
-    backendTarget?: SandboxContainerEngineTarget;
-    dockerDaemonId?: string;
-    instanceId?: string;
-  },
+  entry: DockerOrigin,
   target?: DockerPersistentExecTarget,
   selectedDaemonId?: string,
 ) {
@@ -57,7 +67,7 @@ export function matchesDockerDaemon(
     const recorded = dockerPersistentTargetFromEngineTarget(entry.backendTarget);
     return recorded.daemonId === daemonId && recorded.endpoint === target?.endpoint;
   }
-  return entry.dockerDaemonId === daemonId && (!target || Boolean(entry.instanceId));
+  return entry.dockerDaemonId === daemonId;
 }
 
 export function bindDockerPersistentTarget(

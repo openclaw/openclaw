@@ -318,7 +318,7 @@ async function manageLegacyDockerRuntime(
       );
       runtime.log(
         original
-          ? `Only confirm if you know this is the original Docker daemon and container for ${entry.workspaceDir}. OpenClaw will record both IDs. The next chat can stop the idle container and keep its files for recovery.`
+          ? `Only confirm if you know this is the original Docker daemon and container for ${entry.workspaceDir}. OpenClaw will record both IDs. The next chat can reuse an unchanged read-write workspace or stop an idle container that still mounts the old shared root.`
           : "This removes only the local registration. You must ensure the original runtime can never access these workspaces again, even if its host or daemon is restored. Use ordinary recreation if the original is available.",
       );
       const answer = await clackText({

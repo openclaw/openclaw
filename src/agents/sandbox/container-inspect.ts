@@ -13,6 +13,7 @@ import {
   bindSelectedDockerDaemon,
   dockerPersistentTargetFromEngineTarget,
   sandboxInspectionSignal,
+  sharedDockerRecovery,
   verifyDockerDaemon,
 } from "./docker-persistent-target.js";
 import type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
@@ -71,8 +72,7 @@ export async function inspectSharedDockerRuntime(
 ) {
   const target = entry.backendTarget && dockerPersistentTargetFromEngineTarget(entry.backendTarget);
   const legacy = !target && !entry.dockerDaemonId;
-  const unknown =
-    "Cannot verify the original Docker daemon. Select the live original and recreate by exact shared runtime name.";
+  const unknown = sharedDockerRecovery(entry, options.browser);
   if (legacy && !(options.explicitRecreate && entry.configHash)) {
     throw new Error(unknown);
   }

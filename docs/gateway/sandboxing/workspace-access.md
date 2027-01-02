@@ -73,7 +73,7 @@ destination and `:ro` mode. Files inside a writable shared folder remain writabl
 `/workspace` even if you also mount them read-only at `/team`.
 
 Keep agent checkouts outside the shared folder, including paths reached through links.
-When a Docker or Podman sandbox or a Docker browser still mounts the old root, finish any
+When a registered Docker or Podman sandbox or a Docker browser still mounts the old root, finish any
 active work and open a chat. OpenClaw checks the original runtime and stops it when idle.
 It renames the stopped container to `openclaw-recovery-<container ID>` and starts a separate
 one for the new folder. Update any scripts that refer to the old container by name. Files can open
@@ -85,6 +85,13 @@ Automatic cleanup skips retained containers. [Recreating them](/cli/sandbox#open
 can delete those files, including when you select `--all`. If you roll back to an older
 version, `openclaw sandbox list` may omit retained containers. Use `docker ps -a` or
 `podman ps -a` to find them without starting them.
+
+If OpenClaw reports an **unregistered** shared container, it leaves that container alone.
+Ask the host administrator to check the full ID, owner and mounts on the original engine.
+Finish active work and check for persistent commands and automatic removal before stopping
+anything. Once the owner has verified the container and saved its files, disable automatic
+restart and keep it stopped. Retry the chat or reopen Files. If you're unsure which
+container it is, leave it alone and contact its owner.
 
 Older releases can mount the entire root when you open a shared chat. Before rolling back,
 finish active work and keep shared chats off any root that contains private workspaces.
@@ -142,8 +149,11 @@ re-enable that same watcher. Review its command, working directory and new sandb
 approving. Cancel to leave the watcher disabled. Recreating the container alone doesn't
 authorize a changed workspace.
 
-If OpenClaw can't check a mount, restore the original engine connection and retry. If it reports a
-symbolic link in place of a workspace folder, move the link aside before retrying.
+If OpenClaw can't check a mount, restore the original engine connection and retry.
+A private workspace can stay on a separate disk through a symbolic link or junction.
+Keep its target outside sandbox roots and agent workspaces. If the link breaks, restore
+the original target so the chat keeps its files. The shared folder itself must be a
+directory. Move a link at that location aside before reopening the shared chat.
 
 ### Files and Changes
 

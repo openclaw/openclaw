@@ -69,6 +69,9 @@ it.each(["docker", "podman"] as const)(
 it.each(["docker", "podman"] as const)(
   "keeps the implicit shared %s account when the mount moves",
   async (backend) => {
+    using discovery = vi
+      .spyOn(await import("./shared-workspace-transition.js"), "findSharedParent")
+      .mockResolvedValue(undefined);
     const root = roots.make("sandbox-shared-account-");
     const workspaceRoot = path.join(root, "sandboxes");
     fs.mkdirSync(workspaceRoot);
@@ -100,6 +103,7 @@ it.each(["docker", "podman"] as const)(
         }
       }
       expect(ownership).toHaveBeenCalledWith(workspaceRoot);
+      expect(discovery.mock.calls[0]?.[0]).toBe(backend);
     });
   },
 );

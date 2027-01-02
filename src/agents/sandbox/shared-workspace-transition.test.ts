@@ -29,6 +29,7 @@ async function original(
   kind: "docker" | "browser" | "podman",
   savedRoot = "sandboxes",
   workspaceAccess: "none" | "ro" = "none",
+  registered = true,
 ) {
   const root = await fs.realpath(state.root);
   const workspaceRoot = path.join(root, "sandboxes");
@@ -44,6 +45,7 @@ async function original(
         sandbox: {
           mode: "all",
           scope: "shared",
+          backend: kind === "podman" ? "podman" : "docker",
           workspaceAccess,
           workspaceRoot,
         },
@@ -72,9 +74,9 @@ async function original(
         ? { key: "local", globalArgs: [] }
         : { key: "docker:original", globalArgs: ["--host", "unix:///tmp/fixture.sock"] },
   };
-  if (kind === "browser") {
+  if (registered && kind === "browser") {
     await updateBrowserRegistry({ ...entry, cdpPort: 9222 });
-  } else {
+  } else if (registered) {
     await updateRegistry({ ...entry, backendId: kind });
   }
   vi.spyOn(sources, "resolveDockerSourceNamespace").mockResolvedValue(undefined);
@@ -82,6 +84,16 @@ async function original(
   vi.spyOn(target, "assertDockerPersistentTargetCurrent").mockResolvedValue(
     commands.DOCKER_SANDBOX_ENGINE,
   );
+  vi.spyOn(engines, "resolvePodmanSandboxRuntimeInfo").mockResolvedValue({
+    target: { key: "local", globalArgs: [] },
+    version: "6.2.1",
+    rootless: false,
+    machine: false,
+  });
+  vi.spyOn(target, "bindSelectedDockerDaemon").mockResolvedValue({
+    engine: commands.DOCKER_SANDBOX_ENGINE,
+    dockerDaemonId: "original",
+  });
   const custody = vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
   const live = {
     Id: id,
@@ -112,6 +124,13 @@ async function original(
   const recovery = "openclaw-recovery-" + id;
   const occupied = vi.fn(() => false);
   vi.spyOn(commands, "execContainer").mockImplementation(async (_engine, args, options) => {
+    if (args[0] === "info") {
+      return { code: 0, stdout: "original", stderr: "" };
+    }
+    if (args[0] === "ps") {
+      expect(args).toContain("label=openclaw.sessionKey=shared");
+      return { code: 0, stdout: live.Id + " " + live.Name.replace(/^\//, ""), stderr: "" };
+    }
     if (args[0] === "inspect") {
       inspect();
       const name = args.at(-1);
@@ -171,11 +190,45 @@ async function original(
     custody,
     effects,
     team,
+    config,
     prepare,
     read: () => resolveSandboxWorkspaceRefusal(team, "shared", { config }),
     file,
   };
 }
+
+it.each(["docker", "browser", "podman"] as const)(
+  "keeps overlapping work out of an unregistered %s parent without taking ownership",
+  async (kind) => {
+    const { config, live, effects, prepare, team, custody } = await original(
+      kind,
+      "sandboxes",
+      "none",
+      false,
+    );
+    const alias = path.join(state.root, "alias");
+    await fs.symlink(path.dirname(team), alias, "junction");
+    const guest = resolveSandboxWorkspaceDir(alias, "agent:private");
+    const files = () => resolveSandboxWorkspaceRefusal(guest, "agent:private", { config });
+    await expect(files()).resolves.toMatch(/unregistered/i);
+    await expect(prepare()).rejects.toThrow(/unregistered/i);
+    expect(await fs.readdir(alias)).toEqual(["owner.txt"]);
+    expect(await readSharedSandboxMounts()).toEqual([]);
+    await expect(
+      resolveSandboxWorkspaceRefusal(path.join(state.root, "other"), "agent:private", { config }),
+    ).resolves.toBeUndefined();
+    live.State.Running = false;
+    live.State.Pid = 0;
+    live.RestartPolicy.Name = "always";
+    await expect(files()).resolves.toMatch(/unregistered/i);
+    live.RestartPolicy.Name = "no";
+    custody.mockResolvedValueOnce(true);
+    await expect(files()).resolves.toMatch(/unregistered/i);
+    await expect(files()).resolves.toBeUndefined();
+    expect((await prepare()).workspaceDir).toBe(team);
+    expect(effects).toEqual([]);
+  },
+);
 
 it.each([
   ["docker", "none"],
