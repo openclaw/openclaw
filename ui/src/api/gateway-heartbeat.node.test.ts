@@ -1499,6 +1499,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["worktrees.restore", { id: "work" }, 310_000],
     ["sessions.companion.ask", { sessionKey: "demo", question: "Are we ready?" }, 310_000],
     ["wizard.next", { sessionId: "setup" }, null],
+    ["web.login.start", { channel: "whatsapp", force: false }, undefined],
     ["web.login.wait", { channel: "whatsapp", timeoutMs: 180_000 }, undefined],
     ["openclaw.setup.verify", {}, 150_000],
     ["openclaw.setup.welcome.start", { sessionKey: "demo" }, null],
@@ -1568,10 +1569,17 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         if (method === "sessions.companion.ask") {
           await vi.advanceTimersByTimeAsync(11_000);
         }
+        if (method === "web.login.start") {
+          await vi.advanceTimersByTimeAsync(6_000);
+        }
         expect(ws.lastClose).toBeNull();
         expect(finished).not.toHaveBeenCalled();
-        ws.emitMessage({ type: "res", id, ok: true, payload: { done: true } });
-        expect(await result).toEqual({ done: true });
+        const payload =
+          method === "web.login.start"
+            ? { qrDataUrl: "data:image/png;base64,QQ==", message: "Scan" }
+            : { done: true };
+        ws.emitMessage({ type: "res", id, ok: true, payload });
+        expect(await result).toEqual(payload);
         client.stop();
       }
     },

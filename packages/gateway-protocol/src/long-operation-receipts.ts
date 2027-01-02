@@ -27,6 +27,10 @@ export function isLongOperationRequest(method: string, params: unknown): boolean
     case "wizard.next":
     case "worktrees.restore":
       return true;
+    case "web.login.start": {
+      const request = asProtocolRecord(params);
+      return request?.channel === "whatsapp" && request.timeoutMs === undefined;
+    }
     case "agent.wait":
     case "question.waitAnswer": {
       const timeout = asProtocolRecord(params)?.timeoutMs;
