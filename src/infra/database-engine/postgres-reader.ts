@@ -55,6 +55,54 @@ export function requiredReplayPosition() {
   return Atomics.load(position, 0);
 }
 
+function physicalWriter(admission: boolean) {
+  const position = admission
+    ? "CASE WHEN current_setting('synchronous_commit') = 'off' THEN pg_catalog.pg_current_wal_insert_lsn() ELSE pg_catalog.pg_current_wal_flush_lsn() END"
+    : "pg_catalog.pg_current_wal_insert_lsn()";
+  return `SELECT current_database() AS database, (pg_catalog.pg_control_system()).system_identifier::text AS cluster,
+  (pg_catalog.pg_control_checkpoint()).timeline_id::int AS timeline, (${position} - '0/0'::pg_lsn)::text AS position
+  WHERE NOT pg_catalog.pg_is_in_recovery()`;
+}
+const auroraWriter = `SELECT current_database() AS database, server_id AS cluster, durable_lsn::text AS position
+  FROM pg_catalog.aurora_replica_status() WHERE session_id = 'MASTER_SESSION_ID' AND server_id = pg_catalog.aurora_db_instance_identifier()`;
+
+export function writerReceiptSql(aurora: boolean, admission = false) {
+  return aurora ? auroraWriter : physicalWriter(admission);
+}
+export type WriterReceipt = {
+  database: string;
+  cluster: string;
+  timeline?: number;
+  position: string;
+};
+export function writerReceipt(row: Row | undefined, aurora: boolean): WriterReceipt {
+  if (
+    !row ||
+    typeof row.database !== "string" ||
+    typeof row.cluster !== "string" ||
+    typeof row.position !== "string" ||
+    !/^\d+$/u.test(row.position) ||
+    (!aurora && typeof row.timeline !== "number")
+  ) {
+    throw new Error("PostgreSQL writer cannot establish a replication position");
+  }
+  return {
+    database: row.database,
+    cluster: row.cluster,
+    timeline: typeof row.timeline === "number" ? row.timeline : undefined,
+    position: row.position,
+  };
+}
+export function assertReaderSource(progress: Row, target: Omit<WriterReceipt, "position">) {
+  if (
+    progress.database !== target.database ||
+    progress.cluster !== target.cluster ||
+    progress.timeline !== target.timeline
+  ) {
+    throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
+  }
+}
+
 export function readerLagSql(aurora: boolean) {
   return aurora
     ? `SELECT current_database() AS database, w.server_id AS cluster, r.current_read_lsn::text AS position, r.replica_lag_in_msec::float8 AS lag_ms,

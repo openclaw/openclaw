@@ -4,6 +4,10 @@ import {
   assessPostgresReader,
   postgresReaderBlocked,
   readerPlatformSql,
+  writerReceiptSql,
+  writerReceipt,
+  assertReaderSource,
+  type WriterReceipt,
   readerCaughtUp,
   readerLagSql,
   ReaderAdmissionError,
@@ -27,16 +31,6 @@ export type ReaderTarget = {
   position: BigUint64Array;
 };
 
-function physicalWriter(admission: boolean) {
-  const position = admission
-    ? "CASE WHEN current_setting('synchronous_commit') = 'off' THEN pg_catalog.pg_current_wal_insert_lsn() ELSE pg_catalog.pg_current_wal_flush_lsn() END"
-    : "pg_catalog.pg_current_wal_insert_lsn()";
-  return `SELECT current_database() AS database, (pg_catalog.pg_control_system()).system_identifier::text AS cluster,
-  (pg_catalog.pg_control_checkpoint()).timeline_id::int AS timeline, (${position} - '0/0'::pg_lsn)::text AS position
-  WHERE NOT pg_catalog.pg_is_in_recovery()`;
-}
-const auroraWriter = `SELECT current_database() AS database, server_id AS cluster, durable_lsn::text AS position
-  FROM pg_catalog.aurora_replica_status() WHERE session_id = 'MASTER_SESSION_ID' AND server_id = pg_catalog.aurora_db_instance_identifier()`;
 export function captureReaderTarget(
   input: PostgresReaderInput,
   store: string,
@@ -44,17 +38,10 @@ export function captureReaderTarget(
   writer: PostgresSqlConnection,
 ): ReaderTarget {
   const aurora = writer.prepare(readerPlatformSql).get()?.aurora === 1;
-  const row = writer.prepare(aurora ? auroraWriter : physicalWriter(true)).get();
+  const row = writerReceipt(writer.prepare(writerReceiptSql(aurora, true)).get(), aurora);
   const buffer = getPostgresPool().replayPosition;
-  if (
-    !buffer ||
-    !row ||
-    typeof row.database !== "string" ||
-    typeof row.cluster !== "string" ||
-    typeof row.position !== "string" ||
-    (!aurora && typeof row.timeline !== "number")
-  ) {
-    throw new Error("PostgreSQL writer cannot establish a replication position");
+  if (!buffer) {
+    throw new Error("PostgreSQL writer is missing its replay position");
   }
   const target = {
     input,
@@ -62,7 +49,7 @@ export function captureReaderTarget(
     version,
     database: row.database,
     cluster: row.cluster,
-    timeline: typeof row.timeline === "number" ? row.timeline : undefined,
+    timeline: row.timeline,
     aurora,
     writer,
     position: new BigUint64Array(buffer),
@@ -82,17 +69,16 @@ function publishPosition(position: BigUint64Array, next: bigint) {
   }
 }
 
+export function acceptReplacementWriter(target: ReaderTarget, receipt: WriterReceipt) {
+  target.cluster = receipt.cluster;
+  target.timeline = receipt.timeline;
+  publishPosition(target.position, BigInt(receipt.position));
+  Atomics.store(target.position, 1, 0n);
+}
+
 export function recordReaderWrite(target: ReaderTarget, control: (sql: string) => Row | undefined) {
-  const row = control(target.aurora ? auroraWriter : physicalWriter(false));
-  if (
-    !row ||
-    typeof row.position !== "string" ||
-    row.cluster !== target.cluster ||
-    row.database !== target.database ||
-    row.timeline !== target.timeline
-  ) {
-    throw new Error("PostgreSQL writer replication identity changed");
-  }
+  const row = writerReceipt(control(writerReceiptSql(target.aurora)), target.aurora);
+  assertReaderSource(row, target);
   publishPosition(target.position, BigInt(row.position));
 }
 
@@ -109,13 +95,8 @@ export function waitForReader(
     if (!progress || progress.replica !== 1) {
       throw new ReaderAdmissionError(postgresReaderBlocked("wrong-role"));
     }
-    if (
-      target &&
-      (progress.database !== target.database ||
-        progress.cluster !== target.cluster ||
-        progress.timeline !== target.timeline)
-    ) {
-      throw new ReaderAdmissionError(postgresReaderBlocked("wrong-store"));
+    if (target) {
+      assertReaderSource(progress, target);
     }
     if (readerCaughtUp(progress, position, deadline)) {
       return progress;

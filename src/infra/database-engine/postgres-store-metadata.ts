@@ -10,6 +10,10 @@ import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } f
 import {
   readerLagSql,
   readerPlatformSql,
+  writerReceiptSql,
+  writerReceipt,
+  assertReaderSource,
+  type WriterReceipt,
   ReaderAdmissionError,
   readerCaughtUp,
   requiredReplayPosition,
@@ -84,6 +88,7 @@ export async function withPostgresReadConnection<T>(
         query_timeout: bound(options?.query_timeout),
       },
       bound(options?.query_timeout),
+      input.connection,
     );
   } catch (error) {
     options?.signal?.throwIfAborted();
@@ -113,13 +118,19 @@ export async function withPostgresReadConnection<T>(
   }
 }
 
-async function admitReadConnection(client: Client, timeout: number) {
+async function admitReadConnection(
+  client: Client,
+  timeout: number,
+  writer?: string,
+  signal?: AbortSignal,
+) {
   await client.query(
     "SELECT set_config('application_name', 'openclaw:reader:maintenance', false), set_config('default_transaction_read_only', 'on', false), set_config('statement_timeout', $1, false)",
     [`${timeout}ms`],
   );
   const platform = await client.query<{ aurora: number }>(readerPlatformSql);
-  const position = requiredReplayPosition();
+  let position = requiredReplayPosition();
+  let source: WriterReceipt | undefined;
   const deadline = performance.now() + timeout;
   const sql = `SELECT current_setting('transaction_read_only') AS read_only, status.* FROM (${readerLagSql(platform.rows[0]?.aurora === 1)}) AS status`;
   for (;;) {
@@ -131,6 +142,24 @@ async function admitReadConnection(client: Client, timeout: number) {
     }>(sql);
     if (rows.length !== 1 || rows[0]?.read_only !== "on" || rows[0].replica !== 1) {
       throw new PostgresReaderRoleError();
+    }
+    if (writer && !source) {
+      const aurora = platform.rows[0]?.aurora === 1;
+      source = await withConnection(
+        writer,
+        async (primary) => {
+          const result = await primary.query(writerReceiptSql(aurora));
+          return writerReceipt(result.rows[0], aurora);
+        },
+        { connectionTimeoutMillis: timeout, query_timeout: timeout, signal, deferControl: true },
+      );
+      const boundary = BigInt(source.position);
+      if (position < boundary) {
+        position = boundary;
+      }
+    }
+    if (source) {
+      assertReaderSource(rows[0], source);
     }
     if (readerCaughtUp(rows[0], position, deadline)) {
       return;
@@ -144,6 +173,7 @@ async function withConnection<T>(
   run: ConnectionTask<T>,
   options?: ConnectionOptions,
   readerTimeoutMs?: number,
+  writer?: string,
 ): Promise<T> {
   const { Client } = await import("pg");
   const { signal, onSingleConnection, deferControl, ...connectionOptions } = options ?? {};
@@ -192,7 +222,7 @@ async function withConnection<T>(
     await racePromiseWithAbortSignal(() => client.connect(), signal);
     signal?.throwIfAborted();
     if (readerTimeoutMs !== undefined) {
-      await admitReadConnection(client, readerTimeoutMs);
+      await admitReadConnection(client, readerTimeoutMs, writer, signal);
     }
     let work: Backend | undefined;
     if (signal || onSingleConnection || deferControl) {

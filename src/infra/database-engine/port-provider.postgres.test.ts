@@ -59,20 +59,9 @@ it.skipIf(!connection || typeof streamingReader !== "string")(
       }
       try {
         await fixture.forward(sourcePath);
-        const { rows } = await writer.query("SELECT pg_current_wal_lsn()::text AS lsn");
         await withDatabasePortConnection(
           config(streamingReader),
           async (reader) => {
-            await expect
-              .poll(
-                async () =>
-                  (
-                    await reader.query("SELECT pg_last_wal_replay_lsn() >= $1::pg_lsn AS visible", [
-                      rows[0].lsn,
-                    ])
-                  ).rows[0].visible,
-              )
-              .toBe(true);
             const result = await inspectDatabasePort(
               { ...fixture.postgres, db: reader },
               descriptor,

@@ -1,5 +1,6 @@
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { MessagePort } from "node:worker_threads";
+import type { WriterReceipt } from "../database-engine/postgres-reader.js";
 import type { PostgresOwnerLock } from "../database-engine/types.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import type { PostgresTrace } from "../diagnostic-trace-propagation.js";
@@ -57,8 +58,13 @@ export type BridgeRequest = BridgeCommand & {
   id: number;
   deadlineMs: number;
   busyServerGraceMs?: number;
+  writer?: WriterReceipt & { storeId: string; aurora: boolean };
 };
-export type BridgeReply = { id: number; batch?: PostgresStatementBatch } & (
+export type BridgeReply = {
+  id: number;
+  batch?: PostgresStatementBatch;
+  replacement?: WriterReceipt;
+} & (
   | { result: PostgresResult }
   | { generation: string; inTransaction: boolean }
   | { reusable: boolean }

@@ -108,6 +108,8 @@ Budget one extra session per concurrent reader, up to two idle sessions per work
 
 Standalone reads, snapshots, reports and lease inspections use the reader. Writes, lock acquisition, schema changes, restores and entire write transactions use the writer. OpenClaw replaces read-only writer sessions without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway.
 
+Maintenance snapshots also need a writer connection to verify the replication source and current write position. Only the reader supplies the data.
+
 Reads never fall back. If the reader is unavailable, mismatched or cannot replay an acknowledged write within `readTimeoutMs`, reads fail. Restore replication, then retry. Check the last route in `openclaw status` and probe with `openclaw doctor`. Replay age can be high or unknown on idle primaries. Aurora reports instance lag. Neither changes routing.
 
 Qualify managed endpoints before deployment. Remove reader settings to disable the split or downgrade.

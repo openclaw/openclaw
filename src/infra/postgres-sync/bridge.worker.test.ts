@@ -57,6 +57,15 @@ class Backend extends EventEmitter {
       rows: [
         {
           backend_pid: 17,
+          ...(sql.includes("pg_control_checkpoint")
+            ? {
+                database: "reports",
+                cluster: "cluster",
+                timeline: 2,
+                position: "80",
+                store_id: "events",
+              }
+            : {}),
           generated_name: null,
           ...(sql.includes("transaction_read_only")
             ? { transaction_read_only: this.state.readOnly ? "on" : "off" }
@@ -125,7 +134,7 @@ function bridge(
     },
   });
   let id = 0;
-  function request(command: BridgeCommand) {
+  function request(command: BridgeCommand & Pick<import("./protocol.js").BridgeRequest, "writer">) {
     return new Promise<BridgeReply>((resolve) => {
       port.once("reply", resolve);
       port.emit("message", { ...command, id: ++id, deadlineMs: 120_000 });
@@ -133,6 +142,7 @@ function bridge(
   }
   return {
     port,
+    request,
     connect: () => request({ operation: "connect", schema }),
     query: (sql: string, reconnectIfIdle?: boolean) =>
       request({ operation: "query", schema, sql, parameters: [], reconnectIfIdle }),
@@ -159,6 +169,38 @@ it("rejects a read-only replacement discovered during idle reconnect before subm
   expect(clients).toHaveLength(2);
   expect(clients.flatMap((client) => client.queries)).not.toContain(sql);
 });
+
+it.each(["reports", "other"])(
+  "checks a promoted backend before resuming writes to %s",
+  async (database) => {
+    const writer = bridge({ requireWritable: true });
+    await writer.connect();
+    clients[0]!.emit("error", new Error("lost while idle"));
+    const sql = "INSERT INTO events VALUES (2)";
+    const result = await writer.request({
+      operation: "query",
+      schema,
+      sql,
+      parameters: [],
+      reconnectIfIdle: true,
+      writer: {
+        database,
+        cluster: "cluster",
+        timeline: 1,
+        position: "79",
+        storeId: "events",
+        aurora: false,
+      },
+    });
+    if (database === "reports") {
+      expect(result).toMatchObject({ replacement: { timeline: 2, position: "80" } });
+      expect(clients[1]!.queries.at(-1)).toBe(sql);
+    } else {
+      expect(result).toHaveProperty("error");
+      expect(clients[1]!.queries).not.toContain(sql);
+    }
+  },
+);
 
 it.each([false, true])(
   "reports 25006 without replay and preserves an active transaction for rollback (in transaction: %s)",

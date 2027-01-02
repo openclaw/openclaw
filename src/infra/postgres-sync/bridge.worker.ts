@@ -8,6 +8,11 @@ import {
 } from "../../snapshot/postgres-generation.js";
 import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
 import { statePostgresRuntime } from "../../state/postgres-schema.generated/runtime.js";
+import {
+  writerReceipt,
+  writerReceiptSql,
+  type WriterReceipt,
+} from "../database-engine/postgres-reader.js";
 import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import type { PostgresStatementBatch } from "../diagnostic-process-types.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
@@ -201,8 +206,8 @@ function createStatementCache(client: pg.Client) {
   };
 }
 
-class PostgresOwnerLockError extends Error {
-  override name = "PostgresOwnerLockError";
+class PostgresWriterAdmissionError extends Error {
+  override name = "PostgresWriterAdmissionError";
 }
 
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
@@ -285,15 +290,18 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       }>(settings)
       .catch((error: unknown) => {
         if (lock && error instanceof pg.DatabaseError && !isPostgresConnectionError(error.code)) {
-          throw new PostgresOwnerLockError("Cannot verify the PostgreSQL installation owner lock", {
-            cause: error,
-          });
+          throw new PostgresWriterAdmissionError(
+            "Cannot verify the PostgreSQL installation owner lock",
+            {
+              cause: error,
+            },
+          );
         }
         throw error;
       });
     const row = result.rows[0];
     if (lock && !row) {
-      throw new PostgresOwnerLockError(
+      throw new PostgresWriterAdmissionError(
         "PostgreSQL writer endpoint does not match the installation owner lock",
       );
     }
@@ -383,7 +391,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     } catch (error) {
       if (
         readerTimeoutMs !== undefined ||
-        error instanceof PostgresOwnerLockError ||
+        error instanceof PostgresWriterAdmissionError ||
         (data.requireWritable && error instanceof pg.DatabaseError && error.code === "25006")
       ) {
         throw error;
@@ -554,7 +562,39 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
   }
 
+  async function verifyReplacement(expected: NonNullable<BridgeRequest["writer"]>) {
+    try {
+      const result = await client.query(
+        `SELECT receipt.*, (SELECT store_id FROM openclaw_schema_meta) AS store_id FROM (${writerReceiptSql(expected.aurora)}) AS receipt`,
+      );
+      const row = result.rows[0];
+      const receipt = writerReceipt(row, expected.aurora);
+      if (
+        row.store_id === expected.storeId &&
+        receipt.database === expected.database &&
+        (expected.aurora ||
+          (receipt.cluster === expected.cluster &&
+            (receipt.timeline ?? 0) >= (expected.timeline ?? 0))) &&
+        BigInt(receipt.position) >= BigInt(expected.position)
+      ) {
+        return receipt;
+      }
+    } catch {
+      throw new PostgresWriterAdmissionError("Cannot verify the replacement PostgreSQL writer");
+    }
+    throw new PostgresWriterAdmissionError(
+      "PostgreSQL writer replacement does not match the admitted store or replay position",
+    );
+  }
+
   async function handleRequest(request: BridgeRequest) {
+    let replacement: WriterReceipt | undefined;
+    const before = client;
+    const checkWriter = async () => {
+      if (request.writer && (request.operation === "connect" || client !== before)) {
+        replacement = await verifyReplacement(request.writer);
+      }
+    };
     let reply: BridgeReply;
     let batch: PostgresStatementBatch | undefined;
     let cutoff: ReturnType<typeof setTimeout> | undefined;
@@ -604,7 +644,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           try {
             await configureSchema(request.schema);
           } catch (error) {
-            if (error instanceof PostgresOwnerLockError) {
+            if (error instanceof PostgresWriterAdmissionError) {
               throw error;
             }
             await connect(request.schema);
@@ -612,6 +652,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         } else {
           await connect(request.schema);
         }
+        await checkWriter();
         reply = {
           id: request.id,
           result: { inTransaction: false, rows: [], rowCount: 0, fields: [] },
@@ -637,6 +678,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
         );
+        await checkWriter();
         if (request.lock) {
           await lockPostgresGeneration(client, schema);
         }
@@ -656,6 +698,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
         );
+        await checkWriter();
         if (request.trace) {
           batch = { statements: [], dropped: 0 };
         }
@@ -731,11 +774,14 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     if (batch) {
       reply.batch = batch;
     }
+    if (replacement) {
+      reply.replacement = replacement;
+    }
     send(reply);
     if (
       request.operation === "close" ||
       ("error" in reply &&
-        (request.operation === "connect" || reply.error.name === "PostgresOwnerLockError")) ||
+        (request.operation === "connect" || reply.error.name === "PostgresWriterAdmissionError")) ||
       readerTimeout ||
       (readerTimeoutMs !== undefined && "error" in reply && reply.error.code === "57014") ||
       ("reusable" in reply && !reply.reusable)

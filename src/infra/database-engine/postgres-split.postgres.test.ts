@@ -162,7 +162,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
           }),
         );
       const expected = [{ replica: 1, state_key: "committed" }];
-      await expect.poll(read, { timeout: 8_000 }).toEqual([expected, expected]);
+      expect(read()).toEqual([expected, expected]);
     });
 
     it("opens an explicitly read-only store without a writer and never silently replaces a missing reader", async () => {
@@ -177,6 +177,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       using fixture = createPostgresEngineTestFixture({
         directory: dirs.make("split-reader-"),
         connection: pg.connection,
+        reader: pg.reader,
         schemaPrefix: prefix,
         schema,
       });
@@ -194,16 +195,21 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
             },
           });
           try {
-            return db.prepare("SELECT pg_is_in_recovery()::int AS replica").get();
+            db.exec("BEGIN READ ONLY");
+            expect(db.isTransaction).toBe(true);
+            db.exec("ROLLBACK");
+            db.prepare("START TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").run();
+            expect(db.isTransaction).toBe(true);
+            const result = db.prepare("SELECT pg_is_in_recovery()::int AS replica").get();
+            db.exec("ROLLBACK");
+            return result;
           } finally {
             db.close();
           }
         });
       expect.soft(() => fetch(pg.connection, absent)).toThrow(/reader|readConnection/i);
       expect.soft(() => fetch(pg.connection, pg.connection)).toThrow(/reader|readConnection/i);
-      await expect
-        .poll(() => fetch(absent, pg.reader.connection), { timeout: 5_000 })
-        .toEqual({ replica: 1 });
+      expect(fetch(absent, pg.reader.connection)).toEqual({ replica: 1 });
       const buffer = getPostgresPool().replayPosition;
       assert(buffer);
       const position = new BigUint64Array(buffer);
@@ -216,6 +222,20 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       } finally {
         Atomics.store(position, 1, before);
       }
+    });
+
+    it("refuses an independent maintenance snapshot from another database on the same replica", async () => {
+      const pg = input();
+      const other = new URL(pg.reader.connection);
+      other.pathname = other.pathname === "/postgres" ? "/template1" : "/postgres";
+      const read = vi.fn(async (client: Client) => client.query("SELECT 1"));
+      await expect(
+        withPostgresReadConnection(
+          { ...pg, reader: { ...pg.reader, connection: other.href } },
+          read,
+        ),
+      ).rejects.toThrow(/wrong-store/);
+      expect(read).not.toHaveBeenCalled();
     });
 
     it("returns the committed agent row from the standby", async () => {
@@ -242,9 +262,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
             options,
           ),
         );
-      await expect
-        .poll(read, { timeout: 8_000 })
-        .toEqual({ found: true, value: { replica: 1, stamp: 123 } });
+      expect(read()).toEqual({ found: true, value: { replica: 1, stamp: 123 } });
     });
 
     async function expectStandbyRead(
@@ -261,7 +279,7 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       };
       await expect.poll(scans, { timeout: 8_000 }).toBeGreaterThanOrEqual(0);
       const before = await scans();
-      await expect.poll(read, { timeout: 8_000 }).toEqual(expected);
+      expect(await read()).toEqual(expected);
       await expect
         .poll(
           async () => {

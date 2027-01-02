@@ -55,6 +55,7 @@ import {
 } from "./protocol.js";
 import {
   admitReaderSnapshot,
+  acceptReplacementWriter,
   captureReaderTarget,
   recordReaderWrite,
   waitForReader,
@@ -325,6 +326,18 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       {
         ...request,
         ...(reconnectIfIdle ? { reconnectIfIdle } : {}),
+        ...(this.reader && (request.operation === "connect" || reconnectIfIdle)
+          ? {
+              writer: {
+                database: this.reader.database,
+                cluster: this.reader.cluster,
+                timeline: this.reader.timeline,
+                aurora: this.reader.aurora,
+                storeId: this.storeId,
+                position: Atomics.load(this.reader.position, 0).toString(),
+              },
+            }
+          : {}),
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,
         deadlineMs,
@@ -367,6 +380,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     if (!reply || reply.id !== id) {
       throw this.loseConnection();
     }
+    if (reply.replacement && this.reader) {
+      acceptReplacementWriter(this.reader, reply.replacement);
+    }
     if (postgres && reply.batch) {
       postgres.batch.statements.push(...reply.batch.statements);
       postgres.batch.dropped += reply.batch.dropped;
@@ -375,7 +391,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       if (request.operation === "connect") {
         throw decodePostgresError(reply.error);
       }
-      if (reply.error.name === "PostgresOwnerLockError") {
+      if (reply.error.name === "PostgresWriterAdmissionError") {
         this.retireWriter = true;
         bridge.port.close();
         this.bridge = undefined;
@@ -417,9 +433,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     return "generation" in reply ? reply.generation : reply.result;
   }
 
+  private prepareQuery(sql: string) {
+    return preparePostgresQuery(sql, Boolean(this.reader || this.explicitReader));
+  }
+
   query(sql: string, parameters: readonly SQLInputValue[] = [], readBigInts = false) {
     return observeDatabaseOperation("postgres", "statement", sql, () =>
-      this.execute(preparePostgresQuery(sql, this.reader !== undefined), parameters, readBigInts),
+      this.execute(this.prepareQuery(sql), parameters, readBigInts),
     );
   }
 
@@ -605,7 +625,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
 
   prepare(sql: string): SqlStatement {
     this.assertOpen();
-    const prepared = preparePostgresQuery(sql, this.reader !== undefined);
+    const prepared = this.prepareQuery(sql);
     let readBigInts = false;
     let columns: { name: string }[] = [];
     const execute = (parameters: SQLInputValue[]) => {

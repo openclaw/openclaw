@@ -22,12 +22,12 @@ node scripts/test-database-conformance.mjs --engine postgres --streaming-split
 ```
 
 Both endpoints are required. The test checks that only the reader is in
-recovery before opening any store. State and agent reads report the executing
+recovery before opening any store. The first state and agent reads report the executing
 server's recovery state alongside committed data. State also checks a read
 snapshot, a write returning rows, and rollback with a read inside the write
 transaction. Workboard, Logbook and Team Reports each write a record, read it
 back through their store, and require a scan of that store's table on the
-standby. The runner neither starts nor promotes a server; the existing
+standby. The first application read must return the committed data; only the scan counters may need time to update. A maintenance probe also rejects a different database on the same standby. The runner neither starts nor promotes a server; the existing
 single-server conformance command does not qualify a physical split.
 
 ## App and node qualification

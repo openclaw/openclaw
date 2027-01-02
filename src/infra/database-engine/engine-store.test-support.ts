@@ -6,6 +6,7 @@ import { admitSqliteSchema } from "../sqlite-schema-facts.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import type { SearchSchema, StoreSchema } from "./contract.js";
 import { openEngineStore, readEngineAnchor } from "./open.js";
+import type { PostgresReaderInput } from "./types.js";
 
 export function openPostgresEngineTestStore(
   params: Pick<
@@ -37,6 +38,7 @@ export function openPostgresEngineTestStore(
 export function createPostgresEngineTestFixture(params: {
   directory: string;
   connection: string;
+  reader?: PostgresReaderInput;
   schemaPrefix: string;
   schema: StoreSchema;
   assertMigrationCurrent?: () => void;
@@ -50,7 +52,11 @@ export function createPostgresEngineTestFixture(params: {
         schema,
         existingVersion,
         assertMigrationCurrent: params.assertMigrationCurrent,
-        input: { connection: params.connection, schemaPrefix: params.schemaPrefix },
+        input: {
+          connection: params.connection,
+          schemaPrefix: params.schemaPrefix,
+          reader: params.reader,
+        },
       });
       if (!(db instanceof PostgresSyncConnection)) {
         throw new Error("Expected PostgreSQL connection");
