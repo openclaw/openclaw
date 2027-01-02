@@ -41,6 +41,7 @@ import {
 } from "../plugins/provider-auth-availability.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
+import { parseQualifiedImageOverride } from "./model-ref.js";
 
 function isProviderHttpAuthError(error: unknown): boolean {
   if (isFailoverError(error)) {
@@ -359,7 +360,9 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     candidates.push(candidate);
   };
 
-  const override = resolveCandidate(params.modelOverride, true);
+  const override =
+    (params.capability === "image" ? parseQualifiedImageOverride(params.modelOverride) : null) ??
+    resolveCandidate(params.modelOverride, true);
   if (override) {
     return { candidates: [override], add };
   }

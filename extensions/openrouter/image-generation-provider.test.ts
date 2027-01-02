@@ -67,6 +67,12 @@ describe("openrouter image generation provider", () => {
     resolveApiKeyForProviderMock.mockResolvedValue({ apiKey: "openrouter-key" });
   });
 
+  it("keeps the previous Flash shortcut available for saved selections", () => {
+    expect(buildOpenRouterImageGenerationProvider().models).toContain(
+      "google/gemini-3.1-flash-image-preview",
+    );
+  });
+
   it.each([
     { name: "without references", inputImages: undefined, content: "draw a sticker" },
     {
