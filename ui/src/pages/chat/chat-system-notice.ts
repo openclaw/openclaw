@@ -1,5 +1,6 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isSavedGatewayRestartNotice } from "../../../../src/shared/chat-message-content.js";
 import {
   readPluginNoticeData,
   readPluginNoticeView,
@@ -213,12 +214,12 @@ export function projectChatSystemNotice(
   if (runError) {
     return notice({ text: runError.summary, runError });
   }
-  const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
-  const mirror = isOpenClawDeliveryMirrorAssistantMessage(item.message);
-  if (mirror && typeof noticeKey === "string" && noticeKey.startsWith("restart-sentinel-notice:")) {
+  if (isSavedGatewayRestartNotice(item.message)) {
     const outcome = readNoticeContent().restartNotice(extractTextCached(item.message) ?? "");
     return outcome ? notice(outcome) : [];
   }
+  const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
+  const mirror = isOpenClawDeliveryMirrorAssistantMessage(item.message);
   const automationKey =
     typeof noticeKey === "string" && isOpenClawAutomationResultMessage(item.message)
       ? noticeKey

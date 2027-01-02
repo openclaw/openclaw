@@ -40,6 +40,8 @@ const bounded = {
   messageId: undefined,
 };
 const answerReference = { __openclaw: { id: "row-1", reason: "oversized", truncated: true } };
+const restartMirror = { provider: "openclaw", model: "delivery-mirror" };
+const idempotencyKey = "restart-sentinel-notice:example:1";
 
 it.each([
   ["reasoning", 32],
@@ -49,7 +51,13 @@ it.each([
   ["recorded abort", 9216],
   ["error", 32],
   ["error", 9216],
-] as const)("keeps the completed answer before %s (%i bytes)", (kind, size) => {
+  ["restart notice", 32, { ...restartMirror, idempotencyKey }],
+  [
+    "projected restart notice",
+    9216,
+    { ...restartMirror, __openclaw: { ...entry(3), idempotencyKey } },
+  ],
+] as const)("keeps the completed answer before %s (%i bytes)", (kind, size, fields?) => {
   const prompt = { role: "user", content: "p".repeat(4096), __openclaw: entry(2) };
   const trailing = {
     role: "assistant",
@@ -60,6 +68,7 @@ it.each([
         ? [{ type: "thinking", thinking: "x".repeat(size) }]
         : [{ type: "text", text: "x".repeat(size) }],
     __openclaw: entry(3),
+    ...fields,
   };
   const page = prepareChatHistoryResponsePage({ messages: [answer, prompt, trailing] }, bounded);
   expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(8192);

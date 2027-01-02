@@ -9,7 +9,10 @@ import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
-import { isStoppedPartialMessage } from "./transcript-only-openclaw-assistant.js";
+import {
+  isOpenClawDeliveryMirrorAssistantMessage,
+  isStoppedPartialMessage,
+} from "./transcript-only-openclaw-assistant.js";
 
 export function extractFirstTextBlock(message: unknown): string | undefined {
   const content = asOptionalObjectRecord(message)?.content;
@@ -124,12 +127,22 @@ export function isProviderVoiceTranscript(message: unknown): boolean {
   );
 }
 
+export function isSavedGatewayRestartNotice(message: unknown): boolean {
+  if (!isOpenClawDeliveryMirrorAssistantMessage(message)) {
+    return false;
+  }
+  const row = asOptionalRecord(message);
+  const key = row?.idempotencyKey ?? asOptionalRecord(row?.["__openclaw"])?.idempotencyKey;
+  return typeof key === "string" && key.startsWith("restart-sentinel-notice:");
+}
+
 export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
   const row = asOptionalRecord(message);
   return row?.openclawStreamFallback ||
     row?.stopReason === "error" ||
     row?.stopReason === "toolUse" ||
     isProviderVoiceTranscript(row) ||
+    isSavedGatewayRestartNotice(row) ||
     isInterruptedAssistantReply(row) ||
     (Array.isArray(row?.content) &&
       !row.content.some((value) => {
