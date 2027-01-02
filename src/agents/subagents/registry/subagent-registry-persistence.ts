@@ -147,6 +147,8 @@ export class SubagentRegistryMutationRejectedError extends Error {
 }
 
 export class SubagentRegistryWriteError extends Error {
+  readback?: Promise<void>;
+
   constructor(
     readonly outcome: SubagentRegistryWriteFailure["outcome"],
     cause: unknown,
@@ -459,6 +461,17 @@ async function commitRows<T>(
 }
 
 export function createSubagentRetirementBatch(context: OpenClawStateWorkerContext) {
+  return {
+    context,
+    commit: createBatchedCommit(context, "retirement"),
+    commitKillIntent: createBatchedCommit(context, "kill-intent"),
+  };
+}
+
+function createBatchedCommit(
+  context: OpenClawStateWorkerContext,
+  kind: "retirement" | "kill-intent",
+) {
   const start = () => {
     const postimages = new Map<string, SubagentRunRecord>();
     const guards = new Map<string, () => void>();
@@ -490,53 +503,53 @@ export function createSubagentRetirementBatch(context: OpenClawStateWorkerContex
     return { postimages, guards, failures, committed };
   };
   let pending: ReturnType<typeof start> | undefined;
-  return {
-    context,
-    async commit<T>(
-      this: void,
-      planned: SubagentRunMutation<T>,
-      authority: SubagentRegistryWriteAuthority,
+  return async function commit<T>(
+    this: void,
+    planned: SubagentRunMutation<T>,
+    authority: SubagentRegistryWriteAuthority,
+  ) {
+    const row = planned.postimages?.values().next().value;
+    if (
+      !row ||
+      planned.postimages?.size !== 1 ||
+      planned.terminalEvents ||
+      planned.terminalRows ||
+      planned.rekeys
     ) {
-      const row = planned.postimages?.values().next().value;
-      if (
-        !row ||
-        planned.postimages?.size !== 1 ||
-        planned.terminalEvents ||
-        planned.terminalRows ||
-        planned.rekeys
-      ) {
-        return commitRows(planned, context, authority, subagentRuns);
-      }
-      let receipt: SubagentRunMutationReceipt<undefined>;
-      for (;;) {
-        const batch = (pending ??= start());
-        batch.guards.set(row.runId, authority.assertCurrent);
-        batch.postimages.set(row.runId, row);
-        try {
-          receipt = await batch.committed;
-          break;
-        } catch (error) {
-          if (
-            !(error instanceof SubagentRegistryWriteError) ||
-            error.outcome !== "not-committed" ||
-            !batch.failures.size
-          ) {
-            throw error;
+      return commitRows(planned, context, authority, subagentRuns);
+    }
+    let receipt: SubagentRunMutationReceipt<undefined>;
+    for (;;) {
+      const batch = (pending ??= start());
+      batch.guards.set(row.runId, authority.assertCurrent);
+      batch.postimages.set(row.runId, row);
+      try {
+        receipt = await batch.committed;
+        break;
+      } catch (error) {
+        if (!(error instanceof SubagentRegistryWriteError) || error.outcome !== "not-committed") {
+          throw error;
+        }
+        if (!batch.failures.size) {
+          if (kind === "kill-intent" && batch.postimages.size > 1) {
+            authority.assertCurrent();
+            return commitRows(planned, context, authority, subagentRuns);
           }
-          if (batch.failures.has(row.runId)) {
-            throw new SubagentRegistryWriteError("not-committed", batch.failures.get(row.runId));
-          }
+          throw error;
+        }
+        if (batch.failures.has(row.runId)) {
+          throw new SubagentRegistryWriteError("not-committed", batch.failures.get(row.runId));
         }
       }
-      const committed = receipt.postimages?.get(row.runId);
-      if (!committed) {
-        throw new SubagentRegistryCommitReceiptError(new Error("Missing retirement row"));
-      }
-      return {
-        value: planned.value,
-        postimages: new Map([[row.runId, committed]]),
-      };
-    },
+    }
+    const committed = receipt.postimages?.get(row.runId);
+    if (!committed) {
+      throw new SubagentRegistryCommitReceiptError(new Error("Missing retirement row"));
+    }
+    return {
+      value: planned.value,
+      postimages: new Map([[row.runId, committed]]),
+    };
   };
 }
 
@@ -717,6 +730,11 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
         : error;
     if (isSubagentRegistryReadbackPending(failure)) {
       pending.uncertain = failure;
+      if (!failure.readback) {
+        const readback = createDeferredCore();
+        failure.readback = readback.promise;
+        pending.finishReadback = readback.resolve;
+      }
       try {
         options.onUncertain?.();
       } finally {
@@ -951,6 +969,7 @@ function installRestoredSubagentRegistryRows(
       );
       for (const write of pending) {
         pendingWrites.delete(write);
+        write.finishReadback?.();
       }
       notify();
     },

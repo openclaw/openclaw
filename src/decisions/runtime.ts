@@ -31,7 +31,7 @@ import type {
 import type { PreparedDecisionBillingFacts } from "./host-billing.js";
 import type { DecisionOutcome, DecisionOutcomeV2 } from "./host-outcomes.js";
 import { validateDecisionBatchV2 } from "./input-validation.js";
-import type { DecisionBatchV2 } from "./types-v2.js";
+import type { DecisionBatchResultV2, DecisionBatchV2 } from "./types-v2.js";
 import type { DecisionBatch } from "./types.js";
 import { validateDecisionBatch } from "./validation.js";
 
@@ -264,6 +264,7 @@ async function evaluateVersion(
       return skipped(entry.host.unavailable("deadline"));
     }
     let preparedBilling: PreparedDecisionBillingFacts | undefined;
+    let rawUsage: DecisionBatchResultV2["usage"];
     const onPreparedBilling = (facts: PreparedDecisionBillingFacts) => {
       preparedBilling = facts;
     };
@@ -278,6 +279,9 @@ async function evaluateVersion(
       admissible,
       onPreparedBilling,
       preparation,
+      (usage) => {
+        rawUsage = usage;
+      },
     );
     if (!rootCaller) {
       signal.throwIfAborted();
@@ -297,6 +301,7 @@ async function evaluateVersion(
           agentId: options.agentId,
         },
         preparedBilling,
+        rawUsage,
       },
     };
   } finally {

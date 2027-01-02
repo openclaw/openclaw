@@ -34,8 +34,7 @@ private struct SourceLine: View {
     var body: some View {
         ChatForwardedAttributionLine(
             source: .init(name: "Retired", link: self.link),
-            sharingChanges: self.changes,
-            showsAssistantAvatar: false)
+            sharingChanges: self.changes)
             .environment(\.openClawForwardedSessionAccess, .init(
                 generation: 1, missing: self.$state.missing, read: self.state.read))
             .environment(\.openClawForwardedSession) { _ in }
@@ -132,7 +131,7 @@ struct ChatTranscriptTypographyTests {
         #expect(below < betweenBlocks)
     }
 
-    @Test func inlineFacesPreserveCodeWeightAndDynamicType() throws {
+    @Test func `inline faces preserve code weight and dynamic type`() throws {
         let typography = ChatMarkdownRenderer.Typography.response
         let heading = typography.headingFont(level: 2)
         let headingSpec = OpenClawChatTypography.headingSpec(level: 2, transcript: true)
@@ -382,7 +381,8 @@ struct ChatTranscriptTypographyTests {
         let visit = ChatSideChatVisit(key: "agent:main:main", appModel: app, incognito: false)
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
         let window = try self.window(ChatSideChatSheet(
-            visit: visit, assistantName: "Molty", userAccent: blue, options: [])
+            visit: visit, assistantName: "Molty", userAccent: blue, options: [],
+            dictationControl: nil, voiceNoteControl: nil, onClose: {})
             .environment(app))
         defer { self.close(window) }
         for _ in 0..<50 where visit.model.messages.isEmpty {

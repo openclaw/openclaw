@@ -127,22 +127,12 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-split-view__drop-indicator {
-    animation: chat-drop-indicator-in 0.12s ease;
+    animation: fade-in 0.12s ease;
     transition:
       transform 0.14s ease,
       width 0.14s ease,
       height 0.14s ease,
       opacity 0.12s ease;
-  }
-
-  @keyframes chat-drop-indicator-in {
-    from {
-      opacity: 0;
-    }
-
-    to {
-      opacity: 1;
-    }
   }
 }
 

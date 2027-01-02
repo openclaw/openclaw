@@ -8,6 +8,7 @@ import type {
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputState } from "./session-pending-input-receipt.types.js";
 import type { SessionMentionInvitation } from "./session-sharing-authority.types.js";
+import type { InternalSessionEntry } from "./types.js";
 
 export type SessionPendingInput = {
   id: string;
@@ -38,6 +39,7 @@ export type SessionPendingInputWorkerFacts = {
   idempotencyKey: string;
   lifecycleGeneration: string;
   messageJson: string;
+  deferredChatRecovery?: InternalSessionEntry["resumeAfterRestart"];
   redeliveredMedia?: readonly ({ path: string; url?: string; workspaceDir?: string } | undefined)[];
   mentionInvitation?: SessionMentionInvitation;
   preparedAuthority?: true;
@@ -57,6 +59,7 @@ export type SessionPendingInputAppend = {
     runId: string;
     originSourceJson: string;
     independentSessionOnly: boolean;
+    deferredChatRecovery?: InternalSessionEntry["resumeAfterRestart"];
     sourcePolicy: unknown;
   };
   mentionInvitations?: readonly SessionMentionInvitation[];

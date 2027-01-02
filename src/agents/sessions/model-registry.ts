@@ -11,7 +11,7 @@ const create = CoreModelRegistry.create;
 const createAsync = CoreModelRegistry.createAsync;
 
 export const ModelRegistry = Object.assign(CoreModelRegistry, {
-  /** @deprecated Use createAsync or fromCapturedSources. Supported through 2026-12-31; removal ships in the first January 2027 stable release. */
+  /** @deprecated Use createAsync or fromCapturedSources. Removal is pending until published plugins have migrated. */
   create(
     authStorage: AuthStorage,
     modelsJsonPath: string = join(getAgentDir(), "models.json"),

@@ -118,6 +118,7 @@ struct ChatTranscriptPresentation {
     let metadata: [UUID: ChatMessageMetadata]
     var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
+    var actionSources: [OpenClawChatMessage] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
     var activeTurnStart: (run: String, row: Int, inspectionRow: Int)?
     /// "↩ name" lines, from the whole history so a turn knows whether several people write here.
@@ -293,6 +294,7 @@ struct ChatTranscriptPresentation {
                 metadata: prefix.metadata.merging(projected.metadata) { _, latest in latest },
                 repeats: prepared.repeats,
                 inspectionRows: prepared.rows,
+                actionSources: inputs.history.messages,
                 narratedStretch: projected.narratedStretch,
                 activeTurnStart: inputs.state.narratedRunID.map { ($0, prefix.rows.count, cut) })
         }
@@ -422,15 +424,15 @@ extension ChatTranscriptPresentation.HistorySource {
         let messages = subset ?? self.messages
         #if os(iOS)
         let refusals = self.liveRefusals
-        let reviewed = self.calls.filter { !$0.approvalReviews.isEmpty }
+        let refusedReviews = self.calls.filter { $0.approvalReviews.contains(where: \.status.isRefusal) }
         let messagesWithTools = self.calls.isEmpty ? messages : ChatAssistantRunGroup.orderedParts(
             messages.map(ChatTranscriptRow.message),
             tools: self.calls).compactMap { part -> OpenClawChatMessage? in
             switch part {
             case let .row(.message(recorded)):
                 var message = Self.attaching(refusals, to: recorded)
-                if !reviewed.isEmpty {
-                    message.presentationHasLiveReview = reviewed.contains { call in
+                if !refusedReviews.isEmpty {
+                    message.presentationHasLiveRefusedReview = refusedReviews.contains { call in
                         message.workRunID == call.runID && message.content
                             .contains { $0.isToolCall && $0.id == call.id }
                     }
@@ -452,7 +454,7 @@ extension ChatTranscriptPresentation.HistorySource {
                     timestamp: call.startedAt,
                     transcriptRunID: call.runID,
                     activity: call.activity.map { [$0] })
-                message.presentationHasLiveReview = !call.approvalReviews.isEmpty
+                message.presentationHasLiveRefusedReview = call.approvalReviews.contains(where: \.status.isRefusal)
                 return message
             default: return nil
             }
@@ -573,6 +575,7 @@ extension ChatTranscriptPresentation.Inputs {
             metadata: metadata,
             repeats: prepared.repeats,
             inspectionRows: inspectionRows,
+            actionSources: self.history.messages,
             narratedStretch: narratedStretch)
     }
 }
@@ -597,7 +600,7 @@ extension ChatToolRepeats {
             kept.content.removeAll { block in
                 (block.isToolCall || block.isToolResult) && block.id.map(repeats.absorbed.contains) == true
             }
-            return kept.recordsProgressUpdate ? kept : nil
+            return kept.recordsProgressUpdate || kept.recordsSessionSend ? kept : nil
         }, repeats)
         #else
         return (merged, .none)

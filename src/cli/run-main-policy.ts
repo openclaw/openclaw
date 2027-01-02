@@ -82,7 +82,7 @@ export function shouldLoadCliStartupDotEnv(
   );
 }
 
-export function shouldLoadCliDotEnv(
+function shouldLoadCliDotEnv(
   loadGlobalEnv: boolean,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {

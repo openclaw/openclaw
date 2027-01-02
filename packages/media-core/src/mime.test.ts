@@ -8,6 +8,7 @@ import {
   imageMimeFromFormat,
   isAudioFileName,
   isGifMedia,
+  isGifSignature,
   isNativeAudioFileHint,
   kindFromMime,
   mimeTypeFromFilePath,
@@ -182,6 +183,52 @@ describe("mime detection", () => {
   it("detects CAF voice memos by magic bytes without file-type support", async () => {
     const buffer = Buffer.concat([Buffer.from("caff", "ascii"), Buffer.alloc(60)]);
     expect(await detectMime({ buffer })).toBe("audio/x-caf");
+  });
+
+  it.each([
+    ["The free plan includes 10 projects.\n", "notes.txt", "text/plain"],
+    ["\ufeffThe free plan includes 10 projects.\n", "notes.txt", "text/plain"],
+    ["How wide should the café menu be?\n", "layout.md", "text/markdown"],
+    ["BMI,weight,height\n21.4,65,1.74\n", "data.csv", "text/csv"],
+    ["GIFs to send\n", "todo.txt", "text/plain"],
+    ["BMI: 21.4\n", "config.yaml", "application/yaml"],
+  ])("keeps readable text %j ahead of a weak media match", async (text, filePath, mime) => {
+    const utf8 = Buffer.from(text);
+    expect(await detectMime({ buffer: utf8, filePath })).toBe(mime);
+    expect(await detectMime({ buffer: utf8, headerMime: mime })).toBe(mime);
+  });
+
+  it("uses the text hint even when a media declaration comes first", async () => {
+    const buffer = Buffer.from("The free plan includes 10 projects.\n");
+    const additionalMimeHints = ["video/quicktime", "text/plain"];
+    expect(await detectMime({ buffer, additionalMimeHints })).toBe("text/plain");
+  });
+
+  it.each([
+    ["GIF87a", Buffer.from("GIF87a"), "image/gif"],
+    ["GIF89a", Buffer.from("GIF89a"), "image/gif"],
+    ["BMP", Buffer.from("424d3a0000000000000036000000", "hex"), "image/bmp"],
+    ["QuickTime free atom", Buffer.from("0000000866726565", "hex"), "video/quicktime"],
+    [
+      "QuickTime atom with a printable size",
+      Buffer.from("202020206d6461740000000165888400", "hex"),
+      "video/quicktime",
+    ],
+    ["PDF", Buffer.from("%PDF-1.7\n"), "application/pdf"],
+  ])("keeps %s bytes ahead of text metadata", async (_label, buffer, expected) => {
+    expect(await detectMime({ buffer, filePath: "spoof.txt", headerMime: "text/plain" })).toBe(
+      expected,
+    );
+  });
+
+  it.each([
+    ["GIF87a", Buffer.from("GIF87a", "latin1"), true],
+    ["GIF89a", Buffer.from("GIF89a", "latin1"), true],
+    ["high-bit first byte", Buffer.from("c74946383961", "hex"), false],
+    ["high-bit last byte", Buffer.from("474946383961", "hex").fill(0xe1, 5), false],
+    ["short header", Buffer.from("GIF89", "latin1"), false],
+  ])("matches the GIF signature byte for byte: %s", (_label, buffer, expected) => {
+    expect(isGifSignature(buffer)).toBe(expected);
   });
 
   it("does not inspect ZIP metadata beyond the 1 MiB sniffing limit", async () => {

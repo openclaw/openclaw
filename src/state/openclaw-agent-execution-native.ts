@@ -6,6 +6,7 @@ import { MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { newTranscriptStorage } from "../config/sessions/transcript-storage-policy.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import type { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
@@ -61,25 +62,183 @@ import {
   createSharedAgentDatabasePreparation,
   receiveAgentDatabaseSharedOwnerReceipt,
 } from "./openclaw-agent-execution-preparation.js";
+import { agentDatabaseWriteAdmissionState } from "./openclaw-agent-write-admission-state.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
-export function createAgentDatabaseNativeGeneration(
+type WriterArgs = [
   agentId: string,
   pathname: string,
   context: OpenClawStateWorkerContext,
   processOwner: ReturnType<typeof captureGatewayStateOwner>,
   logicalLifetime: Int32Array<SharedArrayBuffer>,
   assertLogicalCurrent: () => void,
-  assertCleanupOwned: () => void,
-  expectedIdentity: AgentDatabaseExecutionFileIdentity | undefined,
+  assertCleanupOwned: (failedWriter?: AgentDatabaseNativeGeneration) => void,
+  originalExpectedIdentity: AgentDatabaseExecutionFileIdentity | undefined,
   acceptFileIdentity: (identity: AgentDatabaseExecutionFileIdentity) => void,
   onTerminal: (reason: Error) => void,
-  creatingIdentity?: DatabasePathIdentity,
+  originalCreatingIdentity?: DatabasePathIdentity,
   creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
   purpose?: "startup" | "shutdown-checkpoint",
   initialIdentity?: DatabasePathIdentity,
+  acceptedIdentity?: () => AgentDatabaseExecutionFileIdentity | undefined,
+];
+
+export function createAgentDatabaseNativeGeneration(
+  ...args: WriterArgs
 ): AgentDatabaseNativeGeneration {
+  if (!getDatabaseEngineInput("agent")) {
+    return createWriter(undefined, args);
+  }
+  const writers = new Map<number, AgentDatabaseNativeGeneration>();
+  const assertCleanupOwned = args[6];
+  const onTerminal = args[9];
+  const hasPeer = (index: number) =>
+    [...writers].some(([key, writer]) => key !== index && !writer.failure());
+  let creator: AgentDatabaseNativeGeneration | undefined;
+  function current(index = currentWriterIndex()) {
+    const existing = writers.get(index);
+    if (existing) {
+      return existing;
+    }
+    const local: WriterArgs = [...args];
+    local[6] = () => assertCleanupOwned(writer);
+    local[9] = (error) => {
+      if (!hasPeer(index)) {
+        onTerminal(error);
+      } else if (writers.get(index) === writer) {
+        void retireWriter(index).catch(() => {});
+      }
+    };
+    const writer = createWriter(index, local, writers);
+    writers.set(index, writer);
+    return writer;
+  }
+  const retiring = new Set<AgentDatabaseNativeGeneration>();
+  const retireWriter = async (index = currentWriterIndex()) => {
+    const writer = writers.get(index);
+    if (!writer) {
+      return;
+    }
+    retiring.add(writer);
+    try {
+      await writer.close();
+      if (writers.get(index) === writer) {
+        writers.delete(index);
+      }
+    } finally {
+      retiring.delete(writer);
+    }
+  };
+  const pendingStorePreparation = (): Promise<void> | undefined => {
+    for (const writer of writers.values()) {
+      if (!retiring.has(writer) && !writer.failure() && writer.isPrepared()) {
+        return undefined;
+      }
+    }
+    const pending = [...writers.values()]
+      .map((writer) => writer.getPendingPreparation())
+      .filter((opening) => opening !== undefined);
+    return pending.length ? Promise.race(pending).then(pendingStorePreparation) : undefined;
+  };
+  return {
+    ownsRetiringWriter: (writer) => retiring.has(writer) && [...writers.values()].includes(writer),
+    retireWriter,
+    existingWriter: (index = currentWriterIndex()) => writers.get(index),
+    failure() {
+      const index = currentWriterIndex();
+      return hasPeer(index) ? undefined : writers.get(index)?.failure();
+    },
+    isPrepared() {
+      const writer = writers.get(currentWriterIndex());
+      return writer !== undefined && !writer.failure() && writer.isPrepared();
+    },
+    getPendingNativeOpen: () =>
+      creator?.getPendingNativeOpen() ?? writers.get(currentWriterIndex())?.getPendingNativeOpen(),
+    getPendingPreparation: pendingStorePreparation,
+    captureClaim(assertBorrowed, previous) {
+      if (previous?.postgresWriter === undefined) {
+        return current().captureClaim(assertBorrowed);
+      }
+      previous.assertCurrent();
+      const claim = writers.get(previous.postgresWriter)?.captureClaim(assertBorrowed);
+      if (!claim || claim.incarnation !== previous.incarnation) {
+        throw new Error("Agent database generation changed during read admission");
+      }
+      return claim;
+    },
+    async run(source, operation, check, create, signal) {
+      const index = currentWriterIndex();
+      if (writers.get(index)?.failure()) {
+        await retireWriter();
+      }
+      while (args[12] !== "shutdown-checkpoint" && !args[7] && !args[14]?.()) {
+        const pending = creator?.getPendingPreparation();
+        if (pending) {
+          await racePromiseWithAbortSignal(pending, signal, (aborted) => aborted.reason);
+          continue;
+        }
+        const opening = current(index);
+        creator = opening;
+        try {
+          return await opening.run(source, operation, check, create, signal);
+        } finally {
+          if (creator === opening) {
+            creator = undefined;
+          }
+        }
+      }
+      return current(index).run(source, operation, check, create, signal);
+    },
+    async close(onClose) {
+      let incomplete: AgentDatabaseExecutionFileIdentity | undefined;
+      const results = await Promise.allSettled(
+        [...writers.values()].map((writer) =>
+          writer.close((identity) => {
+            incomplete ??= identity;
+          }),
+        ),
+      );
+      onClose?.(incomplete);
+      const errors = results
+        .filter((result) => result.status === "rejected")
+        .map((result) => result.reason);
+      if (errors.length) {
+        throw new AggregateError(errors, "Agent PostgreSQL writer shutdown failed");
+      }
+    },
+  };
+}
+
+function currentWriterIndex() {
+  const held = agentDatabaseWriteAdmissionState.writer.getStore();
+  return held?.active ? held.index : 0;
+}
+
+function createWriter(
+  postgresWriter: number | undefined,
+  [
+    agentId,
+    pathname,
+    context,
+    processOwner,
+    logicalLifetime,
+    assertLogicalCurrent,
+    assertCleanupOwned,
+    originalExpectedIdentity,
+    acceptFileIdentity,
+    onTerminal,
+    originalCreatingIdentity,
+    creationClaim,
+    purpose,
+    initialIdentity,
+    acceptedIdentity,
+  ]: WriterArgs,
+  postgresStore?: object,
+): AgentDatabaseNativeGeneration {
+  const accepted = postgresWriter === undefined ? undefined : acceptedIdentity?.();
+  const expectedIdentity = originalExpectedIdentity ?? accepted;
+  const creatingIdentity = accepted ? undefined : originalCreatingIdentity;
   const inPreparation = AsyncLocalStorage.snapshot();
   const startupPreparation = purpose === "startup";
   const validationSource = { agentId, path: pathname, canonicalPath: pathname };
@@ -96,6 +255,7 @@ export function createAgentDatabaseNativeGeneration(
   const startupAbort = startupSignal && addAbortListener(startupSignal, cancelStartup);
   const input: AgentDatabaseFileExecutionOpen = {
     leaseId: randomUUID(),
+    ...(postgresWriter === undefined ? {} : { postgresWriter }),
     agentId,
     databasePath: pathname,
     stateDatabasePath: context.admission.databasePath,
@@ -438,6 +598,8 @@ export function createAgentDatabaseNativeGeneration(
             },
             {
               startupPreparation,
+              postgresWriter,
+              postgresStore,
               stateContext: context,
               stateDatabasePath: context.admission.databasePath,
               assertCurrent: preparingShared ? assertCurrent : assertOpening,
@@ -629,6 +791,7 @@ export function createAgentDatabaseNativeGeneration(
       return {
         identity: captured.physicalIdentity,
         incarnation: captured.incarnation,
+        ...(postgresWriter === undefined ? {} : { postgresWriter }),
         authority: {
           logical: logicalLifetime,
           native: lifetime.state,

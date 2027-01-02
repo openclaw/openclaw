@@ -1,4 +1,8 @@
 import { types } from "node:util";
+import {
+  markToolExecutionRefused,
+  readToolExecutionRefusal,
+} from "../agents/tool-effect-receipt.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { PluginHostObject } from "./plugin-instance-owned-values.js";
 
@@ -26,6 +30,15 @@ export function bindPluginToolExecutionSource<T extends object>(target: object, 
 }
 
 const SOURCE_TOOL = Symbol.for("openclaw.beforeToolCallSourceTool");
+
+export function preserveToolExecutionRefusal<T extends object>(
+  key: PropertyKey,
+  method: object,
+  bound: T,
+): T {
+  const refusal = key === "execute" ? readToolExecutionRefusal(method) : undefined;
+  return refusal ? markToolExecutionRefused(bound, refusal) : bound;
+}
 
 export function createPluginToolExecutionBinding(context: {
   admit: <T>(run: () => T) => T;
@@ -62,9 +75,11 @@ export function createPluginToolExecutionBinding(context: {
       ) {
         return bind(value);
       }
-      return typeof value === "function"
-        ? (...args: unknown[]) => context.call(value, tool, args)
-        : value;
+      if (typeof value !== "function") {
+        return value;
+      }
+      const bound = (...args: unknown[]) => context.call(value, tool, args);
+      return preserveToolExecutionRefusal(key, value, bound);
     };
     for (
       let owner: object | null = tool;

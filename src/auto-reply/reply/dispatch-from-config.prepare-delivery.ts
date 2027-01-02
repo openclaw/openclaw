@@ -22,6 +22,7 @@ import {
 import { resolveRoutedReplyDeliveryOutcome } from "./reply-dispatch-outcome.js";
 import type { ReplyDispatchKind, ReplyDispatchOperation } from "./reply-dispatcher.types.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
+import { selectStoredSession } from "./reply-session-selection.js";
 import {
   createReplyDeliveryContext,
   resolveReplyDeliveryAccountId,
@@ -218,11 +219,13 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       return null;
     }
     markInboundDedupeReplayUnsafe();
+    const routedSessionKey =
+      ctx.CommandSource === "native"
+        ? (resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey)
+        : ctx.SessionKey;
     const agentRuntimeSessionKey =
       options?.sessionKey ??
-      (ctx.CommandSource === "native"
-        ? (resolveCommandTurnTargetSessionKey(ctx) ?? ctx.SessionKey)
-        : ctx.SessionKey);
+      (routedSessionKey && selectStoredSession(cfg, ctx, routedSessionKey).sessionKey);
     const routeParams: Omit<Parameters<typeof runtime.routeReply>[0], "payload"> = {
       channel: routeReplyChannel,
       to: routeReplyTo,

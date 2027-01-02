@@ -292,6 +292,7 @@ suite.define(() => {
             ).toBe("true");
             await gateway.setMethodResponse("board.update", { ...board, revision: 5 });
             await researchMenu.locator('[data-value="remove"]').click();
+            await page.getByRole("button", { name: "Delete widget", exact: true }).click();
             const remove = await gateway.waitForRequest("board.update", { after: 1 });
             expect(remove.params).toMatchObject({
               sessionKey,

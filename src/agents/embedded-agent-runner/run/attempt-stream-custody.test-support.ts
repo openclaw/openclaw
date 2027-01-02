@@ -35,6 +35,7 @@ export async function createStreamCustodyFixture(
     thinkingRecovery?: boolean;
     onIdleTimeout?: (error: Error) => void;
     deferStreamGuards?: boolean;
+    model?: typeof testModel;
   } = {},
 ) {
   const model = options.thinkingRecovery
@@ -44,7 +45,7 @@ export async function createStreamCustodyFixture(
         provider: "anthropic",
         id: "synthetic-anthropic",
       }
-    : testModel;
+    : (options.model ?? testModel);
   const root = makeRoot();
   const target = {
     agentId: "main",

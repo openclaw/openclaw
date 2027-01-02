@@ -463,3 +463,32 @@ describe("doctor model catalog credential migration", () => {
     expect((await state.migrate({ agents })).detected).toBe(1);
   });
 });
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the pending credential migration note and fixHint",
+  async (extraEnv, expectedCommand) => {
+    const state = createState();
+    writeCatalog(state.agentDir, "sk-plaintext-profile-proof-123");
+    const reportFindings = vi.fn();
+    await maybeMigrateModelCatalogCredentials({
+      ...migrationParams({ env: { ...state.env, ...extraEnv } }, {}),
+      prompter: {
+        shouldRepair: false,
+        confirmAutoFix: vi.fn(async () => false),
+      } as unknown as DoctorPrompter,
+      reportFindings,
+    });
+    expect(note).toHaveBeenCalledWith(
+      expect.stringContaining(`Run ${expectedCommand} to copy and verify them in agent SQLite`),
+      "Model catalog credentials",
+    );
+    expect(reportFindings.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ fixHint: expect.stringContaining(expectedCommand) }),
+    ]);
+  },
+);
