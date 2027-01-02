@@ -1,0 +1,12 @@
+{
+  "name": "@openclaw/home-arbiter",
+  "version": "2026.12.27",
+  "private": true,
+  "description": "Deterministic Home task arbitration and evidence settlement.",
+  "type": "module",
+  "dependencies": { "openclaw": "workspace:*" },
+  "devDependencies": { "openclaw": "workspace:*" },
+  "peerDependencies": { "openclaw": ">=2026.12.27" },
+  "peerDependenciesMeta": { "openclaw": { "optional": true } },
+  "openclaw": { "extensions": ["./index.ts"] }
+}

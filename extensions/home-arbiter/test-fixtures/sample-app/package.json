@@ -1,0 +1,8 @@
+{
+  "name": "@openclaw/home-arbiter-sample-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test.mjs"
+  }
+}

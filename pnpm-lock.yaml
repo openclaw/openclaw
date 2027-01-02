@@ -1545,6 +1545,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
 
+  extensions/home-arbiter:
+    dependencies:
+      openclaw:
+        specifier: workspace:*
+        version: link:../..
+
   extensions/huggingface:
     devDependencies:
       '@openclaw/plugin-sdk':
