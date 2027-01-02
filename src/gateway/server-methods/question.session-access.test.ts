@@ -238,9 +238,11 @@ it.each([
         },
         name,
       );
-    const admin = {
-      ...f.owner,
-      connect: { ...f.owner.connect, scopes: ["operator.admin", "operator.sessions.write"] },
+    const admin: GatewayClient = {
+      connect: {
+        ...adminRequestClient.connect,
+        scopes: ["operator.admin", "operator.questions", "operator.sessions.read"],
+      },
     };
     const peers = [
       [peer(f.owner, "both"), route.handedOver ? route.sessionKey : "agent:main:global"],
