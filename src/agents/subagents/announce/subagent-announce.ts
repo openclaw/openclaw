@@ -35,7 +35,11 @@ import {
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
 import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
-import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
+import {
+  subagentCompletionStatus,
+  subagentStoppedWithGateway,
+  subagentWorkerOutcomeStatus,
+} from "../registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
@@ -115,7 +119,7 @@ function buildAnnounceReplyInstruction(params: {
   const quietEnding = params.completedOk
     ? ` If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly ${SILENT_REPLY_TOKEN}: that settles this completion quietly.`
     : "";
-  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
+  return `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION}${modelRouteInstruction} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Address that update to the user of this conversation directly, in second person, never as an internal orchestration note about them, and follow the conversation's normal reply rules: if replies there must go through the message tool, send the update with it.${quietEnding} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
 }
 
 type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDisplayKey"> & {
@@ -282,7 +286,7 @@ async function runSubagentAnnounceFlowBound(
               : undefined,
           })) > 0
         ) {
-          return "undelivered";
+          return "awaiting_descendants";
         }
       }
 
@@ -372,7 +376,9 @@ async function runSubagentAnnounceFlowBound(
       : {
           ok: "completed; ready for parent review",
           timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
-          error: `failed: ${outcome.error || "unknown error"}`,
+          error: subagentStoppedWithGateway(outcome)
+            ? "interrupted by Gateway restart"
+            : `failed: ${outcome.error || "unknown error"}`,
           unknown: outcome.error || "worker outcome unknown",
           interrupted: outcome.error || "worker outcome unknown",
         }[workerStatus];
@@ -532,7 +538,7 @@ async function runSubagentAnnounceFlowBound(
           subagentCompletions: [
             subagentCompletionForOutcome(
               { runId: params.childRunId, sessionKey: params.childSessionKey, label: params.label },
-              workerStatus,
+              subagentCompletionStatus(params.endedReason, outcome),
             ),
           ].filter((completion) => completion !== undefined),
           requesterSessionOrigin: targetRequesterOrigin,

@@ -10,6 +10,7 @@ import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
+import type { SandboxToolPolicy } from "../../sandbox/types.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import {
@@ -17,6 +18,7 @@ import {
   createStubTool as tool,
 } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { attachToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -35,11 +37,14 @@ async function plan(
     config?: OpenClawConfig;
     configAllow?: string[];
     agentAllow?: string[];
+    groupPolicy?: SandboxToolPolicy;
     toolsEnabled?: boolean;
     disableTools?: boolean;
     effectiveToolsAllow?: string[];
     sandboxed?: boolean;
     clientTools?: typeof clientTools;
+    mobileUiOtherwiseCallable?: boolean;
+    toolExecutionAllow?: string[];
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"];
   } = {},
 ) {
@@ -68,6 +73,7 @@ async function plan(
     modelToolsEnabled: options.toolsEnabled ?? true,
   });
   const runClientTools = options.clientTools ?? clientTools;
+  const profile = resolveConversationCapabilityProfile({ config, agentId: "main" });
   try {
     const authStorage = AuthStorage.inMemory();
     const attempt = {
@@ -91,6 +97,7 @@ async function plan(
       }),
       thinkLevel: "off",
       toolsAllow: options.allow === null ? undefined : (options.allow ?? ["missing_tool"]),
+      toolExecutionAllow: options.toolExecutionAllow,
       disableTools: options.disableTools,
       authProfileStore: { version: 1, profiles: {} },
       authStorage,
@@ -103,6 +110,7 @@ async function plan(
       toolHookContext: {
         getRunAbortDeadlineAtMs: () => undefined,
         awaitSessionDiffBaseline: undefined,
+        settleSandboxWorkspace: undefined,
         watchdogAttempt: undefined,
         agentId: "main",
         config,
@@ -138,7 +146,10 @@ async function plan(
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],
       replaySafetyOptions: { declaredReplaySafe: () => undefined },
-      runtimeCapabilityProfile: resolveConversationCapabilityProfile({ config, agentId: "main" }),
+      runtimeCapabilityProfile: {
+        ...profile,
+        policy: { ...profile.policy, groupPolicy: options.groupPolicy },
+      },
       releaseTools: async () => surface.cleanup(),
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
@@ -180,7 +191,14 @@ async function plan(
         }),
       }),
       preparedToolBase,
-      bundleTools: { clientTools: runClientTools, uncompactedEffectiveTools: uncompactedTools },
+      bundleTools: {
+        clientTools: runClientTools,
+        uncompactedEffectiveTools: uncompactedTools,
+        absentMobileUiRoute:
+          options.mobileUiOtherwiseCallable === undefined
+            ? undefined
+            : { otherwiseCallable: options.mobileUiOtherwiseCallable },
+      },
       abortSignal: abort.signal,
       executeCodeModeTool: async () => ({ content: [], details: undefined }),
     });
@@ -413,6 +431,27 @@ async function diagnostic(options: Parameters<typeof plan>[0] = {}) {
 
 describe("explicit tool allowlist diagnostics", () => {
   it.each([
+    { otherwiseCallable: true, executionAllow: ["mobile_ui"], textTurn: true },
+    { otherwiseCallable: true, executionAllow: ["nodes"], textTurn: false },
+    { otherwiseCallable: false, executionAllow: ["mobile_ui"], textTurn: false },
+  ])(
+    "only permits a text turn for a missing Android route that policy would allow ($otherwiseCallable, $executionAllow)",
+    async ({ otherwiseCallable, executionAllow, textTurn }) => {
+      const error = await diagnostic({
+        allow: ["mobile_ui"],
+        mobileUiOtherwiseCallable: otherwiseCallable,
+        toolExecutionAllow: executionAllow,
+        clientTools: [],
+      });
+      if (textTurn) {
+        expect(error).toBeNull();
+      } else {
+        expect(error?.message).toContain("no registered tools matched");
+      }
+    },
+  );
+
+  it.each([
     ["skill_workshop", true, false, "no registered tools matched"],
     ["query_db", true, false, "no registered tools matched"],
     ["skill_workshop", false, false, "selected model does not support tools"],
@@ -459,6 +498,55 @@ describe("explicit tool allowlist diagnostics", () => {
     {},
   ])("allows intentionally tool-less or unrestricted runs: %j", async (options) => {
     expect(await diagnostic(options)).toBeNull();
+  });
+
+  const linked = (...limits: string[][]): SandboxToolPolicy => ({
+    allow: attachToolAllowlistIntersection(limits.flat(), limits),
+  });
+
+  it.each<{ name: string; groupPolicy: SandboxToolPolicy; message?: string }>([
+    { name: "linked lists without a common tool", groupPolicy: linked(["read"], ["write"]) },
+    { name: "a linked list that is empty", groupPolicy: linked(["read"], []) },
+    { name: "an unknown entry in one linked list", groupPolicy: linked(["raed"], ["read"]) },
+    {
+      name: "an unknown entry",
+      groupPolicy: { allow: ["raed"] },
+      message: "group tools.allow: raed",
+    },
+    {
+      name: "a tool that the other policy denies",
+      groupPolicy: { ...linked(["exec"]), deny: ["exec"] },
+    },
+  ])("judges $name", async ({ groupPolicy, message }) => {
+    const error = await diagnostic({ groupPolicy, clientTools: [] });
+    if (message) {
+      expect(error?.message).toContain(message);
+    } else {
+      expect(error).toBeNull();
+    }
+  });
+
+  it.each([
+    { name: "one list", groupPolicy: { allow: ["read"] } },
+    { name: "linked lists", groupPolicy: linked(["*"], ["read"]) },
+  ])("names the model without tool support beside $name", async ({ groupPolicy }) => {
+    const error = await diagnostic({ groupPolicy, toolsEnabled: false, clientTools: [] });
+    expect(error?.message).toContain("the selected model does not support tools");
+  });
+
+  it("answers without tools when another list beside linked lists has an unknown entry", async () => {
+    const groupPolicy = linked(["*"], ["read"]);
+    expect(await diagnostic({ groupPolicy, configAllow: ["raed"], clientTools: [] })).toBeNull();
+  });
+
+  it("still enforces command-time allowlists beside linked lists", async () => {
+    const groupPolicy = linked(["*"], ["read"]);
+    const options = { groupPolicy, configAllow: ["raed"], clientTools: [] };
+    const error = await diagnostic({ ...options, allow: ["query_db"] });
+    expect(error?.message).toContain("(runtime toolsAllow: query_db)");
+    expect(
+      await diagnostic({ ...options, allow: ["mobile_ui"], mobileUiOtherwiseCallable: true }),
+    ).toBeNull();
   });
 
   it("still enforces command-time allowlists for explicitly tool-less runs", async () => {

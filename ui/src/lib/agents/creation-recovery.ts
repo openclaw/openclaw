@@ -10,8 +10,6 @@ export type AgentCreationAttempt = {
   name: string;
   avatar?: string;
   receipt?: AgentCreationResult;
-  rejection?: unknown;
-  responseReceived?: boolean;
 };
 
 export type AgentCreationRequest = {

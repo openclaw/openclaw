@@ -1,4 +1,5 @@
 import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { Type } from "typebox";
@@ -12,7 +13,11 @@ import {
   createSessionVisibilityDecisionChecker,
   renderCreatorReadAudienceRefusal,
 } from "../../plugin-sdk/session-visibility-internal.js";
-import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/session-key.js";
+import {
+  classifySessionKeyShape,
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+} from "../../routing/session-key.js";
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
 import {
@@ -20,7 +25,7 @@ import {
   sessionToolInventoryPages,
   sessionToolListPages,
 } from "../../shared/session-tool-list-page.js";
-import { resolveSessionAgentIds } from "../agent-scope.js";
+import { listAgentIds, resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema, stringEnum } from "../schema/typebox.js";
 import {
   describeSessionLinkRule,
@@ -146,7 +151,7 @@ export function createSessionsListTool(opts?: {
   gatewayBacked?: boolean;
   requireSessionReadOwner?: boolean;
 }): AnyAgentTool {
-  return {
+  const tool: AnyAgentTool = {
     label: "Sessions",
     name: "sessions_list",
     displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
@@ -203,6 +208,7 @@ export function createSessionsListTool(opts?: {
       const search = readToolStringParam(params, "search");
       const archived = params.archived === "all" ? "all" : parseBoolean(params.archived) === true;
       const profileParams = opts?.sessionReadAgentOnly ? {} : params;
+      const activeOnly = !opts?.sessionReadAgentOnly && params.activeOnly === true;
       const relationship = readToolStringParam(profileParams, "relationship", {
         required: profileParams.relationship !== undefined,
       });
@@ -280,7 +286,7 @@ export function createSessionsListTool(opts?: {
         params.excludeSubagents === true &&
         !allowedKinds &&
         !activeMinutes &&
-        params.activeOnly !== true &&
+        !activeOnly &&
         !search &&
         !label &&
         !relationship &&
@@ -315,7 +321,7 @@ export function createSessionsListTool(opts?: {
           agentId,
           search,
           archived,
-          activeOnly: params.activeOnly === true,
+          activeOnly,
           excludeSubagents: params.excludeSubagents === true,
           ownerId,
           creatorId,
@@ -587,6 +593,11 @@ export function createSessionsListTool(opts?: {
         rows.push(row);
       }
 
+      const configuredAgents = new Set(listAgentIds(cfg));
+      const previewSelector = (row: SessionListRow, key: string) =>
+        !configuredAgents.has(row.agentId) && parseAgentSessionKey(key)?.agentId === row.agentId
+          ? {}
+          : { agentId: row.agentId };
       const unavailableRows = new Set<SessionListRow>();
       await pMap(
         titleTargets,
@@ -614,7 +625,7 @@ export function createSessionsListTool(opts?: {
                   ...(signal ? { signal } : {}),
                   params: {
                     key: target.sessionKey,
-                    agentId: target.row.agentId,
+                    ...previewSelector(target.row, target.sessionKey),
                     includeDerivedTitles,
                     includeLastMessage,
                   },
@@ -648,7 +659,7 @@ export function createSessionsListTool(opts?: {
               ...(signal ? { signal } : {}),
               params: {
                 sessionKey: target.resolvedKey,
-                agentId: target.row.agentId,
+                ...previewSelector(target.row, target.resolvedKey),
                 limit: messageLimit,
               },
             });
@@ -791,4 +802,24 @@ export function createSessionsListTool(opts?: {
       );
     }),
   };
+  if (opts?.compact) {
+    const readPage = tool.execute;
+    tool.execute = async (id, args, signal, ...rest) => {
+      let result = await readPage(id, args, signal, ...rest);
+      for (;;) {
+        const page = asNonArrayRecord(result.details);
+        if (page?.batchInventory !== true || typeof page.nextOffset !== "number") {
+          return result;
+        }
+        signal?.throwIfAborted();
+        result = await readPage(
+          id,
+          { ...asNonArrayRecord(args), offset: page.nextOffset },
+          signal,
+          ...rest,
+        );
+      }
+    };
+  }
+  return tool;
 }

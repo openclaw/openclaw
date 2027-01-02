@@ -680,8 +680,9 @@ export function defaultRunnerDeps(plan: RecoveryPlan): RunnerDeps {
             attempts: 5,
             deadlineAt: performance.now() + 5000,
             delayMs: 1000,
+            requireChannelHealth: false,
           })
-        ).readyz === 200;
+        ).coreReady === true;
       return waitForGatewayReady(service, probe, { now: Date.now, log });
     },
     record,

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
+import { TranscriptContinuationUnsupportedError } from "../agents/model-fallback-transcript-error.js";
 import {
   isAgentRunDirectAbortReason,
   resolveAgentRunErrorLifecycleFields,
@@ -197,7 +198,10 @@ function drainLane(
       state.queue.length > 0 &&
       canAdmitInGroup(lane)
     ) {
-      const entry = dequeueLaneQueue(state.queue) as QueueEntry;
+      const entry = dequeueLaneQueue(state.queue);
+      if (!entry) {
+        break;
+      }
       const waitedMs = Math.floor(performance.now()) - entry.enqueuedAt;
       const activeBeforeStart = state.activeTasks.size;
       const taskId = getQueueState().nextTaskId++;
@@ -245,7 +249,9 @@ function drainLane(
               (taskIdentity?.taskKind === "plugin-session-fork" &&
                 isAgentHarnessPreflightError(err) &&
                 err.code === "SIDE_QUESTION_UNAVAILABLE") ||
-              (taskIdentity?.modelFallbackCandidate && readErrorName(err) === "FailoverError");
+              (taskIdentity?.modelFallbackCandidate &&
+                (readErrorName(err) === "FailoverError" ||
+                  err instanceof TranscriptContinuationUnsupportedError));
             if (quietFailure) {
               return;
             }
@@ -440,6 +446,35 @@ export function enqueueCommandInLane<T>(
       }
     }
   });
+}
+
+export function holdQueuedSubagentCommand(
+  runId: string,
+  sessionKey: string,
+  requesterSessionKey: string,
+) {
+  const lane = `${SUBAGENT_LANE_PREFIX}${requesterSessionKey.trim()}`;
+  const state = getQueueState().lanes.get(lane);
+  if (!state?.queue.length) {
+    return undefined;
+  }
+  const holds = (state.queue.holds ??= new Map());
+  const reservation = { sessionKey, requesterSessionKey };
+  const entries = holds.get(runId) ?? new Set<typeof reservation>();
+  entries.add(reservation);
+  holds.set(runId, entries);
+  return () => {
+    if (!entries.delete(reservation) || entries.size) {
+      return;
+    }
+    holds.delete(runId);
+    if (!holds.size) {
+      delete state.queue.holds;
+    }
+    if (state.queue.length && getQueueState().lanes.get(lane) === state) {
+      drainReadyCommandLane(lane, state);
+    }
+  };
 }
 
 export function getQueueSize(lane: string = CommandLane.Main) {

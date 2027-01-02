@@ -5,6 +5,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
@@ -905,6 +906,52 @@ describe("session tool surface", () => {
     fixture.reload();
     expect(definitions(surface([listed]))).toEqual(definitions([listed]));
   });
+
+  it.each(["mobile_ui", "fixture_transfer"])(
+    "settles %s route loss and return without changing other pinned tools",
+    async (nodeToolName) => {
+      const entries: SessionEntry[] = [];
+      const nodes = tool("nodes", "Discover nodes.");
+      const nodeTool = tool(nodeToolName, "Use a compatible paired device.");
+      if (nodeToolName !== "mobile_ui") {
+        setPluginToolMeta(nodeTool, {
+          pluginId: "fixture",
+          optional: false,
+          nodeToolOffer: { commands: ["fixture.fetch"] },
+        });
+      }
+      expect(surface([nodes], entries).map(({ name }) => name)).toEqual(["nodes"]);
+      await persist(entries);
+      fixture.reload();
+
+      const next = surface([tool("nodes", "Changed discovery."), nodeTool], entries);
+      expect(next.map(({ name, description }) => ({ name, description }))).toEqual([
+        { name: nodes.name, description: nodes.description },
+        { name: nodeTool.name, description: nodeTool.description },
+      ]);
+      await persist(entries);
+      fixture.reload();
+
+      const afterRemoval = prepareSessionToolSurface({
+        state: fixture.state,
+        routeKey,
+        toolPolicy: "policy-a",
+        entries,
+        tools: [nodes],
+        ...(nodeToolName === "mobile_ui"
+          ? { mobileUiUnavailable: true }
+          : { absentPluginNodeOffers: new Map([[nodeToolName, true]]) }),
+      });
+      expect(afterRemoval.map(({ name }) => name)).toEqual(["nodes"]);
+      await persist(entries);
+      fixture.reload();
+      expect(readSessionSentTools(entries)?.map(({ name }) => name)).toEqual(["nodes"]);
+      expect(surface([nodes, nodeTool], entries).map(({ name }) => name)).toEqual([
+        "nodes",
+        nodeToolName,
+      ]);
+    },
+  );
 
   it("checks a guest's message call against the full schema behind a saved short one", async () => {
     const entries: SessionEntry[] = [];

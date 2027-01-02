@@ -18,6 +18,7 @@ import {
   transitionRequesterSettleWakeState,
   ensureDeliveryState,
   clearSubagentPendingDelivery,
+  recordPrivateConsumption,
   recordRequesterDelivery,
 } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
@@ -127,7 +128,11 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
-export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
+export function settleRequesterBatchMemberDelivery(
+  subagent: SubagentRunRecord,
+  at: number,
+  visibleFinalDelivered?: boolean,
+): void {
   if (
     !isSubagentPausedByYield(subagent) &&
     subagent.expectsCompletionMessage !== false &&
@@ -136,6 +141,7 @@ export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, 
     )
   ) {
     markDelivered(subagent, at);
+    recordPrivateConsumption(subagent, visibleFinalDelivered);
   }
 }
 
@@ -261,6 +267,7 @@ function mutateRequesterBatch(
     settleRequesterBatchMemberDelivery(
       subagent,
       (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
+      params.outcome.delivered ? params.outcome.requesterVisibleFinalDelivered : undefined,
     );
     return { subagent, retire: completeRequesterSettleWakeState(subagent) };
   });

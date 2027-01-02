@@ -621,6 +621,7 @@ describe("cron trigger evaluation", () => {
     ["idle gating", { idleOnly: true }],
     ["wake mode", { wakeMode: "next-heartbeat" }],
     ["retention", { deleteAfterRun: true }],
+    ["lifetime", { lifetime: "lasting" }],
     ["pacing", { pacing: { min: "30s", max: "5m" } }],
     [
       "pacing and failure notification",

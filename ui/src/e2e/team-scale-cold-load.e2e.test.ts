@@ -11,7 +11,7 @@ import { warmReloadProbe } from "../../../scripts/lib/control-ui-warm-reload-pro
 import { buildSandboxHostPath } from "../../../src/agents/sandbox-host.js";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import type { ChatMessageCache } from "../pages/chat/session-message-cache.ts";
-import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-record.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "../pages/chat/session-snapshot-projection.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,

@@ -17,6 +17,7 @@ import {
   emitTrustedSkillUsedDiagnosticEvent as emitSkill,
   emitTrustedSecurityEvent as emitSecurity,
   emitWorkerRequestDiagnosticEvent,
+  getCompletedSubagentRunTrace,
   hasPendingInternalDiagnosticEvent as hasPending,
   isInternalDiagnosticEventMetadata as isInternal,
   isDiagnosticsEnabled as isEnabled,
@@ -25,6 +26,7 @@ import {
   onTrustedInternalDiagnosticEvent as onTrusted,
   onTrustedToolExecutionEvent as onTool,
   resetDiagnosticEventsForTest as resetEvents,
+  runWithSubagentDiagnostics,
   setDiagnosticsEnabledForProcess as setEnabled,
   waitForDiagnosticEventsDrained as drain,
   type DiagnosticEventMetadata as Metadata,
@@ -100,6 +102,31 @@ afterEach(() => {
 });
 
 describe("diagnostic-events", () => {
+  it("keeps the owned child trace for a harness-only listener until replacement", async () => {
+    const listener = vi.fn();
+    onTrusted(listener, { include: ["harness.run.started"] });
+    const trace = createTrace();
+    const owner = {};
+    const runs = new Map([["child", owner]]);
+    runWithSubagentDiagnostics(
+      (id) => runs.get(id) === owner,
+      () => {
+        emitTrusted({
+          type: "run.completed",
+          runId: "child",
+          outcome: "completed",
+          durationMs: 1,
+          trace,
+        });
+        expect(getCompletedSubagentRunTrace("child")).toEqual(trace);
+        runs.set("child", {});
+        expect(getCompletedSubagentRunTrace("child")).toBeUndefined();
+      },
+    );
+    await drain();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it("does not read or queue payloads until a consumer accepts their trust and type", async () => {
     const clone = vi.spyOn(globalThis, "structuredClone");
     let payloadReads = 0;
@@ -894,6 +921,9 @@ describe("queued runtime diagnostic phases", () => {
     const copy = vi.fn(() => "SELECT");
     const overflow = {
       ...full,
+      bridgeMs: 1200.5,
+      roundTrips: 1025,
+      statementMs: 1027,
       statements: Array.from({ length: 1024 }, () => ({
         ...statement,
         get operation() {
@@ -916,6 +946,9 @@ describe("queued runtime diagnostic phases", () => {
       expect(batch).toMatchObject({
         omitted: true,
         dropped: 1027,
+        bridgeMs: 1200.5,
+        roundTrips: 1025,
+        statementMs: 1027,
         failed: true,
         traceparent: full.traceparent,
       });

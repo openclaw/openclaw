@@ -54,6 +54,7 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "./mcp-http.runtime.js";
+import { resolveSpawnPolicy } from "./session-create-inheritance.js";
 import { registerGatewayToolFinalEffectTests } from "./tool-resolution.effects.test-support.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
@@ -142,6 +143,53 @@ it("forwards CLI MCP progressCardVisibleInChat=false into the loopback progress_
   });
   expect(receipt.details).toMatchObject({ visibleInChat: false });
   expect(JSON.stringify(receipt.content)).toContain("not visible in this chat surface");
+});
+
+it("keeps CLI side-chat history reads within the source session", async () => {
+  const source = "agent:main:source";
+  const other = "agent:main:other";
+  const transport = vi
+    .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
+    .mockResolvedValueOnce({ key: source, agentId: "main" })
+    .mockResolvedValueOnce({ messages: [{ role: "user", content: "source marker" }] })
+    .mockResolvedValueOnce({ key: other, agentId: "main" })
+    .mockResolvedValueOnce({ messages: [{ role: "user", content: "other marker" }] });
+  onTestFinished(() => transport.mockRestore());
+  const run = {
+    sessionKey: "agent:main:side-chat",
+    runId: "side-chat-read-scope",
+    sessionReadScopeKey: source,
+    workspaceDir: "/workspace",
+    senderIsOwner: true,
+    provider: "claude-cli",
+    prompt: "Read the source",
+    timeoutMs: 1000,
+    sessionId: "side-chat-session",
+    sessionFile: "in-memory:side-chat-session",
+  };
+  const grant = buildCliMcpGrantContext({
+    run,
+    config: {},
+    requireExplicitMessageTarget: true,
+    agentId: "main",
+    modelProvider: "anthropic",
+    modelId: "claude-opus-4-6",
+  });
+  const result = await resolveMcpLoopbackScopedTools({
+    cfg: { plugins: { enabled: false }, tools: { allow: ["sessions_history"], toolSearch: false } },
+    context: grant,
+  });
+  const history = result.tools.find((tool) => tool.name === "sessions_history");
+  assert(history);
+  expect(JSON.stringify(await history.execute("source", { sessionKey: source }))).toContain(
+    "source marker",
+  );
+  expect((await history.execute("other", { sessionKey: other })).details).toMatchObject({
+    status: "forbidden",
+  });
+  expect(
+    transport.mock.calls.filter(([request]) => request.method === "chat.history"),
+  ).toHaveLength(1);
 });
 
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
@@ -288,6 +336,59 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     admissions.forEach((admission) => admission.close());
     await commands.get("screen.snapshot")?.onDisconnect?.();
     transport.mockRestore();
+  }
+});
+
+it("preserves visible session restrictions when direct creation is enabled later", async () => {
+  const storePath = path.join(tempDirs.make("direct-spawn-policy-"), "sessions.json");
+  const cfg: OpenClawConfig = {
+    session: { store: storePath },
+    plugins: { enabled: false },
+    gateway: { tools: { allow: ["sessions_spawn"] } },
+  };
+  setRuntimeConfigSnapshot(cfg);
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  const direct = await resolveTools({ cfg, surface: "http", senderIsOwner: true });
+  expect(toolNames(direct)).toContain("sessions_spawn");
+  const deny = spawn.mock.lastCall?.[0]?.inheritedToolDenylist;
+  expect(deny).toContain("sessions_create");
+  const saved = resolveSpawnPolicy(
+    { spawnToolPolicy: { version: 1, allow: [], deny: [...(deny ?? [])] } },
+    "agent:main:main",
+    undefined,
+  );
+  const sessions = [
+    {
+      id: "legacy",
+      policy: {
+        spawnedBy: "agent:main:main",
+        inheritedToolPolicyVersion: 1 as const,
+        inheritedToolDeny: ["sessions_send"],
+      },
+      available: true,
+    },
+    { id: "restricted", policy: saved, available: false },
+  ];
+  for (const { id, policy } of sessions) {
+    replaceSessionEntrySync(
+      { storePath, sessionKey: "agent:main:dashboard:" + id },
+      { sessionId: id, updatedAt: 1, ...policy },
+    );
+  }
+  const upgraded = { ...cfg, gateway: { tools: { allow: ["sessions_spawn", "sessions_create"] } } };
+  setRuntimeConfigSnapshot(upgraded);
+  expect(
+    toolNames(await resolveTools({ cfg: upgraded, surface: "http", senderIsOwner: true })),
+  ).toContain("sessions_create");
+  for (const { id, available } of sessions) {
+    const child = await resolveTools({
+      cfg: upgraded,
+      sessionKey: "agent:main:dashboard:" + id,
+      sessionId: id,
+      senderIsOwner: true,
+    });
+    expect(toolNames(child).includes("sessions_create")).toBe(available);
+    expect(toolNames(child)).not.toContain("sessions_send");
   }
 });
 

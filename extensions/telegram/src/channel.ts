@@ -85,6 +85,7 @@ import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forward
 import { shouldSuppressLocalTelegramExecApprovalPrompt } from "./exec-approvals.js";
 import {
   resolveTelegramGroupRequireMention,
+  resolveTelegramGroupSystemPrompt,
   resolveTelegramGroupToolPolicy,
 } from "./group-policy.js";
 import * as monitorModule from "./monitor.js";
@@ -373,6 +374,7 @@ export const telegramPlugin = createChatChannelPlugin({
     groups: {
       resolveRequireMention: resolveTelegramGroupRequireMention,
       resolveToolPolicy: resolveTelegramGroupToolPolicy,
+      resolveSystemPrompt: resolveTelegramGroupSystemPrompt,
     },
     agentPrompt: telegramAgentPrompt,
     messaging: {

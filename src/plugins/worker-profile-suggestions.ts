@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizePluginsConfig } from "./config-state.js";
@@ -87,6 +88,7 @@ export async function resolveSuggestedWorkerProfiles(params: {
         refresh: params.refresh,
         profiles,
         ...(params.id ? { id: params.id } : {}),
+        checkTimeoutMs: resolveTimeoutMs("gateway.cloud-backend-check", 30_000, params.config),
       });
       for (const suggestion of discovered) {
         if (!owner.contracts?.workerProfileSuggestions?.includes(suggestion.profile.provider)) {

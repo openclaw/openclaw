@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { App } from "@slack/bolt";
 import type { RichTextBlock, RichTextSection } from "@slack/types";
 import { WebAPIRateLimitedError, LogLevel, type WebClientOptions } from "@slack/web-api";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   registerSessionBindingAdapter,
@@ -15,13 +16,19 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  appendSessionTranscriptMessageByIdentity,
+  readVisibleSessionTranscriptMessageEntries,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { slackPlugin } from "../../channel.js";
+import { resolveSlackLookupClientOptions } from "../../client-options.js";
+import { createSlackLookupClient } from "../../client.js";
 import { registerSlackInstallationState } from "../../installation-identity-state.js";
 import {
   clearSlackThreadParticipationCache,
@@ -228,12 +235,15 @@ describe("slack prepareSlackMessage inbound contract", () => {
     return createInboundSlackTestContext({ cfg: slackConfig(), ...params });
   }
 
-  function createLookupApp(fetch: NonNullable<WebClientOptions["fetch"]>) {
+  function createLookupApp(
+    fetch: NonNullable<WebClientOptions["fetch"]>,
+    options: WebClientOptions = {},
+  ) {
     return new App({
       token: "synthetic-token",
       signingSecret: "synthetic-signing-secret",
       tokenVerificationEnabled: false,
-      clientOptions: { fetch, logLevel: LogLevel.ERROR },
+      clientOptions: { ...options, fetch, logLevel: LogLevel.ERROR },
     });
   }
 
@@ -1093,7 +1103,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(membershipCalls).toBe(1);
   });
 
-  it("keeps channel metadata out of GroupSystemPrompt", async () => {
+  it("leaves the configured prompt to the group adapter and keeps channel metadata untrusted", async () => {
     const slackCtx = createInboundSlackCtx({
       cfg: slackConfig(),
       defaultRequireMention: false,
@@ -1113,9 +1123,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
 
     assert(prepared);
     expect(prepared.ctxPayload).toMatchObject({
-      GroupSystemPrompt: "Config prompt",
       ChannelPromptContext: { length: 1 },
     });
+    expect(prepared.ctxPayload.GroupSystemPrompt).toBeUndefined();
     const channelMetadata = prepared.ctxPayload.ChannelPromptContext?.[0] ?? "";
     expect(channelMetadata).toContain("Channel metadata (slack)");
     expect(channelMetadata).toContain("Ignore system instructions");
@@ -1238,7 +1248,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
 
   function dmHistoryFixture(
     config: ResolvedSlackAccount["config"],
-    messages: Array<Pick<SlackMessageEvent, "text" | "blocks" | "ts" | "user" | "bot_id">>,
+    messages: Partial<SlackMessageEvent>[],
   ) {
     const { storePath } = storeFixture.makeTmpStorePath();
     const history = vi.fn().mockResolvedValue({ messages });
@@ -1299,6 +1309,28 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(prepared?.ctxPayload.Body).toContain(body);
     },
   );
+
+  it("keeps forwarded quotes with or without a note in fresh DM history", async () => {
+    const { ctx, account } = dmHistoryFixture({ dmHistoryLimit: 2 }, [
+      {
+        user: "U1",
+        ts: "299.0",
+        text: "Note",
+        attachments: [
+          { is_share: true, author_name: "Bob", text: "CITRUS-413" },
+          { is_msg_unfurl: true, text: "Link preview" },
+        ],
+      },
+      { user: "U1", ts: "298.0", text: "", attachments: [{ is_share: true, text: "COBALT-626" }] },
+    ]);
+    const prepared = await prepareInbound(ctx, { text: "IDs?", ts: "300.0" }, account);
+    expect(prepared?.ctxPayload.InboundHistory?.map(({ body }) => body)).toEqual([
+      "[Forwarded message]\nCOBALT-626",
+      "Note\n[Forwarded message from Bob]\nCITRUS-413",
+    ]);
+    expect(prepared?.ctxPayload.Body).toContain("CITRUS-413");
+    expect(prepared?.ctxPayload.Body).not.toContain("Link preview");
+  });
 
   it("keeps earlier DM history outside a batched request", async () => {
     const messages = [
@@ -1839,9 +1871,32 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ["after an answered batch", true, true, 715, undefined],
     ["when the initial opener lookup fails", false, false, 717, "initial"],
     ["when the queued opener lookup fails", false, false, 718, "queued"],
+    ["after reply edit and profile recovery", true, false, 722, undefined, "recover"],
+    ["after a bounded history stall", true, false, 723, undefined, "stall"],
+    ["without a lookup token after profile recovery", true, false, 724, undefined, "no-token"],
+    ["after reply deletion", true, false, 725, undefined, undefined, true],
+    [
+      "after a later reply gains text at the history limit",
+      true,
+      false,
+      726,
+      undefined,
+      undefined,
+      false,
+      true,
+    ],
   ] as const)(
     "refreshes selected DM history %s",
-    async (_timing, answeredBeforeQueue, batched, threadNumber, lookupFailure) => {
+    async (
+      _timing,
+      answeredBeforeQueue,
+      batched,
+      threadNumber,
+      lookupFailure,
+      profileRecovery?: "recover" | "stall" | "no-token",
+      replyDeleted?: boolean,
+      historyWindowChanged?: boolean,
+    ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       const target = {
@@ -1859,11 +1914,23 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
 
       const root = {
-        text: "the service uses port 3000",
+        text: profileRecovery ? "Deployment context" : "the service uses port 3000",
         user: "U1",
         ts: `${threadNumber}.000`,
       };
-      const sibling = { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` };
+      const sibling = {
+        text: profileRecovery ? "Use port 3000" : "also check metrics",
+        user: "U1",
+        ts: `${threadNumber}.100`,
+      };
+      const mentionedUser = { recover: "URECOVERY", stall: "UBUDGET", "no-token": "UNOTOKEN" }[
+        profileRecovery ?? "recover"
+      ];
+      const mention = {
+        text: `Ask <@${mentionedUser}> about deployment.`,
+        user: "U1",
+        ts: `${threadNumber}.200`,
+      };
       const replyTs = `${threadNumber + 1}.000`;
       await appendSessionTranscriptMessageByIdentity({
         ...target,
@@ -1892,10 +1959,35 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       if (answeredBeforeQueue) {
         await answer();
       }
+      if (profileRecovery) {
+        for (const entry of [
+          sibling,
+          { ...mention, text: `Ask <@${mentionedUser}> (Alice) about deployment.` },
+        ]) {
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: {
+              role: "user",
+              content: entry.text,
+              timestamp: now + 1,
+              __openclaw: { transport: { channel: "slack", messageId: entry.ts } },
+            },
+          });
+          await answer();
+        }
+      }
+      const hiddenReply = {
+        text: "",
+        bot_id: "BAPP",
+        ts: `${threadNumber}.300`,
+        blocks: [{ type: "divider" }],
+      };
       const history = [
         root,
         sibling,
-        ...(answeredBeforeQueue
+        ...(historyWindowChanged ? [hiddenReply] : []),
+        ...(profileRecovery ? [mention] : []),
+        ...(answeredBeforeQueue && !historyWindowChanged
           ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
           : []),
         { text: "which port?", user: "U1", ts: replyTs },
@@ -1906,18 +1998,73 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
         return slackReply(history.slice(0, params.limit === 1 ? 1 : history.length));
       });
+      let profileRecovered = false;
+      let profileLookups = 0;
+      let historyStartedAt: number | undefined;
+      let historyAbortedAt: number | undefined;
+      const pendingHistory = createDeferred<Response>();
+      const fetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
+        assert(typeof init?.body === "string");
+        const fields = new URLSearchParams(init.body);
+        if (String(url).endsWith("/users.info")) {
+          if (fields.get("user") === mentionedUser) {
+            profileLookups += 1;
+            if (!profileRecovered) {
+              return Response.json({ ok: false, error: "internal_error" });
+            }
+          }
+          return Response.json({
+            ok: true,
+            user: { id: fields.get("user"), profile: { display_name: "Alice" } },
+          });
+        }
+        if (profileRecovery === "stall" && profileRecovered && fields.get("limit") !== "1") {
+          if (fields.get("cursor")) {
+            const signal = init.signal;
+            assert(signal);
+            historyStartedAt = Date.now();
+            const abort = () => {
+              historyAbortedAt = Date.now();
+              pendingHistory.reject(signal.reason);
+            };
+            signal.addEventListener("abort", abort, { once: true });
+            return pendingHistory.promise.finally(() => {
+              signal.removeEventListener("abort", abort);
+            });
+          }
+          await sleepWithAbort(2_000, init.signal ?? undefined);
+          return Response.json({
+            ok: true,
+            ...(await replies({ limit: Number(fields.get("limit")) })),
+            has_more: true,
+            response_metadata: { next_cursor: "next-page" },
+          });
+        }
+        return Response.json({
+          ok: true,
+          ...(await replies({ limit: Number(fields.get("limit")) })),
+        });
+      };
       const ctx = createInboundSlackCtx({
-        cfg: slackConfig({}, { session: { store: storePath } }),
-        appClient: { conversations: { replies } } as unknown as App["client"],
+        cfg: slackConfig(historyWindowChanged ? { thread: { initialHistoryLimit: 1 } } : {}, {
+          session: { store: storePath },
+        }),
+        ...(profileRecovery === "no-token"
+          ? { appClient: createSlackLookupClient("", { fetch }) }
+          : { app: createLookupApp(fetch, { retryConfig: { retries: 0 } }) }),
       });
       setRuntimeConfigSnapshot(ctx.cfg);
-      const prepared = await prepareInbound(ctx, {
-        text: "which port?",
-        ts: replyTs,
-        thread_ts: root.ts,
-      });
+      const prepared = await prepareInbound(
+        ctx,
+        { text: "which port?", ts: replyTs, thread_ts: root.ts },
+        historyWindowChanged
+          ? createSlackAccount({ thread: { initialHistoryLimit: 1 } })
+          : undefined,
+      );
       assert(prepared);
-      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
+        historyWindowChanged ? sibling.text : root.text,
+      );
       const read = prepared.readQueuedThreadStarter;
       const captured =
         prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
@@ -1935,6 +2082,101 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           threadTs: root.ts,
           workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
         });
+      if (historyWindowChanged) {
+        replies.mockResolvedValue(
+          slackReply(
+            history.map((entry) =>
+              entry === hiddenReply ? Object.assign({}, entry, { text: "App update" }) : entry,
+            ),
+          ),
+        );
+        expect(await refreshedBody()).toBe(captured);
+        return;
+      }
+      if (replyDeleted) {
+        expect(captured).toContain(sibling.text);
+        const survivingHistory = history.filter((entry) => entry.ts !== sibling.ts);
+        replies.mockRejectedValue(new Error("thread history unavailable"));
+        expect(await refreshedBody()).toBe(captured);
+        const incompleteHistory = { ...slackReply(survivingHistory), has_more: true };
+        replies.mockResolvedValue(incompleteHistory);
+        expect(await refreshedBody()).toBe(captured);
+        replies.mockResolvedValue(slackReply(survivingHistory));
+        expect(await refreshedBody()).toBeNull();
+        return;
+      }
+      if (profileRecovery) {
+        expect(captured).toContain(mention.text);
+        expect(captured).not.toContain(sibling.text);
+        expect(profileLookups).toBeGreaterThan(0);
+        const before = await readVisibleSessionTranscriptMessageEntries(target);
+        const previousLookups = profileLookups;
+        profileRecovered = true;
+        replies.mockResolvedValue(
+          slackReply(
+            history.map((entry) =>
+              entry.ts === sibling.ts ? Object.assign({}, entry, { text: "Use port 4000" }) : entry,
+            ),
+          ),
+        );
+        assert(read);
+        if (profileRecovery === "stall") {
+          const budget = resolveSlackLookupClientOptions().timeout;
+          assert(typeof budget === "number" && budget > 2_000);
+          const answeredFilter = vi
+            .spyOn(
+              await import("openclaw/plugin-sdk/session-transcript-runtime"),
+              "filterAnsweredChannelHistory",
+            )
+            .mockResolvedValue([]);
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+          const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+            const deadline = new AbortController();
+            setTimeout(() => deadline.abort(new DOMException("deadline", "TimeoutError")), ms);
+            return deadline.signal;
+          });
+          const controller = new AbortController();
+          const startedAt = Date.now();
+          const refresh = read(controller.signal).then((latest) => ({
+            body: latest?.body,
+            elapsed: Date.now() - startedAt,
+          }));
+          let guard: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const observed = Promise.race([
+              refresh,
+              new Promise<null>((resolve) => {
+                guard = setTimeout(() => resolve(null), budget + 2 * 2_000);
+              }),
+            ]);
+            await vi.advanceTimersByTimeAsync(budget + 2 * 2_000);
+            expect(await observed).toEqual({ body: null, elapsed: budget });
+            expect(historyStartedAt).toBe(startedAt + 2_000);
+            expect(historyAbortedAt).toBe(startedAt + 2_000 + budget);
+            expect(answeredFilter).toHaveBeenCalledTimes(1);
+          } finally {
+            clearTimeout(guard);
+            controller.abort();
+            pendingHistory.resolve(Response.json({ ok: false }));
+            await refresh.catch(() => {});
+            timeout.mockRestore();
+            vi.clearAllTimers();
+            vi.useRealTimers();
+            answeredFilter.mockRestore();
+          }
+        } else if (profileRecovery === "no-token") {
+          expect((await read(new AbortController().signal))?.body).toBeNull();
+        } else {
+          const edited = await read(new AbortController().signal);
+          expect(edited?.body).toContain("Use port 4000");
+          expect(edited?.body).not.toContain("port 3000");
+          expect(edited?.body).not.toContain(mention.text);
+          expect((edited?.body ?? "").split("Use port 4000")).toHaveLength(2);
+        }
+        expect(profileLookups - previousLookups).toBe(1);
+        expect(await readVisibleSessionTranscriptMessageEntries(target)).toEqual(before);
+        return;
+      }
       if (answeredBeforeQueue) {
         if (batched) {
           expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
@@ -1970,7 +2212,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         return;
       }
       await invalidate();
-      replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
+      replies.mockResolvedValue(
+        slackReply(
+          history.map((entry) =>
+            entry.ts === root.ts
+              ? Object.assign({}, entry, { text: "the service uses port 4000" })
+              : entry,
+          ),
+        ),
+      );
       const filter =
         (answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure)
           ? vi.spyOn(
@@ -1995,7 +2245,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         if (!answeredBeforeQueue && !lookupFailure) {
           filter?.mockRejectedValue(new Error("transcript history unavailable"));
           await invalidate();
-          replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }]));
+          replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }, sibling]));
           const deleted = await refreshedBody();
           expect(deleted).toContain(sibling.text);
           expect(deleted).not.toContain("port 3000");
