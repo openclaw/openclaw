@@ -196,7 +196,11 @@ export function createSessionEventReplyDelivery(params: {
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
       const afterReport = reportReady && !metadata?.beforeFirstInput;
-      reportReady ||= job !== undefined && answer && metadata?.beforeFirstInput === true;
+      if (!reportReady && job && answer && metadata?.beforeFirstInput) {
+        reportReady = true;
+        state.delivered = state.deliveryAmbiguous = false;
+        state.deliveryError = undefined;
+      }
       let stale: string | undefined;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =

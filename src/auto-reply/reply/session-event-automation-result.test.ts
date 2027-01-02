@@ -1150,6 +1150,7 @@ it.for<{
   rejected?: Error;
   noId?: boolean;
   report?: "confirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
+  thinking?: boolean;
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
 }>([
@@ -1217,6 +1218,14 @@ it.for<{
   {
     text: "Joined answer",
     meta: { durationMs: 1 },
+    label: "records a rejected report as not delivered when only the job's reasoning arrived",
+    thinking: true,
+    report: "both rejected",
+    sent: ["Checking the numbers", "Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
     label: "records a confirmed answer as delivered when only the job's reasoning was rejected",
     report: "reasoning",
     sent: ["Daily report", "Joined answer"],
@@ -1235,7 +1244,10 @@ it.for<{
   },
 ])(
   "$label",
-  ({ text, quiet, reported, late, own, rejected, noId, report, meta, sent }, { signal }) =>
+  (
+    { text, quiet, reported, late, own, rejected, noId, report, thinking, meta, sent },
+    { signal },
+  ) =>
     withOpenClawTestState(
       { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
@@ -1249,6 +1261,9 @@ it.for<{
         }
         if (report) {
           sendText.mockImplementation(async ({ text: line }) => {
+            if (line.includes("Checking the numbers")) {
+              return { channel: "telegram", messageId: "thinking-1" };
+            }
             const isReport = line.includes("Daily report");
             if ((isReport && report !== "confirmed") || report === "both rejected") {
               throw new PlatformMessageNotDispatchedError(
@@ -1296,6 +1311,14 @@ it.for<{
                     ),
                   ]
                 : []),
+              ...(thinking
+                ? [
+                    setReplyPayloadMetadata(
+                      { text: "Checking the numbers", isReasoning: true },
+                      { precedingInputAnswer: true, beforeFirstInput: true },
+                    ),
+                  ]
+                : []),
               ...(report
                 ? [
                     setReplyPayloadMetadata(
@@ -1319,7 +1342,7 @@ it.for<{
           ...silentJob("notice-only-job", scope.sessionKey, request),
           pacing: { min: "1m" },
           delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
-          ...(report === "reasoning" && {
+          ...((thinking || report === "reasoning") && {
             payload: { kind: "agentTurn" as const, message: request, includeReasoning: true },
           }),
           ...(late && {
