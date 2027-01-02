@@ -278,7 +278,7 @@ async function createAdoptedRemoteBackend(
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
     sshResult(String(remoteCommand).includes("ls -A") ? probeStdout : ""),
   );
-  return await createBackend("agent:main", workspaceDir, {
+  return await createBackend("agent:adopted-" + expect.getState().currentTestName, workspaceDir, {
     skillsWorkspaceDir,
     mode: "remote",
     ...(publicationStore === undefined ? {} : { publicationStore }),
@@ -969,11 +969,13 @@ it.skipIf(process.platform === "win32").each([
     if (existing) {
       await writeFiles(guest, { "seed.txt": "operator" });
     }
-    const backend = await createBackend("agent:probe-deletion-" + workspaceAccess, workspaceDir, {
-      mode: "remote",
-      workspaceAccess,
-      skillsWorkspaceDir: workspaceDir,
-    });
+    const create = () =>
+      createBackend("agent:probe-deletion-" + workspaceAccess, workspaceDir, {
+        mode: "remote",
+        workspaceAccess,
+        skillsWorkspaceDir: workspaceDir,
+      });
+    const backend = await create();
     const transport = backend.skillRuntimeTransport!;
     const probe = () => transport.runCommand({ script: 'test -d "$1" && printf ready' });
     await transport.prepare();
@@ -989,6 +991,19 @@ it.skipIf(process.platform === "win32").each([
     expect(
       seedUploadCalls().filter(([p]) => path.basename(p.args.at(-2)) === "seed.txt"),
     ).toHaveLength(existing ? 0 : 1);
+    const next = await create();
+    await next.skillRuntimeTransport!.runCommand({ script: 'test -d "$1"' });
+    await withExec(next);
+    await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+    const manager = createManager({
+      pluginConfig: resolveOpenShellPluginConfig({ mode: "remote" }),
+    });
+    await manager.removeRuntime({
+      entry: createOpenShellRuntimeEntryFixture(next.runtimeId),
+      config: {},
+    });
+    await withExec(await create());
+    expect(await fs.readFile(seed, "utf8")).toBe("original");
   },
 );
 
