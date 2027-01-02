@@ -46,6 +46,7 @@ import {
 
 const DEFAULT_THROTTLE_MS = 1000;
 const MAX_CONSECUTIVE_PREVIEW_FAILURES = 3;
+const MAX_AUTOMATIC_PREVIEW_RETRIES = 2;
 const MIN_PREVIEW_DWELL_MS = 4_000;
 
 const STOP_KEYBOARD = { inline_keyboard: [[TELEGRAM_STOP_BUTTON]] };
@@ -132,6 +133,8 @@ export function createTelegramDraftStream(params: {
   const streamState = { stopped: false, final: false };
   let messageSendAttempted = false;
   let consecutivePreviewFailures = 0;
+  let automaticPreviewFailures = 0;
+  let retryingPreview = false;
   let streamMessageId: number | undefined;
   let streamMessageSnapshot: TelegramDraftMessageSnapshot | undefined;
   let streamProviderMessage: Message | undefined;
@@ -177,7 +180,10 @@ export function createTelegramDraftStream(params: {
           previewTurn.release();
           return;
         }
-        loop.flush().then(
+        retryingPreview = true;
+        const retry = loop.flush();
+        retryingPreview = false;
+        retry.then(
           () => {
             if (!previewRetryTimer) {
               previewTurn.release();
@@ -355,7 +361,10 @@ export function createTelegramDraftStream(params: {
     const targetAtSend = previewTarget;
     lastSentPreviewKey = renderedPreviewKey;
     const updateAtSend = requestedUpdates;
-    const settleAuthorization = () => {
+    const isAutomaticRetry = retryingPreview;
+    const settlePreview = () => {
+      consecutivePreviewFailures = 0;
+      automaticPreviewFailures = 0;
       if (requestedUpdates === updateAtSend) {
         pendingPlatformSendAuthorization = undefined;
       }
@@ -364,8 +373,7 @@ export function createTelegramDraftStream(params: {
     try {
       const sent = await sendMessageTransportPreview(page, disableLinkPreview, preview.silent);
       if (sent) {
-        settleAuthorization();
-        consecutivePreviewFailures = 0;
+        settlePreview();
         if (previewRetryTimer) {
           endPreviewWork();
         }
@@ -374,8 +382,7 @@ export function createTelegramDraftStream(params: {
     } catch (err) {
       const isEdit = typeof streamMessageId === "number";
       if (isEdit && isTelegramMessageNotModifiedError(err)) {
-        settleAuthorization();
-        consecutivePreviewFailures = 0;
+        settlePreview();
         if (previewRetryTimer) {
           endPreviewWork();
         }
@@ -399,7 +406,11 @@ export function createTelegramDraftStream(params: {
       const retryable =
         isTelegramRateLimitError(err) ||
         (isEdit ? isRetryableTelegramApiError(err) : isSafeToRetrySendError(err));
-      consecutivePreviewFailures += 1;
+      if (isAutomaticRetry) {
+        automaticPreviewFailures += 1;
+      } else {
+        consecutivePreviewFailures += 1;
+      }
       if (retryable && consecutivePreviewFailures <= MAX_CONSECUTIVE_PREVIEW_FAILURES) {
         params.warn?.(
           `telegram stream preview ${isEdit ? "edit" : "send"} failed (retrying): ${formatErrorMessage(err)}`,
@@ -409,7 +420,7 @@ export function createTelegramDraftStream(params: {
             if (!previewRetryTimer) {
               previewTurn.release();
             }
-          } else if (consecutivePreviewFailures < MAX_CONSECUTIVE_PREVIEW_FAILURES) {
+          } else if (automaticPreviewFailures < MAX_AUTOMATIC_PREVIEW_RETRIES) {
             retrySkippedPreview(err);
           } else {
             endPreviewWork();

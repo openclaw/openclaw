@@ -773,6 +773,10 @@ describe("createTelegramDraftStream", () => {
       await vi.advanceTimersByTimeAsync(30_000);
       expect(api.editMessageText).toHaveBeenCalledTimes(3);
 
+      stream.update("Hello again, every");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.editMessageText).toHaveBeenCalledTimes(4);
+
       api.editMessageText.mockResolvedValue(true);
       stream.update("Hello again, everyone");
       await vi.advanceTimersByTimeAsync(4_000);
