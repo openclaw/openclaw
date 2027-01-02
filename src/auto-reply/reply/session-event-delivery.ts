@@ -71,7 +71,7 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
-  errorReason: () => SessionEventOutcome["errorReason"];
+  errorReason?: () => SessionEventOutcome["errorReason"];
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
@@ -186,7 +186,7 @@ export function createSessionEventReplyDelivery(params: {
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery &&
           payload.isError === true &&
-          !(params.options.execResultStored && endsResultRetries(params.errorReason()))) ||
+          !(params.options.execResultStored && endsResultRetries(params.errorReason?.()))) ||
         (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
         return;
