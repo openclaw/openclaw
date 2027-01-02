@@ -54,16 +54,17 @@ describe("tab handles across a Gateway restart", () => {
     });
   });
 
-  it("stays unique when open tabs share the start of their target ids", () => {
-    const sharedStart = `0604C5A1${"F".repeat(24)}`;
-    expect(list(startedService(), first, sharedStart).map((tab) => tab.tabId)).toEqual([
-      "t0604c5a1",
-      `t0604c5a1${"f".repeat(24)}`,
-    ]);
+  it("names the same tab when target ids share their start and the order changes", () => {
+    const sharedStart = `${first.slice(0, 31)}E`;
+    const [before] = list(startedService(), first, sharedStart);
+    const after = list(startedService(), sharedStart, first);
+    expect(resolveTargetIdFromTabs(before!.tabId!, after)).toEqual({ ok: true, targetId: first });
   });
 
-  it("keeps numbers for drivers that count their page ids", () => {
-    expect(list(startedService(), "1", "2").map((tab) => tab.tabId)).toEqual(["t1", "t2"]);
+  it("keeps numbers for tabs without a Chromium target id", () => {
+    expect(
+      list(startedService(), "chrome-mcp:000000000001:1", "tab-7").map((tab) => tab.tabId),
+    ).toEqual(["t1", "t2"]);
   });
 });
 

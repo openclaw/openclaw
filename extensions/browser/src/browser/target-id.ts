@@ -24,23 +24,6 @@ function getTabAliasState(
   return profileState.tabAliases;
 }
 
-/**
- * Chromium target ids are random and outlive this service, so a handle made from one cannot name
- * another tab after a Gateway restart. Chrome MCP counts its page ids; those tabs keep a number.
- */
-function tabIdFromTargetId(
-  targetId: string,
-  aliases: NonNullable<ProfileRuntimeState["tabAliases"]>,
-): string | undefined {
-  if (!CHROMIUM_TARGET_ID_PATTERN.test(targetId)) {
-    return undefined;
-  }
-  const taken = new Set(Object.values(aliases.byTargetId).map((entry) => entry.tabId));
-  return [8, 32]
-    .map((length) => `t${targetId.slice(0, length).toLowerCase()}`)
-    .find((tabId) => !taken.has(tabId));
-}
-
 export function assignTabAlias(params: {
   profileState: ProfileRuntimeState;
   tab: BrowserTab;
@@ -50,8 +33,13 @@ export function assignTabAlias(params: {
   const aliases = getTabAliasState(params.profileState);
   let entry = aliases.byTargetId[params.tab.targetId];
   if (!entry) {
+    // Chromium target ids are random and outlive this service, so a handle made from a whole one
+    // cannot name another tab after a Gateway restart. Tabs without one keep a number: Chrome MCP
+    // makes new target ids in every session.
     entry = {
-      tabId: tabIdFromTargetId(params.tab.targetId, aliases) ?? `t${aliases.nextTabNumber++}`,
+      tabId: CHROMIUM_TARGET_ID_PATTERN.test(params.tab.targetId)
+        ? `t${params.tab.targetId.toLowerCase()}`
+        : `t${aliases.nextTabNumber++}`,
     };
     aliases.byTargetId[params.tab.targetId] = entry;
   }
