@@ -504,8 +504,8 @@ export function npmPrek(
   });
 }
 
-export function withPrekUmask<T>(run: () => T): T {
-  const mask = process.platform === "win32" ? undefined : process.umask(0o077);
+export function withPrekUmask<T>(platform: NodeJS.Platform, run: () => T): T {
+  const mask = platform === "win32" ? undefined : process.umask(0o077);
   try {
     return run();
   } finally {
@@ -527,7 +527,7 @@ function probeNpmPrek(
   } catch {
     return undefined;
   }
-  return withPrekUmask(() =>
+  return withPrekUmask(platform, () =>
     spawnSync(spec.command, spec.args, {
       ...spec.options,
       stdio: "pipe",

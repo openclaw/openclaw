@@ -362,17 +362,14 @@ function workflowPlan(
       };
     }),
   );
-  // A projected repository may have many hooks. Resolve the same protected manifest
-  // once per plan, without carrying its settings into a different checkout.
-  const manifests = new Map<string, z.infer<typeof hookSettings>[]>();
-  for (const { repo, revision, hook } of companions) {
+  const manifestsByContents = new Map<string, z.infer<typeof hookSettings>[]>();
+  for (const { hook, ...remote } of companions) {
     caches.push({
-      repo,
-      revision,
+      ...remote,
       tool,
       requirement: "checkout",
       resolveManifest(text) {
-        let definitions = manifests.get(text);
+        let definitions = manifestsByContents.get(text);
         if (!definitions) {
           try {
             definitions = z.array(hookSettings).safeParse(readWorkflowDocument(text).toJS()).data;
@@ -385,7 +382,7 @@ function workflowPlan(
           if (!definitions) {
             return undefined;
           }
-          manifests.set(text, definitions);
+          manifestsByContents.set(text, definitions);
         }
         const defaults = definitions.findLast((entry) => entry.id === hook.id);
         if (!defaults) {
@@ -791,7 +788,7 @@ function runPrek(
   const spec = local
     ? { command: local.command, args: [...local.args, ...args], options: { env } }
     : npmPrek(env, args, true);
-  return withPrekUmask(() => {
+  return withPrekUmask(process.platform, () => {
     const listing = args[0] === "list";
     const result = spawnSync(spec.command, spec.args, {
       ...spec.options,
