@@ -660,10 +660,14 @@ function Run(props: {
       ? (formatDurationCompact(props.entry.durationMs) ??
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
-  const error = () =>
-    readOperatorRefusalCause(props.entry.error) === "channel-access-ended"
+  const error = () => {
+    const cause = readOperatorRefusalCause(props.entry.error);
+    return cause === "channel-access-ended"
       ? t("cron.owner.channelRun")
-      : formatUiExternalText(props.entry.error);
+      : cause === "sign-in-ended"
+        ? t("cron.owner.signInRun")
+        : formatUiExternalText(props.entry.error);
+  };
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
     return text === error() ? "" : text;

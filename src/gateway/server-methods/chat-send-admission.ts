@@ -425,7 +425,11 @@ export async function admitChatSend(
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
         if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
-          assertExpectedLeafActive(latestSession, expectedLeafEntryId);
+          assertExpectedLeafActive(
+            latestSession,
+            expectedLeafEntryId,
+            request.targetPrecondition !== undefined,
+          );
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
           throw new Error(

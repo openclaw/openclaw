@@ -738,7 +738,7 @@ it.each([
     if (scenario.route === "chat") {
       expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     }
-    expect(outcome.shown).not.toMatch(/stopped responding|did not answer|completed work/);
+    expect(outcome.shown).not.toMatch(/stopped responding|didn't answer|completed work/);
   },
 );
 
@@ -774,7 +774,7 @@ it.each(["/followup A separate question.", "Please also answer this."])(
     }
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     expect(outcome.shown).not.toMatch(
-      /did not answer|couldn't be completed|superseded by|"state":"error"/,
+      /didn't answer|couldn't be completed|superseded by|"state":"error"/,
     );
   },
 );
@@ -786,7 +786,7 @@ it(
     const outcome = await runSilentTurn({ route: "chat", backup: "none", limitsRetries: true });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
-    expect(outcome.shown).toContain("The AI service did not answer");
+    expect(outcome.shown).toContain("The model didn't answer before this request's time limit.");
     expect(outcome.shown).not.toMatch(
       /timeoutSeconds|models\.providers|agents\.defaults|--timeout/,
     );
