@@ -17,12 +17,13 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.entr
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as sqliteQueries from "../infra/kysely-sync.js";
+import * as sqliteWorker from "../infra/sqlite-worker-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
-import { getPendingOpenClawAgentDatabasePreparation } from "../state/openclaw-agent-execution.js";
+import * as execution from "../state/openclaw-agent-execution.js";
 import * as writeAdmissions from "../state/openclaw-agent-write-admission.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
@@ -186,27 +187,38 @@ describe("SQLite-backed plugin model catalogs", () => {
     });
   });
 
-  it("lets the first session start while the first catalog save creates the database", async () => {
+  it("lets a session join the first catalog save's database creation", async ({ signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       agentDir = state.agentDir();
       const catalog = catalogContents("zai");
       const storePath = resolveAuthProfileDatabasePath(agentDir);
+      const gate = createEnteredGate();
+      const open = sqliteWorker.openAgentDatabaseSqliteWorkerStore;
+      using opener = vi.spyOn(sqliteWorker, "openAgentDatabaseSqliteWorkerStore");
+      opener.mockImplementationOnce(async (...args) => {
+        await gate.hold();
+        return open(...args);
+      });
       const saving = replaceCatalogs({ zai: catalog });
-      await vi.waitFor(
-        () => expect(getPendingOpenClawAgentDatabasePreparation(storePath)).toBeDefined(),
-        { interval: 1 },
-      );
-      const [session] = await Promise.allSettled([
+      await gate.waitForEntry(saving, "Catalog save settled before opening the database", signal);
+      using capture = vi.spyOn(execution, "captureOpenClawAgentDatabaseExecution");
+      const writes = Promise.allSettled([
         upsertSessionEntryCore(
           { agentId: "main", env: state.env, storePath, sessionKey: "agent:main:first" },
           { sessionId: "first-session", updatedAt: 1 },
         ),
         saving,
       ]);
-      expect(session).toMatchObject({
-        status: "fulfilled",
-        value: { sessionId: "first-session" },
-      });
+      try {
+        await vi.waitFor(() => expect(capture).toHaveBeenCalled());
+      } finally {
+        gate.release();
+        await writes;
+      }
+      expect(await writes).toMatchObject([
+        { status: "fulfilled", value: { sessionId: "first-session" } },
+        { status: "fulfilled" },
+      ]);
       expectCatalogs({ zai: catalog });
     });
   });
