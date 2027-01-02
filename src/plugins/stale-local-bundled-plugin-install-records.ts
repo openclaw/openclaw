@@ -5,6 +5,7 @@ import { isForeignBundledPluginRoot } from "./bundled-dir.js";
 import { normalizeBundledLookupPath } from "./bundled-load-path-aliases.js";
 import { resolveBundledPluginSources, type BundledPluginSource } from "./bundled-sources.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
+import { managedGitBundle } from "./managed-git-bundle.js";
 
 export type StaleLocalBundledPluginInstallRecord = {
   pluginId: string;
@@ -57,6 +58,11 @@ export function listStaleLocalBundledPluginInstallRecords(params: {
     }
     const stalePath = normalizePathForCompare(recordPath, params.env);
     const bundledPath = normalizePathForCompare(bundledSource.localPath, params.env);
+    const managed = managedGitBundle(bundledSource, params.env ?? process.env);
+    if (managed?.owns(record)) {
+      stale.push({ pluginId, record, stalePath, bundledPath });
+      continue;
+    }
     if (stalePath === bundledPath) {
       continue;
     }

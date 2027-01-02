@@ -28,8 +28,10 @@ import { canAccess } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { pluginCohortPublicationContext } from "../infra/update-plugin-cohort-context.js";
 import { resolveOpenClawStateDirForDatabasePath } from "../state/openclaw-state-db.paths.js";
+import { resolveBundledPluginSources } from "./bundled-sources.js";
 import { resolveDefaultPluginNpmDir, resolvePluginNpmProjectsDir } from "./install-paths.js";
 import { assertPluginConfigActivationConsent } from "./install-record-activation.js";
+import { listRecoveredManagedNpmInstallCandidates } from "./installed-plugin-index-record-reader.js";
 import {
   loadInstalledPluginIndexInstallRecords,
   PLUGIN_INSTALLS_CONFIG_PATH,
@@ -42,6 +44,7 @@ import {
   type InstalledPluginIndexWriteReceipt,
 } from "./installed-plugin-index-store-write.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
+import { managedGitBundle } from "./managed-git-bundle.js";
 import { RETAINED_MANAGED_NPM_KEEP_FILES_REASON } from "./managed-npm-retention-contract.js";
 import {
   clearActiveRetainedManagedNpmInstallMarkers,
@@ -309,8 +312,27 @@ async function markRetiredManagedNpmInstallRecords(params: {
       nextRecord,
     );
   }
+  let bundled: ReturnType<typeof resolveBundledPluginSources> | undefined;
+  let candidates: ReturnType<typeof listRecoveredManagedNpmInstallCandidates> | undefined;
   for (const [pluginId, previousRecord] of Object.entries(params.previousInstallRecords)) {
     if (getPluginInstallRecordMapEntry(params.nextInstallRecords, pluginId)) {
+      continue;
+    }
+    if (previousRecord.source === "path" && previousRecord.spec) {
+      const source = (bundled ??= resolveBundledPluginSources({})).get(pluginId);
+      const managed = source && managedGitBundle(source, process.env);
+      if (!managed?.owns(previousRecord)) {
+        continue;
+      }
+      candidates ??= listRecoveredManagedNpmInstallCandidates();
+      for (const candidate of candidates) {
+        if (
+          candidate.pluginId === pluginId &&
+          managed.supersedes(previousRecord, candidate.installRecord)
+        ) {
+          await markRetiredInstall(pluginId, candidate.installRecord, undefined);
+        }
+      }
       continue;
     }
     await markRetiredInstall(
