@@ -20,6 +20,7 @@ export type MediaFileRef = {
   raw: string;
   type: "path" | "media-uri";
   resolved: string;
+  staged?: boolean;
 };
 
 export type MediaImageRef = MediaFileRef & {
@@ -66,6 +67,7 @@ export function resolveMediaFactLocalRef(fact: MediaFact): MediaFileRef | undefi
     raw: identity,
     type: mediaUri ? "media-uri" : "path",
     resolved: resolved.startsWith("~") ? resolveUserPath(resolved) : resolved,
+    ...(fact.staged === true ? { staged: true } : {}),
   };
 }
 

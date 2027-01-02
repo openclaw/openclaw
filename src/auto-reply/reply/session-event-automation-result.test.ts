@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -30,14 +31,20 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
+import { unadmittedScheduledOccurrence } from "../../cron/scheduled-occurrence.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import {
+  OperatorRefusalError,
+  operatorRefusalText,
+  readOperatorRefusalCause,
+} from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
@@ -214,6 +221,65 @@ it("does not replay a queued webhook after a transcript hook reads and blocks it
     await gateway().restoreDeferredSessionEvents(job);
     expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
   }));
+
+it.for([
+  ["reminder", { kind: "systemEvent", text: request }, true],
+  ["reminder made in that other chat", { kind: "systemEvent", text: request }, false],
+  ["agent turn", { kind: "agentTurn", message: request }, false],
+] as const)(
+  "checks who may use a chat's own workspace after an edit from another chat: %s",
+  ([label, payload, runs], { signal, onTestFinished }) =>
+    runEventFixture("edited-from-chat", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const scope = { agentId: "main", sessionKey: "agent:main:main" };
+      const project = path.join(state.workspaceDir, "project");
+      await fs.mkdir(project, { recursive: true });
+      await replaceSessionEntry(scope, {
+        sessionId: "main-session",
+        updatedAt: Date.now(),
+        permissionMode: "full",
+        spawnedCwd: project,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: summary }], meta: { durationMs: 1 } };
+      });
+      const job: CronStoredJob = {
+        ...makeCronJob({ agentId: "main", sessionTarget: "main", delivery: { mode: "none" } }),
+        payload,
+        ...(label === "reminder made in that other chat"
+          ? { owner: { agentId: "main", sessionKey: "agent:main:other" } }
+          : {}),
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "123",
+          },
+        },
+      };
+      const result = await runCronSessionTurn({
+        ...TEST_SCHEDULED_TURN,
+        ...scope,
+        admissionSource: resolveCronRunAdmissionSource(job),
+        cfg,
+        job,
+        text: request,
+        deliveryAttemptFence: null,
+        abortSignal: signal,
+      });
+      expect(model.mock.calls.length, result.error).toBe(runs ? 1 : 0);
+      if (runs) {
+        expect(result.status).toBe("ok");
+        expect(model.mock.calls[0]?.[0].cwd).toBe(project);
+      } else {
+        expect(result.error).toContain("can only use the workspace of the conversation");
+      }
+    }),
+);
 
 it.for(["stop", "custody-changed"] as const)(
   "settles a scheduled notice when dispatch is reported after %s",
@@ -1244,35 +1310,48 @@ it.for([
 
 it.for([
   ["restore", "worktree was removed and could not be restored."],
-  ["requester", "requester access ended"],
+  ["requester", operatorRefusalText("requester-access-ended", "run this automation")],
+  ["start", operatorRefusalText("requester-access-ended", "run this automation")],
 ] as const)(
-  "reports a removed session worktree's %s failure",
+  "reports a session automation's %s failure before it starts",
   async ([refusal, error], { signal }) => {
     await withOpenClawTestState(
       { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        const { scope } = await prepareAutomationSession(state, "removed-worktree", {
-          spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
-          worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
-        });
+        const { scope } = await prepareAutomationSession(
+          state,
+          "removed-worktree",
+          refusal === "start"
+            ? {}
+            : {
+                spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+                worktree: {
+                  id: "removed-worktree",
+                  branch: "removed",
+                  repoRoot: state.workspaceDir,
+                },
+              },
+        );
         model.mockReset();
         const startedAt = Date.now();
         const text = "Check the checkout.";
         const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
         try {
-          const outcome = await runScheduledEvent(state, signal, job, text, {
-            ...TEST_SCHEDULED_TURN.occurrence,
-            admitRequester: async () => {
-              if (refusal === "requester") {
-                throw new Error(error);
-              }
-            },
-          });
+          const outcome = await runScheduledEvent(
+            state,
+            signal,
+            job,
+            text,
+            refusal === "restore" ? undefined : unadmittedScheduledOccurrence(error),
+          );
           expect(outcome).toMatchObject({
             status: "error",
             error: expect.stringContaining(error),
             executionStarted: false,
           });
+          expect(readOperatorRefusalCause(outcome.error)).toBe(
+            refusal === "restore" ? undefined : "requester-access-ended",
+          );
           expect(model).not.toHaveBeenCalled();
         } finally {
           await drainGlobalSingletonLifecycleState("restart");

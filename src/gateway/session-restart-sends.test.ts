@@ -30,10 +30,20 @@ const changedRunId = resolveSessionsSendRunId(RUN, CALL, {
   sessionKey: RECEIVER,
   message: "changed by a plugin",
 })!;
+const otherRunId = resolveSessionsSendRunId(RUN, "call_2", {
+  sessionKey: RECEIVER,
+  message: "another message",
+})!;
 
 type Case = {
   name: string;
-  arrived?: { runId: string; waiting: boolean; text?: string };
+  arrived?: {
+    runId: string;
+    waiting: boolean;
+    text?: string;
+    cancelled?: true;
+    asPerson?: "sent" | "typed";
+  };
   args?: Record<string, unknown>;
   owner?: string;
   earlierResult?: true;
@@ -95,6 +105,56 @@ const cases: Case[] = [
     arrived: { runId: changedRunId, waiting: true, text: "changed by a plugin" },
     state: undefined,
   },
+  {
+    name: "arrived under an older run ID with a text the saved call does not show",
+    arrived: { runId: "random-run", waiting: false, text: "changed by a plugin" },
+    state: undefined,
+  },
+  {
+    name: "waiting under an older run ID with a text the saved call does not show",
+    arrived: { runId: "random-run", waiting: true, text: "changed by a plugin" },
+    state: undefined,
+  },
+  {
+    name: "arrived as a person's message under an older run ID with a text the saved call does not show",
+    arrived: {
+      runId: "random-run",
+      waiting: false,
+      text: "changed by a plugin",
+      asPerson: "sent",
+    },
+    state: undefined,
+  },
+  {
+    name: "waiting as a person's message under an older run ID with a text the saved call does not show",
+    arrived: {
+      runId: "random-run",
+      waiting: true,
+      text: "changed by a plugin",
+      asPerson: "sent",
+    },
+    state: undefined,
+  },
+  {
+    name: "never arrived, a person typed in the receiving chat",
+    arrived: { runId: "random-run", waiting: false, text: "typed", asPerson: "typed" },
+    state: "failed",
+  },
+  {
+    name: "cancelled while waiting under an older run ID with a text the saved call does not show",
+    arrived: {
+      runId: "random-run",
+      waiting: true,
+      text: "changed by a plugin",
+      cancelled: true,
+    },
+    state: "failed",
+  },
+  {
+    name: "never arrived, another message from the same chat did",
+    arrived: { runId: otherRunId, waiting: false, text: "another message" },
+    state: "failed",
+  },
   { name: "addressed by session ID", args: { sessionKey: "receiver-id" }, state: undefined },
   {
     name: "addressed by label",
@@ -143,15 +203,37 @@ it.each(cases)("settles an interrupted send only from proof: $name", async (test
       __openclaw: { runId: RUN },
     });
     if (testCase.arrived) {
-      const { runId, waiting, text = TEXT } = testCase.arrived;
+      const { runId, waiting, text, cancelled, asPerson } = testCase.arrived;
       const message = {
         role: "user" as const,
-        content: text,
+        content: text ?? TEXT,
         timestamp: 1,
         idempotencyKey: `${runId}:user`,
+        ...(text
+          ? {
+              provenance: asPerson
+                ? {
+                    kind: "external_user" as const,
+                    ...(asPerson === "sent" ? { sourceTool: "sessions_send" } : {}),
+                  }
+                : {
+                    kind: "inter_session" as const,
+                    sourceSessionKey: SENDER,
+                    sourceTool: "sessions_send",
+                  },
+            }
+          : {}),
       };
       if (waiting) {
-        await stageSessionPendingInput(receiver, { runId, assertCurrent: () => {}, message });
+        const receipt = await stageSessionPendingInput(receiver, {
+          runId,
+          assertCurrent: () => {},
+          message,
+        });
+        if (cancelled) {
+          receipt!.finish("cancelled", "failed");
+          await receipt!.settled?.();
+        }
       } else {
         await append(receiver, message);
       }

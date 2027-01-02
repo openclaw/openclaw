@@ -17,6 +17,7 @@ import {
   type Accessor,
 } from "solid-js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
+import { extractText } from "../../../lib/chat/message-extract.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
@@ -26,6 +27,7 @@ import {
 } from "../chat-agent-run-grouping.ts";
 import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
+import { hasForwardedSource } from "../chat-turn-boundary.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
@@ -33,9 +35,11 @@ import {
   ActivityGroup,
   MessageGroup,
   MessageGroupContent,
+  PreparedMessage,
   type NativeMessageGroupOptions,
 } from "./chat-message-group-view.tsx";
 import {
+  prepareStreamMessage,
   StreamGroup,
   StreamPartView,
   type StreamGroupOptions,
@@ -63,8 +67,16 @@ type FrameProps = { frame: AgentRunFrameRenderItem; options: AgentRunFrameOption
 type BodyPart =
   | Exclude<AgentRunFrameRenderItem["parts"][number], { kind: "stream-run" }>
   | StreamGroupPart;
-type PartInput = { part: BodyPart; options: AgentRunFrameOptions; resume?: PartResume };
+type StreamBubble = { key: string; text: string };
+type PartInput = {
+  part: BodyPart;
+  options: AgentRunFrameOptions;
+  resume?: PartResume;
+  messageIndex?: number;
+  bubble?: StreamBubble;
+};
 type PartRange = {
+  bubble?: StreamBubble;
   dependencies: readonly unknown[];
   start: Comment;
   end: Comment;
@@ -103,6 +115,24 @@ function FrameBody(props: FrameBodyProps & { completedFragment: boolean }): JSX.
   );
 }
 
+type FrameSlot = { key: string; part: BodyPart; messageIndex?: number };
+
+function frameSlots(part: BodyPart): FrameSlot[] {
+  if (
+    part.kind === "group" &&
+    part.role === "assistant" &&
+    !part.recipientSession &&
+    !hasForwardedSource(part)
+  ) {
+    return part.messages.map((message, messageIndex) => ({
+      key: `message:${message.key}`,
+      part,
+      messageIndex,
+    }));
+  }
+  return [{ key: `${part.kind}:${part.key}`, part }];
+}
+
 function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
   const owner = getOwner();
   const parent = document.createElement("div");
@@ -139,29 +169,77 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
     resumes: ReadonlyMap<string, PartResume>;
     render: typeof props.children;
   }) => {
-    const keys = new Set(parts.map((part) => `${part.kind}:${part.key}`));
+    const slots = parts.flatMap(frameSlots);
+    const nextParts = new Map(slots.map(({ key, part }) => [key, part]));
+    const retiring = new Map<string, string | null>();
+    const continuing = new Map<string, string | null>();
     for (const [key, range] of ranges) {
-      if (!keys.has(key)) {
+      const text = range.bubble?.text.trim();
+      if (!text || !key.startsWith("stream:")) {
+        continue;
+      }
+      const next = nextParts.get(key);
+      if (next && (next.kind !== "stream" || !next.isStreaming || next.text.trim() === text)) {
+        continue;
+      }
+      const sources = next ? continuing : retiring;
+      sources.set(text, sources.has(text) ? null : key);
+    }
+    if (retiring.size || continuing.size) {
+      const transfers = new Map<string, string | null>();
+      for (const { key, part, messageIndex } of slots) {
+        if (ranges.has(key)) {
+          continue;
+        }
+        const text =
+          part.kind === "stream" && !part.isStreaming
+            ? part.text.trim()
+            : part.kind === "group" && messageIndex !== undefined
+              ? extractText(part.messages[messageIndex]?.message)?.trim()
+              : undefined;
+        if (text) {
+          const from = retiring.has(text) ? retiring.get(text) : continuing.get(text);
+          if (from) {
+            transfers.set(from, transfers.has(from) ? null : key);
+          }
+        }
+      }
+      for (const [from, to] of transfers) {
+        if (to) {
+          ranges.set(to, ranges.get(from)!);
+          ranges.delete(from);
+        }
+      }
+    }
+    for (const [key, range] of ranges) {
+      if (!nextParts.has(key)) {
         retire(range);
         ranges.delete(key);
       }
     }
     let insertionPoint = parent.firstChild;
-    const ordered = parts.map((value) => {
-      const key = `${value.kind}:${value.key}`;
-      const resume = resumes.get(key);
+    const ordered = slots.map(({ key, part: value, messageIndex }) => {
+      const resume = messageIndex ? undefined : resumes.get(`${value.kind}:${value.key}`);
+      const item =
+        value.kind === "group" && messageIndex !== undefined
+          ? value.messages[messageIndex]
+          : undefined;
       const dependencies = [
-        ...options.partDependencies(value),
+        ...options.partDependencies(
+          value.kind === "group" && item ? { ...value, messages: [item] } : value,
+        ),
+        messageIndex,
+        value.kind === "group" && value.isStreaming && value.messages.at(-1) === item,
         resume?.source,
         resume?.elapsed,
         resume?.receipt?.key,
       ];
-      const input = { part: value, options, resume };
+      const input = { part: value, options, resume, messageIndex };
       const existing = ranges.get(key);
       if (existing) {
         if (!transcriptArraysEqual(existing.dependencies, dependencies)) {
           existing.dependencies = dependencies;
-          existing.write(input);
+          existing.write({ ...input, bubble: existing.bubble });
         }
         insertionPoint = existing.end.nextSibling;
         return existing;
@@ -172,9 +250,14 @@ function RetainedFrameBody(props: FrameBodyProps): JSX.Element {
       parent.insertBefore(end, insertionPoint);
       const range = runWithOwner(owner, () =>
         createRoot((dispose): PartRange => {
-          const [readInput, write] = createSignal<PartInput>(input, { ownedWrite: true });
+          const bubble: StreamBubble | undefined =
+            value.kind === "stream" ? { key: value.key, text: value.text } : undefined;
+          const [readInput, write] = createSignal<PartInput>(
+            { ...input, bubble },
+            { ownedWrite: true },
+          );
           insert(parent, render(readInput), end);
-          return { dependencies, start, end, write, dispose };
+          return { bubble, dependencies, start, end, write, dispose };
         }),
       );
       ranges.set(key, range);
@@ -417,11 +500,50 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
           ...options().renderGroupOptions(group),
           firstBubbleKey: firstBubbleKey(),
         });
+        const message = createMemo(() => {
+          const value = part();
+          const bubble = input().bubble;
+          if (value.kind !== "stream") {
+            const index = input().messageIndex;
+            return value.kind === "group" && index !== undefined
+              ? {
+                  group: value,
+                  item: value.messages[index]!,
+                  index,
+                  options: { ...groupOptions(value), markdownKey: bubble?.key },
+                  prepared: undefined,
+                }
+              : undefined;
+          }
+          const { part: stream, source, actions } = prepareStreamMessage(value, streamOptions);
+          if (bubble) {
+            bubble.text = stream.text;
+          }
+          const item = { key: stream.key, message: source.message, hasVisibleContent: true };
+          const group: MessageGroupData = {
+            kind: "group",
+            role: "assistant",
+            key: stream.key,
+            messages: [item],
+            timestamp: stream.startedAt,
+            isStreaming: stream.isStreaming,
+            visibleContent: "text",
+          };
+          return {
+            group,
+            item,
+            index: 0,
+            options: {
+              ...streamOptions,
+              markdownKey: bubble?.key,
+              showReasoning: Boolean(stream.thinking),
+            },
+            prepared: { item, source, actions, ownsActions: true, pendingSend: null },
+          };
+        });
         const streamPart = () => {
           const value = part();
-          return value.kind === "stream" ||
-            value.kind === "reading-indicator" ||
-            value.kind === "question"
+          return value.kind === "reading-indicator" || value.kind === "question"
             ? value
             : undefined;
         };
@@ -445,6 +567,21 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
               )}
             </Show>
             <Switch>
+              <Match when={message()}>
+                {(current) => (
+                  <PreparedMessage
+                    group={current().group}
+                    item={current().item}
+                    index={current().index}
+                    options={current().options}
+                    prepared={current().prepared}
+                    completionDelay={input().resume?.receipt?.elapsed}
+                    bubbleReactions={
+                      !current().prepared && footerReactionMessageKey() !== current().item.key
+                    }
+                  />
+                )}
+              </Match>
               <Match when={streamPart()}>
                 {(stream) => (
                   <StreamPartView

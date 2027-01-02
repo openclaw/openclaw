@@ -44,6 +44,7 @@ export type SessionEventOutcome = {
   executionStarted: boolean;
   previouslyCommitted?: true;
   delivered: boolean;
+  answered?: boolean;
   conversationResultCommitted?: true;
   summary?: string;
   nextCheckMs?: number;
@@ -142,6 +143,7 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   internalPluginId?: string;
   sourceRunId?: string;
+  sharedRuns?: boolean;
   resumesRunId?: string;
   execResultStored?: boolean;
   execDelivery?: ExecExitDelivery;
@@ -247,6 +249,7 @@ export type SessionEventExecution = {
   isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
+  suppressErrorNotice?: boolean;
   privateParentCompletion?: true;
   replyOnExit?: true;
   execSourceRunId?: string;

@@ -414,3 +414,49 @@ it.each([
     })?.deny,
   ).toEqual(denied);
 });
+
+it.each(["owner", "wrong profile", "no longer owner"])(
+  "binds queued owner sends to the original authority: %s",
+  async (kind) => {
+    const profileId = "relay-user";
+    const scopes = [kind === "no longer owner" ? "operator.write" : "operator.admin"];
+    const authority = createTestOperatorAuthority({
+      profileId,
+      scopes,
+      recoverySnapshot: operatorRecoverySnapshotFixture(profileId, "grant", { scopes }),
+    });
+    const route = {
+      agentId: "helper",
+      sessionKey: "agent:helper:main",
+      runtimePolicySessionKey: "agent:helper:policy",
+    };
+    await prepareTurn(sessionEntry, {
+      client: {
+        authenticatedUserProfile: gatewayProfile(profileId),
+        connect: gatewayConnect(scopes, { id: "cli", mode: "cli" }),
+        internal: {
+          syntheticClient: true,
+          operatorRunAuthority: authority,
+          pluginSubagentToolsAllow: ["read"],
+          agentToolCaller: {
+            ...route,
+            workerMessageOwner: kind === "wrong profile" ? "other" : profileId,
+            senderPermissionMode: "read-only",
+          },
+        },
+      },
+      admittedOperatorAuthority: authority,
+      inputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+    });
+    const source = mocks.stageSessionPendingInput.mock.calls[0]![1].recoverySource;
+    expect(source).toMatchObject({
+      kind: kind === "owner" ? "gateway" : "unavailable",
+      ownerRelay: route,
+      permissionCeiling: "read-only",
+    });
+    if (kind === "owner") {
+      expect(source).toHaveProperty("agentRequest.idempotencyKey", "admitted-session-run");
+      expect(source).toHaveProperty("agentRequest.toolsAllow", ["read"]);
+    }
+  },
+);

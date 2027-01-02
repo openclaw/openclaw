@@ -5,6 +5,7 @@ import {
   bindChildSessionPublication,
   copyChildSessionPublication,
   readChildSessionPublication,
+  retryChildSessionPublication,
 } from "./child-session-publication.js";
 import {
   createHostIngressFixture,
@@ -123,6 +124,9 @@ it.each(["public", "room-event", "absent", "retargeted", "forged"])(
 );
 it("never transfers to a later turn or grandchild and expires with the source", async () => {
   const f = await fixture();
+  expect(() => retryChildSessionPublication(f.context)).toThrow(
+    "An admitted publication cannot renew its source authority",
+  );
   const later = { runId: "later", instanceId: "later" };
   admitChildSessionPublication(f.context, later, () => {});
   expect(readChildSessionPublication(later)).toBeUndefined();

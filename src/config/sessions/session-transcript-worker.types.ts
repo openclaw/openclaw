@@ -774,6 +774,8 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readPendingInputOrphans: SessionHistoryReader<"session-pending-input-orphans", "targets">;
     readPendingInputReceipts: (
       input: Omit<SessionPendingInputReceiptsWorkerInput, "database" | "kind">,
+      signal?: AbortSignal,
+      pointRead?: true,
     ) => Promise<ReturnType<typeof listSessionPendingInputReceipts>>;
     readVoiceSessions: SessionHistoryReader<"voice-sessions">;
   };

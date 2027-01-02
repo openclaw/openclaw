@@ -1,9 +1,9 @@
 import Foundation
-import OpenClawKit
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
+@testable import OpenClawKit
 
 struct ChatSideChatTests {
     @Test func `side chat immediately follows new chat for a saved chat only`() {
@@ -206,6 +206,38 @@ struct ChatSideChatTests {
                 #"{"type":"event","event":"sessions.changed","payload":\#(payload)}"#.utf8)))
         }
         #expect(found.rows(for: owner).map(\.key) == ["two"])
+        found.remove("two")
+        #expect(found.rows(for: owner).isEmpty)
+        found.restore(rows[1])
+        found.restore(rows[1])
+        #expect(found.rows(for: owner).map(\.key) == ["two"])
+    }
+
+    @Test func `a side chat still being archived does not reopen`() throws {
+        let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
+        [{"key":"new","createdSurface":"side-chat","parentSessionKey":"main","createdAt":2},
+         {"key":"old","createdSurface":"side-chat","parentSessionKey":"main","createdAt":1}]
+        """#.utf8))
+        #expect(ChatSideChat.existing(in: rows, parentKey: "main").map(\.key) == ["new", "old"])
+        #expect(ChatSideChat.existing(in: rows, parentKey: "main", except: ["new"]).map(\.key) == ["old"])
+    }
+
+    @Test func `only a saved, idle side chat can be archived`() throws {
+        func canArchive(
+            _ json: String, isReplying: Bool = false, holdsVoiceNote: Bool = false) throws -> Bool
+        {
+            try ChatSideChat.canArchive(
+                JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(json.utf8)),
+                isReplying: isReplying,
+                holdsVoiceNote: holdsVoiceNote)
+        }
+        #expect(try canArchive(#"{"key":"side","sessionId":"s1"}"#))
+        #expect(try !canArchive(#"{"key":"side"}"#))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1"}"#, isReplying: true))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1"}"#, holdsVoiceNote: true))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1","hasActiveRun":true}"#))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1","hasActiveSubagentRun":true}"#))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1","archived":true}"#))
     }
 
     @Test func `a side chat is behind only once the main chat was used after it`() throws {
@@ -518,5 +550,22 @@ struct ChatSideChatTests {
         #expect(request.params["agentId"]?.value as? String == "design")
         #expect(request.params["forkFrom"]?.value as? String == "last-completed")
         #expect(request.params["incognito"]?.value as? Bool == true)
+    }
+
+    @Test @MainActor func `side chat lookup subscribes only to session changes`() async {
+        let gateway = GatewayNodeSession()
+        let subscription = await ChatSideChatLookup.makeSessionEventSubscription(gateway: gateway)
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
+        for index in 0..<50 {
+            await gateway._test_broadcastServerEvent(EventFrame(
+                type: "event", event: index.isMultiple(of: 2) ? "chat" : "agent"))
+        }
+        await gateway._test_broadcastServerEvent(EventFrame(type: "event", event: "sessions.changed"))
+        subscription.cancel()
+        var events: [String] = []
+        for await frame in subscription.events {
+            events.append(frame.event)
+        }
+        #expect(events == ["sessions.changed", "sessions.changed"])
     }
 }

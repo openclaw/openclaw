@@ -95,6 +95,7 @@ type DiagnosticTracePropagationState = {
   marker: symbol;
   bridges: Set<RegisteredDiagnosticTracePropagationBridge>;
   activeBridge: RegisteredDiagnosticTracePropagationBridge | undefined;
+  generation?: symbol;
 };
 
 const DIAGNOSTIC_TRACE_PROPAGATION_STATE_KEY = Symbol.for(
@@ -327,6 +328,12 @@ export function hasDiagnosticTracePropagationConsumer(): boolean {
   return tracePropagationState.activeBridge?.prepareEvent !== undefined;
 }
 
+export function getDiagnosticTraceGeneration(): symbol | undefined {
+  return hasDiagnosticTracePropagationConsumer()
+    ? (tracePropagationState.generation ??= Symbol("diagnosticTraceGeneration"))
+    : undefined;
+}
+
 export function startDiagnosticGatewayHttpSpan(
   trace: DiagnosticTraceContext,
   method: string,
@@ -357,12 +364,14 @@ export function registerDiagnosticTracePropagationBridge(
   if (!state.bridges.has(registered)) {
     state.bridges.add(registered);
     state.activeBridge = registered;
+    state.generation = undefined;
   }
   return () => {
     if (!state.bridges.delete(registered) || state.activeBridge !== registered) {
       return;
     }
     state.activeBridge = undefined;
+    state.generation = undefined;
     for (const remaining of state.bridges) {
       state.activeBridge = remaining;
     }
@@ -614,4 +623,5 @@ export function capturePostgresTrace(trace: DiagnosticTraceContext): PostgresTra
 export function resetDiagnosticTracePropagationForTest(): void {
   tracePropagationState.bridges.clear();
   tracePropagationState.activeBridge = undefined;
+  tracePropagationState.generation = undefined;
 }

@@ -3,6 +3,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -1219,7 +1220,13 @@ suite.define(() => {
       const now = Date.now();
       const resetAt = now + 120_000;
       await page.clock.install({ time: now });
-      const gateway = await installMockGateway(page, { sessionKey });
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        featureCapabilities: [
+          GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
+          GATEWAY_SERVER_CAPS.SESSION_QUEUE_CONTROL,
+        ],
+      });
       await page.goto(suite.server.baseUrl + "settings/appearance");
       await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
       const { runId } = await openRun(page, gateway);
@@ -1269,7 +1276,7 @@ suite.define(() => {
       expect(
         await gateway.getRequests("chat.send", { message: parked }),
         "parked sends after empty Enter",
-      ).toHaveLength(0);
+      ).toHaveLength(1);
       await stop.click();
       await offer.waitFor();
       await stop.waitFor({ state: "hidden" });
@@ -1284,7 +1291,10 @@ suite.define(() => {
       await gateway.setMethodDelay("sessions.messages.subscribe", null);
       await page.clock.fastForward(121_000);
       await page.clock.runFor(250);
-      expect(await gateway.getRequests("chat.send"), "only the original request").toHaveLength(1);
+      expect(
+        await gateway.getRequests("chat.send"),
+        "only the original and the parked message",
+      ).toHaveLength(2);
       await row.waitFor();
       const card = page.locator(".chat-run-failure--card");
       const retry = card.getByRole("button", { name: "Try again", exact: true });
@@ -1295,10 +1305,11 @@ suite.define(() => {
       expect(await card.getByRole("button", { name: /^Try again at / }).count()).toBe(0);
       expect(await retry.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       await retry.click();
-      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
-      const [, sent] = await gateway.getRequests("chat.send");
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
+      const sent = (await gateway.getRequests("chat.send")).at(-1);
       expect(sent).toMatchObject({ params: { idempotencyKey: "retry:" + runId } });
-      expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(1);
+      await row.waitFor();
     });
   });
 

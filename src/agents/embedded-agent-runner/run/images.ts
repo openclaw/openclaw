@@ -228,8 +228,11 @@ async function loadMediaFromRef(
   attachment = false,
 ): Promise<WebMediaResult | null> {
   options.signal?.throwIfAborted();
+  const workspaceStaged =
+    ref.type === "path" && ref.staged === true && !path.isAbsolute(ref.resolved);
   const gatewayAttachment =
     attachment &&
+    !workspaceStaged &&
     Boolean(
       ref.type === "media-uri" ||
       getAgentWorkspaceAccess(

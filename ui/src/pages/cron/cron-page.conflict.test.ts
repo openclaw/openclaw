@@ -6,7 +6,7 @@ import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
-import { createCronViewJob, scheduledJob } from "./view.test-support.ts";
+import { createCronViewJob, openCronMenu, scheduledJob } from "./view.test-support.ts";
 
 const changedDefinition = () =>
   Object.assign(new Error("Definition changed"), {
@@ -55,7 +55,7 @@ it.each([
     }
     await harness.editJob(page, current.id);
     await harness.waitForCronPage(() => expect(name()).toBe("My unsaved name"));
-    const warning = "Saving again replaces their change.";
+    const warning = "except where they clash with yours.";
     expect(page.textContent?.includes(warning)).toBe(changed);
 
     page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
@@ -74,6 +74,236 @@ async function leaveToList(page: ReturnType<typeof harness.createPage>) {
   page.closePanel();
   await page.settle();
 }
+
+it.each([
+  { way: "back", outcome: "kept" },
+  { way: "another page", outcome: "kept" },
+  { way: "Cancel", outcome: "gone" },
+  { way: "back while creating", outcome: "gone" },
+  { way: "back before creating fails", outcome: "gone" },
+])("text of a new automation after $way is $outcome", async ({ way, outcome }) => {
+  const creating = way.includes("creat");
+  const held = createDeferred();
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([]),
+    "cron.add": async () => {
+      await held.promise;
+      if (way.endsWith("fails")) {
+        throw new Error("offline");
+      }
+      return scheduledJob("created");
+    },
+  });
+  const mounted = mountCronPage(createTestGatewayClient(request));
+  let { page } = mounted;
+  const openNew = async () => {
+    (await dom.waitForElement(page, dom.testId("cron-new-task"))).click();
+    await dom.waitForElement(page, "#cron-payload-text");
+  };
+  const prompt = () => page.querySelector<HTMLTextAreaElement>("#cron-payload-text")?.value;
+  await openNew();
+  dom.fillInput(page, "#cron-payload-text", "My new prompt");
+  await page.settle();
+  if (creating) {
+    page.submitForm();
+    await harness.waitForCronPage(() => dom.expectCalls(request, ["cron.add"], 1));
+  }
+  if (way === "another page") {
+    page.remove();
+    page = harness.createPage(harness.createContext(mounted.gateway), { render: true });
+  } else if (way === "Cancel") {
+    page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
+  } else {
+    await leaveToList(page);
+  }
+  held.resolve();
+  await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
+  await page.settle();
+  await openNew();
+  await harness.waitForCronPage(() =>
+    expect(prompt()).toBe(outcome === "kept" ? "My new prompt" : ""),
+  );
+  dom.expectCalls(request, ["cron.add"], creating ? 1 : 0);
+  page.remove();
+});
+
+it.each([
+  { way: "the list", outcome: "kept" },
+  { way: "another page", outcome: "kept" },
+  { way: "the original", outcome: "kept" },
+  { way: "Cancel", outcome: "gone" },
+  { way: "creating it", outcome: "gone" },
+])("text of a copied automation after $way is $outcome", async ({ way, outcome }) => {
+  const source = scheduledJob("source", { name: "Report" });
+  const other = scheduledJob("other", { name: "Backup" });
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([source, other]),
+    "cron.add": () => scheduledJob("created"),
+  });
+  const mounted = mountCronPage(createTestGatewayClient(request));
+  let { page } = mounted;
+  const copy = async (id: string) => {
+    await harness.openJob(page, id);
+    await dom.waitForElement(page, ".cron-job-menu");
+    await openCronMenu(page, ".cron-job-menu");
+    dom.click(page, '.cron-job-menu [data-value="clone"]');
+    await dom.waitForElement(page, "#cron-payload-text");
+    await page.settle();
+  };
+  const name = () => page.querySelector<HTMLInputElement>("#cron-name")?.value;
+  await copy(source.id);
+  expect(name()).toBe("Report copy");
+  dom.fillInput(page, "#cron-name", "My copy");
+  await page.settle();
+  if (way === "another page") {
+    page.remove();
+    page = harness.createPage(harness.createContext(mounted.gateway), { render: true });
+  } else if (way === "the original") {
+    await harness.openJob(page, source.id);
+  } else if (way === "Cancel") {
+    page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
+  } else if (way === "creating it") {
+    page.submitForm();
+    await harness.waitForCronPage(() => dom.expectCalls(request, ["cron.add"], 1));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
+  } else {
+    await leaveToList(page);
+  }
+  await page.settle();
+  await copy(other.id);
+  expect(name()).toBe("Backup copy");
+  await leaveToList(page);
+  await copy(source.id);
+  expect(name()).toBe(outcome === "kept" ? "My copy" : "Report copy");
+  page.remove();
+});
+
+it("keeps the text of a new automation with the agent it was written for", async () => {
+  const request = cronRpc({ "cron.list": () => harness.cronListResponse([]) });
+  const mounted = mountCronPage(createTestGatewayClient(request), {
+    scopeId: null,
+    selectedId: "writer",
+  });
+  let { page } = mounted;
+  const openNew = async (selectedId?: string) => {
+    if (selectedId) {
+      page.remove();
+      page = harness.createPage(harness.createContext(mounted.gateway, null, selectedId), {
+        render: true,
+      });
+    }
+    (await dom.waitForElement(page, dom.testId("cron-new-task"))).click();
+    await dom.waitForElement(page, "#cron-payload-text");
+  };
+  const event = { eventServer: "calendar", eventName: "changed", eventArguments: '{"a":1}' };
+  await openNew();
+  page.patchForm({ scheduleKind: "event", eventServer: event.eventServer });
+  page.patchForm({ eventName: event.eventName });
+  page.patchForm({ eventArguments: event.eventArguments, payloadText: "For the writer" });
+  expect(page.cron.cronForm).toMatchObject(event);
+  await openNew("ops");
+  expect(page.cron.cronForm).toMatchObject({ agentId: "ops", payloadText: "" });
+  await openNew("writer");
+  expect(page.cron.cronForm).toMatchObject({
+    agentId: "writer",
+    payloadText: "For the writer",
+    ...event,
+  });
+  page.remove();
+});
+
+it("doesn't offer a submitted automation again when an earlier one finishes first", async () => {
+  const held = [createDeferred(), createDeferred()];
+  let added = 0;
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([]),
+    "cron.add": async () => {
+      const index = added++;
+      await held[index]!.promise;
+      return scheduledJob(`created-${index}`);
+    },
+  });
+  const { page, context, gateway } = mountCronPage(createTestGatewayClient(request));
+  const create = async (text: string, calls: number) => {
+    (await dom.waitForElement(page, dom.testId("cron-new-task"))).click();
+    await dom.waitForElement(page, "#cron-payload-text");
+    dom.fillInput(page, "#cron-payload-text", text);
+    await page.settle();
+    page.submitForm();
+    await harness.waitForCronPage(() => dom.expectCalls(request, ["cron.add"], calls));
+  };
+  await create("First", 1);
+  const first = page.cron;
+  context.agentSelection.setScope("writer");
+  await page.settle();
+  await create("Second", 2);
+  held[0]!.resolve();
+  await harness.waitForCronPage(() => expect(first.cronMutations.size).toBe(0));
+  await page.settle();
+  page.remove();
+  held[1]!.resolve();
+  const next = harness.createPage(
+    harness.createContext(gateway, "writer", context.agentSelection.state.selectedId),
+    { render: true },
+  );
+  (await dom.waitForElement(next, dom.testId("cron-new-task"))).click();
+  await dom.waitForElement(next, "#cron-payload-text");
+  expect(next.cron.cronForm.payloadText).toBe("");
+  next.remove();
+});
+
+it("keeps your edit and takes over the other person's when both save", async () => {
+  const command = scheduledJob("shared-job", {
+    name: "Old name",
+    payload: { kind: "command", argv: ["echo", "hi"] },
+    configRevision: "first",
+  });
+  let current: CronJob = command;
+  const request = cronRpc({
+    "cron.list": () => harness.cronListResponse([current]),
+    "cron.get": () => current,
+    "cron.update": (params) => {
+      const { expectedConfigRevision, patch } = params as {
+        expectedConfigRevision?: string;
+        patch: Partial<CronJob>;
+      };
+      if (expectedConfigRevision !== current.configRevision) {
+        throw changedDefinition();
+      }
+      current = { ...current, ...patch, configRevision: "third" };
+      return current;
+    },
+  });
+  const { page } = mountCronPage(createTestGatewayClient(request));
+  await harness.editJob(page, current.id);
+  dom.fillInput(page, "#cron-name", "My name");
+  await page.settle();
+  current = {
+    ...command,
+    payload: { kind: "agentTurn", message: "Their prompt" },
+    schedule: { kind: "every", everyMs: 7_200_000 },
+    configRevision: "second",
+  };
+  page.submitForm();
+  await harness.waitForCronPage(() =>
+    expect(page.cron.cronEditingJob?.configRevision).toBe("second"),
+  );
+  expect(page.cron.cronForm).toMatchObject({
+    name: "My name",
+    payloadKind: "agentTurn",
+    payloadText: "Their prompt",
+    everyAmount: "2",
+    everyUnit: "hours",
+  });
+  page.submitForm();
+  await harness.waitForCronPage(() => expect(current.configRevision).toBe("third"));
+  expect(current).toMatchObject({
+    name: "My name",
+    payload: { kind: "agentTurn", message: "Their prompt" },
+    schedule: { kind: "every", everyMs: 7_200_000 },
+  });
+  page.remove();
+});
 
 it("forgets a name you typed and put back before leaving", async () => {
   let current = scheduledJob("undone-job", { name: "Old name", configRevision: "first" });
@@ -232,7 +462,7 @@ it.each([
         ? "Sam took over this automation while you were editing."
         : "The owner or an administrator changed this automation while you were editing.",
     );
-    expect(page.textContent).toContain("Your text is still here.");
+    expect(page.textContent).toContain("Your edits are still here");
     expect(updates).toBe(1);
     await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     dom.click(page, action);
