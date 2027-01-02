@@ -4,10 +4,7 @@ import {
   errorShape,
   type QuestionRecord,
 } from "../../packages/gateway-protocol/src/index.js";
-import type {
-  AdmittedRunOperatorAuthority,
-  OperationalRunInstanceRef,
-} from "../agents/admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { PreparedSessionEntryWorkerRead } from "../config/sessions/session-entry-read-runtime.types.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
@@ -645,25 +642,17 @@ export async function prepareQuestionCommitAuthority(
   }
 }
 
-function questionRequesterRunSource(
-  context: GatewayRequestContext,
-  run: OperationalRunInstanceRef,
-) {
-  const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext);
-  return source?.adapter.operationalRunInstance?.instanceId === run.instanceId ? source : undefined;
-}
-
 export function captureQuestionKeepInRunSession(
   context: GatewayRequestContext,
-  run: OperationalRunInstanceRef | undefined,
+  run: QuestionObservation["requesterRun"],
 ): boolean {
   if (!run || !getAgentRunContext(run.runId)?.peerRunJoinable) {
     return false;
   }
-  const source = questionRequesterRunSource(context, run);
-  return Boolean(
-    source?.adapter.questionRequester &&
-    readReplyOperationAcceptedUserReply(source.input.claim?.operation),
+  const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext);
+  return (
+    source?.adapter.operationalRunInstance?.instanceId === run.instanceId &&
+    readReplyOperationAcceptedUserReply(source.input.claim?.operation) !== undefined
   );
 }
 
@@ -682,7 +671,10 @@ export function prepareQuestionRequester(
   ) {
     return undefined;
   }
-  const route = questionRequesterRunSource(context, run)?.adapter.questionRequester;
+  const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext);
+  const route =
+    source?.adapter.operationalRunInstance?.instanceId === run.instanceId &&
+    source.adapter.questionRequester;
   if (!route) {
     return undefined;
   }
