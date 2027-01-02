@@ -238,31 +238,25 @@ it.each(["guarded", "read-only"] as const)(
   },
 );
 
-it("keeps permission timing visible after the menu closes and clears it when the turn ends", async () => {
+it("shows the next-turn note only while the active run keeps its mode", async () => {
   const [appliesNextTurn, setAppliesNextTurn] = createSignal(true);
   const { container } = mountSolid(() => (
     <ChatPermissionPicker
       mode="guarded"
       canSelectFull
       appliesNextTurn={appliesNextTurn()}
-      changedThisTurn={appliesNextTurn()}
       onSelect={() => {}}
     />
   ));
   flush();
-  const trigger = container.querySelector<HTMLButtonElement>("[data-chat-permission-select]")!;
-  const timing = () => trigger.querySelector("[data-chat-permission-next-turn]");
-  expect(timing()?.textContent).toBe("Changes may apply next turn.");
-  expect(trigger.getAttribute("aria-description")).toBe("Changes may apply next turn.");
-  trigger.click();
+  container.querySelector<HTMLButtonElement>("[data-chat-permission-select]")!.click();
   const menu = container.querySelector<HTMLElement>('[role="menu"]')!;
-  await waitForSolid(() => expect(menu.matches(":popover-open")).toBe(true));
-  menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  await waitForSolid(() => expect(menu.matches(":popover-open")).toBe(false));
-  expect(timing()?.textContent).toBe("Changes may apply next turn.");
+  await waitForSolid(() =>
+    expect(menu.querySelector("[data-chat-permission-next-turn]")?.textContent).toBe(
+      "Applies from the next turn.",
+    ),
+  );
   setAppliesNextTurn(false);
   flush();
-  expect(timing()).toBeNull();
-  expect(trigger.getAttribute("aria-description")).toBeNull();
   expect(menu.querySelector("[data-chat-permission-next-turn]")).toBeNull();
 });

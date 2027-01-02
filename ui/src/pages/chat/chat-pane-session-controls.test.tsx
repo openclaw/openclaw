@@ -18,6 +18,7 @@ import {
   createGatewayHarness,
   createTestSessionCapability,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import * as toast from "../../lib/toast.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   createGatewayRequestMock,
@@ -928,9 +929,11 @@ it.each([
   { runtime: "openclaw", hasActiveRun: true, appliesNextTurn: false },
 ])(
   "notes the next turn only while a $runtime run that keeps its mode is active ($hasActiveRun)",
-  ({ runtime, hasActiveRun, appliesNextTurn }) => {
+  async ({ runtime, hasActiveRun, appliesNextTurn }) => {
     const key = "agent:main:next-turn-permission";
+    const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
     const state = makeChatHost({
+      requestHandlers: {},
       sessionKey: key,
       chatModelSwitchPromises: {},
       sessionsResult: {
@@ -940,11 +943,22 @@ it.each([
             key,
             kind: "direct",
             hasActiveRun,
+            sessionId: "permission-test",
             agentRuntime: { id: runtime, source: "model" },
           },
         ],
       },
     }) as unknown as ChatPageHost;
-    expect(renderControls(state).permissionPicker.appliesNextTurn).toBe(appliesNextTurn);
+    const picker = renderControls(state).permissionPicker;
+    expect(picker.appliesNextTurn).toBe(appliesNextTurn);
+    const result = { ok: true, path: "", key, entry: { sessionId: "permission-test" } } as const;
+    vi.spyOn(state.sessions, "patch")
+      .mockResolvedValueOnce({ ...result, permissionModeAppliedToRun: true })
+      .mockResolvedValueOnce({ ...result, permissionModeAppliedToRun: false });
+    await picker.onSelect("guarded");
+    expect(notice).not.toHaveBeenCalled();
+    await picker.onSelect("workspace");
+    expect(notice).toHaveBeenCalledTimes(appliesNextTurn ? 1 : 0);
+    notice.mockRestore();
   },
 );

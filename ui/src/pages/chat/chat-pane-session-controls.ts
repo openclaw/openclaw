@@ -64,7 +64,6 @@ type PendingPermissionChange = {
 };
 
 type PermissionSelection = {
-  turn?: { key: string; changed: boolean };
   pending: PendingPermissionChange | undefined;
   outcome: symbol | undefined;
 };
@@ -245,19 +244,10 @@ export function renderChatPaneComposerControls(params: {
         session: selectedChatSessionRow(state),
       },
     ).allowed;
-  const turnKey =
-    selectedSession?.hasActiveRun &&
-    selectedSession.agentRuntime &&
-    selectedSession.agentRuntime.id !== "openclaw"
-      ? JSON.stringify([
-          expectedSessionId,
-          selectedSession.activeRunIds?.[0] ?? state.chatRunId ?? selectedSession.startedAt,
-        ])
-      : undefined;
-  if (selection.turn?.key !== turnKey) {
-    selection.turn = turnKey ? { key: turnKey, changed: false } : undefined;
-  }
-  const turn = selection.turn;
+  const appliesNextTurn =
+    selectedSession?.hasActiveRun === true &&
+    selectedSession.agentRuntime !== undefined &&
+    selectedSession.agentRuntime.id !== "openclaw";
   const pendingChange = selection.pending;
   const currentChange =
     pendingChange?.expectedSessionId === expectedSessionId &&
@@ -494,8 +484,7 @@ export function renderChatPaneComposerControls(params: {
             ? selectedSession.invitedPermission
             : selectedSession?.permissionMode,
       pending: permissionPending,
-      appliesNextTurn: Boolean(turn),
-      changedThisTurn: turn?.changed,
+      appliesNextTurn,
       onSelect: async (permissionMode) => {
         const activeChange = selection.pending;
         if (
@@ -529,14 +518,30 @@ export function renderChatPaneComposerControls(params: {
           if (!patched) {
             throw new Error("Session capability is unavailable");
           }
-          if (turn && ownsOutcome()) {
-            turn.changed = true;
-          }
           if (patched.listRefreshError && ownsOutcome()) {
             state.setRecoverableChatError(
               t("chat.permissionControls.refreshFailed"),
               patched.listRefreshError,
             );
+          } else if (
+            appliesNextTurn &&
+            ownsOutcome() &&
+            patched.permissionModeAppliedToRun === false
+          ) {
+            const current = selectedChatSessionRow(state);
+            const runId = selectedSession.activeRunIds?.[0];
+            if (
+              current?.hasActiveRun &&
+              (runId
+                ? current.activeRunIds?.includes(runId)
+                : current.startedAt === selectedSession.startedAt)
+            ) {
+              showToast({
+                severity: "info",
+                dedupeKey: "chat-permission-next-turn",
+                message: t("chat.permissionControls.savedForNextTurn"),
+              });
+            }
           }
         } catch (error) {
           if (!ownsRoute() || !ownsOutcome()) {
