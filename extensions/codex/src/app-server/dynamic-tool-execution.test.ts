@@ -600,7 +600,7 @@ describe("dynamic tool execution helpers", () => {
               "abort",
               () => {
                 clearTimeout(timer);
-                reject(signal.reason);
+                reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
               },
               { once: true },
             );
