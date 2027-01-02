@@ -10,7 +10,6 @@ import { t } from "../../../i18n/index.ts";
 import { registerModelAccountListEnglish } from "../../../i18n/locales/en-model-account-list.ts";
 import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { canonicalModelAuthProviderId } from "../../../lib/model-auth.ts";
 import { projectChatFields } from "../chat-field-projection.ts";
 
 registerModelAccountListEnglish();
@@ -107,7 +106,28 @@ export function prefetchChatModelAccounts(scope: AccountInventoryScope) {
   }
 }
 
-export type ChatModelAccountSection = NonNullable<ReturnType<typeof renderChatModelAccountControl>>;
+type AccountControl = NonNullable<ReturnType<typeof renderChatModelAccountControl>>;
+type AccountState = ReturnType<AccountControl["viewProps"]>;
+export type AccountPresentation = {
+  currentValue: string;
+  open: boolean;
+  error: string | null;
+  loading: "more" | "initial" | null;
+  onToggle: () => void;
+  onNextPage?: () => void;
+  selectedIdentity: string;
+  options: ReadonlyArray<{
+    value: string;
+    label: string;
+    description?: string;
+    disabled?: boolean;
+  }>;
+};
+export type ChatModelAccountSection = Omit<AccountControl, "viewProps"> & {
+  viewProps: (
+    startIndex: number,
+  ) => AccountState | (Omit<AccountState, "inventory"> & AccountPresentation);
+};
 
 export function renderChatModelAccountControl(
   params: AccountInventoryScope & {
@@ -129,64 +149,6 @@ export function renderChatModelAccountControl(
   const provider = params.model.includes("/")
     ? normalizeChatModelProviderId(params.model.slice(0, params.model.indexOf("/")))
     : "";
-  const currentId = selection.kind === "automatic" ? undefined : selection.authProfileId;
-  const profiles =
-    params.modelAuthStatusResult?.providers
-      .filter(
-        (p) =>
-          canonicalModelAuthProviderId(normalizeChatModelProviderId(p.provider)) ===
-          canonicalModelAuthProviderId(provider),
-      )
-      .flatMap((p) => p.profiles) ?? [];
-  const email = (profileId: string | undefined) =>
-    profiles.find((profile) => profile.profileId === profileId)?.email;
-  const selectedProfile = profiles.find((profile) => profile.profileId === currentId);
-  const selectedLabel =
-    selection.kind === "automatic"
-      ? t("chat.modelAccounts.automatic")
-      : selectedProfile?.displayName || selection.label;
-  const selectedIdentity = [
-    ...new Set([selectedLabel, selectedProfile?.email].filter(Boolean)),
-  ].join(" · ");
-  const description = (account: UserModelAccount | undefined) =>
-    email(account?.authProfileId) ??
-    (account &&
-    currentInventory.accounts.some(
-      (candidate) =>
-        candidate.authProfileId !== account.authProfileId &&
-        candidate.provider === account.provider &&
-        candidate.label === account.label,
-    )
-      ? account.authProfileId
-      : undefined);
-  const currentValue = "current";
-  const options: ReadonlyArray<{
-    value: string;
-    label: string;
-    description?: string;
-    disabled?: boolean;
-  }> = [
-    {
-      value: currentValue,
-      label: selectedLabel,
-      description:
-        email(currentId) ??
-        description(
-          currentInventory.accounts.find((account) => account.authProfileId === currentId),
-        ),
-    },
-    ...currentInventory.accounts
-      .filter((account) => account.provider === provider && account.authProfileId !== currentId)
-      .map((account) => ({
-        value: `account:${account.authProfileId}`,
-        label: account.label,
-        description: description(account),
-      })),
-    ...(params.onAutomatic
-      ? [{ value: "automatic", label: t("chat.modelAccounts.automatic") }]
-      : []),
-    ...(params.navigate ? [{ value: "manage", label: t("chat.modelAccounts.manage") }] : []),
-  ];
   const selectAccount = (value: string, event: MouseEvent) => {
     event.stopPropagation();
     if (!currentInventory.isCurrent() || params.ownsSelection?.() === false || params.disabled) {
@@ -209,41 +171,35 @@ export function renderChatModelAccountControl(
       }
     }
   };
-  const toggleAccounts = () => {
-    currentInventory.open = !currentInventory.open;
-    if (currentInventory.open) {
-      accountPrefetch(currentInventory, client)?.();
-    }
-  };
-  const open = currentInventory.open;
-  const error = currentInventory.error;
-  const loading = currentInventory.loading ? (currentInventory.loaded ? "more" : "initial") : null;
-  const cursor = currentInventory.nextCursor;
   const viewProps = (startIndex: number) => ({
     selectionKind: selection.kind,
     disabled: params.disabled,
-    selectedIdentity,
-    options,
-    currentValue,
-    open,
-    error,
-    loading,
     startIndex,
-    onToggle: toggleAccounts,
     onSelect: selectAccount,
-    onNextPage:
-      open && cursor && !loading && !error && !params.disabled
-        ? () => {
-            if (
-              currentInventory.open &&
-              currentInventory.nextCursor === cursor &&
-              !currentInventory.error &&
-              params.ownsSelection?.() !== false
-            ) {
-              void loadAccounts(currentInventory, client, cursor);
-            }
-          }
-        : undefined,
+    inventory: {
+      provider,
+      selection,
+      state: currentInventory,
+      providers: params.modelAuthStatusResult?.providers,
+      automatic: Boolean(params.onAutomatic),
+      manage: Boolean(params.navigate),
+      toggle() {
+        currentInventory.open = !currentInventory.open;
+        if (currentInventory.open) {
+          accountPrefetch(currentInventory, client)?.();
+        }
+      },
+      loadPage(cursor: string) {
+        if (
+          currentInventory.open &&
+          currentInventory.nextCursor === cursor &&
+          !currentInventory.error &&
+          params.ownsSelection?.() !== false
+        ) {
+          void loadAccounts(currentInventory, client, cursor);
+        }
+      },
+    },
   });
   return {
     prefetch: params.disabled ? undefined : accountPrefetch(currentInventory, client),

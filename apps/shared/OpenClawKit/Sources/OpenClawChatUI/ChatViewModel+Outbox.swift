@@ -1766,7 +1766,7 @@ extension OpenClawChatViewModel {
             {
                 let history = try await routeLease.requestHistory(
                     sessionKey: command.deliverySessionKey, agentID: command.agentID, inputRunIDs: [command.id])
-                let rows = await Self.decodeMessages(history.messages ?? [])
+                let rows = await Self.decodeMessages(from: history)
                 let key = Self.outboxUserIdempotencyKey(command.id)
                 let cancelled = history.cancelledInputs.filter { $0.key == command.id }
                 if !cancelled.isEmpty || rows.contains(where: { $0.idempotencyKey == key }) {
@@ -1820,9 +1820,7 @@ extension OpenClawChatViewModel {
     {
         guard let settings = command.newChatSettings, settings != OpenClawChatSessionSettingsPatch() else { return nil }
         do {
-            guard let lease = await self.transport.acquireSessionSettingsRouteLease()
-            else { throw OpenClawChatTransportSendError.notDispatched }
-            _ = try await lease.patchSessionSettings(command.deliverySessionKey, command.agentID, settings)
+            try await self.applyInitialSettings(settings, key: command.deliverySessionKey, agentID: command.agentID)
             return nil
         } catch where error is OpenClawChatTransportSendError || error is GatewayRequestSocketLost ||
             error is CancellationError || Self.isRetryableAdmissionRejection(error)
@@ -1841,7 +1839,7 @@ extension OpenClawChatViewModel {
         } catch {
             outboxLogger.error("new chat settings failed: \(error.localizedDescription, privacy: .public)")
             return await self.outboxRejectionDisposition(
-                command, outbox: outbox, reason: String(localized: "Couldn’t apply this chat’s settings."))
+                command, outbox: outbox, reason: settings.startFailure)
         }
     }
 

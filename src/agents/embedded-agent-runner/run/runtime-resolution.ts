@@ -142,6 +142,9 @@ export function resolveAttemptThinkLevel(
 ): ThinkLevel {
   const { requested, admittedLevel, policy } = params;
   const embedded = params.agentRuntime === "openclaw";
+  if (embedded && requested === "off") {
+    return policy.select(requested, { foregroundExplicitOff: true }).level;
+  }
   // A standalone call has no admitted catalog choice to discard on rotation.
   // Reapply its own default, then constrain it to the active account.
   const reselect = params.rotated && admittedLevel !== undefined;

@@ -3,8 +3,14 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  collectErrorGraphCandidates,
+  formatErrorMessage,
+  readErrorCauses,
+} from "../../infra/errors.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
+import { resolveSessionHistoryUnavailableMessage } from "../session-history-error.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import type { SessionSharingTarget } from "../session-sharing-policy.js";
 import { SessionMutationFactsUnavailableError } from "../session-sharing-preparation.js";
@@ -94,7 +100,28 @@ export async function withSessionReactionAccess(
       undefined,
       error instanceof SessionMutationAuthorizationChangedError
         ? error.error
-        : errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)),
+        : reactionError(error, params.write),
     );
   }
+}
+
+function reactionError(error: unknown, write: boolean): ErrorShape {
+  if (!write) {
+    const causes =
+      error instanceof SessionMutationFactsUnavailableError
+        ? collectErrorGraphCandidates(error.cause, readErrorCauses)
+        : [error];
+    const timeout = causes.find(
+      (cause) => cause instanceof WorkerTaskError && cause.code === "timeout",
+    );
+    const message = resolveSessionHistoryUnavailableMessage(timeout);
+    if (message) {
+      return errorShape(ErrorCodes.UNAVAILABLE, message, {
+        details: { method: "session.reactions.list" },
+        retryable: true,
+        retryAfterMs: 250,
+      });
+    }
+  }
+  return errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
 }
