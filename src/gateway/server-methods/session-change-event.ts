@@ -155,6 +155,11 @@ function isSettlementCurrent(context: SessionChangeContext, change: SessionChang
     : Boolean(change.row && projection?.isCurrent(change.row));
 }
 
+function withoutCatalogChange(change: SessionChange): SessionChange {
+  const { catalogChanged, ...payload } = change.payload;
+  return catalogChanged ? { ...change, payload } : change;
+}
+
 function publishSettlement(
   context: SessionChangeContext,
   settlement: SessionChange,
@@ -598,7 +603,7 @@ export function emitSessionsChanged(
       pending.latest?.payload.reason === "agent.input.settled" &&
       isSettlementCurrent(context, pending.latest)
     ) {
-      pending.settlement = pending.latest;
+      pending.settlement = withoutCatalogChange(pending.latest);
     }
     const row =
       payload.reason === "agent.input.settled" && query && !incognito

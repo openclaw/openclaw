@@ -1145,6 +1145,48 @@ describe("sessions.changed settlement notices", () => {
     ]);
   });
 
+  it("leaves a window's catalog change on the trailing row update", async () => {
+    const context = createContext();
+    await emitAndSettleLeading(context, { reason: "send", sessionKey });
+    emitSessionsChanged(context, { reason: "patch", sessionKey, catalogChanged: true });
+    emitSessionsChanged(context, { reason: "agent.input.settled", sessionKey });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { reason: "patch", sessionKey });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; catalogChanged?: true; label?: string });
+    expect(
+      published.map(({ reason, catalogChanged }) => [reason, Boolean(catalogChanged)]),
+    ).toEqual([
+      ["send", false],
+      ["agent.input.settled", false],
+      ["patch", true],
+    ]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("keeps a window's catalog change on a settlement that is the trailing notice", async () => {
+    const context = createContext();
+    await emitAndSettleLeading(context, { reason: "send", sessionKey });
+    emitSessionsChanged(context, { reason: "patch", sessionKey, catalogChanged: true });
+    emitSessionsChanged(context, { reason: "agent.input.settled", sessionKey });
+    await vi.advanceTimersByTimeAsync(100);
+    await flushPendingSessionsChangedEvents(context);
+
+    const published = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => payload as { reason?: string; catalogChanged?: true });
+    expect(
+      published.map(({ reason, catalogChanged }) => [reason, Boolean(catalogChanged)]),
+    ).toEqual([
+      ["send", false],
+      ["agent.input.settled", true],
+    ]);
+  });
+
   it("lets a newer row update replace a waiting row update as before", async () => {
     const published = await publish(createContext(), "create", "patch", "patch");
 
