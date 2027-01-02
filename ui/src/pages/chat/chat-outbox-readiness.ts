@@ -517,16 +517,17 @@ export async function reconcileStoredChatOutboxHead(
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
     let accepted = current;
-    if (!item.sessionId && targetSessionId) {
+    const captures = !visible && !item.offlineTarget && !item.localCommandName;
+    if (targetSessionId && (!item.sessionId || captures)) {
       const bound = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sessionId: targetSessionId,
-        ...(visible
-          ? {}
-          : {
+        ...(captures
+          ? {
               offlineTarget: "captured" as const,
               expectedLeafEntryId: row.activeLeafEntryId ?? null,
-            }),
+            }
+          : {}),
       }));
       if (!bound) {
         return storageFailed();

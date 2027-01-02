@@ -227,7 +227,7 @@ describe("transient outbox delivery recovery", () => {
     await waitForFast(() => expect(chatOutboxOwner(host).allItems(host)).toEqual([]));
   });
 
-  const cases = ["timeout", "admission", "reset", "replacement"];
+  const cases = ["timeout", "admission", "reset", "replacement", "bound"];
   it.each(cases)("pins background replay after %s", async (cause) => {
     const sessionKey = "agent:main:background";
     const attempts: Record<string, unknown>[] = [];
@@ -236,7 +236,15 @@ describe("transient outbox delivery recovery", () => {
     const revision = cause === "timeout" ? undefined : "first";
     const host = makeChatHost({
       currentSessionId: "unrelated-visible-session",
-      chatQueue: [{ id: "background", text: "Retained input", createdAt: 1, sessionKey }],
+      chatQueue: [
+        {
+          id: "background",
+          text: "Retained input",
+          createdAt: 1,
+          sessionKey,
+          ...(cause === "bound" ? { sessionId } : {}),
+        },
+      ],
       requestHandlers: {
         "chat.history": () => ({
           ...history,
@@ -244,6 +252,7 @@ describe("transient outbox delivery recovery", () => {
             ...history.sessionInfo,
             sessionId: attempts.length && cause === "replacement" ? "other" : sessionId,
             lifecycleRevision: attempts.length && cause === "reset" ? "next" : revision,
+            activeLeafEntryId: "before",
           },
         }),
         "chat.send": (params: unknown) => {
@@ -253,7 +262,7 @@ describe("transient outbox delivery recovery", () => {
             host.connected = false;
             throw cause === "timeout" ? requestTimeout("chat.send") : pendingAdmission();
           }
-          if (cause === "reset" || cause === "replacement") {
+          if (["reset", "replacement", "bound"].includes(cause)) {
             throw gatewayRequestError("INVALID_REQUEST", "active-leaf-changed", {
               details: { reason: "active-leaf-changed" },
             });
@@ -272,8 +281,9 @@ describe("transient outbox delivery recovery", () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({
       sessionKey,
-      sessionId: "original-background-session",
-      expectedLeafEntryId: null,
+      sessionId,
+      expectedSessionId: sessionId,
+      expectedLeafEntryId: "before",
     });
     expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
       sessionId: "original-background-session",
@@ -283,7 +293,7 @@ describe("transient outbox delivery recovery", () => {
     host.connected = true;
     host.connectionEpoch += 1;
     await resumeStoredChatOutboxes(host);
-    if (cause === "reset" || cause === "replacement") {
+    if (["reset", "replacement", "bound"].includes(cause)) {
       expect(attempts).toHaveLength(2);
       expect(attempts[1]).toMatchObject({ expectedSessionId: sessionId });
       expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sendState).toBe("held");
