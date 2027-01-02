@@ -325,6 +325,17 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
     expect(alertText(page)).toBeNull();
   });
 
+  it("says a lost Save wasn't saved after one valid read", async () => {
+    const { page, gateway, request } = await loseSave();
+    request.mockClear();
+    const refresh = vi.spyOn(sources.at(-1)!.runtimeConfig, "refresh");
+    gateway.emit({ phase: "connected" });
+    await waitForSolid(() =>
+      expect(alertText(page)).toBe("Couldn’t save your changes. Save again."),
+    );
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("shows nothing about a lost Save whose edits were discarded meanwhile", async () => {
     const { page, gateway, source } = await loseSave();
     source.channels.discardConfigEdits("telegram");

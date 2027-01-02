@@ -757,7 +757,10 @@ describe("config patch recovery", () => {
       expect(settled).toHaveBeenCalledWith(false);
     },
   );
-  it("stops waiting for a lost change once another Gateway is connecting", async () => {
+  it.each([
+    { name: "after the check began", waiting: true },
+    { name: "before the check began", waiting: false },
+  ])("stops waiting for a lost change when the Gateway is replaced $name", async ({ waiting }) => {
     const server = createPatchServer();
     const dropped = deferred<unknown>();
     const request = vi.fn(async (method: string, params?: unknown) =>
@@ -767,11 +770,14 @@ describe("config patch recovery", () => {
     const settled = vi.fn();
     void runtimeConfig.patch(disableFeature).then(settled);
     await vi.advanceTimersByTimeAsync(0);
-    publish(false);
-    dropped.reject(new Error("socket closed"));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settled).not.toHaveBeenCalled();
+    if (waiting) {
+      publish(false);
+      dropped.reject(new Error("socket closed"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).not.toHaveBeenCalled();
+    }
     publish(false, configHarness(request, true).client, undefined, undefined, "connecting");
+    dropped.reject(new Error("socket closed"));
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).toHaveBeenCalledWith(false);
   });

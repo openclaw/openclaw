@@ -126,6 +126,7 @@ describe("device pairing dialog", () => {
       config.patchFromSnapshot(() => ({ options: { note, raw: { note } } }));
     const first = change("Earlier");
     await vi.waitFor(() => expect(notes).toEqual(["Earlier"]));
+    const queued = vi.spyOn(config, "patchFromSnapshot");
     const view = mountSolid(() => (
       <SshMachineForm
         config={config}
@@ -139,11 +140,17 @@ describe("device pairing dialog", () => {
     view.container.querySelector("form")!.requestSubmit();
     flush();
     expect(view.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", false);
+    expect(queued).toHaveBeenCalledOnce();
     view.getByRole("button", { name: "Cancel" }).click();
     flush();
+    saved.config.gateway.nodes.ssh.Lab.user = "elsewhere";
+    saved.hash = "hash-2";
     const last = change("Later");
     earlier.resolve(saved);
-    await Promise.all([first, last]);
+    await first;
+    await expect(queued.mock.results[0]!.value).resolves.toBe(false);
+    expect(config.state.lastError).toBeNull();
+    await last;
     expect(notes).toEqual(["Earlier", "Later"]);
   });
 
