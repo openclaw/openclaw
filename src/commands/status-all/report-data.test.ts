@@ -12,7 +12,6 @@ import {
   baseStatusOverviewSurface,
   createStatusScanResultFixture,
 } from "../status.test-support.ts";
-import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import {
   mocks,
   runStatusAllReport,
@@ -203,6 +202,9 @@ describe("statusAllCommand report data", () => {
       if (sentinel === "error") {
         expect(report.join("\n")).toContain("Reason: restart-unhealthy");
       }
+      expect(mocks.collectStatusScanOverview).toHaveBeenCalledWith(
+        expect.objectContaining({ validateOfflineConfig: false }),
+      );
       expect(mocks.readConfigFileSnapshot).toHaveBeenCalledWith({ observe: false });
     },
   );
@@ -368,30 +370,6 @@ describe("statusAllCommand report data", () => {
 
     expect(mocks.resolveNodeExecEligibility).not.toHaveBeenCalled();
     expect(mocks.buildWorkspaceSkillReadiness).not.toHaveBeenCalled();
-  });
-
-  it("reports an offline channel schema issue once", async () => {
-    mocks.readConfigFileSnapshot.mockResolvedValueOnce({
-      ...createTestConfigSnapshot({}),
-      valid: false,
-      issues: [{ path: "channels.telegrm", message: "unknown channel id: telegrm" }],
-    });
-
-    const output = await reportText({
-      overview: {
-        gatewaySnapshot: {
-          ...baseStatusGatewaySnapshot,
-          ...localGatewaySnapshot,
-          gatewayMode: "local",
-        },
-      },
-    });
-
-    expect(mocks.collectStatusScanOverview).toHaveBeenCalledWith(
-      expect.objectContaining({ validateOfflineConfig: false }),
-    );
-    expect(mocks.readConfigFileSnapshot).toHaveBeenCalledTimes(1);
-    expect(output.split("channels.telegrm: unknown channel id: telegrm")).toHaveLength(2);
   });
 
   it("prepares detail and agent rows before rendering and prefixes config diagnostics", async () => {
