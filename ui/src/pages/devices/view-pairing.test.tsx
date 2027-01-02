@@ -187,6 +187,7 @@ describe("device pairing dialog", () => {
     };
     const saved = (settings: Record<string, unknown>) => ({
       options: {
+        canDispatch: expect.any(Function),
         note: "Update SSH machines",
         raw: {
           gateway: {
