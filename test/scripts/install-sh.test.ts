@@ -241,6 +241,7 @@ describe("install.sh", () => {
           require_sudo() { :; }
           install_build_tools_linux() { return 0; }
           is_root() { return 0; }
+          is_opensuse() { return 1; }
           command() {
             if [[ "\${1:-}" == "-v" ]]; then
               case "\${2:-}" in
@@ -298,6 +299,7 @@ describe("install.sh", () => {
           is_root() { [[ "$ROOT_MODE" == "root" ]]; }
           is_arch_linux() { return 1; }
           is_alpine_linux() { return 1; }
+          is_opensuse() { return 1; }
           command() {
             if [[ "\${1:-}" == "-v" ]]; then
               case "\${2:-}" in
@@ -650,6 +652,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return ${root ? 0 : 1}; }
       is_alpine_linux() { return 0; }
+      is_opensuse() { return 1; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { printf 'success:%s\\n' "$*"; }
       run_quiet_step() { printf 'step:%s|%s\\n' "$1" "\${*:2}"; }
@@ -763,6 +766,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return 0; }
       is_alpine_linux() { return 0; }
+      is_opensuse() { return 1; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { printf 'success:%s\\n' "$*"; }
       ui_warn() { printf 'warn:%s\\n' "$*"; }
@@ -900,6 +904,7 @@ NODE
       install_build_tools_linux() { return 0; }
       is_root() { return 0; }
       is_alpine_linux() { return 1; }
+      is_opensuse() { return 1; }
       apt-get() { :; }
       download_validated_script() { return 0; }
       ui_info() { printf 'info:%s\\n' "$*"; }
