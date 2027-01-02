@@ -198,6 +198,7 @@ function defineManagedSessionHandler<T extends { sessionKey: string; agentId?: s
       sessionKey: options.params.sessionKey,
       agentId: options.params.agentId,
       operation,
+      evidenceRead: operation === "read" && method === "session.members.listEvidence",
     });
     if (access) {
       await handler(options, access);
@@ -225,13 +226,26 @@ function createSessionMembersListHandler(
           ? await loadPublicSessionShareTokenCodec()
           : undefined;
         const readEvidence = async () => {
-          const evidence = await measureSessionCollaborationPhase(`${method}.evidence`, () =>
-            readSessionMembersInWorker({
-              agentId: managed.agentId,
-              sessionKey: managed.storeKey,
-              storePath: managed.storePath,
-            }),
-          );
+          const read = () =>
+            measureSessionCollaborationPhase(`${method}.evidence`, () =>
+              readSessionMembersInWorker({
+                agentId: managed.agentId,
+                sessionKey: managed.storeKey,
+                storePath: managed.storePath,
+              }),
+            );
+          let evidence = await read();
+          if (evidenceAware) {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              const pending = access.prepareRead();
+              if (!pending) {
+                break;
+              }
+              await pending;
+              access.assertCurrent();
+              evidence = await read();
+            }
+          }
           access.assertCurrent();
           if (!evidence.entry) {
             throw new Error("session changed before sharing read");
