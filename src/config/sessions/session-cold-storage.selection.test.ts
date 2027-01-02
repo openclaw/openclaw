@@ -788,8 +788,8 @@ it("records a verdict only after a complete clean scan from the first row", asyn
   });
 });
 
-it("records a verdict for a clean archive that ends exactly at the row budget", async () => {
-  const { store, db, archive } = await archiveCleanHistory("budget-marks");
+async function archiveRows(name: string, count: number) {
+  const { store, db, archive } = await archiveCleanHistory(name);
   const message = '{"type":"message","message":{"role":"user","content":"stripped"}}';
   const navigation = prepareColdTranscriptPayload(db, message).navigation_json!;
   const rows = Number(
@@ -800,12 +800,17 @@ it("records a verdict for a clean archive that ends exactly at the row budget", 
   const insert = db.prepare(
     "INSERT INTO transcript_events(session_id,seq,event_json,event_zstd,event_utf8_bytes,navigation_json,created_at) VALUES(?,?,NULL,NULL,?,?,1)",
   );
-  const lastSeq = 65_536 + 1_000;
+  const lastSeq = count + 1_000;
   db.exec("BEGIN");
-  for (let seq = lastSeq - (65_536 - rows) + 1; seq <= lastSeq; seq++) {
+  for (let seq = lastSeq - (count - rows) + 1; seq <= lastSeq; seq++) {
     insert.run(historicalId, seq, Buffer.byteLength(message), navigation);
   }
   db.exec("COMMIT");
+  return { store, db, archive, lastSeq };
+}
+
+it("records a verdict for a clean archive that ends exactly at the row budget", async () => {
+  const { store, archive, lastSeq } = await archiveRows("budget-marks", 65_536);
   expect(selectColdCleanup(store)).toMatchObject({
     cleanupSessionIds: [],
     cleanupCursor: { sessionId: historicalId, afterSeq: lastSeq },
@@ -818,6 +823,39 @@ it("records a verdict for a clean archive that ends exactly at the row budget", 
         observedEpoch: null,
       },
     ],
+  });
+});
+
+it("skips a clean archive only after maintenance verifies its last page", async () => {
+  const { store } = await archiveRows("paged-marks", 65_537);
+  const config = maintenanceConfig(store.scope.storePath);
+  await maintain(config);
+  const first = selectColdCleanup(store);
+  expect(first.cleanupMarkVerdicts).toEqual([]);
+  expect(first.scans).toBeGreaterThan(0);
+  await maintain(config);
+  expect(selectColdCleanup(store)).toMatchObject({
+    cleanupSessionIds: [],
+    cleanupMarkVerdicts: [],
+    scans: 0,
+  });
+});
+
+it("rechecks earlier rows after a payload write between cleanup pages", async () => {
+  const { store, db, archive, lastSeq } = await archiveRows("changed-marks", 65_537);
+  const first = selectColdCleanup(store);
+  expect(first.cleanupCursor).toMatchObject({ sessionId: historicalId, afterSeq: lastSeq - 1 });
+  expect(first.cleanupMarkVerdicts).toEqual([]);
+  const message = '{"type":"message","message":{"role":"user","content":"leftover"}}';
+  db.prepare(
+    "INSERT INTO transcript_events(session_id,seq,event_json,event_utf8_bytes,created_at) VALUES(?,?,?,?,1)",
+  ).run(historicalId, 500, message, Buffer.byteLength(message));
+  db.prepare(
+    "INSERT INTO session_transcript_cold_cleanup_marks(session_id,archive_sha256,archived_at,epoch) VALUES(?,?,?,1)",
+  ).run(historicalId, archive.archive_sha256, archive.archived_at);
+  expect(selectColdCleanup(store, first.cleanupCursor)).toMatchObject({
+    cleanupSessionIds: [historicalId],
+    cleanupMarkVerdicts: [],
   });
 });
 

@@ -33,6 +33,7 @@ const { values } = parseArgs({
     windows: { type: "string", default: "16" },
     "entry-module": { type: "string" },
     "cleanup-pending": { type: "string" },
+    "cleanup-sweep": { type: "string" },
     "protected-prefix": { type: "string" },
     "incoming-references": { type: "string" },
     "max-transcripts": { type: "string" },
@@ -49,6 +50,12 @@ assert(
   !(values.history && (values.entry || values.mutation || values.protection)),
   "Choose one measured operation",
 );
+const sweep = values["cleanup-sweep"];
+if (sweep !== undefined) {
+  assert(sweep === "first" || sweep === "repeat", "Choose --cleanup-sweep first or repeat");
+  assert(values.prepare && values["cleanup-pending"] === "0", "Use a fresh clean fixture");
+  assert(!(values.entry || values.history || values.protection || values.mutation || values.holds));
+}
 const root = path.resolve(values["state-dir"]);
 const options = { agentId: "main", path: path.join(root, "agent.sqlite") };
 const manifestPath = path.join(root, "fixture.json");
@@ -208,7 +215,8 @@ try {
     }
     writeFileSync(manifestPath, JSON.stringify(fixture));
     console.log(JSON.stringify({ prepared: fixture }));
-  } else {
+  }
+  if (!values.prepare || sweep) {
     const fixture = JSON.parse(readFileSync(manifestPath, "utf8")) as Fixture;
     assert(
       !fixture.recent || !(values.protection || values.mutation || values.entry || values.history),
@@ -247,13 +255,14 @@ try {
       };
     const worker:
       | typeof import("../../src/config/sessions/session-cold-storage-worker.js")
-      | undefined = values.mutation
-      ? await import(
-          values["worker-module"]
-            ? pathToFileURL(path.resolve(values["worker-module"])).href
-            : "../../src/config/sessions/session-cold-storage-worker.js"
-        )
-      : undefined;
+      | undefined =
+      values.mutation || sweep
+        ? await import(
+            values["worker-module"]
+              ? pathToFileURL(path.resolve(values["worker-module"])).href
+              : "../../src/config/sessions/session-cold-storage-worker.js"
+          )
+        : undefined;
     const prepared = values.mutation
       ? await (
           await import("../../src/config/sessions/session-cold-storage-prepare.js")
@@ -386,13 +395,35 @@ try {
           { operationLabel: "cold selection benchmark protection" },
         );
       } else {
-        const result = owner.selectSessionColdBatch(input);
-        assert(result.found);
-        assert.deepEqual(
-          result.value.plans.map((plan) => plan.sessionId),
-          expected,
-        );
-        input.cleanupCursor = result.value.cleanupCursor;
+        let pages = 0;
+        do {
+          const result = owner.selectSessionColdBatch(input);
+          assert(result.found);
+          assert.deepEqual(
+            result.value.plans.map((plan) => plan.sessionId),
+            expected,
+          );
+          input.cleanupCursor = result.value.cleanupCursor;
+          if (!sweep) {
+            return;
+          }
+          assert(worker);
+          assert.equal(result.value.cleanupSessionIds.length, 0);
+          pages++;
+          assert(pages <= fixture.sessions * (1 + Math.ceil(fixture.events / 65_536)) + 1);
+          const { installCleanupMarks: install, cleanupMarkVerdicts: verdicts } = result.value;
+          if (install || verdicts.length) {
+            worker.mutateSessionColdTranscriptInWorker(
+              {
+                kind: "cold-maintain",
+                databaseOptions: options,
+                cleanupMarks: { install, verdicts },
+              },
+              undefined,
+              () => {},
+            );
+          }
+        } while (input.cleanupCursor);
       }
     };
     const statements = new Map<
@@ -493,7 +524,7 @@ try {
         );
       }
     }
-    for (let warm = 0; warm < 3; warm++) {
+    for (let warm = 0; warm < (sweep === "first" ? 0 : 3); warm++) {
       run();
     }
     statements.clear();
@@ -504,7 +535,7 @@ try {
     if (values.allocation) {
       await startCollectedHeapSampling(inspector, 32768);
     }
-    const iterations = values.sql ? 1 : positive(values.iterations);
+    const iterations = values.sql || sweep === "first" ? 1 : positive(values.iterations);
     const before = process.memoryUsage();
     const hostLoad = loadavg();
     const collections: { start: number; ms: number; kind: string }[] = [];
@@ -565,6 +596,7 @@ try {
       JSON.stringify(
         {
           fixture,
+          sweep,
           mode: values.history
             ? "history-eviction-rollback"
             : values.entry

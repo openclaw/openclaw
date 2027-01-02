@@ -66,7 +66,7 @@ import {
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
 const operations = new Map<string, StoreWriterQueue>();
-const cleanupCursors = new Map<string, SessionColdCleanupCursor>();
+const cleanupCursors = new Map<string, { identity: string; cursor: SessionColdCleanupCursor }>();
 const cleanupScans = new Map<
   string,
   { identity: string; fingerprint: string; idleUntil?: number }
@@ -178,8 +178,9 @@ async function archiveSessionColdBatch(
           }
         }
       }
+      const progress = cleanupCursors.get(storePath);
       const input: SessionColdBatchInput & { source: SessionColdSource } = {
-        cleanupCursor: cleanupCursors.get(storePath),
+        cleanupCursor: progress?.identity === storeIdentity ? progress.cursor : undefined,
         cleanupIdleFingerprint: idleFingerprint,
         source,
         databaseOptions,
@@ -363,7 +364,7 @@ async function archiveSessionColdBatch(
       }
       assertCurrent();
       if (batch.cleanupCursor) {
-        cleanupCursors.set(storePath, batch.cleanupCursor);
+        cleanupCursors.set(storePath, { identity: storeIdentity, cursor: batch.cleanupCursor });
       } else {
         cleanupCursors.delete(storePath);
       }

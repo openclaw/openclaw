@@ -35,7 +35,11 @@ type SessionColdOversized = {
   sessionId: string;
   lowerBoundBytes: number;
 };
-export type SessionColdCleanupCursor = { sessionId: string; afterSeq?: number };
+export type SessionColdCleanupCursor = {
+  sessionId: string;
+  afterSeq?: number;
+  cleanPrefix?: SessionColdCleanupMarkVerdict & { throughSeq: number };
+};
 export type SessionColdCleanupMarkVerdict = {
   sessionId: string;
   archiveSha256: string;
