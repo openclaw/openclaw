@@ -92,6 +92,7 @@ export type ProfileRegistration =
         profileName: `openai-gpt-${string}`;
         parentProfileId: `openclaw/${string}`;
         classId: `openclaw:${string}`;
+        wireModelIds?: readonly string[];
       }>,
       binding?: never,
     ];

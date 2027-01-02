@@ -243,6 +243,67 @@ it("excludes only matching compiler-private layers from chat budgets in the sele
   expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
 });
 
+it("admits a matching Astra private layer through its compiled-only public route", () => {
+  const { write, check, commit, git } = repo();
+  const openaiDir = "extensions/openai/model-profiles";
+  const generated = "src/agents/model-profiles/plugin-bindings.generated.ts";
+  const layerPath = openaiDir + "/astra-lint-layer.yml";
+  const layer = {
+    metadata: { namespace: "openclaw", name: "astra-lint-layer" },
+    extends: "openclaw/openai",
+    spec: { common: { behavior: { chat: { defaults: { generation: { verbosity: "medium" } } } } } },
+  };
+  const astra = {
+    metadata: { namespace: "openclaw", name: "openai-gpt-6-astra" },
+    extends: "openclaw/astra-lint-layer",
+    appliesTo: { providers: ["openai"], classes: ["openclaw:openai-gpt-6-astra"], tasks: ["chat"] },
+    spec: {},
+  };
+  function emit(classId: string, appliesTo: Record<string, unknown> = astra.appliesTo) {
+    write(
+      generated,
+      `const ASTRA_LAYER_MODEL_PROFILE = JSON.parse('${JSON.stringify(layer)}') as AgentProfileV2Resource;
+      const OPENAI_GPT6_ASTRA_MODEL_PROFILE = JSON.parse('${JSON.stringify({ ...astra, appliesTo })}') as AgentProfileV2Resource;
+      export const PLUGIN_MODEL_PROFILE_ANCESTORS: readonly AgentProfileV2Resource[] = [ASTRA_LAYER_MODEL_PROFILE];
+      export const PLUGIN_MODEL_PROFILE_BINDINGS = [[OPENAI_GPT6_ASTRA_MODEL_PROFILE, { classId: '${classId}' }]] as const;`,
+    );
+  }
+  write(
+    openaiDir + "/openai.yml",
+    "metadata: { namespace: openclaw, name: openai }\n" + chat + behavior,
+  );
+  write(baseline, "profile-leaf-count-ratchet " + openaiDir + "\t1\n");
+  commit();
+  write(layerPath, JSON.stringify(layer));
+  emit("openclaw:wrong-class");
+  const rejected = check(1);
+  expect(rejected).toContain("[profile-leaf-count-ratchet]");
+  expect(rejected).toContain("[no-scalar-leaf-wrapper]");
+  const astraClass = "openclaw:openai-gpt-6-astra";
+  for (const invalid of [
+    { ...astra.appliesTo, providers: ["clawrouter"] },
+    { ...astra.appliesTo, classes: ["openclaw:openai"] },
+    { ...astra.appliesTo, tasks: ["speech-synthesis"] },
+    { providers: ["openai"], tasks: ["chat"] },
+    { ...astra.appliesTo, runtimes: ["embedded"] },
+    { ...astra.appliesTo, modelIds: [{ prefix: "gpt-6" }] },
+  ]) {
+    emit(astraClass, invalid);
+    expect(check(1)).toContain("[profile-leaf-count-ratchet]");
+  }
+  emit(astraClass);
+  check(0);
+  emit(astraClass, {
+    ...astra.appliesTo,
+    modelIds: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"].map((exact) => ({ exact })),
+  });
+  check(0);
+  git("add", ".");
+  write(layerPath, JSON.stringify(layer).replace('"medium"', '"high"'));
+  expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
+  check(0, "--staged");
+});
+
 it("preserves sparse debt on prune but counts real working-tree deletions", () => {
   const { write, read, check, git, commit, file } = repo();
   const allowance = "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n";

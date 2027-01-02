@@ -79,6 +79,9 @@ describe("profile generation defaults", () => {
   });
 
   it.each([
+    ["gpt-6-astra", "openclaw/openai-gpt-6-astra"],
+    ["gpt-6.2-astra", "openclaw/openai-gpt-6-astra"],
+    ["gpt-6.3-astra", "openclaw/openai-gpt-6-astra"],
     ["gpt-6-sol", "openclaw/openai-gpt-6-sol"],
     ["gpt-6.1-sol", "openclaw/openai-gpt-6-sol"],
     ["gpt-6.2-sol", "openclaw/openai-gpt-6-sol"],
@@ -102,11 +105,11 @@ describe("profile generation defaults", () => {
       });
       expect(() =>
         resolveBuiltInModelProfile(
-          { ...route, providerId: "clawrouter" },
+          { ...route, providerId: "clawrouter", classes: [profileId.replace("/", ":")] },
           { agent: profileId },
           policy,
         ),
-      ).toThrow("Explicit profile does not apply");
+      ).toThrow(expect.objectContaining({ issues: [profileId + ":mismatch:providerId"] }));
     }
   });
 

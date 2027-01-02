@@ -109,6 +109,45 @@ function generatedSourceLists(source: string) {
 }
 
 type Profile = Record<string, unknown>;
+const astraName = "openai-gpt-6-astra";
+const astraClass = "openclaw:" + astraName;
+const astraSymbol = "OPENAI_GPT6_ASTRA_MODEL_PROFILE";
+
+function isAstraClassSelector(selector: Node | null | undefined) {
+  const property =
+    selector?.type === "ObjectExpression" && selector.properties.length === 1
+      ? selector.properties[0]
+      : undefined;
+  return (
+    property?.type === "ObjectProperty" &&
+    !property.computed &&
+    property.key.type === "Identifier" &&
+    property.key.name === "classId" &&
+    property.value.type === "StringLiteral" &&
+    property.value.value === astraClass
+  );
+}
+
+function hasAstraChatScope(value: unknown) {
+  if (!record(value)) {
+    return false;
+  }
+  const { modelIds, ...scope } = value;
+  return (
+    isDeepStrictEqual(scope, { providers: ["openai"], classes: [astraClass], tasks: ["chat"] }) &&
+    (modelIds === undefined ||
+      (Array.isArray(modelIds) &&
+        modelIds.length > 0 &&
+        modelIds.every(
+          (model) =>
+            record(model) &&
+            Object.keys(model).length === 1 &&
+            typeof model.exact === "string" &&
+            model.exact.length > 0 &&
+            model.exact.trim() === model.exact,
+        )))
+  );
+}
 
 function compiledAncestors(sources: Map<string, string>, registry: Map<string, Profile>) {
   const source = sources.get("src/agents/model-profiles/plugin-bindings.generated.ts");
@@ -119,6 +158,8 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
   const symbols = new Map<string, Profile>();
   const privateSymbols = new Set<string>();
   const boundSymbols = new Set<string>();
+  let hasAstraBinding = false;
+  let compiledOnlyAstra: Profile | undefined;
   const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
   for (const statement of ast.program.body) {
     const declaration =
@@ -140,6 +181,8 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
             const symbol = item.elements[0];
             if (symbol?.type === "Identifier") {
               boundSymbols.add(symbol.name);
+              hasAstraBinding ||=
+                symbol.name === astraSymbol && isAstraClassSelector(item.elements[1]);
             }
           }
         }
@@ -172,6 +215,16 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
         isDeepStrictEqual(profile.spec, resource.spec)
       ) {
         symbols.set(id.name, profile);
+      } else if (
+        !profile &&
+        id.name === astraSymbol &&
+        namespace === "openclaw" &&
+        name === astraName &&
+        !resource.requiredOwners &&
+        isDeepStrictEqual(resource.spec, {}) &&
+        hasAstraChatScope(resource.appliesTo)
+      ) {
+        compiledOnlyAstra = resource;
       }
     }
   }
@@ -183,7 +236,9 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
     }
   }
   for (const name of boundSymbols) {
-    let child = symbols.get(name);
+    let child =
+      symbols.get(name) ??
+      (hasAstraBinding && name === astraSymbol ? compiledOnlyAstra : undefined);
     while (typeof child?.extends === "string") {
       const parent = registry.get(child.extends);
       if (!parent || !privateLayers.has(parent) || ancestors.has(parent)) {
