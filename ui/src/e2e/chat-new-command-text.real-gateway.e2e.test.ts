@@ -329,8 +329,8 @@ suite.define(() => {
                 if (!item) {
                   throw new Error("Clipboard did not retain the screenshot");
                 }
-                const screenshot = await item.getType("image/png");
-                return [...new Uint8Array(await screenshot.arrayBuffer())];
+                const clipboardBlob = await item.getType("image/png");
+                return [...new Uint8Array(await clipboardBlob.arrayBuffer())];
               },
               [...later],
             );
