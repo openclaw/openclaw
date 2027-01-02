@@ -50,7 +50,14 @@ export function prepareChatMessageRender(message: unknown) {
       humanMentions = readHumanMentions(displayMarkdown, metadata.humanMentions);
     }
   }
-  return { message, normalizedMessage, displayMarkdown, humanMentions };
+  const sessionLinks: true | "status" =
+    record?.role === "assistant" &&
+    record.excludeFromContext === true &&
+    metadata?.contextFreeCommand === true &&
+    displayMarkdown.includes("🦞 OpenClaw ")
+      ? "status"
+      : true;
+  return { message, normalizedMessage, displayMarkdown, humanMentions, sessionLinks };
 }
 
 export type ChatMessageRenderPreparation = ReturnType<typeof prepareChatMessageRender>;

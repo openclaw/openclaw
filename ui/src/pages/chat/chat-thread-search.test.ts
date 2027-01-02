@@ -130,6 +130,24 @@ it("finds phrases across session titles and keeps their references searchable", 
   expect(find("see agent:main:design-notes")).toEqual([linked]);
 });
 
+it("finds the displayed session title only in ordinary copies of a status reply", () => {
+  const text = "🦞 OpenClaw 2026.12.21\n\n🧵 Session: agent:main:main • no activity";
+  const status = assistant(text, 1_000, {
+    excludeFromContext: true,
+    __openclaw: { contextFreeCommand: true },
+  });
+  const copy = assistant(text, 1_001);
+  const find = (query: string) =>
+    messagesOf(
+      messageGroups({
+        messages: [status, copy],
+        searchQuery: compileTranscriptSearch(query, () => "Research"),
+      }),
+    );
+  expect(find("Session: Research")).toEqual([copy]);
+  expect(find("Session: agent:main:main")).toEqual([status, copy]);
+});
+
 it("reuses prepared session text until the current reader returns different titles", () => {
   const source = 'See agent:main:design-notes.\n\n~~~json\n{"status":"ready"}\n~~~';
   const read = markdownVisibleTexts({}, source, { assistant: true }).readSessionProjections!;

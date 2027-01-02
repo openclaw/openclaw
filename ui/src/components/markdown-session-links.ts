@@ -86,7 +86,8 @@ export function parseLocalMarkdownSessionUrl(
 
 export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
   markdownParser.core.ruler.before("file-links", "session-links", (state) => {
-    if (state.env?.sessionLinks !== true) {
+    const sessionLinks = state.env?.sessionLinks;
+    if (sessionLinks !== true && sessionLinks !== "status") {
       return;
     }
     const decorate = (token: Token, raw: string, url?: URL | null): boolean => {
@@ -164,6 +165,13 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
             index,
             SESSION_LINK_SCAN_RE,
             (match) => {
+              if (
+                sessionLinks === "status" &&
+                index === 0 &&
+                token.content.slice(0, match.index) === "🧵 Session: "
+              ) {
+                return null;
+              }
               const end = match.index + match[0].length;
               const open = new state.Token("link_open", "a", 1);
               if (

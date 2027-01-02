@@ -334,6 +334,9 @@ export async function finalizeChatSendDispatchedReplies(
     if (!authorizeDelivery("transcript append")) {
       return undefined;
     }
+    const syntheticCommandFields = contextFreeCommand
+      ? { excludeFromContext: true, __openclaw: { contextFreeCommand: true } }
+      : undefined;
     if (shouldAppendAssistantTranscript) {
       const directCommand =
         params.commandText !== undefined &&
@@ -385,6 +388,7 @@ export async function finalizeChatSendDispatchedReplies(
         const fallbackText = extractAssistantDisplayText(fallbackAssistantContent) ?? displayReply;
         message = {
           role: "assistant",
+          ...syntheticCommandFields,
           ...(fallbackAssistantContent?.length
             ? { content: fallbackAssistantContent }
             : fallbackText
@@ -400,6 +404,7 @@ export async function finalizeChatSendDispatchedReplies(
     } else if (broadcastAssistantContent?.length) {
       message = {
         role: "assistant",
+        ...syntheticCommandFields,
         content: broadcastAssistantContent,
         text: extractAssistantDisplayText(broadcastAssistantContent) ?? "",
         timestamp: Date.now(),
