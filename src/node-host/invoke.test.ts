@@ -27,6 +27,10 @@ import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import * as nodeRunCommand from "./invoke-run-command.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
+import {
+  canMutateNativeBinaryFixturePath,
+  resolveNativeBinaryFixturePath,
+} from "./system-run-native-binary.test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -1038,6 +1042,67 @@ describe("node host invoke", () => {
       await state.cleanup();
     }
   });
+
+  it.runIf(process.platform !== "win32").each([
+    ["full", "off", "-lc", false],
+    ["full", "off", "-c", false],
+    ["allowlist", "off", "-lc", true],
+    ["full", "always", "-c", true],
+  ] as const)("prepares a bare path with %s/%s and %s", async (security, ask, flag, direct) => {
+    const cwd = fs.realpathSync(tempDirs.make("node-transport-"));
+    const rawCommand = path.join(cwd, "job");
+    fs.writeFileSync(rawCommand, "#!/bin/sh\n", { mode: 0o755 });
+    const command = ["/bin/sh", flag, rawCommand];
+    const { result } = await invokeCommand("system.run.prepare", {
+      command,
+      rawCommand,
+      cwd,
+      security,
+      ask,
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(JSON.parse(result.payloadJSON ?? "{}")).toMatchObject({
+      plan: { argv: direct ? [rawCommand] : command },
+    });
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "keeps a working login shell plan and binds a refused script under stricter node policy",
+    async () => {
+      const cwd = fs.realpathSync(tempDirs.make("node-shell-policy-"));
+      await withEnvAsync(
+        { OPENCLAW_HOME: cwd, OPENCLAW_STATE_DIR: path.join(cwd, ".openclaw") },
+        async () => {
+          saveExecApprovals({ version: 1, defaults: { security: "allowlist", ask: "off" } });
+          const prepare = async (rawCommand: string): Promise<unknown> => {
+            const { result } = await invokeCommand("system.run.prepare", {
+              command: ["/bin/sh", "-lc", rawCommand],
+              rawCommand,
+              cwd,
+              security: "full",
+              ask: "off",
+            });
+            return result.ok ? JSON.parse(result.payloadJSON ?? "{}") : result;
+          };
+          const native = resolveNativeBinaryFixturePath();
+          expect(await prepare(native)).toMatchObject(
+            canMutateNativeBinaryFixturePath(native)
+              ? { ok: false }
+              : {
+                  plan: { argv: ["/bin/sh", "-lc", native], commandText: `/bin/sh -lc ${native}` },
+                },
+          );
+          const job = path.join(cwd, "job");
+          fs.writeFileSync(job, "echo ok", { mode: 0o755 });
+          expect(await prepare(job)).toMatchObject({ ok: false });
+          fs.writeFileSync(job, "#!/bin/sh\n");
+          expect(await prepare(job)).toMatchObject({
+            plan: { argv: [job], mutableFileOperand: { path: job } },
+          });
+        },
+      );
+    },
+  );
 
   it("includes effective exec policy in system.run.prepare responses", async () => {
     const { result } = await invokeCommand("system.run.prepare", {

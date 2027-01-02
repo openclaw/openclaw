@@ -381,13 +381,12 @@ Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory cha
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Omit `-ConfigurationFile` or `-SettingsFile` only when optional.
 
-Linux login shells can change directories, affecting relative launchers, `PATH`,
-scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.
-Even absolute paths can fail preparation.
+Linux login shells can change directories and `PATH`. If approval binding fails,
+headless nodes retry argument-free absolute shebang scripts directly, skipping profiles.
 
-To skip login startup, verify both paths and send `command: ["/bin/sh", "-", "/work/-x", "report"]`
-and `cwd: "/work"` directly to `system.run.prepare`. After approval, pass the plan
-to `system.run`. Absolute paths can change `$0`.
+To skip login startup with arguments, send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` to `system.run.prepare`. Verify both paths and pass the approved
+plan to `system.run`. Absolute paths can change `$0`.
 
 `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx` and `bunx` rules cover the package manager.
 **Always allow here** saves all arguments. Path-only `npx` rules allow any package.

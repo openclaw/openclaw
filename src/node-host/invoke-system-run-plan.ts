@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import {
   normalizeNullableString,
   readNonBlankString,
@@ -26,6 +28,7 @@ import {
   sanitizeHostExecEnv,
   sanitizeSystemRunEnvOverrides,
 } from "../infra/host-env-security.js";
+import { resolveNodePrepareCommand } from "../infra/node-shell.js";
 import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
@@ -206,6 +209,24 @@ export async function hardenApprovedExecutionPaths(params: {
   return { ...hardened, argv };
 }
 
+async function isExecutableScript(file: string): Promise<boolean> {
+  try {
+    if (!(await fs.stat(file)).isFile()) {
+      return false;
+    }
+    await fs.access(file, fs.constants.X_OK);
+    const handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      const prefix = Buffer.alloc(2);
+      return (await readFileWindowFully(handle, prefix, 0)) === 2 && prefix.toString() === "#!";
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 export async function buildSystemRunApprovalPlan(
   params: {
     command?: unknown;
@@ -217,6 +238,7 @@ export async function buildSystemRunApprovalPlan(
   },
   bindApproval = true,
   allowlist: readonly ExecAllowlistEntry[] = [],
+  { allowDirectScript = false } = {},
 ): Promise<
   { ok: true; plan: SystemRunApprovalPlan; env: Record<string, string> } | SystemRunBindingFailure
 > {
@@ -295,6 +317,16 @@ export async function buildSystemRunApprovalPlan(
       })
     : { ok: true as const, snapshot: null };
   if (!mutableFileOperand.ok) {
+    if (allowDirectScript && mutableFileOperand.reason === "unsupported-command-shape") {
+      const direct = resolveNodePrepareCommand(params.command, params.rawCommand, bindApproval);
+      if (
+        direct !== params.command &&
+        typeof params.rawCommand === "string" &&
+        (await isExecutableScript(params.rawCommand))
+      ) {
+        return buildSystemRunApprovalPlan({ ...params, command: direct }, bindApproval, allowlist);
+      }
+    }
     return mutableFileOperand;
   }
   if (mutableFileOperand.snapshot && command.shellPayload === null) {
