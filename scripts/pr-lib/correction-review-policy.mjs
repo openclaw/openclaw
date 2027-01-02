@@ -103,11 +103,13 @@ export function validateCorrectionReview({
   requireSimplification = forProof ||
     pendingProofAcceptance !== undefined ||
     review?.recommendation === "READY FOR /prepare-pr",
+  requireDocsUpdate = true,
 }) {
   const violations = validateReviewArtifacts({
     review,
     prMeta,
     requireSimplification,
+    requireDocsUpdate,
   });
   if (violations.length) {
     throw new Error(violations.join("\n"));

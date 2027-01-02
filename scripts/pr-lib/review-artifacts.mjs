@@ -132,6 +132,7 @@ export function validateReviewArtifacts({
   review,
   prMeta,
   requireSimplification = review?.recommendation === "READY FOR /prepare-pr",
+  requireDocsUpdate = review?.recommendation === "READY FOR /prepare-pr",
 }) {
   const violations = [];
   const add = (message) => {
@@ -574,7 +575,23 @@ export function validateReviewArtifacts({
     );
   }
 
-  requireStringEnum(value, "docs", "docs", "docs", "Invalid docs status in .local/review.json");
+  const docsIsValid = requireStringEnum(
+    value,
+    "docs",
+    "docs",
+    "docs",
+    "Invalid docs status in .local/review.json",
+  );
+  if (
+    docsIsValid &&
+    requireDocsUpdate &&
+    value.recommendation === "READY FOR /prepare-pr" &&
+    value.docs === "missing"
+  ) {
+    add(
+      "Invalid recommendation in .local/review.json: READY FOR /prepare-pr requires docs!=missing; update the user docs or set docs=not_applicable",
+    );
+  }
   requireStringEnum(
     value,
     "changelog",
