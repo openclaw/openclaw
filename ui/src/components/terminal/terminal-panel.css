@@ -25,7 +25,7 @@ openclaw-terminal-panel {
   .tp-touch-controls {
     display: none;
   }
-  @media (pointer: coarse) {
+  @media (any-pointer: coarse) {
     .tp-touch-controls {
       display: flex;
       flex: none;
