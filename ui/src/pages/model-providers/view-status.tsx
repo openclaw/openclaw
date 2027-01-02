@@ -227,6 +227,29 @@ export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
   );
 }
 
+export function isChatProbeFailureStatus(
+  status: ModelsProbeResult["status"],
+): status is "timeout" | "unknown" | "format" {
+  return status === "unknown" || status === "timeout" || status === "format";
+}
+
+export function isChatOnlyProbeFailure(result: ModelsProbeResult): boolean {
+  if (!isChatProbeFailureStatus(result.status)) {
+    return false;
+  }
+  const active = result.results.filter(
+    (target) => target.status !== "skipped" && target.status !== "no_model",
+  );
+  return active.length > 0 && active.every((target) => target.check === "chat");
+}
+
+export function probeStatusLabel(status: ModelsProbeResult["status"], chatCheck: boolean): string {
+  if (chatCheck && (status === "timeout" || status === "unknown")) {
+    return t(`modelProviders.probe.chatStatus.${status}`);
+  }
+  return t(`modelProviders.probe.status.${status}`);
+}
+
 export function probeStatus(result: ModelsProbeResult) {
   if (result.status === "skipped") {
     return undefined;
@@ -236,7 +259,9 @@ export function probeStatus(result: ModelsProbeResult) {
     result.results.some((target) => target.status !== "ok" && target.status !== "skipped");
   return {
     kind: partial ? "warn" : result.status === "ok" ? "ok" : "danger",
-    label: t(`modelProviders.probe.status.${partial ? "partial" : result.status}`),
+    label: partial
+      ? t("modelProviders.probe.status.partial")
+      : probeStatusLabel(result.status, isChatOnlyProbeFailure(result)),
   } as const;
 }
 

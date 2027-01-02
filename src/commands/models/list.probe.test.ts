@@ -110,11 +110,12 @@ it("reports failover reasons through probe results", async () => {
 
 it("checks the Memory embedding model with an embeddings request when its credential is configured or absent", async () => {
   const requests: string[] = [];
+  let embedding: number[] = [0.1, 0.2];
   const server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url} ${req.headers.authorization ?? "no-auth"}`);
     req.resume();
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }));
+    res.end(JSON.stringify({ data: [{ index: 0, embedding }] }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -172,12 +173,20 @@ it("checks the Memory embedding model with an embeddings request when its creden
       artifactBasename: "runtime-api.js",
     });
     const keyless = await check(cfg({}), {});
-    expect(keyless).toMatchObject([{ model: "embedding/bge-m3", status: "ok" }]);
+    expect(keyless).toMatchObject([
+      { model: "embedding/bge-m3", status: "ok", check: "embedding" },
+    ]);
     expect(keyless[0]?.latencyMs).toBeUndefined();
     expect([requests, mocks.runner.mock.calls.length]).toEqual([
       ["POST /v1/embeddings no-auth"],
       0,
     ]);
+
+    embedding = [];
+    expect(await check(cfg({}), {})).toMatchObject([
+      { model: "embedding/bge-m3", status: "unknown", check: "embedding" },
+    ]);
+    embedding = [0.1, 0.2];
 
     for (const keepsChat of [
       cfg({ apiKey: "configured-embedding-key", primary: "embedding/bge-m3" }),
@@ -185,7 +194,7 @@ it("checks the Memory embedding model with an embeddings request when its creden
       cfg({ apiKey: "configured-embedding-key", memoryDisabled: true }),
     ]) {
       expect(await check(keepsChat, { includeDirectKeys: true })).toMatchObject([
-        { source: "models.json", status: "ok" },
+        { source: "models.json", status: "ok", check: "chat" },
       ]);
       expect([requests, mocks.runner.mock.calls.length]).toEqual([[], 1]);
     }
@@ -201,8 +210,8 @@ it("checks the Memory embedding model with an embeddings request when its creden
         includeDirectKeys: true,
       }),
     ).toMatchObject([
-      { profileId: "embedding:saved", status: "ok" },
-      { source: "models.json", status: "ok" },
+      { profileId: "embedding:saved", status: "ok", check: "chat" },
+      { source: "models.json", status: "ok", check: "embedding" },
     ]);
     expect(requests).toEqual(["POST /v1/embeddings Bearer configured-embedding-key"]);
     expect(mocks.runner).toHaveBeenCalledOnce();

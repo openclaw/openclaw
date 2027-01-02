@@ -4,6 +4,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { resolveDefaultTokenProfileId } from "../../../../src/agents/auth-profiles/identity.js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
+import { pathForMemoryTab } from "../../app-route-paths.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../components/solid/provider-icon.tsx";
@@ -32,7 +33,10 @@ import {
   needsAuthAttention,
   renderMutationMessage,
   renderProviderStatus,
+  isChatOnlyProbeFailure,
+  isChatProbeFailureStatus,
   probeStatus,
+  probeStatusLabel,
 } from "./view-status.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
 
@@ -162,11 +166,27 @@ function ProviderCredentials(props: ProviderRowProps) {
   );
 }
 
-function renderProbeResult(result: ModelsProbeResult | undefined) {
+function renderEmbeddingCheckHint(agentLabel: string, basePath: string) {
+  return (
+    <small class="model-providers__probe-note">
+      {t("modelProviders.probe.embeddingHint", { agent: agentLabel })}{" "}
+      <a href={pathForMemoryTab("overview", basePath)} data-app-route="">
+        {t("modelProviders.probe.embeddingLink")}
+      </a>
+    </small>
+  );
+}
+
+function renderProbeResult(
+  result: ModelsProbeResult | undefined,
+  agentLabel: string,
+  basePath: string,
+) {
   if (!result) {
     return undefined;
   }
   const summary = probeStatus(result);
+  const chatOnlyFailure = isChatOnlyProbeFailure(result);
   return (
     <div class="model-providers__probe" role="status">
       {summary && (
@@ -175,19 +195,27 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
         </div>
       )}
       <For each={result.results}>
-        {(target) => (
-          <div class="model-providers__probe-target">
-            <span>{target.label}</span>
-            <span>
-              {t(`modelProviders.probe.status.${target.status}`)}
-              {target.latencyMs !== undefined
-                ? ` · ${t("modelProviders.probe.latency", { ms: String(target.latencyMs) })}`
-                : ""}
-            </span>
-            {target.error ? <small>{formatUiExternalText(target.error)}</small> : undefined}
-          </div>
-        )}
+        {(target) => {
+          const chatFailure = () =>
+            target.check === "chat" && isChatProbeFailureStatus(target.status);
+          return (
+            <div class="model-providers__probe-target">
+              <span>{target.label}</span>
+              <span>
+                {probeStatusLabel(target.status, chatFailure())}
+                {target.latencyMs !== undefined
+                  ? ` · ${t("modelProviders.probe.latency", { ms: String(target.latencyMs) })}`
+                  : ""}
+              </span>
+              {target.error ? <small>{formatUiExternalText(target.error)}</small> : undefined}
+              {!chatOnlyFailure && chatFailure()
+                ? renderEmbeddingCheckHint(agentLabel, basePath)
+                : undefined}
+            </div>
+          );
+        }}
       </For>
+      {chatOnlyFailure ? renderEmbeddingCheckHint(agentLabel, basePath) : undefined}
     </div>
   );
 }
@@ -751,7 +779,11 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
             )}
           </Show>
           <Show when={!keyRejection()}>
-            {renderProbeResult(props.probeResults[card().id])}
+            {renderProbeResult(
+              props.probeResults[card().id],
+              props.credentialAgentLabel,
+              props.basePath,
+            )}
             {renderMutationMessage(message())}
           </Show>
           <ProviderActions {...props} />

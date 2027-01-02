@@ -22,6 +22,7 @@ Open **Settings → Models**. Only admins can change model settings; other peopl
 | Remove a provider's settings     | **Remove provider**. This deletes its settings and configured models, but not your model defaults or models on the provider's server |
 
 - If the provider rejects a key, the key stays saved and the form shows the reason. Paste a different key.
+- If **Test access** tested only chat and failed, it says so. A provider that only handles embeddings can fail this check and still work. To test its embeddings, select the same agent in **Memory → Overview** and use **Test** on the **Embeddings** row. [Memory search](/concepts/memory-search) explains when **Test access** checks embeddings itself.
 - If a check cannot finish, the key stays saved. Try **Test access** again.
 - Keys from environment variables or config are shown here, but you change them at their source.
 - **Models** in the page header shows the detected AI access, with the sign-in method and email address. Keys and tokens stay hidden.

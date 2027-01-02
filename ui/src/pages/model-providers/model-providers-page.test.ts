@@ -1,16 +1,20 @@
 /* @vitest-environment jsdom */
 
+import { createComponent } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import type { SelectPicker } from "../../components/select-picker.ts";
+import { agentRoster } from "../../e2e/agent-roster.test-support.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { loginOption } from "../../test-helpers/model-providers.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
@@ -31,6 +35,7 @@ import {
   openApiKeyProvider,
   expandProvider,
 } from "./model-providers-page.test-support.tsx";
+import { ModelProvidersPage } from "./model-providers-page.tsx";
 
 function createProviderAddHarness() {
   const harness = createHarness("main");
@@ -1214,6 +1219,250 @@ describe("ModelProvidersPage agent scope", () => {
     );
     expect(row.textContent).not.toContain("Connection interrupted");
     expect(row.textContent).not.toContain("Could not verify access to Studio Models.");
+  });
+
+  it.each([
+    ["chat", "unknown", "Chat access check failed", true],
+    ["chat", "timeout", "Chat check timed out", true],
+    ["chat", "format", "Model, request, or response issue", true],
+    ["chat", "auth", "Authentication not verified", false],
+    ["chat", "ok", "Access verified", false],
+    ["embedding", "unknown", "Access check failed", false],
+    ["embedding", "timeout", "Timed out", false],
+    ["embedding", "format", "Model, request, or response issue", false],
+  ] as const)(
+    "labels %s %s probe results accurately and hints at Memory only for chat failures",
+    async (check, status, label, showsEmbeddingHint) => {
+      const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+      const { context, request } = createHarness("main");
+      const originalRequest = request.getMockImplementation()!;
+      request.mockImplementation(async (method) => {
+        if (method === "models.list") {
+          return {
+            models: [{ id: "embed-model", name: "Embed", provider: "openai", available: true }],
+            providerOutcomes: [{ provider: "openai", status: "ready" }],
+            providerPresentations: { openai: { providerName: "Studio Models" } },
+          };
+        }
+        if (method === "models.probe") {
+          return {
+            provider: "openai",
+            status,
+            ...(status === "ok" ? {} : { error: "Provider diagnostic." }),
+            results: [{ label: "Configured credential", status, check }],
+          };
+        }
+        return originalRequest(method);
+      });
+      const page = appendPage(context);
+      await waitForProviders(page);
+      publishRouteData(page, createApiKeyProviderData());
+      const row = await expandProvider(page, "openai");
+      const testAccess = Array.from(row.querySelectorAll("button")).find(
+        (button) => button.textContent === "Test access",
+      )!;
+      testAccess.click();
+      await waitForSolid(() => expect(page.view.props.busy["probe:openai"]).toBeUndefined());
+
+      expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+      expect(
+        row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent,
+      ).toBe(label);
+      expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
+        status === "ok" ? "Ready" : label,
+      );
+
+      const note = row.querySelector(".model-providers__probe-note");
+      const link = note?.querySelector<HTMLAnchorElement>(
+        'a[data-app-route][href="/settings/memory"]',
+      );
+      if (showsEmbeddingHint) {
+        expect(note?.textContent).toContain("This check tested chat access only.");
+        expect(note?.textContent).toContain(
+          "To check configured embeddings, select Main in Memory, then use Test on the Embeddings row when shown.",
+        );
+        expect(link?.textContent).toBe("Open Memory → Overview");
+      } else {
+        expect(note).toBeNull();
+        expect(link).toBeUndefined();
+      }
+      if (check === "embedding") {
+        expect(row.textContent?.toLowerCase()).not.toContain("chat");
+      }
+
+      if (status === "ok") {
+        expect(toast.querySelector('[role="alert"]')).toBeNull();
+      } else {
+        await waitForSolid(() =>
+          expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
+            showsEmbeddingHint
+              ? "Couldn’t verify chat access to Studio Models."
+              : "Could not verify access to Studio Models.",
+          ),
+        );
+      }
+    },
+  );
+
+  it("keeps the summary and embedding target neutral when a saved account chat check fails alongside an embedding check", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const { context, request } = createHarness("main");
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [{ id: "embed-model", name: "Embed", provider: "openai", available: true }],
+          providerOutcomes: [{ provider: "openai", status: "ready" }],
+          providerPresentations: { openai: { providerName: "Studio Models" } },
+        };
+      }
+      if (method === "models.probe") {
+        return {
+          provider: "openai",
+          status: "unknown",
+          error: "The connection check failed.",
+          results: [
+            {
+              profileId: "openai:saved",
+              label: "Profile saved",
+              status: "unknown",
+              check: "chat",
+              error: "The chat access check failed.",
+            },
+            {
+              label: "Configured credential",
+              status: "unknown",
+              check: "embedding",
+              error: "The connection check failed.",
+            },
+          ],
+        };
+      }
+      return originalRequest(method);
+    });
+    const page = appendPage(context);
+    await waitForProviders(page);
+    publishRouteData(page, createApiKeyProviderData());
+    const row = await expandProvider(page, "openai");
+    const testAccess = Array.from(row.querySelectorAll("button")).find(
+      (button) => button.textContent === "Test access",
+    )!;
+    testAccess.click();
+    await waitForSolid(() => expect(page.view.props.busy["probe:openai"]).toBeUndefined());
+
+    expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(
+      "Access check failed",
+    );
+    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(
+      "Access check failed",
+    );
+    const targets = Array.from(row.querySelectorAll(".model-providers__probe-target"));
+    expect(targets).toHaveLength(2);
+    expect(targets[0]?.querySelector("span:nth-child(2)")?.textContent).toBe(
+      "Chat access check failed",
+    );
+    expect(targets[0]?.querySelector(".model-providers__probe-note")?.textContent).toContain(
+      "This check tested chat access only.",
+    );
+    expect(targets[1]?.querySelector("span:nth-child(2)")?.textContent).toBe("Access check failed");
+    expect(targets[1]?.querySelector(".model-providers__probe-note")).toBeNull();
+    expect(targets[1]?.textContent?.toLowerCase()).not.toContain("chat");
+    await waitForSolid(() =>
+      expect(toast.querySelector('[role="alert"] .app-toast__message')?.textContent).toBe(
+        "Could not verify access to Studio Models.",
+      ),
+    );
+  });
+
+  it("tells first-run users to select the app agent in Memory when it differs from the Settings agent", async () => {
+    const { context, request } = createHarness("main");
+    context.agents.state.agentsList = agentRoster(
+      { main: "Main", research: "Research" },
+      "main",
+      "per-sender",
+    );
+    Object.assign(context, {
+      agentSelection: {
+        intentRevision: 0,
+        state: { selectedId: "research", scopeId: "research" },
+        set: vi.fn(),
+        setScope: vi.fn(),
+        subscribe: () => () => undefined,
+      },
+    });
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.list") {
+        return {
+          models: [{ id: "embed-model", name: "Embed", provider: "openai", available: true }],
+          providerOutcomes: [{ provider: "openai", status: "ready" }],
+          providerPresentations: { openai: { providerName: "Studio Models" } },
+        };
+      }
+      if (method === "models.probe") {
+        return {
+          provider: "openai",
+          status: "unknown",
+          error: "Provider diagnostic.",
+          results: [{ label: "Configured credential", status: "unknown", check: "chat" }],
+        };
+      }
+      return originalRequest(method);
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    const mounted = mountSolid(
+      () =>
+        createComponent(ApplicationProvider, {
+          value: context,
+          get children() {
+            return createComponent(ModelProvidersPage, {
+              routeData: {
+                gateway: context.gateway,
+                gatewaySnapshot: context.gateway.snapshot,
+                client: context.gateway.snapshot.client,
+                agentId: "research",
+                selectionIntentRevision: 0,
+                firstRun: true,
+                data: createApiKeyProviderData(),
+              },
+            });
+          },
+        }),
+      { container: root },
+    );
+    try {
+      await context.runtimeConfig.ensureLoaded();
+      await waitForSolid(() =>
+        expect(root.querySelector('li.provider-row[data-provider-id="openai"]')).not.toBeNull(),
+      );
+      const row = await expandProvider(root, "openai");
+      const testAccess = Array.from(row.querySelectorAll("button")).find(
+        (button) => button.textContent === "Test access",
+      )!;
+      await waitForSolid(() => expect(testAccess.disabled).toBe(false));
+      testAccess.click();
+      await waitForSolid(() =>
+        expect(row.querySelector(".model-providers__probe-note")).not.toBeNull(),
+      );
+
+      expect(request).toHaveBeenCalledWith("models.probe", {
+        provider: "openai",
+        agentId: "research",
+      });
+      const note = row.querySelector(".model-providers__probe-note");
+      const link = note?.querySelector<HTMLAnchorElement>(
+        'a[data-app-route][href="/settings/memory"]',
+      );
+      expect(note?.textContent).toContain("This check tested chat access only.");
+      expect(note?.textContent).toContain(
+        "To check configured embeddings, select Research in Memory, then use Test on the Embeddings row when shown.",
+      );
+      expect(link?.textContent).toBe("Open Memory → Overview");
+    } finally {
+      mounted.unmount();
+      root.remove();
+    }
   });
 
   it("stops queued provider probes after switching away from and back to the selected agent", async () => {

@@ -102,6 +102,7 @@ export type AuthProbeResult = {
   source: "profile" | "env" | "models.json";
   mode?: string;
   status: AuthProbeStatus;
+  check?: "chat" | "embedding";
   reasonCode?: AuthProbeReasonCode;
   error?: string;
   latencyMs?: number;
@@ -120,7 +121,7 @@ type AuthProbeTarget = Pick<
 
 function buildProbeResult(
   target: AuthProbeTarget,
-  outcome: Pick<AuthProbeResult, "status" | "reasonCode" | "error" | "latencyMs">,
+  outcome: Pick<AuthProbeResult, "status" | "check" | "reasonCode" | "error" | "latencyMs">,
 ): AuthProbeResult {
   return {
     provider: target.provider,
@@ -848,6 +849,7 @@ export async function runAuthProbes(
             let isolatedAuthEnv: NodeJS.ProcessEnv | undefined;
             let isolatedProfileId: string | undefined;
             let latencyMs: number | undefined;
+            let check: AuthProbeResult["check"];
 
             const work = await createAuthProbeWork(probeAbortSignal);
             const buildResult = (
@@ -857,6 +859,7 @@ export async function runAuthProbes(
             ): AuthProbeResult =>
               buildProbeResult(target, {
                 status,
+                ...(check ? { check } : {}),
                 ...(error ? { error } : {}),
                 ...(reasonCode ? { reasonCode } : {}),
                 ...(latencyMs !== undefined ? { latencyMs } : {}),
@@ -907,6 +910,7 @@ export async function runAuthProbes(
                   model,
                 })
               ) {
+                check = "embedding";
                 const embedding = await work.run(() =>
                   runEmbeddingCheck({
                     config: probeConfig,
@@ -924,6 +928,7 @@ export async function runAuthProbes(
                   );
                 }
               } else {
+                check = "chat";
                 const { runIsolatedCompletion } =
                   await import("../../agents/isolated-completion.js");
                 const completionResult = await work.run(() =>
