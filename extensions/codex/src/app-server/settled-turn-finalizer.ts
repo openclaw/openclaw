@@ -158,7 +158,6 @@ export async function runCodexSettledTurnFinalization(
   );
   const expectedFingerprint = fingerprintCodexMirrorSourceMessage(mirroredAssistant);
   if (
-    !mirrorResult.assistantMirrorIdentitiesOwned.includes(mirrorIdentity) ||
     !persistedMessage ||
     persistedMessage.role !== "assistant" ||
     readCodexMirrorSourceFingerprint(persistedMessage) !== expectedFingerprint

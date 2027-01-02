@@ -4,6 +4,161 @@ import Testing
 @testable import OpenClaw
 
 struct ExecHostRequestEvaluatorTests {
+    @Test func `wrapper selectors must bind to the pinned invocation`() throws {
+        let pinned = ["/usr/bin/nice", "-n", "1", "/usr/bin/printf", "ok"]
+        let request = ExecHostRequest(command: pinned, requestedExecutables: [0: "nice"])
+        let validated = try ExecHostRequestEvaluator.validateRequest(request).get()
+        let entries = [ExecAllowlistEntry(pattern: "nice"), ExecAllowlistEntry(pattern: pinned[3])]
+        func resolve(_ command: [String], path: String) -> [ExecCommandResolution] {
+            ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: nil, env: ["PATH": path])
+        }
+        let positions = resolve(validated.approvalCommand, path: "/usr/bin")
+        #expect(validated.matchesExecution(positions))
+        #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: positions).count == 2)
+        #expect(ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolve(pinned, path: "/usr/bin")).isEmpty)
+
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try files.createSymbolicLink(atPath: root.appendingPathComponent("nice").path, withDestinationPath: pinned[0])
+        #expect(!validated.matchesExecution(resolve(validated.approvalCommand, path: root.path)))
+        let changed = ExecHostRequest(command: pinned, requestedExecutables: [0: "nice", 4: "other"])
+        let altered = try ExecHostRequestEvaluator.validateRequest(changed).get()
+        #expect(!altered.matchesExecution(resolve(altered.approvalCommand, path: "/usr/bin")))
+    }
+
+    @Test func `sandbox profile changes stop an approved launch`() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let file = root.appendingPathComponent("job.sb")
+        let marker = root.appendingPathComponent("started")
+        try "(version 1)(deny default)".write(to: file, atomically: true, encoding: .utf8)
+        let command = ["/usr/bin/sandbox-exec", "-f", "job.sb", "/usr/bin/touch", marker.path]
+        let cwd = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(root.path))
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: cwd.path, env: nil)
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(positions)
+        try "(version 1)(allow default)".write(to: file, atomically: false, encoding: .utf8)
+        let result = await ExecHostExecutor.runApprovedCommand(
+            authorization: .currentPolicy(evaluatedSecurity: .full, evaluatedAsk: .off, basis: nil),
+            command: command,
+            cwd: cwd,
+            env: [:],
+            timeout: 2,
+            executableSnapshots: snapshots,
+            profiles: positions.compactMap(\.sandboxProfile))
+        #expect(result.preflightError?.contains("sandbox profile changed") == true)
+        #expect(!files.fileExists(atPath: marker.path))
+    }
+
+    @Test(arguments: ["unchanged", "retarget", "edit", "replace"])
+    func `retained launcher preflight`(change: String) async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        defer { try? files.removeItem(at: root) }
+        let outer = root.appendingPathComponent("env")
+        let inner = root.appendingPathComponent("bin/env")
+        let marker = root.appendingPathComponent("started")
+        try files.createDirectory(at: inner.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createSymbolicLink(atPath: inner.path, withDestinationPath: "/usr/bin/env")
+        let script = "#!/bin/sh\n/usr/bin/touch started\nexec \"$@\"\n"
+        try script.write(to: outer, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: outer.path)
+        let command = [outer.path, "--", inner.path, "--", "/usr/bin/true"]
+        let env = ["PATH": "/usr/bin:/bin"]
+        let cwd = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(root.path))
+        let resolutions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: cwd.path, env: env)
+        let selected = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: resolutions))
+        let snapshots = ExecCommandResolution.captureApprovalExecutables(resolutions)
+        if change == "retarget" {
+            try files.removeItem(at: inner)
+            try files.createSymbolicLink(atPath: inner.path, withDestinationPath: "/usr/bin/true")
+        } else if change == "edit" {
+            let handle = try FileHandle(forWritingTo: outer)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data("exit 1\n".utf8))
+            try handle.close()
+        } else if change == "replace" {
+            try script.write(to: outer, atomically: true, encoding: .utf8)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: outer.path)
+        }
+        let result = await ExecHostExecutor.runApprovedCommand(
+            authorization: .currentPolicy(evaluatedSecurity: .full, evaluatedAsk: .off, basis: nil),
+            command: selected,
+            cwd: cwd,
+            env: env,
+            timeout: 2,
+            executableSnapshots: snapshots)
+        #expect(files.fileExists(atPath: marker.path) == (change == "unchanged"))
+        if change == "unchanged" {
+            #expect(result.preflightError == nil)
+        } else {
+            #expect(result.preflightError?.contains("approved executable changed") == true)
+        }
+    }
+
+    @Test(arguments: [
+        (ExecSecurity.full, ExecAsk.always, false),
+        (.allowlist, .always, true),
+        (.allowlist, .always, false),
+        (.allowlist, .onMiss, false),
+    ])
+    func `reviewed system env preserves protected children`(
+        security: ExecSecurity,
+        ask: ExecAsk,
+        saved: Bool) throws
+    {
+        let child = "/usr/sbin/sysctl"
+        let command = ["/usr/bin/env", child, "-n", "kern.ostype"]
+        let positions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: "/", env: nil)
+        let matches = ExecAllowlistMatcher.matchAll(
+            entries: saved ? [ExecAllowlistEntry(pattern: child)] : [],
+            resolutions: positions)
+        let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: positions))
+        let context = Self.makeContext(
+            security: security,
+            ask: ask,
+            askFallback: security,
+            allowlistSatisfied: matches.count == positions.count,
+            boundCommand: bound,
+            resolutions: positions)
+        let local = ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: nil)
+        let forwarded = ExecHostRequestEvaluator.evaluate(context: context, approvalDecision: .allowOnce)
+        let fallback = ExecHostRequestEvaluator.evaluate(
+            context: context, approvalDecision: nil, approvalSource: .askFallback)
+        guard case let .requiresPrompt(promptCheck) = local,
+              case let .allow(forwardedCheck) = forwarded
+        else {
+            Issue.record("Expected a local prompt and a forwarded one-time approval")
+            return
+        }
+        var checks = [promptCheck, forwardedCheck]
+        if security == .allowlist, !saved {
+            guard case let .deny(error) = fallback else {
+                Issue.record("A timeout cannot approve a missing child")
+                return
+            }
+            #expect(error.reason == "allowlist-miss")
+        } else if case let .allow(check) = fallback {
+            checks.append(check)
+        } else {
+            Issue.record("Expected a permitted timeout fallback")
+        }
+        for check in checks {
+            #expect(check == .protectedEnv)
+            let snapshots = ExecCommandResolution.captureApprovalExecutables(positions, check: check)
+            #expect(snapshots.map(\.path) == ["/usr/bin/env", child])
+        }
+    }
+
     @Test func `host policy rejects permanent approvals but permits one-time execution`() {
         let context = Self.makeContext(
             security: .allowlist,
@@ -485,12 +640,16 @@ struct ExecHostRequestEvaluatorTests {
             Issue.record("expected auto-review authorization")
         }
 
+        let command = ["/usr/bin/nice", "-n", "1", "/usr/bin/printf", "ok"]
         let durableContext = Self.makeContext(
             security: .allowlist,
             ask: .onMiss,
             allowlistSatisfied: false,
-            boundCommand: ["/usr/bin/printf", "ok"],
-            allowAlwaysPatterns: [ExecAllowAlwaysPattern(pattern: "/usr/bin/printf", argPattern: "^ok$")])
+            boundCommand: command,
+            resolutions: ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: "/", env: nil),
+            allowAlwaysPatterns: ExecCommandResolution.resolveAllowAlwaysPatterns(
+                command: command, cwd: "/", env: nil))
         let durable = ExecApprovalExecutionCommit.build(
             context: durableContext,
             effectiveSecurity: .allowlist,
@@ -501,7 +660,8 @@ struct ExecHostRequestEvaluatorTests {
         if case let .explicitAlways(security, policySnapshot, grants) = durable.authorization {
             #expect(security == .allowlist)
             #expect(policySnapshot == forwardedSnapshot)
-            #expect(grants.map(\.match.pattern) == ["/usr/bin/printf"])
+            #expect(grants.map(\.match.pattern) == ["/usr/bin/nice", "/usr/bin/printf"])
+            #expect(grants.map(\.resolvedPath) == ["/usr/bin/nice", "/usr/bin/printf"])
         } else {
             Issue.record("expected durable explicit authorization")
         }
@@ -553,6 +713,7 @@ struct ExecHostRequestEvaluatorTests {
         allowAlways: Bool = true,
         allowlistSatisfied: Bool,
         boundCommand: [String]? = nil,
+        resolutions: [ExecCommandResolution] = [],
         allowAlwaysPatterns: [ExecAllowAlwaysPattern] = []) -> ExecApprovalEvaluation
     {
         ExecApprovalEvaluation(
@@ -563,7 +724,7 @@ struct ExecHostRequestEvaluatorTests {
             askFallback: askFallback,
             env: [:],
             resolution: nil,
-            allowlistResolutions: [],
+            allowlistResolutions: resolutions,
             boundCommand: boundCommand,
             allowAlwaysPatterns: allowAlwaysPatterns,
             allowlistMatches: [],

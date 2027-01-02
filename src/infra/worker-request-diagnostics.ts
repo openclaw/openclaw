@@ -13,6 +13,7 @@ import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
 import type {
   DiagnosticWorkerRequestFields,
   PostgresStatementBatch,
+  PostgresWorkerTiming,
 } from "./diagnostic-process-types.js";
 import {
   getActiveDiagnosticTraceContext,
@@ -43,6 +44,7 @@ export type WorkerRequestObservation = {
   failed?: true;
   postgresTrace?: PostgresTrace;
   postgresStatements?: PostgresStatementBatch;
+  postgresTiming?: PostgresWorkerTiming;
   requestClass?: string;
   threadId?: number;
   startedAt?: number;
@@ -163,7 +165,11 @@ export function trackWorkerRequest(
     } satisfies DiagnosticWorkerRequestFields;
     const workerDatabase =
       phase === "completed" && durationMs !== undefined && trace && observation.databaseEngine
-        ? { engine: observation.databaseEngine, failed: observation.failed }
+        ? {
+            engine: observation.databaseEngine,
+            failed: observation.failed,
+            postgresTiming: observation.postgresTiming,
+          }
         : undefined;
     const postgres =
       phase === "completed" &&

@@ -5,7 +5,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
-import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
+import { ChatTranscriptHost } from "./chat-transcript-host.ts";
 
 it("seeds the native observer's zero-area, edge-touching, and horizontal clipping answers", async () => {
   const cases = [
@@ -16,7 +16,7 @@ it("seeds the native observer's zero-area, edge-touching, and horizontal clippin
     { id: "clipped", left: 1200.75, top: 100, width: 20, height: 20, visible: false },
     { id: "partial", left: 1200.25, top: 150, width: 20, height: 20, visible: true },
   ];
-  const session = new ChatSessionVirtualizerHost(() => {});
+  const session = new ChatTranscriptHost(() => {});
   const positions = {
     markers: cases.map(({ id }) => ({ id, anchorId: id, role: "user" as const, message: {} })),
     markerIdsByMessageId: new Map(cases.map(({ id }) => [id, id])),
@@ -60,9 +60,7 @@ it("seeds the native observer's zero-area, edge-touching, and horizontal clippin
   });
   flush();
   await Promise.resolve();
-  const commit = session.messageElements.prepareInitialLayout();
-  expect(commit).toBeTypeOf("function");
-  commit!();
+  session.messageElements.applyInitialLayout();
   const seeded = [
     ...view.container.querySelectorAll<HTMLElement>("[data-position-marker-id][data-visible]"),
   ].map((marker) => marker.dataset.positionMarkerId);
@@ -91,7 +89,7 @@ it("seeds the native observer's zero-area, edge-touching, and horizontal clippin
 });
 
 it("reveals the transcript when its rail mounts during a pending session update", async () => {
-  const session = new ChatSessionVirtualizerHost(() => {});
+  const session = new ChatTranscriptHost(() => {});
   const details = Promise.withResolvers<string>();
   const [messageId, setMessageId] = createSignal("first");
   const [revealed, setRevealed] = createSignal(false);

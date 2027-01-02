@@ -1,9 +1,10 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayRequestDefinitiveFailure
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
-import kotlinx.serialization.json.Json
+import ai.openclaw.app.i18n.verbatimText
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import java.time.Instant
 
 data class GatewayCronRunSummary(
   val ts: Long,
@@ -22,7 +24,17 @@ data class GatewayCronRunSummary(
   val deliveryStatus: String?,
   val sessionKey: String?,
   val model: String?,
-)
+  val runAtMs: Long? = null,
+  val deliveryChannel: String? = null,
+  val deliveryError: String? = null,
+  val fileProblem: Boolean = false,
+) {
+  val startedAtMs: Long
+    get() = runAtMs ?: ts
+}
+
+internal val GatewayCronRunSummary.key: String
+  get() = runId ?: "$ts"
 
 sealed interface GatewayCronRunHistoryState {
   data object Idle : GatewayCronRunHistoryState
@@ -34,15 +46,63 @@ sealed interface GatewayCronRunHistoryState {
   data class Loaded(
     val id: String,
     val runs: List<GatewayCronRunSummary>,
-  ) : GatewayCronRunHistoryState
+    val nextOffset: Int? = null,
+    val refreshing: Boolean = false,
+    val refreshFailed: Boolean = false,
+    val loadingOlder: Boolean = false,
+    val olderFailed: Boolean = false,
+  ) : GatewayCronRunHistoryState {
+    val busy: Boolean
+      get() = refreshing || loadingOlder
+  }
 
   data class Error(
     val id: String,
-    val message: String,
   ) : GatewayCronRunHistoryState
 }
 
+internal data class GatewayCronRunPage(
+  val runs: List<GatewayCronRunSummary>,
+  val nextOffset: Int?,
+)
+
+internal fun GatewayCronRunHistoryState.loading(
+  jobId: String,
+  older: Boolean = false,
+): GatewayCronRunHistoryState =
+  (this as? GatewayCronRunHistoryState.Loaded)
+    ?.takeIf { it.id == jobId }
+    ?.copy(refreshing = !older, loadingOlder = older, refreshFailed = false, olderFailed = false)
+    ?: GatewayCronRunHistoryState.Loading(jobId)
+
+internal fun GatewayCronRunHistoryState.failed(
+  jobId: String,
+  older: Boolean = false,
+): GatewayCronRunHistoryState =
+  (this as? GatewayCronRunHistoryState.Loaded)
+    ?.takeIf { it.id == jobId }
+    ?.copy(refreshing = false, loadingOlder = false, refreshFailed = !older, olderFailed = older)
+    ?: GatewayCronRunHistoryState.Error(jobId)
+
+internal fun GatewayCronRunHistoryState.withPage(
+  jobId: String,
+  page: GatewayCronRunPage,
+  older: Boolean = false,
+): GatewayCronRunHistoryState {
+  val current = (this as? GatewayCronRunHistoryState.Loaded)?.takeIf { it.id == jobId }
+  if (older && current != null) {
+    val runs = (current.runs + page.runs).distinctBy { it.key }
+    return GatewayCronRunHistoryState.Loaded(jobId, runs, page.nextOffset)
+  }
+  val known = page.runs.mapTo(mutableSetOf()) { it.key }
+  val overlap = current?.runs?.any { it.key in known } == true
+  if (current == null || !overlap) return GatewayCronRunHistoryState.Loaded(jobId, page.runs, page.nextOffset)
+  val runs = page.runs + current.runs.filterNot { it.key in known }
+  return GatewayCronRunHistoryState.Loaded(jobId, runs, if (current.nextOffset == null) null else runs.size)
+}
+
 enum class GatewayCronAction {
+  Create,
   Run,
   Enable,
   Disable,
@@ -69,6 +129,8 @@ sealed interface GatewayCronActionState {
     val message: NativeText,
     val kind: GatewayCronNoticeKind,
     val deleted: Boolean = false,
+    val runNotStarted: Boolean = false,
+    val action: GatewayCronAction? = null,
   ) : GatewayCronActionState
 }
 
@@ -149,12 +211,13 @@ internal fun nextCronJobsPageOffset(
 
 sealed interface GatewayCronScheduleEdit {
   data class At(
-    val at: String,
+    val clock: CronClock,
   ) : GatewayCronScheduleEdit
 
   data class Every(
-    val everyMs: String,
-    val anchorMs: String,
+    val amount: String,
+    val unit: CronIntervalUnit,
+    val anchor: CronClock,
   ) : GatewayCronScheduleEdit
 
   data class Cron(
@@ -181,7 +244,8 @@ sealed interface GatewayCronPayloadEdit {
   ) : GatewayCronPayloadEdit
 
   data class Command(
-    val argvJson: String,
+    val executable: String,
+    val arguments: List<String>,
     val cwd: String,
   ) : GatewayCronPayloadEdit
 
@@ -205,74 +269,6 @@ data class GatewayCronJobEdit(
       schedule = value,
       deleteAfterRun = deleteAfterRun && value is GatewayCronScheduleEdit.At,
     )
-}
-
-internal data class CronEditorDraftState(
-  val baseline: GatewayCronJobEdit,
-  val edit: GatewayCronJobEdit,
-  val savePending: Boolean = false,
-  val saveSucceeded: Boolean = false,
-  val hasIncomingConflict: Boolean = false,
-) {
-  val isDirty: Boolean
-    get() = edit != baseline
-
-  val requiresResolution: Boolean
-    get() = isDirty || hasIncomingConflict
-
-  fun withEdit(value: GatewayCronJobEdit): CronEditorDraftState = copy(edit = value)
-
-  fun saveStarted(): CronEditorDraftState = copy(savePending = true, saveSucceeded = false)
-
-  fun saveAborted(): CronEditorDraftState = copy(savePending = false, saveSucceeded = false)
-
-  fun observeSaveNotice(kind: GatewayCronNoticeKind): CronEditorDraftState {
-    if (!savePending) return this
-    return if (kind == GatewayCronNoticeKind.Success) {
-      copy(saveSucceeded = true)
-    } else {
-      copy(savePending = false, saveSucceeded = false)
-    }
-  }
-
-  fun observeJob(job: GatewayCronJobDetail): CronEditorDraftState {
-    val incoming = job.toCronJobEdit()
-    if (incoming != edit) {
-      if (incoming == baseline) return copy(hasIncomingConflict = false)
-      if (isDirty && !saveSucceeded) return copy(hasIncomingConflict = true)
-    }
-    return CronEditorDraftState(
-      baseline = incoming,
-      edit = incoming,
-    )
-  }
-
-  companion object {
-    fun from(job: GatewayCronJobDetail): CronEditorDraftState {
-      val edit = job.toCronJobEdit()
-      return CronEditorDraftState(
-        baseline = edit,
-        edit = edit,
-      )
-    }
-  }
-}
-
-internal fun CronEditorDraftState.reconcileRestoredAction(
-  isConnected: Boolean,
-  jobId: String,
-  actionState: GatewayCronActionState,
-): CronEditorDraftState {
-  if (!savePending) return this
-  // Activity recreation retains the runtime action; process death does not.
-  // Preserve pending only when the restored runtime still owns this Save.
-  val retainedSaveState =
-    when (actionState) {
-      is GatewayCronActionState.Running -> actionState.id == jobId && actionState.action == GatewayCronAction.Save
-      is GatewayCronActionState.Notice -> actionState.id == jobId
-      GatewayCronActionState.Idle -> false
-    }
-  return if (isConnected && retainedSaveState) this else saveAborted()
 }
 
 internal enum class GatewayCronRunSkipReason(
@@ -304,21 +300,70 @@ internal fun cronRunShouldRefresh(outcome: GatewayCronRunOutcome): Boolean =
     GatewayCronRunOutcome.Rejected -> false
   }
 
-internal fun cronRunCompletionNotice(
-  jobId: String,
-  status: String?,
-): GatewayCronActionState.Notice {
-  val (message, kind) =
-    when (status) {
-      "ok" -> nativeText("Automation run finished.") to GatewayCronNoticeKind.Success
-      "skipped" -> nativeText("Automation run skipped.") to GatewayCronNoticeKind.Warning
-      "error" -> nativeText("Automation run failed.") to GatewayCronNoticeKind.Error
-      else -> nativeText("Automation run finished with an unknown status.") to GatewayCronNoticeKind.Warning
-    }
-  return GatewayCronActionState.Notice(id = jobId, message = message, kind = kind)
-}
+internal fun isCronJobRevisionConflict(error: Throwable): Boolean = (error as? GatewayRequestRejected)?.gatewayError?.details?.code == "CRON_JOB_CHANGED"
 
-internal fun isCronJobRevisionConflict(error: ErrorShape): Boolean = error.details?.code == "CRON_JOB_CHANGED"
+internal fun cronActionFailureNotice(
+  jobId: String,
+  action: GatewayCronAction,
+  error: Throwable,
+): GatewayCronActionState.Notice =
+  when {
+    isCronJobRevisionConflict(error) -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("This automation changed on the gateway. Review the latest version and try again."),
+        kind = GatewayCronNoticeKind.Warning,
+      )
+    }
+
+    action == GatewayCronAction.Save &&
+      error is GatewayRequestRejected &&
+      error.gatewayError.code == "INVALID_REQUEST" &&
+      error.gatewayError.message.contains("CronPattern:") -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Check the schedule expression and try again."),
+        kind = GatewayCronNoticeKind.Error,
+      )
+    }
+
+    action == GatewayCronAction.Run && error is GatewayRequestDefinitiveFailure -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Manual run didn’t start."),
+        kind = GatewayCronNoticeKind.Warning,
+        runNotStarted = true,
+      )
+    }
+
+    action == GatewayCronAction.Create && error !is GatewayRequestDefinitiveFailure -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Couldn’t confirm the automation was created. Tap Create to try again. It won’t be added twice."),
+        kind = GatewayCronNoticeKind.Warning,
+      )
+    }
+
+    action == GatewayCronAction.Run -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Couldn’t confirm the run. Check recent runs before trying again."),
+        kind = GatewayCronNoticeKind.Warning,
+      )
+    }
+
+    else -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message =
+          error.message
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::verbatimText) ?: nativeText("Cron action failed."),
+        kind = GatewayCronNoticeKind.Error,
+      )
+    }
+  }
 
 internal fun GatewayCronJobDetail.toCronJobEdit(): GatewayCronJobEdit =
   GatewayCronJobEdit(
@@ -330,14 +375,16 @@ internal fun GatewayCronJobDetail.toCronJobEdit(): GatewayCronJobEdit =
     schedule =
       when (scheduleKind) {
         "at" -> {
-          GatewayCronScheduleEdit.At(at = scheduleAt.orEmpty())
+          GatewayCronScheduleEdit.At(
+            CronClock.from(
+              sourceMs = scheduleAt?.let { at -> runCatching { Instant.parse(at).toEpochMilli() }.getOrNull() },
+              fallbackMs = nextRunAtMs ?: createdAtMs,
+            ),
+          )
         }
 
         "every" -> {
-          GatewayCronScheduleEdit.Every(
-            everyMs = scheduleEveryMs?.toString().orEmpty(),
-            anchorMs = scheduleAnchorMs?.toString().orEmpty(),
-          )
+          cronIntervalEdit(scheduleEveryMs, CronClock.from(scheduleAnchorMs, fallbackMs = createdAtMs))
         }
 
         "cron" -> {
@@ -377,7 +424,8 @@ internal fun GatewayCronJobDetail.toCronJobEdit(): GatewayCronJobEdit =
 
         "command" -> {
           GatewayCronPayloadEdit.Command(
-            argvJson = JsonArray(payloadCommandArgv.orEmpty().map(::JsonPrimitive)).toString(),
+            executable = payloadCommandArgv?.firstOrNull().orEmpty(),
+            arguments = payloadCommandArgv.orEmpty().drop(1),
             cwd = payloadCommandCwd.orEmpty(),
           )
         }
@@ -464,20 +512,42 @@ internal fun parseGatewayCronRunOutcome(root: JsonObject?): GatewayCronRunOutcom
   return GatewayCronRunOutcome.Skipped(reason)
 }
 
+internal fun parseGatewayCronRunPage(root: JsonObject?): GatewayCronRunPage =
+  GatewayCronRunPage(
+    runs = parseGatewayCronRunHistory(root?.get("entries") as? JsonArray),
+    nextOffset = root.long("nextOffset")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),
+  )
+
+private val cronFileTools = setOf("read", "write", "edit", "apply_patch")
+private val cronFileErrorPattern = Regex("\\b(ENOENT|EACCES|EISDIR|ENOTDIR|no such file|workspace file)\\b", RegexOption.IGNORE_CASE)
+
 internal fun parseGatewayCronRunHistory(entries: JsonArray?): List<GatewayCronRunSummary> =
   entries
     .mapObjects { value ->
       val ts = value.long("ts") ?: return@mapObjects null
+      val status = value.nonBlankString("status")
+      val error = value.nonBlankString("error")
+      val diagnostics = value["diagnostics"].asObjectOrNull()
+      val delivery = value["delivery"].asObjectOrNull()
+      val target = delivery?.get("resolved").asObjectOrNull() ?: delivery?.get("intended").asObjectOrNull()
+      val failedTool =
+        (diagnostics?.get("entries") as? JsonArray)
+          .mapObjects { entry -> entry.nonBlankString("toolName")?.takeIf { entry.nonBlankString("severity") == "error" } }
+          .firstOrNull()
       GatewayCronRunSummary(
         ts = ts,
         runId = value.nonBlankString("runId"),
-        status = value.nonBlankString("status"),
+        status = status,
         summary = value.nonBlankString("summary"),
-        error = value.nonBlankString("error"),
+        error = error ?: diagnostics.nonBlankString("summary")?.takeIf { status != "ok" },
         durationMs = value.long("durationMs"),
         deliveryStatus = value.nonBlankString("deliveryStatus"),
         sessionKey = value.nonBlankString("sessionKey"),
         model = value.nonBlankString("model"),
+        runAtMs = value.long("runAtMs"),
+        deliveryChannel = if (target.nonBlankString("source") == "last") "last" else target.nonBlankString("channel"),
+        deliveryError = value.nonBlankString("deliveryError"),
+        fileProblem = error != null && (failedTool in cronFileTools || cronFileErrorPattern.containsMatchIn(error)),
       )
     }
 
@@ -502,18 +572,20 @@ private fun buildCronSchedulePatch(
   when (edit) {
     is GatewayCronScheduleEdit.At -> {
       require(original.scheduleKind == "at") { "Changing schedule type is not supported here." }
-      val at = edit.at.trim()
-      require(at.isNotEmpty()) { "One-time automations need an ISO time." }
-      cronPatchIfChanged("at", at != original.scheduleAt) {
-        put("at", JsonPrimitive(at))
+      cronPatchIfChanged("at", edit.clock.edited) {
+        put("at", JsonPrimitive(Instant.ofEpochMilli(requireNotNull(edit.clock.instantMs()) { "Choose a valid local time." }).toString()))
       }
     }
 
     is GatewayCronScheduleEdit.Every -> {
       require(original.scheduleKind == "every") { "Changing schedule type is not supported here." }
-      val everyMs = edit.everyMs.trim().toLongOrNull()
-      require(everyMs != null && everyMs > 0L) { "Interval must be a positive number of milliseconds." }
-      val anchorMs = parseOptionalNonNegativeLong(edit.anchorMs, "Anchor")
+      val everyMs = requireNotNull(edit.everyMs) { "Choose a valid interval." }
+      val anchorMs =
+        if (edit.anchor.edited) {
+          requireNotNull(edit.anchor.instantMs()) { "Choose a valid local time." }
+        } else {
+          original.scheduleAnchorMs
+        }
       cronPatchIfChanged("every", everyMs != original.scheduleEveryMs || anchorMs != original.scheduleAnchorMs) {
         put("everyMs", JsonPrimitive(everyMs))
         anchorMs?.let { put("anchorMs", JsonPrimitive(it)) }
@@ -588,7 +660,8 @@ private fun buildCronPayloadPatch(
 
     is GatewayCronPayloadEdit.Command -> {
       require(original.payloadKind == "command") { "Changing payload type is not supported here." }
-      val argv = parseCommandArgv(edit.argvJson)
+      require(edit.executable.isNotBlank()) { "Command needs an executable." }
+      val argv = listOf(edit.executable) + edit.arguments.filter { it.isNotEmpty() }
       val cwd = edit.cwd.trim().ifEmpty { null }
       if (cwd == null && original.payloadCommandCwd != null) {
         error("The gateway does not support clearing a command working directory.")
@@ -608,20 +681,6 @@ private fun buildCronPayloadPatch(
       null
     }
   }
-
-private fun parseCommandArgv(raw: String): List<String> {
-  val value =
-    runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonArray
-      ?: error("Command argv must be a JSON array.")
-  val argv =
-    value.map { item ->
-      val primitive = item as? JsonPrimitive
-      primitive?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
-        ?: error("Command argv entries must be non-empty strings.")
-    }
-  require(argv.isNotEmpty()) { "Command argv must contain at least one entry." }
-  return argv
-}
 
 private fun parseOptionalNonNegativeLong(
   raw: String,

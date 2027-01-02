@@ -21,7 +21,7 @@ class SessionChip extends WidgetType {
     const doc = view.dom.ownerDocument;
     const chip = doc.createElement("span");
     stampSessionTitleLabel(chip, doc.createElement("span"), this.title);
-    chip.classList.add("markdown-session-link");
+    chip.classList.add("markdown-session-link", "chat-composer-link");
     chip.title = this.title;
     return chip;
   }

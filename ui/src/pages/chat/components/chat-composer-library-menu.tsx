@@ -7,7 +7,6 @@ import type { ComposerLibraryProps } from "../composer-library-session.ts";
 import {
   menuChevron,
   menuDivider,
-  renderBackRow,
   renderCapabilityMenuState,
   skillIcon,
 } from "./chat-composer-menu-rows.tsx";
@@ -46,11 +45,7 @@ export function composerLibraryMenuItems(
   if (skillId) {
     const pin = session?.selections.find((entry) => entry.skillId === skillId);
     const current = library.result?.entries.find((entry) => entry.skillId === skillId);
-    const entries: LibraryMenuEntry[] = [
-      renderBackRow(pin?.slug ?? t("chat.composer.menu.skills")),
-      menuDivider("library-header-divider"),
-      ...libraryStatus(library),
-    ];
+    const entries = libraryStatus(library);
     if (!pin) {
       return entries;
     }
@@ -139,14 +134,10 @@ export function composerLibraryMenuItems(
 export function composerLibraryAddItems(
   library: ComposerLibraryProps | undefined,
 ): LibraryMenuEntry[] {
-  const entries: LibraryMenuEntry[] = [
-    renderBackRow(t("chat.composer.menu.addFromLibraries")),
-    menuDivider("library-add-header"),
-  ];
   if (!library) {
-    return entries;
+    return [];
   }
-  entries.push(...libraryStatus(library));
+  const entries = libraryStatus(library);
   const session = library.result?.session;
   const selected = new Set(session?.selections.map((pin) => pin.skillId));
   const attachable = session?.attachable ?? [];

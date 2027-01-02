@@ -40,7 +40,13 @@ internal data class ProviderAuthState(
   val errorText: NativeText? = null,
   val noticeText: NativeText? = null,
   val apiKeySaveRevision: Long = 0L,
+  val removedProfileId: String? = null,
+  val probe: ProviderProbe? = null,
+  val expired: Boolean = false,
 ) {
+  val signInComplete: Boolean
+    get() = wizard?.get("status")?.jsonPrimitive?.contentOrNull == "done" && wizard["done"]?.jsonPrimitive?.booleanOrNull == true
+
   val signInActive: Boolean get() = activeAuthChoice != null
 
   val apiKeyProviders: List<String>
@@ -59,6 +65,11 @@ internal data class ProviderAuthState(
         .map { it.jsonObject }
         .distinctBy { it.getValue("id").jsonPrimitive.content }
 }
+
+internal data class ProviderProbe(
+  val provider: String,
+  val status: String,
+)
 
 /** One agent on one physical connection. Replace and close this owner when either changes. */
 internal class ProviderAuthController(
@@ -99,11 +110,15 @@ internal class ProviderAuthController(
 
   fun start(authChoice: String) {
     if (closed || state.value.busy || state.value.cancelling || sessionId != null) return
+    if (state.value.authStatus == null) {
+      runRequest(null, then = { if (state.value.authStatus != null) start(authChoice) }) { readAuthStatus() }
+      return
+    }
     if (state.value.loginOptions.none { it.getValue("id").jsonPrimitive.content == authChoice }) return
     val id = UUID.randomUUID().toString()
     sessionId = id
     cancelRequested = false
-    publish { it.copy(wizard = null, activeAuthChoice = authChoice, noticeText = null) }
+    publish { it.copy(wizard = null, activeAuthChoice = authChoice, noticeText = null, expired = false) }
     runRequest(id) {
       val started =
         try {
@@ -135,7 +150,7 @@ internal class ProviderAuthController(
   ) {
     if (closed || state.value.busy || state.value.cancelling || sessionId != null || provider !in state.value.apiKeyProviders) return
     publish { it.copy(noticeText = null) }
-    runRequest(null) {
+    runRequest(null, rejected = nativeText("Key not accepted")) {
       val result =
         request(
           GatewayMethod.ModelsAuthSetApiKey.rawValue,
@@ -160,6 +175,49 @@ internal class ProviderAuthController(
         )
       }
       refreshPublishedAuthStatus()
+    }
+  }
+
+  val usable: Boolean get() = !closed && isCurrent() && lease.isCurrent()
+
+  fun removeSignIn(
+    provider: String,
+    profileId: String,
+  ) {
+    if (closed || state.value.busy || state.value.cancelling || sessionId != null) return
+    runRequest(null) {
+      val result =
+        request(
+          GatewayMethod.ModelsAuthLogout.rawValue,
+          buildJsonObject {
+            put("provider", provider)
+            put("profileIds", JsonArray(listOf(JsonPrimitive(profileId))))
+            put("agentId", agentId)
+          },
+        )
+      if ((result["removedProfiles"] as? JsonArray).orEmpty().none { (it as? JsonPrimitive)?.contentOrNull == profileId }) {
+        publish { it.copy(errorText = nativeText("Couldn’t remove this sign-in")) }
+        return@runRequest
+      }
+      publish { it.copy(removedProfileId = profileId) }
+      refreshPublishedAuthStatus()
+    }
+  }
+
+  fun checkConnection(provider: String) {
+    if (closed || state.value.busy || state.value.cancelling || sessionId != null) return
+    publish { it.copy(probe = null) }
+    runRequest(null) {
+      val result =
+        request(
+          GatewayMethod.ModelsProbe.rawValue,
+          buildJsonObject {
+            put("provider", provider)
+            put("agentId", agentId)
+          },
+        )
+      val checked = (result["results"] as? JsonArray).orEmpty().isNotEmpty()
+      publish { it.copy(probe = ProviderProbe(provider, if (checked) result["status"]?.jsonPrimitive?.contentOrNull ?: "unknown" else "no_account")) }
     }
   }
 
@@ -239,6 +297,8 @@ internal class ProviderAuthController(
 
   private fun runRequest(
     id: String?,
+    rejected: NativeText? = null,
+    then: () -> Unit = {},
     block: suspend () -> Unit,
   ) {
     publish { it.copy(busy = true, errorText = null) }
@@ -247,15 +307,20 @@ internal class ProviderAuthController(
         block()
       } catch (err: Exception) {
         if (err is CancellationException) throw err
-        if (err is GatewayRequestRejected && err.gatewayError.details?.code == "WIZARD_NOT_FOUND" && sessionId != id) return@launch
+        if (err is GatewayRequestRejected && err.gatewayError.details?.code == "WIZARD_NOT_FOUND") {
+          if (id == null || sessionId != id) return@launch
+          sessionId = null
+          publish { it.copy(wizard = null, activeAuthChoice = null, expired = !cancelRequested) }
+          return@launch
+        }
         if (sessionId == id || sessionId == null) {
-          publish {
-            it.copy(errorText = nativeText("Could not complete the sign-in request. Check the connection and try again."))
-          }
+          val message = rejected?.takeIf { err is GatewayRequestRejected } ?: nativeText("Could not complete the sign-in request. Check the connection and try again.")
+          publish { it.copy(errorText = message) }
         }
       } finally {
         if (sessionId == id || sessionId == null) publish { it.copy(busy = false) }
       }
+      then()
     }
   }
 
@@ -288,6 +353,7 @@ internal class ProviderAuthController(
         wizard = result,
         activeAuthChoice = null,
         errorText = resultError(result),
+        expired = result["status"]?.jsonPrimitive?.contentOrNull == "cancelled" && !cancelRequested,
         noticeText = if (result["status"]?.jsonPrimitive?.content == "done") null else it.noticeText,
       )
     }

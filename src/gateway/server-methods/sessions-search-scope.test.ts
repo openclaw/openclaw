@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
 import { createSessionsSearchTool } from "../../agents/tools/sessions-search-tool.js";
@@ -10,6 +11,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  forkSessionEntryFromParentTarget,
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
   replaceSessionEntry,
@@ -23,7 +25,6 @@ import {
   addSessionMember,
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.js";
-import { readSessionTranscriptIndexStatus } from "../../config/sessions/session-transcript-projection-writer.js";
 import * as transcriptSearch from "../../config/sessions/session-transcript-search.js";
 import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
@@ -686,11 +687,6 @@ test("scope search reaches beyond 200 sessions and four agents with bounded matc
       displayName: undefined,
       updatedAt: 1,
     });
-    await Promise.all(
-      agents.map((agentId) =>
-        expect(readSessionTranscriptIndexStatus({ agentId })).resolves.toBe(false),
-      ),
-    );
     const context = requestContext(cfg);
     await initializeSessionReadContext(context);
     const projection = expectDefined(getSessionRowProjection(context), "search projection");
@@ -716,6 +712,77 @@ test("scope search reaches beyond 200 sessions and four agents with bounded matc
     expect(result.payload?.sessions).toHaveLength(1);
     expect(result.payload).not.toHaveProperty("indexing");
     expect(result.payload).not.toHaveProperty("truncated");
+  });
+});
+
+test("a new search stops only the older one from the same window and scope", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("search-window@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const key = await seed("main", "chat", owner, "needle needles");
+    const started: string[] = [];
+    const release = createDeferred();
+    const searchTranscripts = transcriptSearch.searchSessionTranscripts;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+      started.push(args[0].query);
+      await release.promise;
+      return searchTranscripts(...args);
+    });
+    const from = (connId: string, params: Record<string, unknown>) =>
+      search(context, { ...identifiedClient(owner), connId }, params);
+    const scope = paletteScope;
+    const recall = { requesterAgentId: "main", requesterSessionKey: key };
+    const outdated = from("one", { query: "needle", scope });
+    const kept = [
+      from("one", { query: "needle", scope: { ...scope, agentId: "main" } }),
+      from("two", { query: "needle", scope }),
+      from("one", { query: "needle", recall }),
+    ];
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    const reordered = Object.fromEntries(Object.entries(scope).toReversed());
+    kept.push(from("one", { query: "needles", scope: reordered }));
+    await vi.waitFor(() => expect(started).toHaveLength(5));
+    release.resolve();
+    expect((await outdated).ok).toBe(false);
+    for (const response of await Promise.all(kept)) {
+      expect(response.ok, response.error?.message).toBe(true);
+      expect(response.payload?.results.map((hit) => hit.sessionKey)).toEqual([key]);
+    }
+  });
+});
+
+test("a new search also stops a repeated older search that is still running", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("search-repeat@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    await seed("main", "chat", owner, "needle needles");
+    const signals: Array<AbortSignal | undefined> = [];
+    const release = createDeferred();
+    const searchTranscripts = transcriptSearch.searchSessionTranscripts;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementation(async (...args) => {
+      signals.push(args[4]);
+      if (signals.length === 2) {
+        await release.promise;
+      }
+      return searchTranscripts(...args);
+    });
+    const run = (query: string) =>
+      search(
+        context,
+        { ...identifiedClient(owner), connId: "one" },
+        { query, scope: paletteScope },
+      );
+    const repeated = [run("needle"), run("needle")];
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    expect((await Promise.race(repeated)).ok).toBe(true);
+    const newest = run("needles");
+    await vi.waitFor(() => expect(signals).toHaveLength(3));
+    expect(signals[1]?.aborted).toBe(true);
+    release.resolve();
+    expect((await Promise.all(repeated)).filter((response) => !response.ok)).toHaveLength(1);
+    expect((await newest).ok).toBe(true);
   });
 });
 
@@ -869,6 +936,77 @@ test("scope search preserves physical shared-store ownership, agent filters, and
       ok: true,
       payload: { results: [{ sessionKey: key }], sessions: [{ key }] },
     });
+  });
+});
+
+test("names the forks that share a match and hides the ones the viewer cannot open", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("fork-search@example.test").id;
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      session: { transcriptStorage: "v2" },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const parentKey = await seed("main", "original", owner, "needle in shared history");
+    const fork = async (name: string, creator: string, visibility: "shared" | "draft") => {
+      const sessionKey = "agent:main:" + name;
+      const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      const result = await forkSessionEntryFromParentTarget({
+        agentId: "main",
+        storePath,
+        parentTarget: { canonicalKey: parentKey, storeKeys: [parentKey] },
+        sessionTarget: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        fallbackEntry: { sessionId: "", updatedAt: Date.now() },
+      });
+      expect.assert(result.status === "forked");
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          displayName: name,
+          visibility,
+          createdActor: { type: "human", source: "profile", id: creator },
+        },
+      );
+      return { sessionKey, sessionId: result.fork.sessionId };
+    };
+    const visible = await fork("visible-fork", owner, "shared");
+    await fork("private-fork", "someone-else", "draft");
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      limit: 25,
+      scope: { agentId: "main" },
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload?.results).toHaveLength(1);
+    const [hit] = result.payload!.results;
+    const shown = [hit!, ...(hit!.otherForks ?? [])].map(({ sessionKey }) => sessionKey);
+    expect(shown.toSorted()).toEqual([parentKey, visible.sessionKey].toSorted());
+    expect(result.payload?.sessions?.map((row) => [row.key, row.displayName]).toSorted()).toEqual([
+      [parentKey, "original"],
+      [visible.sessionKey, "visible-fork"],
+    ]);
+    expect(JSON.stringify(result.payload)).not.toContain("private-fork");
+
+    const read = transcriptSearch.searchSessionTranscripts;
+    vi.spyOn(transcriptSearch, "searchSessionTranscripts").mockImplementationOnce(
+      async (...args) => {
+        const page = await read(...args);
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: visible.sessionKey },
+          { archivedAt: Date.now() },
+        );
+        return page;
+      },
+    );
+    const refreshed = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      limit: 25,
+      scope: { agentId: "main" },
+    });
+    expect(refreshed.ok, refreshed.error?.message).toBe(true);
+    expect(refreshed.payload?.results.map((row) => [row.sessionKey, row.otherForks])).toEqual([
+      [parentKey, undefined],
+    ]);
   });
 });
 

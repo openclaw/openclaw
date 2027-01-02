@@ -73,3 +73,45 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
   expect(mocks.archive).toHaveBeenCalledTimes(1);
   expect(mocks.diet).not.toHaveBeenCalled();
 });
+
+it("skips unused-archive baseline notes for internal session-effects turns while keeping sandboxed turns observed", async () => {
+  mocks.note.mockClear();
+  mocks.archive.mockResolvedValue([]);
+  const runtime = createPluginRuntimeMock();
+  vi.spyOn(runtime.config, "current").mockReturnValue({
+    plugins: { entries: { "skill-workshop": { config: { autonomous: { mode: "auto" } } } } },
+  });
+  setWorkshopRuntime(runtime);
+  const on = vi.fn<Api["on"]>();
+  const registerService = vi.fn<Api["registerService"]>();
+  const api = createTestPluginApi({ id: "skill-workshop", runtime, on, registerService });
+  registerSkillWorkshopReview(api);
+  const agentEnd = on.mock.calls.find(([name]) => name === "agent_end")?.[1] as Hook | undefined;
+
+  await agentEnd?.(
+    {},
+    {
+      agentId: "main",
+      sessionKey: "agent:main:internal-session-effects:skill-workshop-review_1",
+    },
+  );
+  expect(mocks.note).not.toHaveBeenCalled();
+
+  await agentEnd?.(
+    {},
+    {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:worker-1",
+      sandboxed: true,
+    },
+  );
+  await agentEnd?.(
+    {},
+    {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      agentHarnessId: "codex",
+    },
+  );
+  expect(mocks.note).toHaveBeenCalledTimes(2);
+});

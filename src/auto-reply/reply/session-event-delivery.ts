@@ -10,7 +10,12 @@ import {
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
-import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
+import { endsResultRetries } from "./result-retry-policy.js";
+import type {
+  SessionEventOptions,
+  SessionEventOutcome,
+  SessionEventTarget,
+} from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
 type RouteReplyParams = Parameters<typeof import("./route-reply.js").routeReply>[0];
@@ -66,7 +71,9 @@ export function createSessionEventReplyDelivery(params: {
   prepareCurrent: () => Promise<void>;
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
-  sourceReplyDelivered: () => boolean;
+  errorReason?: () => SessionEventOutcome["errorReason"];
+  joinedReplyOwed?: () => boolean;
+  shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -89,6 +96,7 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     answerConfirmed?: boolean;
+    answerMayArrive?: boolean;
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
@@ -113,14 +121,15 @@ export function createSessionEventReplyDelivery(params: {
       }
       let route: DeliveryContext | undefined;
       const metadata = getReplyPayloadMetadata(payload);
-      const terminalAnswer =
-        kind === "final" &&
+      const answer =
+        kind !== "tool" &&
         isReplyPayloadTerminalContent(payload) &&
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
+      const terminalAnswer = kind === "final" && answer;
       const saved = params.options.execDelivery;
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
@@ -132,7 +141,7 @@ export function createSessionEventReplyDelivery(params: {
         ) {
           return;
         }
-        if (params.sourceReplyDelivered()) {
+        if (params.shouldSuppressFinal(payload)) {
           params.onDelivered?.();
           return;
         }
@@ -176,22 +185,25 @@ export function createSessionEventReplyDelivery(params: {
       }
       if (
         (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
-        (params.options.suppressErrorDelivery && payload.isError === true) ||
-        (kind === "final" && params.sourceReplyDelivered())
+        (params.options.suppressErrorDelivery &&
+          payload.isError === true &&
+          !(params.options.execResultStored && endsResultRetries(params.errorReason?.()))) ||
+        (kind === "final" && params.shouldSuppressFinal(payload))
       ) {
         return;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      let stale: string | undefined;
       if (job?.payload.kind === "agentTurn") {
         const { resolveStaleCronDeliveryError } =
           await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
-        const stale = resolveStaleCronDeliveryError({
+        stale = resolveStaleCronDeliveryError({
           job,
           runStartedAt,
         });
-        if (stale) {
-          state.deliveryError = stale;
+        state.deliveryError = stale ?? state.deliveryError;
+        if (stale && (!params.joinedReplyOwed?.() || metadata?.beforeFirstInput)) {
           return;
         }
       }
@@ -231,7 +243,11 @@ export function createSessionEventReplyDelivery(params: {
         },
         assertCurrent: assertDeliveryCurrent,
       });
-      state.delivered ||= result.delivered;
+      state.delivered ||= result.delivered && !stale;
+      if (answer) {
+        state.answerMayArrive ||=
+          result.delivered || result.ambiguous === true || result.queueCustody === "held";
+      }
       if (terminalAnswer) {
         const confirmed = result.ok && result.delivered && !result.ambiguous;
         state.answerConfirmed = state.answerConfirmed !== false && confirmed;
@@ -241,10 +257,10 @@ export function createSessionEventReplyDelivery(params: {
       }
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
-        if (!params.options.scheduledAutomation) {
-          throw new Error(result.error ?? "Session event delivery failed");
-        }
         state.deliveryError = result.error ?? "Session event delivery failed";
+        if (!params.options.scheduledAutomation) {
+          throw new Error(state.deliveryError);
+        }
       }
     },
   };

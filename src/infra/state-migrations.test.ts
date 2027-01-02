@@ -2198,7 +2198,7 @@ describe("state migrations", () => {
       await fs.writeFile(configHealthPath, sourceBytes, "utf8");
       const db = new DatabaseSync(stateDbPath);
       try {
-        db.exec(`PRAGMA user_version = ${native.OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
+        db.exec(`PRAGMA user_version = ${native.OPENCLAW_STATE_SCHEMA_VERSION + 2};`);
       } finally {
         db.close();
       }

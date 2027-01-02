@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildModelAliasIndex } from "../agents/model-selection.js";
 import { shouldForwardModelCommandToServer } from "./commands-registry.shared.js";
 import { extractModelDirective } from "./model.js";
 import {
@@ -150,6 +151,53 @@ describe("extractModelDirective", () => {
       cleaned: "",
     });
   });
+
+  it.each([
+    ["数学", "数学", undefined, ""],
+    ["sample/数学 -s", "sample/数学", undefined, ""],
+    ["i\u0307", "i\u0307", undefined, ""],
+    ["数学🚀 请总结", "数学🚀", undefined, "请总结"],
+    ["数学@sample:work", "数学", "sample:work", ""],
+    ['gpt数学@"my work" --runtime codex', "gpt数学", "my work", ""],
+    ["gpt请总结", "gpt", undefined, "请总结"],
+    ["other/gpt数学", "other/gpt", undefined, "数学"],
+    ["gpt旧名", "gpt", undefined, "旧名"],
+    ["other/gpt\u212a", "other/gpt", undefined, "\u212a"],
+  ])(
+    "selects the active agent's alias in any script: %s",
+    (args, rawModel, rawProfile, cleaned) => {
+      const aliasIndex = buildModelAliasIndex({
+        cfg: {
+          agents: {
+            defaults: {
+              models: {
+                "other/gpt": { alias: "gpt" },
+                "sample/math": { alias: "数学" },
+                "sample/rocket": { alias: "数学🚀" },
+                "sample/mixed": { alias: "gpt数学" },
+                "sample/dotted": { alias: "İ" },
+                "sample/renamed": { alias: "gpt旧名" },
+              },
+            },
+            entries: { main: { models: { "sample/renamed": { alias: "本地" } } } },
+          },
+        },
+        agentId: "main",
+        defaultProvider: "sample",
+      });
+      expect(extractModelDirective(`/model ${args}`, { aliasIndex })).toMatchObject({
+        hasDirective: true,
+        rawModel,
+        rawProfile,
+        cleaned,
+      });
+      const task = "请解释 /model 提供商/模型 怎么用";
+      expect(extractModelDirective(`/model @sample:work ${task}`, { aliasIndex })).toMatchObject({
+        rawProfile: "sample:work",
+        cleaned: task,
+      });
+    },
+  );
 
   it("allows profile overrides after OpenRouter preset paths", () => {
     expect(extractModelDirective("/model openrouter/@preset/kimi-2-5@work")).toMatchObject({

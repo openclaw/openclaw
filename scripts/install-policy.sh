@@ -1,6 +1,14 @@
 #!/bin/bash
 
 
+installer_warn_blank_npm_version() {
+    local LC_ALL=C
+    local js_space=$'[[:space:]]|\xC2\xA0|\xE1\x9A\x80|\xE2\x80[\x80-\x8A\xA8\xA9\xAF]|\xE2\x81\x9F|\xE3\x80\x80|\xEF\xBB\xBF'
+    if [[ "$1" =~ ^($js_space)*$ ]]; then
+        echo "Warning: The OpenClaw version was blank. Using the default release. Pass --version latest or omit --version and unset OPENCLAW_VERSION to choose the default explicitly." >&2
+    fi
+}
+
 can_refresh_stopped_gateway() {
 
     if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
@@ -434,12 +442,12 @@ checkout_git_openclaw_ref() {
     if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
         if ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "$ref" 2>/dev/null; then
             if ! installer_step "Fetching requested commit" git -C "$repo_dir" fetch --no-tags origin "$ref"; then
-                installer_error "Could not fetch requested git commit: ${ref}"
+                installer_error "Could not fetch requested git commit: ${ref}. Check your network or authentication and that the commit exists in the repository, then retry."
                 return 1
             fi
         fi
         if ! git -C "$repo_dir" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null; then
-            installer_error "Requested git version is not a commit: ${ref}"
+            installer_error "Requested git version is not a commit: ${ref}. Choose a branch, tag, or full 40-character commit SHA from the repository, then retry."
             return 1
         fi
         select_git_install_revision "$repo_dir" "$ref" "$ref" "${3:-}" "${4:-}" || return 1
@@ -477,12 +485,18 @@ checkout_git_openclaw_ref() {
         if [[ "$GIT_UPDATE" == "1" ]]; then
             if ! original_head="$(git -C "$repo_dir" rev-parse --verify HEAD 2>/dev/null)" ||
                ! original_status="$(git -C "$repo_dir" status --porcelain=v1 --untracked-files=all 2>/dev/null)"; then
-                installer_error "Could not record repository state before updating from origin/main"
+                local checkout_dir_hint
+                local LC_ALL=C
+                printf -v checkout_dir_hint '%q' "$repo_dir"
+                installer_error "Could not record repository state before updating from origin/main. Run git status in the checkout directory (${checkout_dir_hint}), then retry."
                 return 1
             fi
             if ! installer_step "Updating repository" git -C "$repo_dir" rebase origin/main; then
                 if verify_git_rebase_recovery "$repo_dir" "$original_head" "$original_status"; then
-                    installer_error "Could not update repository from origin/main; the checkout was restored to its pre-update state"
+                    local checkout_dir_hint
+                    local LC_ALL=C
+                    printf -v checkout_dir_hint '%q' "$repo_dir"
+                    installer_error "Could not update repository from origin/main; the checkout was restored to its pre-update state. Run git status in the checkout directory (${checkout_dir_hint}), then retry (use --no-git-update to skip the update)."
                 else
                     installer_error "Could not update repository from origin/main; checkout recovery was not verified. Run git -C \"$repo_dir\" rebase --abort and inspect the checkout before retrying"
                 fi
@@ -521,7 +535,7 @@ checkout_git_openclaw_ref() {
                 fi
                 installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/tags/${ref}:refs/tags/${ref}" ${tag_depth:+"$tag_depth"}
                 if ! git -C "$repo_dir" rev-parse --verify --quiet "refs/tags/${ref}^{commit}" >/dev/null; then
-                    installer_error "Requested git version is not a commit: ${ref}"
+                    installer_error "Requested git version is not a commit: ${ref}. Choose a branch, tag, or full 40-character commit SHA from the repository, then retry."
                     return 1
                 fi
                 select_git_install_revision "$repo_dir" "$ref" "refs/tags/${ref}" "${3:-}" "${4:-}" || return 1
@@ -532,12 +546,15 @@ checkout_git_openclaw_ref() {
             probe_status=$?
         fi
         if (( probe_status != 2 )); then
-            installer_error "Could not resolve requested git ref: ${ref}"
+            installer_error "Could not resolve requested git ref: ${ref}. Check your network or authentication, then retry."
             return 1
         fi
     done
 
-    installer_error "Requested git version not found: ${ref}"
+    local checkout_dir_hint
+    local LC_ALL=C
+    printf -v checkout_dir_hint '%q' "$repo_dir"
+    installer_error "Requested git version not found: ${ref}. Check the branch, tag, or commit name (run git ls-remote --heads --tags origin in the checkout directory ${checkout_dir_hint}) or retry with --version main."
     return 1
 }
 
@@ -707,6 +724,26 @@ is_openclaw_source_package_install_spec() {
     [[ "$normalized_value" =~ ^git://github\.com/openclaw/openclaw(\.git)?($|[?#]) ]] && return 0
     [[ "$normalized_value" =~ ^git@github\.com:openclaw/openclaw(\.git)?($|[?#]) ]] && return 0
     return 1
+}
+
+has_controlling_tty() {
+    if [[ ! -r /dev/tty || ! -w /dev/tty ]]; then
+        return 1
+    fi
+    if ! { : </dev/tty; } 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
+controlling_tty_path() {
+    local name=""
+    name="$(ps -o tty= -p $$ 2>/dev/null | tr -d '[:space:]')" || true
+    if [[ -n "$name" && -c "/dev/$name" && -r "/dev/$name" && -w "/dev/$name" ]]; then
+        echo "/dev/$name"
+    else
+        echo "/dev/tty"
+    fi
 }
 
 is_root() {

@@ -185,6 +185,19 @@ export function registerMaintenanceCommands(
           jsonOptionErrors,
         );
       }
+      if (
+        opts.sessionSqliteAllAgents === true &&
+        (typeof opts.sessionSqliteAgent === "string" || typeof opts.sessionSqliteStore === "string")
+      ) {
+        const selector =
+          typeof opts.sessionSqliteAgent === "string"
+            ? "--session-sqlite-agent"
+            : "--session-sqlite-store";
+        return exitDoctorError(
+          `--session-sqlite-all-agents cannot be combined with ${selector}. Choose one scope.`,
+          jsonOptionErrors,
+        );
+      }
       const jsonImpliesLint =
         opts.json === true &&
         opts.lint !== true &&
@@ -383,6 +396,12 @@ export function registerMaintenanceCommands(
       }
       if (opts.nonInteractive === true && opts.run === true) {
         return exitDoctorError("triage --non-interactive cannot be combined with --run.", false);
+      }
+      if (opts.updateResult === "") {
+        return exitDoctorError(
+          "triage --update-result requires a non-empty path.",
+          opts.json === true,
+        );
       }
       const requestedAgent: unknown = opts.agent;
       const agent = TRIAGE_EXTERNAL_AGENTS.find((name) => name === requestedAgent);

@@ -11,4 +11,4 @@ export const PROCESS_TOOL_ACTIONS = [
 ] as const;
 
 export const PROCESS_ACTION_GUIDANCE =
-  "kill requests that a running command stop; clear drops a finished record and never stops a command.";
+  "Use poll for status. kill requests that a running command stop; clear drops a finished record and never stops a command.";

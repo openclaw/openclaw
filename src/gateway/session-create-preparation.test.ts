@@ -9,12 +9,17 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import {
   appendTranscriptMessage,
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import {
   beginSessionEffect,
   runSessionMutation,
@@ -177,6 +182,46 @@ it.each(["snapshot", "writerAdmission", "publication"] as const)(
       expect(loadSessionEntry(scope)).toEqual(before);
     }),
 );
+
+it("reports a fork that outgrows its limit during creation as an invalid request", () =>
+  withState({}, async () => {
+    setRuntimeConfigSnapshot({ session: { transcriptStorage: "v2" } });
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const parent = await createSession({ key: "agent:main:limit-source" });
+    assert(parent.ok);
+    const target = await resolveGatewaySessionStoreTargetInWorker({ cfg: {}, key: parent.key });
+    const scope = scopeOf({ ...target, key: parent.key });
+    await appendTranscriptMessage(
+      { ...scope, sessionId: parent.entry.sessionId },
+      { message: { role: "user", content: "Compare the two plans." } },
+    );
+    const key = "agent:main:limit-copy";
+    const result = await createSession({
+      key,
+      parentSessionKey: parent.key,
+      fork: true,
+      onPhase: (phase) => {
+        if (phase === "writerAdmission") {
+          const entry = loadSessionEntry(scope);
+          assert(entry);
+          replaceSessionEntrySync(scope, {
+            ...entry,
+            totalTokens: 5_000_000,
+            totalTokensFresh: true,
+            totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+          });
+        }
+      },
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining("too large to fork (5000000/"),
+      },
+    });
+    expect(loadSessionEntry({ ...scope, sessionKey: key })).toBeUndefined();
+  }));
 
 const unavailable = (message: string) => ({
   ok: false,

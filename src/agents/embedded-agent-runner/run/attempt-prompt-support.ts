@@ -53,6 +53,7 @@ export function createPromptBuildToolPolicy<
       surface: ReturnType<
         typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>
       >,
+      toolsAllow: string[] | undefined,
     ) => void;
   },
 ) {
@@ -79,7 +80,7 @@ export function createPromptBuildToolPolicy<
         toolsAllow,
       }),
     );
-    params.onApplied?.(current);
+    params.onApplied?.(current, toolsAllow);
     return current;
   };
   const apply = (nextToolsAllow: string[] | undefined) => {
@@ -122,6 +123,7 @@ export function applyPromptBuildToolsAllow<
   session: Pick<AgentSession, "getActiveToolNames" | "getToolDefinition" | "setActiveToolsByName">;
   toolsAllow?: string[];
   baseline: PromptBuildToolPolicyBaseline;
+  getDeferredEditors?: () => ReadonlySet<string> | undefined;
   effectiveTools: TEffectiveTool[];
   uncompactedEffectiveTools: TUncompactedTool[];
   tools: TTool[];
@@ -141,6 +143,7 @@ export function applyPromptBuildToolsAllow<
     return definition ? [getToolDefinitionSource(definition) ?? definition] : [];
   });
   const promptPolicy = createAgentHarnessPromptToolPolicy({
+    deferredEditors: params.getDeferredEditors?.(),
     diagnosticIdentity: params.diagnosticIdentity,
     tools: registeredTools,
     catalogRef: params.catalogRef,

@@ -17,6 +17,11 @@ type Fixture = Awaited<ReturnType<typeof memoryFixture>>;
 const RECENT = "Recently saved in your Knowledge vault";
 const FULL = "Your Knowledge vault as of";
 
+const healthyFixture = async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Healthy page");
+  return f;
+};
 const addOldSaves = (f: Fixture) => {
   const db = new DatabaseSync(path.join(path.dirname(f.root), "state.sqlite"));
   db.exec(`INSERT OR IGNORE INTO history (sequence, scope, id, provenance, at, path, revision, hash, raw)
@@ -43,6 +48,12 @@ const openChat = async (f: Fixture, at = Date.now()) =>
     )
   )?.appendSystemContext ?? "";
 const search = async (f: Fixture) => (await f.open()).provider.search({ query: "anything" });
+const searchedHarbour = async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Harbour plan");
+  await search(f);
+  return f;
+};
 const claim = async (f: Fixture, text: string, about?: string) => {
   f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (quote === text ? quote : undefined);
   const saved = await f.service.remember(
@@ -82,9 +93,7 @@ const storage = async (f: Fixture, hook?: ConstructorParameters<typeof Knowledge
   );
 
 it("lists the newest records without a scan, including saves made after the last search", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Harbour plan");
-  await search(f);
+  const f = await searchedHarbour();
   await f.save("Saved after the search");
   await claim(f, "The ferry leaves at nine.");
   const index = await newChat(f);
@@ -99,9 +108,7 @@ it("lists the newest records without a scan, including saves made after the last
 });
 
 it("leaves a small store to the scan", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Harbour plan");
-  await search(f);
+  const f = await searchedHarbour();
   expect(await openChat(f)).toContain(FULL);
   expect(await newChat(f)).toContain(RECENT);
 });
@@ -170,15 +177,14 @@ it("leaves out withdrawn, superseded, evidence-less and edited records at once",
     path.join(f.root, "private", outside.path),
     outside.raw!.replace("Edited outside Knowledge", "New outside title"),
   );
-  const edits = await newChat(f);
+  const edits = await openChat(f);
   expect(edits).toContain(FULL);
   expect(edits).toContain("New outside title");
   expect(edits).not.toContain("Edited outside Knowledge");
 });
 
 it("remembers a withdrawal made in the page file after the file is restored", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const saved = await f.current((await f.save("Harbour plan")).id, { view: "raw" });
   await search(f);
   const file = path.join(f.root, "private", saved.path);
@@ -187,14 +193,13 @@ it("remembers a withdrawal made in the page file after the file is restored", as
   await writeFile(file, withdrawn);
   expect(await newChat(f)).not.toContain("Harbour plan");
   await writeFile(file, saved.raw!);
-  const index = await newChat(f);
+  const index = await openChat(f);
   expect(index).toContain("Healthy page");
   expect(index).not.toContain("Harbour plan");
 });
 
 it("lists a claim again once its evidence is restored", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const saved = await claim(f, "The harbour opens in May.");
   const { metadata } = await f.current(saved.id, { metadataView: "full" });
   const evidence = path.join(f.root, "private", metadata!.evidence![0]!.path);
@@ -203,13 +208,98 @@ it("lists a claim again once its evidence is restored", async () => {
   await search(f);
   expect(await newChat(f)).not.toContain("The harbour opens in May.");
   await writeFile(evidence, original);
-  expect(await newChat(f)).toContain("The harbour opens in May.");
+  expect(await openChat(f)).toContain("The harbour opens in May.");
+});
+
+it("leaves out notes that depend on damaged evidence without a scan, until it is restored", async () => {
+  const f = await healthyFixture();
+  const saved = await claim(f, "The harbour opens in May.");
+  await f.service.save_page(
+    {
+      requestId: randomUUID(),
+      type: "project",
+      title: "Ferry service",
+      body: "Timetable work",
+      dependencies: [saved.id],
+    },
+    f.tool,
+  );
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  const { metadata } = await f.current(saved.id, { metadataView: "full" });
+  const evidence = path.join(f.root, "private", metadata!.evidence![0]!.path);
+  const original = await readFile(evidence);
+  await writeFile(evidence, "changed evidence");
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The harbour opens in May.");
+  expect(index).not.toContain("Ferry service");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  await writeFile(evidence, original);
+  const restored = await openChat(f);
+  expect(restored).toContain("The harbour opens in May.");
+  expect(restored).toContain("Ferry service (1 new claims)");
+});
+
+it("leaves out a claim whose page is missing without a scan, until the page is back", async () => {
+  const f = await healthyFixture();
+  const project = await f.service.save_page(
+    { requestId: randomUUID(), type: "project", title: "Ferry service", body: "Timetable work" },
+    f.tool,
+  );
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  const page = path.join(f.root, "private", (await f.current(project.id)).path);
+  const contents = await readFile(page);
+  await rm(page);
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  const moved = path.join(path.dirname(page), "moved.md");
+  await writeFile(moved, contents);
+  await search(f);
+  const found = await openChat(f);
+  expect(found).toContain(RECENT);
+  expect(found).toContain("Ferry service");
+  expect(found).toContain("The ferry leaves at nine.");
+  await rm(moved);
+  await search(f);
+  expect(await openChat(f)).not.toContain("The ferry leaves at nine.");
+  await writeFile(moved, contents);
+  expect(await openChat(f)).toContain("Ferry service (1 new claims)");
+});
+
+it("leaves out a claim whose merged page lost its survivor, until the survivor is back", async () => {
+  const f = await healthyFixture();
+  const dir = path.join(f.root, "private", "projects");
+  await mkdir(dir, { recursive: true });
+  const old = { id: randomUUID(), type: "project", title: "Ferry service" };
+  const survivor = { id: randomUUID(), type: "project", title: "Boat service" };
+  await writeFile(path.join(dir, "ferry.md"), record(old));
+  await writeFile(path.join(dir, "boat.md"), record(survivor));
+  await search(f);
+  await claim(f, "The ferry leaves at nine.", "Ferry service");
+  await writeFile(
+    path.join(dir, "ferry.md"),
+    record({ ...old, revision: 2, lifecycle: "merged", merged_into: survivor.id }),
+  );
+  await search(f);
+  await rm(path.join(dir, "boat.md"));
+  await search(f);
+  const index = await newChat(f);
+  expect(index).toContain(RECENT);
+  expect(index).toContain("Healthy page");
+  expect(index).not.toContain("The ferry leaves at nine.");
+  await writeFile(path.join(dir, "boat.md"), record(survivor));
+  const restored = await openChat(f);
+  expect(restored).toContain(FULL);
+  expect(restored).toContain("Boat service (1 new claims)");
 });
 
 it("does not read a very large import again once a search covered it", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Harbour plan");
-  await search(f);
+  const f = await searchedHarbour();
   const db = stateDb(f);
   const { changes } = db
     .prepare(
@@ -239,7 +329,7 @@ it("lists a page copied outside Knowledge only until the next scan, while lookup
   expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("missing");
   for (const refresh of [async () => {}, () => search(f)]) {
     await refresh();
-    const index = await newChat(f);
+    const index = await openChat(f);
     expect(index).toContain(FULL);
     expect(index).toContain("Healthy page");
     expect(index).not.toContain("project: Harbour plan");
@@ -247,9 +337,9 @@ it("lists a page copied outside Knowledge only until the next scan, while lookup
   }
   await rm(copy);
   expect((await f.service.lookup({ query: "Harbour plan" }, f.tool)).outcome).toBe("found");
-  expect(await newChat(f)).toContain("project: Harbour plan");
+  expect(await openChat(f)).toContain("project: Harbour plan");
   await search(f);
-  const recovered = await newChat(f);
+  const recovered = await openChat(f);
   expect(recovered).toContain(RECENT);
   expect(recovered).toContain("project: Harbour plan");
   expect(recovered).toContain("The harbour opens in May.");
@@ -272,8 +362,7 @@ it("drops a page once a scan met its copy in the file of another saved page", as
 });
 
 it("keeps a sample record out of a private vault", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   await writeFile(
     path.join(f.root, "private", "notes", "sample.md"),
     record({
@@ -303,13 +392,13 @@ it("drops a large page once a scan met its copy", async () => {
   expect(await newChat(f)).toContain("Large page");
   await writeFile(path.join(notes, "large-copy.md"), large);
   await f.current(healthy.id);
-  const index = await newChat(f);
+  const index = await openChat(f);
   expect(index).toContain("Healthy page");
   expect(index).not.toContain("Large page");
   await search(f);
   await rm(path.join(notes, "large-copy.md"));
   await search(f);
-  const recovered = await newChat(f);
+  const recovered = await openChat(f);
   expect(recovered).toContain(RECENT);
   expect(recovered).toContain("Large page");
 });
@@ -331,14 +420,13 @@ it("drops a claim once a scan met another kind of record in place of its page", 
     other.raw!.replaceAll(other.id, page.id),
   );
   await f.current(healthy.id);
-  const index = await newChat(f);
+  const index = await openChat(f);
   expect(index).toContain("Healthy page");
   expect(index).not.toContain("The ferry leaves at nine.");
 });
 
 it("lists a claim that became valid after the last search", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const saved = await claim(f, "The harbour opens in May.");
   const validFrom = Date.now() + 2_000;
   await writeFile(
@@ -354,8 +442,7 @@ it("lists a claim that became valid after the last search", async () => {
 });
 
 it("leaves out a claim whose source page is gone", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const source = await f.current((await f.save("Meeting notes")).id, { view: "raw" });
   const sourced = await claim(f, "The harbour opens in May.");
   await writeFile(
@@ -368,15 +455,14 @@ it("leaves out a claim whose source page is gone", async () => {
   );
   expect(await newChat(f)).toContain("The harbour opens in May.");
   await rm(path.join(f.root, "private", source.path));
-  const index = await newChat(f);
+  const index = await openChat(f);
   expect(index).toContain(FULL);
   expect(index).toContain("Healthy page");
   expect(index).not.toContain("The harbour opens in May.");
 });
 
 it("lists a page whose type an outside ontology edit removed only until the next scan, while lookup rejects it", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const scope = path.join(f.root, "private");
   await mkdir(path.join(scope, "ontologies"));
   const ontology = (name: string, parent: string, definitions: object[]) =>
@@ -412,7 +498,7 @@ it("lists a page whose type an outside ontology edit removed only until the next
   expect((await f.service.lookup({ query: "Alex Rivera" }, f.tool)).outcome).toBe("missing");
   for (const refresh of [async () => {}, () => search(f)]) {
     await refresh();
-    const index = await newChat(f);
+    const index = await openChat(f);
     expect(index).toContain("Healthy page");
     expect(index).not.toContain("Alex Rivera");
   }
@@ -431,7 +517,7 @@ it("lists a page added outside Knowledge after the next scan, without a scan aft
   expect(scanned).toContain(FULL);
   expect(scanned).toContain("Outside page");
   await search(f);
-  const index = await newChat(f);
+  const index = await openChat(f);
   expect(index).toContain(RECENT);
   expect(index).toContain("Outside page");
 });
@@ -499,13 +585,11 @@ it("omits a waiting edit's store once anything else changed, as ordinary reads d
     unrelated.raw!.replace("durable", "changed"),
   );
   await expect(search(f)).rejects.toThrow("Knowledge publication");
-  expect(await newChat(f)).toBe("");
+  expect(await openChat(f)).toBe("");
 });
 
 it("omits the index when the vault does not match its checkpoint", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Harbour plan");
-  await search(f);
+  const f = await searchedHarbour();
   const file = path.join(f.root, "vault.json");
   const manifest = JSON.parse(await readFile(file, "utf8"));
   await writeFile(file, JSON.stringify({ ...manifest, generation: manifest.generation + 1 }));
@@ -513,9 +597,7 @@ it("omits the index when the vault does not match its checkpoint", async () => {
 });
 
 it("publishes a save and still lists it while the search table is broken", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Harbour plan");
-  await search(f);
+  const f = await searchedHarbour();
   const db = stateDb(f);
   const { name } = db
     .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'keyword_rows_v2_%'")
@@ -544,8 +626,7 @@ it("takes a page's type from its folder when the page names none", async () => {
 });
 
 it("never prints an older revision that is itself excluded", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const dir = path.join(f.root, "private", "notes");
   const cases = [
     { id: "synthetic_fixture", type: "note", record_class: "fixture" },
@@ -571,12 +652,11 @@ it("never prints an older revision that is itself excluded", async () => {
   expect(open).toContain("Healthy page");
   expect(open).not.toContain("Excluded");
   expect(open).not.toContain("Allowed");
-  expect(await newChat(f)).toContain("Allowed synthetic_fixture");
+  expect(await openChat(f)).toContain("Allowed synthetic_fixture");
 });
 
 it("lists claims by record kind, whatever their first revision or folder", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const text = "The ferry leaves at nine.";
   f.tool.tool.resolveUserMessageExcerpt = (quote: string) => (quote === text ? quote : undefined);
   const saved = await f.service.remember(
@@ -639,18 +719,18 @@ it("lists only claims recorded in the last 14 days, whatever number of old ones 
   await setTimeout(5);
   await copy("corrected", "Recorded yesterday", 1, corrected);
   await search(f);
-  const open = await newChat(f, at);
+  const open = await openChat(f, at);
   expect(open).toContain(RECENT);
   expect(open).toContain(`- fact: ${text}`);
   expect(open).not.toContain("Recorded a year ago");
-  expect(await newChat(f)).toContain("- fact: Recorded yesterday");
+  expect(await openChat(f)).toContain("- fact: Recorded yesterday");
 
   for (let n = 200; n < 1_200; n++) {
     await copy(`old-${n}`, `Imported old claim ${n}`, 365);
   }
   await search(f);
   await f.save("Page after the import");
-  const scanned = await newChat(f);
+  const scanned = await openChat(f);
   expect(scanned).toContain(FULL);
   expect(scanned).toContain(`- fact: ${text}`);
 });
@@ -676,8 +756,7 @@ it("lists a saved page before the pages that newer claims link to", async () => 
 });
 
 it("keeps a recent page when many newer claims follow it", async () => {
-  const f = await memoryFixture(tempDirs);
-  await f.save("Healthy page");
+  const f = await healthyFixture();
   const text = "The ferry leaves at nine.";
   const { id, raw } = await claim(f, text);
   for (let n = 0; n < 200; n++) {
@@ -719,7 +798,7 @@ it("keeps a recent claim when many newer pages follow it", async () => {
     );
   }
   await search(f);
-  const index = await newChat(f);
+  const index = await openChat(f);
   expect(index).toContain(RECENT);
   expect(index).toContain("- note: Newer page");
   expect(index).toContain("- fact: The ferry leaves at nine.");
@@ -735,11 +814,12 @@ it("keeps later saves out of an open chat after the clock steps back", async () 
   const rows = db.prepare("SELECT sequence FROM history WHERE sequence>0 ORDER BY sequence").all();
   const move = db.prepare("UPDATE history SET at=? WHERE sequence=?");
   const cutoff = Date.now();
+  addOldSaves(f);
   const stamp = async (offsets: number[]) => {
     offsets.forEach((offset, index) =>
       move.run(new Date(cutoff + offset * 60_000).toISOString(), rows[index]!.sequence!),
     );
-    return [...(await newChat(f, cutoff)).matchAll(/^- note: (.*)$/gmu)].map(([, title]) => title);
+    return [...(await openChat(f, cutoff)).matchAll(/^- note: (.*)$/gmu)].map(([, title]) => title);
   };
   expect(rows).toHaveLength(4);
   expect(await stamp([-4, -3, -2, -1])).toEqual([
