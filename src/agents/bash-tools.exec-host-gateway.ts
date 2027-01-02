@@ -74,7 +74,10 @@ import {
   buildExecApprovalTurnSourceContext,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
-import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
+import {
+  prepareCronStandingGrantConsumption,
+  registerCronLoginApproval,
+} from "./bash-tools.exec-cron-grant.js";
 import {
   buildGatewayExecApprovalFollowupSummary,
   createGatewayExecDenial,
@@ -922,7 +925,16 @@ export async function processGatewayAllowlist(
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
-      register: registerGatewayApproval,
+      register: (id) =>
+        verifiedJob && login
+          ? registerCronLoginApproval(
+              cronExecutionSource,
+              params,
+              login.operation,
+              id,
+              registerGatewayApproval,
+            )
+          : registerGatewayApproval(id),
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
       requiresExplicitApproval: requiresInlineEvalApproval,

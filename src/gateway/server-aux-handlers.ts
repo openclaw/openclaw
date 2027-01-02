@@ -146,6 +146,7 @@ export function createGatewayAuxHandlers(
         cronJobId: source.jobId,
         jobConfigRevision: source.jobConfigRevision,
         operationBinding,
+        legacyScratchEnvHash: source.legacyScratchEnvHash,
       };
     },
   );

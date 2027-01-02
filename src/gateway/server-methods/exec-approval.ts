@@ -313,11 +313,26 @@ export function createExecApprovalHandlers(
         ]);
         const cronRunExecSource =
           host === "gateway" && requestRunId ? lookupCronRunExecSource(requestRunId) : undefined;
-        const cronExecutionSource =
+        const cronOperationBinding =
           cronRunExecSource && effectiveAgentId && cronRunExecSource.agentId === effectiveAgentId
+            ? buildCronExecOperationBinding({
+                command: effectiveCommandText,
+                loginOperation,
+                cwd: effectiveCwd,
+                env: p.env,
+              })
+            : null;
+        const pendingLogin = explicitId
+          ? cronRunExecSource?.pendingLoginApprovals?.get(explicitId)
+          : undefined;
+        const cronExecutionSource =
+          cronRunExecSource && cronOperationBinding
             ? {
                 jobId: cronRunExecSource.jobId,
                 jobConfigRevision: cronRunExecSource.jobConfigRevision,
+                ...(pendingLogin?.operationBinding === cronOperationBinding
+                  ? { legacyScratchEnvHash: pendingLogin.legacyScratchEnvHash }
+                  : {}),
               }
             : null;
         const grantDefaultExpiryDays = cronExecutionSource
@@ -394,14 +409,7 @@ export function createExecApprovalHandlers(
             ? (trustedAgentRuntime.turnSourceThreadId ?? null)
             : (p.turnSourceThreadId ?? null),
           cronExecutionSource,
-          cronOperationBinding: cronExecutionSource
-            ? buildCronExecOperationBinding({
-                command: effectiveCommandText,
-                loginOperation,
-                cwd: effectiveCwd,
-                env: p.env,
-              })
-            : null,
+          cronOperationBinding,
         };
         let record: ReturnType<typeof manager.create>;
         try {

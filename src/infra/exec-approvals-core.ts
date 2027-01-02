@@ -173,6 +173,7 @@ export type ExecApprovalCommandSpan = NonNullable<
 type ExecApprovalCronExecutionSource = {
   jobId: string;
   jobConfigRevision: string;
+  legacyScratchEnvHash?: string;
 };
 
 export type ExecApprovalRequestPayload = {

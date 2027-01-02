@@ -92,13 +92,13 @@ function decodeDefinitionGeneration(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
 }
 
-function replacedLoginBinding(binding: string) {
+function replacedLoginInvocation(binding: string) {
   const saved = safeParseJsonRecord(binding);
   if (!saved?.loginOperation || typeof saved.command !== "string") {
     return undefined;
   }
   const { loginOperation: _, ...invocation } = saved;
-  return stableStringify({ ...invocation, command: trimShellBoundaryWhitespace(saved.command) });
+  return { ...invocation, command: trimShellBoundaryWhitespace(saved.command) };
 }
 
 export function mintCronStandingGrantLocked(
@@ -206,8 +206,12 @@ export function mintCronStandingGrantLocked(
         .where("job_id", "=", jobRow.job_id),
     );
   }
-  const legacy = replacedLoginBinding(params.operationBinding);
+  const legacy = replacedLoginInvocation(params.operationBinding);
   if (legacy) {
+    const bindings = [stableStringify(legacy)];
+    if (params.legacyScratchEnvHash) {
+      bindings.push(stableStringify({ ...legacy, envHash: params.legacyScratchEnvHash }));
+    }
     const retired = executeSqliteQuerySync(
       database.db,
       stateDb
@@ -215,7 +219,7 @@ export function mintCronStandingGrantLocked(
         .set({ revoked_at_ms: params.nowMs, revoked_by: "cron-grant-replaced" })
         .where("agent_id", "=", params.agentId)
         .where("cron_job_id", "=", params.cronJobId)
-        .where("operation_binding", "=", legacy)
+        .where("operation_binding", "in", bindings)
         .where("revoked_at_ms", "is", null)
         .where(
           "job_config_revision",
@@ -320,8 +324,8 @@ export function lookupCronStandingGrantInDatabase(
       if (grant) {
         const bindings = executeSqliteQuerySync(db, jobGrants.select("operation_binding")).rows;
         for (const row of bindings) {
-          const replaced = replacedLoginBinding(row.operation_binding);
-          if (replaced && legacy.includes(replaced)) {
+          const replaced = replacedLoginInvocation(row.operation_binding);
+          if (replaced && legacy.includes(stableStringify(replaced))) {
             return { outcome: "no-grant" };
           }
         }

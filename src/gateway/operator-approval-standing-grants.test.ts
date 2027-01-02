@@ -23,6 +23,7 @@ import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.test
 import { runSqliteReadOperationSync } from "../infra/sqlite-schema-facts.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
+import { buildSystemRunApprovalEnvBinding } from "../infra/system-run-approval-binding.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
@@ -206,6 +207,7 @@ async function mintGrant(params: {
   approvalId?: string;
   jobConfigRevision: string;
   operationBinding?: string;
+  legacyScratchEnvHash?: string;
   nowMs?: number;
   expiresAtMs?: number | null;
 }): Promise<void> {
@@ -226,6 +228,7 @@ async function mintGrant(params: {
       cronJobId: "job-1",
       jobConfigRevision: params.jobConfigRevision,
       operationBinding: params.operationBinding ?? OPERATION_BINDING,
+      legacyScratchEnvHash: params.legacyScratchEnvHash,
       expiresAtMs: params.expiresAtMs !== undefined ? params.expiresAtMs : null,
     },
   });
@@ -607,11 +610,22 @@ describe("cron standing grant consumption", () => {
       });
     const daily = binding("daily", "/reports");
     const weekly = binding("weekly", "/reports");
+    const scratch = {
+      TMPDIR: "/tmp/agent",
+      TMP: "/tmp/agent",
+      TEMP: "/tmp/agent",
+      REPORT_MODE: "daily",
+    };
+    const legacy = (env: Record<string, string>) =>
+      buildCronExecOperationBinding({ command: "/bin/bash -lc pwd", cwd: "/reports", env });
+    const override = legacy({ ...scratch, TMPDIR: "/private/other" });
     const sibling = binding("daily", "/reports ", "a".repeat(64));
     const reviewed = binding("daily", "/reports", "b".repeat(64));
     const use = (operationBinding: string) =>
       consume({ databaseOptions, revision, operationBinding });
     await mintGrant({ ...job, approvalId: "daily", operationBinding: daily });
+    await mintGrant({ ...job, approvalId: "scratch", operationBinding: legacy(scratch) });
+    await mintGrant({ ...job, approvalId: "override", operationBinding: override });
     await mintGrant({ ...job, approvalId: "weekly", operationBinding: weekly });
     await mintGrant({ ...job, approvalId: "sibling", operationBinding: sibling });
     expect((await use(binding("daily", "/reports", "a".repeat(64)))).outcome).toBe("no-grant");
@@ -622,7 +636,12 @@ describe("cron standing grant consumption", () => {
         recordUse: true,
       }),
     ).toMatchObject({ outcome: "consumed", grant: { mintedByApprovalId: "daily", useCount: 1 } });
-    await mintGrant({ ...job, approvalId: "reviewed", operationBinding: reviewed });
+    await mintGrant({
+      ...job,
+      approvalId: "reviewed",
+      operationBinding: reviewed,
+      legacyScratchEnvHash: buildSystemRunApprovalEnvBinding(scratch).envHash ?? undefined,
+    });
     const current = await use(reviewed);
     if (current.outcome !== "consumed") {
       throw new Error(current.outcome);
@@ -634,6 +653,11 @@ describe("cron standing grant consumption", () => {
     });
     await closeOpenClawStateDatabaseAsync();
     expect((await use(daily)).outcome).toBe("revoked");
+    expect((await use(legacy(scratch))).outcome).toBe("revoked");
+    expect(await use(override)).toMatchObject({
+      outcome: "consumed",
+      grant: { mintedByApprovalId: "override", useCount: 1 },
+    });
     expect(await use(weekly)).toMatchObject({
       outcome: "consumed",
       grant: { mintedByApprovalId: "weekly", useCount: 1 },

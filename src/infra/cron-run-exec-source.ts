@@ -6,6 +6,7 @@ export type CronRunExecSource = {
   jobConfigRevision: string;
   jobName: string;
   standingGrantAuthority?: CronStandingGrantAuthority;
+  pendingLoginApprovals?: Map<string, { operationBinding: string; legacyScratchEnvHash: string }>;
 };
 
 const MAX_TRACKED_CRON_RUN_SOURCES = 512;
