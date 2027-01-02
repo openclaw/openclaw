@@ -131,6 +131,13 @@ const openAISolProfileSources = /** @type {const} */ ([
 const deepSeekFlashProfileSource = "extensions/deepseek/model-profiles/v4-flash.yml";
 const deepSeekCatalogProfileSource = /** @type {const} */ ({
   profileFile: deepSeekFlashProfileSource,
+  pluginId: "deepseek",
+});
+
+const moonshotK3ProfileSource = "extensions/moonshot/model-profiles/kimi-k3.yml";
+const kimiFlashCatalogProfileSource = /** @type {const} */ ({
+  profileFile: "extensions/kimi-coding/model-profiles/k3-2-flash.yml",
+  pluginId: "kimi",
 });
 
 const geminiFlashProfileSource = "extensions/google/model-profiles/gemini-3-5-flash.yml";
@@ -433,12 +440,16 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "MOONSHOT_KIMI_K3",
-    "extensions/moonshot/model-profiles/kimi-k3.yml",
+    moonshotK3ProfileSource,
     { provider: "moonshot", model: "kimi-k3", scope: "catalog" },
   ],
   [
     "MOONSHOT_KIMI_K3_1_PRO",
-    "extensions/moonshot/model-profiles/kimi-k3-1-pro.yml",
+    {
+      profileFile: moonshotK3ProfileSource,
+      pluginId: "moonshot",
+      profileName: "moonshot-kimi-k3-1-pro",
+    },
     { provider: "moonshot", model: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
@@ -487,27 +498,27 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "KIMI_K3",
-    "extensions/kimi-coding/model-profiles/k3.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k3" },
     { provider: "kimi", model: "k3", scope: "catalog" },
   ],
   [
     "KIMI_K3_256K",
-    "extensions/kimi-coding/model-profiles/k3-256k.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k3-256k" },
     { provider: "kimi", model: "k3-256k", scope: "catalog" },
   ],
   [
     "KIMI_K3_1_PRO",
-    "extensions/kimi-coding/model-profiles/k3-1-pro.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k3-1-pro" },
     { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
     "KIMI_K3_2_FLASH",
-    "extensions/kimi-coding/model-profiles/k3-2-flash.yml",
+    kimiFlashCatalogProfileSource.profileFile,
     { provider: "kimi", model: "k3.2-flash", scope: "catalog" },
   ],
   [
     "KIMI_K2_8_PREVIEW",
-    "extensions/kimi-coding/model-profiles/k2-8-preview.yml",
+    { ...kimiFlashCatalogProfileSource, profileName: "kimi-k2-8-preview" },
     { provider: "kimi", model: "kimi-for-coding", scope: "catalog" },
   ],
   [
@@ -555,6 +566,7 @@ const profileSources = /** @type {const} */ ([
     "ZAI_GLM_52",
     {
       profileFile: "extensions/zai/model-profiles/glm-binary.yml",
+      pluginId: "zai",
       profileName: "zai-glm-5-2",
       outputBasename: "glm-5-2",
     },
@@ -688,7 +700,11 @@ const profileSources = /** @type {const} */ ([
   ],
   [
     "ZAI_GLM_54",
-    { profileFile: "extensions/zai/model-profiles/glm-5-3.yml", profileName: "zai-glm-5-4" },
+    {
+      profileFile: "extensions/zai/model-profiles/glm-5-3.yml",
+      pluginId: "zai",
+      profileName: "zai-glm-5-4",
+    },
     { provider: "zai", model: "glm-5.4", scope: "catalog" },
   ],
   [
@@ -1746,37 +1762,44 @@ function validateAstraHostBinding(profiles, bindings) {
 function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
   if (typeof input === "string" || "profileFile" in input) {
     const source = typeof input === "string" ? input : input.profileFile;
-    const sourcePluginId =
+    const sourcePluginDirectory =
       typeof input === "string" ? undefined : pluginProfileSource.exec(source)?.[1];
     const kind = binding && "model" in binding ? "catalog" : "host";
-    if (typeof input !== "string" && (!sourcePluginId || posix.normalize(source) !== source)) {
+    if (
+      typeof input !== "string" &&
+      (!sourcePluginDirectory || posix.normalize(source) !== source)
+    ) {
       throw new Error("Invalid named " + kind + " profile source: " + source);
     }
     const outputBasename =
       typeof input !== "string" && "outputBasename" in input ? input.outputBasename : undefined;
-    if (outputBasename !== undefined) {
+    if (typeof input !== "string" && (kind === "catalog" || outputBasename !== undefined)) {
       const basename = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
       if (
-        !sourcePluginId ||
-        !basename.test(sourcePluginId) ||
+        !sourcePluginDirectory ||
+        !basename.test(sourcePluginDirectory) ||
         !basename.test(posix.basename(source, ".yml")) ||
-        typeof outputBasename !== "string" ||
-        !basename.test(outputBasename)
+        (outputBasename !== undefined &&
+          (typeof outputBasename !== "string" || !basename.test(outputBasename)))
       ) {
-        throw new Error("Invalid named host profile fallback path: " + source);
+        const label = kind === "host" ? "host profile fallback path" : "catalog profile source";
+        throw new Error("Invalid named " + label + ": " + source);
       }
     }
     const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-    if (sourcePluginId && typeof input !== "string") {
+    if (sourcePluginDirectory && typeof input !== "string") {
       const invalid = "Invalid named " + kind + " profile binding: " + source;
+      const providers = profile.appliesTo?.providers;
+      const sourcePluginId = "pluginId" in input ? input.pluginId : undefined;
       if (
         !binding ||
         !("provider" in binding) ||
         typeof binding.provider !== "string" ||
         Object.keys(binding).length !== (outputBasename === undefined ? 3 : 4) ||
         profile.metadata.namespace !== "openclaw" ||
+        !providers?.includes(binding.provider) ||
         !isDeepStrictEqual(profile.appliesTo, {
-          providers: [binding.provider],
+          providers,
           runtimes: ["embedded"],
           tasks: ["chat"],
         })
@@ -1787,17 +1810,24 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
       /** @type {{ provider: string; id: string; fallbackOutput?: string } | undefined} */
       let namedHostModel;
       if ("model" in binding) {
+        const models = typeof binding.model === "string" ? [binding.model] : binding.model;
         if (
-          typeof binding.model !== "string" ||
+          !Array.isArray(models) ||
+          models.length === 0 ||
+          models.some((model) => typeof model !== "string" || !model || model.trim() !== model) ||
+          typeof sourcePluginId !== "string" ||
+          !sourcePluginId ||
+          sourcePluginId.trim() !== sourcePluginId ||
           binding.scope !== "catalog" ||
           outputBasename !== undefined ||
           (input.profileName !== undefined && typeof input.profileName !== "string")
         ) {
           throw new Error(invalid);
         }
-        name = input.profileName ?? binding.model;
+        name = input.profileName ?? (typeof binding.model === "string" ? binding.model : "");
       } else {
         if (
+          providers.length !== 1 ||
           typeof input.profileName !== "string" ||
           !("canonicalModelId" in binding) ||
           typeof binding.canonicalModelId !== "string" ||
@@ -1821,7 +1851,7 @@ function loadProfileSource([exportStem, input, binding], anthropicBootstrap) {
           );
         }
       }
-      if (name.trim() !== name || name === profile.metadata.name) {
+      if (!name || name.trim() !== name || name === profile.metadata.name) {
         throw new Error(invalid);
       }
       const namedProfile = parseAgentProfileV2Yaml(
@@ -2226,11 +2256,13 @@ export async function generateModelProfileModules(sources = profileSources, opti
     const defaultThinkingLevel = profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level;
     if (
       models.length === 0 ||
-      ("sourcePluginId" in manifestDefault && manifestDefault.sourcePluginId !== manifest.id) ||
       !defaultThinkingLevel ||
       keys.some((key) => typeof key !== "string" || !key || key.trim() !== key) ||
       !Array.isArray(manifest.providers) ||
-      !manifest.providers.includes(provider)
+      !manifest.providers.includes(provider) ||
+      ("sourcePluginId" in manifestDefault &&
+        (manifestDefault.sourcePluginId !== manifest.id ||
+          !profile.appliesTo?.providers?.every((id) => manifest.providers.includes(id))))
     ) {
       throw new Error("Invalid profile-to-manifest default association: " + source);
     }
