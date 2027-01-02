@@ -224,6 +224,7 @@ describe("inference HTTP transport ownership", () => {
   it.each(["disconnect", "relay shutdown"])(
     "releases a streaming catalog response after %s",
     async (cause) => {
+      const warn = vi.spyOn(embeddedAgentLog, "warn");
       handle = (_req, res) => {
         res.writeHead(200, { "content-type": "application/json" });
         res.write('{"models":[');
@@ -240,6 +241,10 @@ describe("inference HTTP transport ownership", () => {
       }
       await rejected;
       await waitForUpstreamClose();
+      const failures = warn.mock.calls.filter(
+        ([message]) => message === "codex inference HTTP relay failed",
+      );
+      expect(failures).toHaveLength(cause === "disconnect" ? 0 : 1);
     },
   );
 
