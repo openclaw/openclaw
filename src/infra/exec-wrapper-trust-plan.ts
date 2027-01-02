@@ -48,11 +48,13 @@ function commandCarrierUsesDefaultPathSearch(argv: string[]): boolean {
   return false;
 }
 
+type WrapperContext = NodeJS.Platform | "posix-shell";
+
 function unwrapTransparentShellArgvCarrierInvocation(
   argv: string[],
-  platform: NodeJS.Platform = process.platform,
+  context: WrapperContext,
 ): ShellArgvCarrierUnwrapResult {
-  if (platform === "win32") {
+  if (context === "win32") {
     return { kind: "not-wrapper" };
   }
   const token0 = argv[0]?.trim();
@@ -74,8 +76,9 @@ function unwrapTransparentShellArgvCarrierInvocation(
 export function resolveExecWrapperTrustPlan(
   argv: string[],
   maxDepth = MAX_DISPATCH_WRAPPER_DEPTH,
-  platform: NodeJS.Platform = process.platform,
+  context: WrapperContext = process.platform,
 ): ExecWrapperTrustPlan {
+  const platform = context === "posix-shell" ? process.platform : context;
   let current = argv;
   let policyArgv = argv;
   let sawShellMultiplexer = false;
@@ -124,7 +127,7 @@ export function resolveExecWrapperTrustPlan(
       continue;
     }
 
-    const carrier = unwrapTransparentShellArgvCarrierInvocation(current, platform);
+    const carrier = unwrapTransparentShellArgvCarrierInvocation(current, context);
     const isMultiplexer = carrier.kind === "not-wrapper";
     const shellWrapper = isMultiplexer ? unwrapKnownShellMultiplexerInvocation(current) : carrier;
     if (shellWrapper.kind === "blocked") {
@@ -149,7 +152,7 @@ export function resolveExecWrapperTrustPlan(
   if (wrapperChain.length >= maxDepth) {
     for (const unwrap of [
       unwrapKnownDispatchWrapperInvocation,
-      unwrapTransparentShellArgvCarrierInvocation,
+      (args: string[]) => unwrapTransparentShellArgvCarrierInvocation(args, context),
       unwrapKnownShellMultiplexerInvocation,
     ]) {
       const overflow = unwrap(current, platform);

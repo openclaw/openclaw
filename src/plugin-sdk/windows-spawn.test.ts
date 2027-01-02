@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, realpath, writeFile } from "node:fs/promises";
+import fsp, { copyFile, mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { resolveWindowsExecutablePathAsync } from "../infra/windows-executable-path.js";
 import { createPluginSdkTestHarness } from "./test-helpers.js";
 import {
   materializeWindowsSpawnProgram,
@@ -96,16 +97,30 @@ describe("resolveWindowsSpawnProgram", () => {
       });
       const cwd = path.join(root, "child");
       const env = { PATH: directory, PATHEXT: ".CMD" };
-      const command = resolveWindowsExecutablePath(
-        kind === "PATH" ? "tool" : path.join(directory, "tool.cmd"),
-        env,
-        cwd,
-      );
+      const token = kind === "PATH" ? "tool" : path.join(directory, "tool.cmd");
+      const command = resolveWindowsExecutablePath(token, env, cwd);
+      await expect(resolveWindowsExecutablePathAsync(token, env, cwd)).resolves.toBe(command);
       expect(
         JSON.parse(spawn(resolve(command, { env }), ["argument with spaces"], { cwd })),
       ).toEqual({ cwd, args: ["argument with spaces"] });
     },
   );
+
+  it("keeps Windows executable search order while awaiting a missing file", async () => {
+    const root = await fixture({ "first/tool.cmd": "", "last/tool.exe": "" });
+    const first = path.join(root, "first");
+    const env = { Path: ` ${first} ;${path.join(root, "last")}`, PathExt: "EXE;.CMD" };
+    const expected = path.join(first, "tool.cmd");
+    expect(resolveWindowsExecutablePath("tool", env).toLowerCase()).toBe(expected.toLowerCase());
+    const miss = Promise.withResolvers<never>();
+    using probe = vi.spyOn(fsp, "stat").mockReturnValueOnce(miss.promise);
+    const result = resolveWindowsExecutablePathAsync("tool", env);
+    await Promise.resolve();
+    expect(probe.mock.calls).toEqual([[path.join(first, "tool.EXE")]]);
+    miss.reject(new Error("missing"));
+    expect((await result).toLowerCase()).toBe(expected.toLowerCase());
+    await expect(resolveWindowsExecutablePathAsync("absent", env)).resolves.toBe("absent");
+  });
 
   it("allows executable paths with spaces on Windows", () => {
     expect(resolve("C:\\Program Files\\OpenAI Codex\\codex.exe")).toEqual({

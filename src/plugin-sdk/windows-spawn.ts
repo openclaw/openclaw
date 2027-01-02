@@ -4,8 +4,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
-import { normalizeStringEntries } from "../../packages/normalization-core/src/string-normalization.js";
-import { resolveEnvironmentValue } from "../infra/process-env.js";
+import { windowsExecutableProbes } from "../infra/windows-executable-path.js";
 
 export type WindowsSpawnResolution =
   | "direct"
@@ -128,41 +127,12 @@ export function resolveWindowsExecutablePath(
   env: NodeJS.ProcessEnv,
   cwd?: string,
 ): string {
-  if (command.includes("/") || command.includes("\\") || path.isAbsolute(command)) {
-    return cwd && !path.isAbsolute(command) ? path.resolve(cwd, command) : command;
+  const probes = windowsExecutableProbes(command, env, cwd);
+  let next = probes.next();
+  while (!next.done) {
+    next = probes.next(isFilePath(next.value));
   }
-
-  const pathValue =
-    resolveEnvironmentValue(env, "PATH", "win32") ??
-    resolveEnvironmentValue(process.env, "PATH", "win32") ??
-    "";
-  const pathEntries = normalizeStringEntries(pathValue.split(";"));
-  const hasExtension = path.extname(command).length > 0;
-  const pathExtRaw =
-    resolveEnvironmentValue(env, "PATHEXT", "win32") ??
-    resolveEnvironmentValue(process.env, "PATHEXT", "win32") ??
-    ".EXE;.CMD;.BAT;.COM";
-  const pathExt = hasExtension
-    ? [""]
-    : normalizeStringEntries(pathExtRaw.split(";")).map((ext) =>
-        ext.startsWith(".") ? ext : `.${ext}`,
-      );
-
-  for (const dir of pathEntries) {
-    const directory = cwd ? path.resolve(cwd, dir) : dir;
-    for (const ext of pathExt) {
-      const normalizedExt = normalizeLowercaseStringOrEmpty(ext);
-      const uppercaseExt = ext.toUpperCase();
-      for (const candidateExt of [ext, normalizedExt, uppercaseExt]) {
-        const candidate = path.join(directory, `${command}${candidateExt}`);
-        if (isFilePath(candidate)) {
-          return candidate;
-        }
-      }
-    }
-  }
-
-  return command;
+  return next.value;
 }
 
 function resolveEntrypointFromCmdShim(wrapperPath: string): string | null {

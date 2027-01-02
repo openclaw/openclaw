@@ -402,22 +402,52 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
   expect(await readGrantUseCounts()).toEqual([1]);
 });
 
-it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
-  "keeps a standing grant for a login-shell script running without a prompt",
-  async () => {
+it
+  .runIf(process.platform !== "win32" && process.getuid?.() !== 0)
+  .each(["./report.sh", "env -C sub /bin/sh ./report.sh > job.log"])(
+  "keeps a standing grant for the login-shell command %s running without a prompt",
+  async (payload) => {
     vi.stubEnv("BASH_ENV", undefined);
     vi.stubEnv("ENV", undefined);
-    const command = "/bin/bash -lc ./report.sh";
-    fs.writeFileSync(path.join(workdir, "report.sh"), "#!/bin/sh\necho report\n", {
+    const command = `/bin/bash -lc '${payload}'`;
+    const dir = payload.startsWith("env") ? path.join(workdir, "sub") : workdir;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "report.sh"), "#!/bin/sh\necho report\n", {
       mode: 0o755,
     });
-    allowlistSegment.argv = ["/bin/bash", "-lc", "./report.sh"];
+    allowlistSegment.argv = ["/bin/bash", "-lc", payload];
     await prepareCronRun(true, null, undefined, command);
     const result = await runCron(command);
     expectApproved(result);
     expect(callGatewayToolMock).not.toHaveBeenCalled();
     await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
     expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "requires fresh approval for a fixed cron script with expanded data arguments",
+  async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+    const payload = "sh ./report.sh *.csv >report.log";
+    const command = `/bin/bash -lc '${payload}'`;
+    const script = path.join(workdir, "report.sh");
+    fs.writeFileSync(script, "echo report\n");
+    allowlistSegment.argv = ["/bin/bash", "-lc", payload];
+    await prepareCronRun(false);
+    approvalDecisionMock.mockResolvedValue("allow-once");
+    const result = await runCron(command);
+    expectApproved(result);
+    expect(approvalDecisionMock).toHaveBeenCalledOnce();
+    fs.writeFileSync(script, "echo changed\n");
+    await expect(result.revalidateBeforeExecution?.()).resolves.toMatchObject({
+      details: { status: "failed" },
+      content: [
+        expect.objectContaining({ text: expect.stringContaining("script operand changed") }),
+      ],
+    });
+    expect(await readGrantUseCounts()).toEqual([]);
   },
 );
 

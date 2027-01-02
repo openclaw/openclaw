@@ -47,7 +47,7 @@ import {
 } from "./system-run-mutable-file-policy.js";
 import {
   hasPerlUnsafeApprovalFlag,
-  hasUnbindableRuntimeApprovalOption,
+  resolveRuntimeFile,
 } from "./system-run-runtime-file-options.js";
 import {
   hasPosixShellCodeLoadingOption,
@@ -62,13 +62,319 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+const RUBY_VALUE_OPTIONS = new Set([
+  "--encoding",
+  "--external-encoding",
+  "--internal-encoding",
+  "--enable",
+  "--disable",
+]);
+const NODE_V8_INLINE_LIMITS = new Set([
+  "--initial-heap-size",
+  "--initial-old-space-size",
+  "--max-heap-size",
+  "--max-old-space-size",
+  "--max-semi-space-size",
+  "--min-semi-space-size",
+  "--stack-size",
+]);
+const NODE_RUNTIME_VALUE_OPTIONS = new Set([
+  "-C",
+  "--allow-fs-read",
+  "--allow-fs-write",
+  "--conditions",
+  "--cpu-prof-dir",
+  "--cpu-prof-interval",
+  "--cpu-prof-name",
+  "--debug-port",
+  "--diagnostic-dir",
+  "--disable-proto",
+  "--disable-warning",
+  "--dns-result-order",
+  "--experimental-default-type",
+  "--experimental-test-isolation",
+  "--experimental-test-tag-filter",
+  "--heap-prof-dir",
+  "--heap-prof-interval",
+  "--heap-prof-name",
+  "--heapsnapshot-near-heap-limit",
+  "--heapsnapshot-signal",
+  "--icu-data-dir",
+  "--input-type",
+  "--inspect-port",
+  "--inspect-publish-uid",
+  "--localstorage-file",
+  "--max-http-header-size",
+  "--max-old-space-size-percentage",
+  "--network-family-autoselection-attempt-timeout",
+  "--redirect-warnings",
+  "--report-dir",
+  "--report-directory",
+  "--report-filename",
+  "--report-signal",
+  "--secure-heap",
+  "--secure-heap-min",
+  "--stack-trace-limit",
+  "--test-concurrency",
+  "--test-coverage-branches",
+  "--test-coverage-exclude",
+  "--test-coverage-functions",
+  "--test-coverage-include",
+  "--test-coverage-lines",
+  "--test-isolation",
+  "--test-name-pattern",
+  "--test-random-seed",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-rerun-failures",
+  "--test-shard",
+  "--test-skip-pattern",
+  "--test-timeout",
+  "--title",
+  "--tls-cipher-list",
+  "--trace-event-categories",
+  "--trace-event-file-pattern",
+  "--trace-require-module",
+  "--unhandled-rejections",
+  "--use-largepages",
+  "--v8-pool-size",
+]);
+const NODE_V8_TRACE_FLAGS = `
+all-uses asm-parser asm-scanner asm-time backing-store baseline baseline-batch-compilation
+block-coverage code-range-allocation compilation-dependencies compiler-dispatcher
+concurrent-marking concurrent-recompilation context-disposal contexts
+creation-allocation-sites
+deopt deopt-verbose detached-contexts elements-transitions environment-liveness evacuation
+evacuation-candidates experimental-regexp-engine file-names flush-code for-in-enumerate
+fragmentation fragmentation-verbose
+gc gc-freelists gc-freelists-verbose gc-heap-layout gc-heap-layout-ignore-minor-gc
+gc-ignore-scavenger gc-nvp gc-object-stats gc-verbose generalization
+heap-broker heap-broker-memory heap-broker-verbose idle-notification idle-notification-verbose
+ignition-codegen incremental-marking isolates lazy liftoff
+maglev-escape-analysis maglev-graph-building maglev-inlining maglev-inlining-verbose
+maglev-kna-processor maglev-loop-speeling maglev-object-tracking maglev-phi-untagging
+maglev-range-analysis maglev-regalloc maglev-truncation
+memory-balancer memory-reducer migration minor-ms-parallel-marking module-status
+mutator-utilization normalization number-string-cache
+opt opt-stats opt-status opt-verbose osr page-promotions parallel-scavenge pending-allocations
+pretenuring pretenuring-statistics protector-invalidation prototype-users rail
+read-only-promotion read-only-promotion-verbose
+regexp-assembler regexp-bytecode-analysis regexp-bytecodes regexp-compiler regexp-graph
+regexp-graph-building regexp-parser regexp-peephole-optimization regexp-tier-up
+representation resize-large-object serializer side-effect-free-debug-evaluate
+store-elimination stress-marking stress-scavenge temporal track-allocation-sites
+turbo turbo-alloc turbo-bailouts turbo-ceq turbo-escape turbo-graph turbo-inlining turbo-jt
+turbo-load-elimination turbo-loop turbo-reduction turbo-scheduled turbo-scheduler
+turbo-stack-accesses turbo-trimming turbo-types unmapper verify-csa
+wasm wasm-code-gc wasm-compilation-hints wasm-compilation-times wasm-compiler wasm-decoder
+wasm-generate-compilation-hints wasm-globals wasm-inlining wasm-instances
+wasm-lazy-compilation wasm-loop-peeling wasm-memory wasm-native-heap wasm-offheap-memory
+wasm-serialization wasm-simd-shuffle wasm-stack-switching wasm-streaming wasm-typer
+zone-stats zone-type-stats
+`
+  .trim()
+  .split(/\s+/u);
+const NODE_V8_PRINT_FLAGS = `
+all-code all-exceptions ast break-location builtin-code builtin-size bytecode code code-verbose
+deopt-stress feature-flags-json flag-values gc-clearing-dependency-graph global-handles handles
+maglev-code maglev-deopt-verbose maglev-graph maglev-graphs opt-code opt-source
+regexp-bytecode regexp-code regexp-graph scopes turbolev-frontend turbolev-inline-functions
+wasm-code wasm-offheap-memory-size wasm-stub-code
+`
+  .trim()
+  .split(/\s+/u);
+const NODE_BARE_FLAGS = new Set([
+  "-c",
+  "--prof",
+  "--no-prof",
+  ...[
+    "abort-on-uncaught-exception",
+    "disallow-code-generation-from-strings",
+    "enable-etw-by-custom-filter-only",
+    "enable-etw-stack-walking",
+    "etw-trace-debug",
+    "expose-gc",
+    "harmony",
+    "harmony-shadow-realm",
+    "heap-snapshot-on-oom",
+    "interpreted-frames-native-stack",
+    "jitless",
+    "lazy",
+    "log",
+    "log-all",
+    "log-code",
+    "log-code-disassemble",
+    "log-colour",
+    "log-deopt",
+    "log-feedback-vector",
+    "log-function-events",
+    "log-ic",
+    "log-internal-timer-events",
+    "log-maps",
+    "log-maps-details",
+    "log-or-trace-osr",
+    "log-source-code",
+    "log-source-position",
+    "log-timer-events",
+    "logfile-per-isolate",
+    "opt",
+    "perf-basic-prof",
+    "perf-basic-prof-only-functions",
+    "perf-prof",
+    "perf-prof-unwinding-info",
+    "predictable",
+    ...NODE_V8_PRINT_FLAGS.map((name) => `print-${name}`),
+    ...NODE_V8_TRACE_FLAGS.map((name) => `trace-${name}`),
+    "turbo-inlining",
+    "use-strict",
+    "wasm-lazy-compilation",
+  ].flatMap((name) => ["--" + name, "--no-" + name, "--no" + name]),
+]);
+const NODE_RUNTIME_FLAGS = new Set([
+  "--experimental-abortcontroller",
+  "--experimental-dtls",
+  "--experimental-fetch",
+  "--experimental-global-customevent",
+  "--experimental-global-webcrypto",
+  "--experimental-json-modules",
+  "--experimental-modules",
+  "--experimental-report",
+  "--experimental-test-snapshots",
+  "--experimental-top-level-await",
+  "--experimental-wasi-unstable-preview1",
+  "--experimental-wasm-modules",
+  "--experimental-worker",
+  "--logfile",
+  "--napi-modules",
+  "--node-memory-debug",
+  "--print-builtin-code-filter",
+  "--print-bytecode-filter",
+  "--print-opt-code-filter",
+  "--trace-events-enabled",
+  "--trace-ignition-dispatches-output-file",
+  "--trace-turbo-cfg-file",
+  "--trace-turbo-file-prefix",
+  "--trace-turbo-filter",
+  "--trace-turbo-path",
+  ...[
+    "addons",
+    "allow-addons",
+    "allow-child-process",
+    "allow-ffi",
+    "allow-fs-vfs",
+    "allow-inspector",
+    "allow-net",
+    "allow-openssl-store",
+    "allow-wasi",
+    "allow-worker",
+    "async-context-frame",
+    "check",
+    "cpu-prof",
+    "debug-arraybuffer-allocations",
+    "deprecation",
+    "disable-sigusr1",
+    "disable-wasm-trap-handler",
+    "enable-fips",
+    "enable-fips-indicator-events",
+    "enable-network-family-autoselection",
+    "enable-source-maps",
+    "experimental-addon-modules",
+    "experimental-detect-module",
+    "experimental-eventsource",
+    "experimental-ffi",
+    "experimental-global-navigator",
+    "experimental-import-meta-resolve",
+    "experimental-import-text",
+    "experimental-inspector-network-resource",
+    "experimental-network-inspection",
+    "experimental-print-required-tla",
+    "experimental-quic",
+    "experimental-repl-await",
+    "experimental-require-module",
+    "experimental-shadow-realm",
+    "experimental-sqlite",
+    "experimental-storage-inspection",
+    "experimental-stream-iter",
+    "experimental-strip-types",
+    "experimental-test-coverage",
+    "experimental-test-module-mocks",
+    "experimental-transform-types",
+    "experimental-vm-modules",
+    "experimental-web-worker",
+    "experimental-websocket",
+    "experimental-webstorage",
+    "experimental-worker-inspection",
+    "extra-info-on-fatal-exception",
+    "force-async-hooks-checks",
+    "force-context-aware",
+    "force-fips",
+    "force-node-api-uncaught-exceptions-policy",
+    "frozen-intrinsics",
+    "global-search-paths",
+    "heap-prof",
+    "insecure-http-parser",
+    "inspect",
+    "inspect-brk",
+    "inspect-brk-node",
+    "inspect-wait",
+    "network-family-autoselection",
+    "node-snapshot",
+    "openssl-legacy-provider",
+    "pending-deprecation",
+    "permission",
+    "permission-audit",
+    "preserve-symlinks",
+    "preserve-symlinks-main",
+    "report-compact",
+    "report-exclude-env",
+    "report-exclude-network",
+    "report-on-fatalerror",
+    "report-on-signal",
+    "report-uncaught-exception",
+    "require-module",
+    "strip-types",
+    "test-coverage-include-all",
+    "test-force-exit",
+    "test-only",
+    "test-randomize",
+    "test-update-snapshots",
+    "throw-deprecation",
+    "tls-max-v1.2",
+    "tls-max-v1.3",
+    "tls-min-v1.0",
+    "tls-min-v1.1",
+    "tls-min-v1.2",
+    "tls-min-v1.3",
+    "trace-deprecation",
+    "trace-env",
+    "trace-env-js-stack",
+    "trace-env-native-stack",
+    "trace-exit",
+    "trace-promises",
+    "trace-sigint",
+    "trace-sync-io",
+    "trace-tls",
+    "trace-uncaught",
+    "trace-warnings",
+    "track-heap-objects",
+    "use-bundled-ca",
+    "use-env-proxy",
+    "use-openssl-ca",
+    "use-system-ca",
+    "verify-base-objects",
+    "warnings",
+    "webstorage",
+    "worker-snapshot",
+    "zero-fill-buffers",
+  ].flatMap((name) => ["--" + name, "--no-" + name]),
+]);
+const INTERPRETER_INFO_FLAGS = new Set(["--help", "--version", "-h", "-v"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^(?:node|nodejs)$/,
   /^perl$/,
   /^php$/,
   PYTHON_EXECUTABLE,
-  /^ruby$/,
 ] as const;
 
 const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
@@ -182,8 +488,8 @@ function isCommandLookup(argv: string[]): boolean {
   return lookup;
 }
 
-export function resolveMutableShellStep(command: string[]) {
-  const { policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command);
+export function resolveMutableShellStep(command: string[], context?: "posix-shell") {
+  const { policyArgv, blockedWrapper } = resolveExecWrapperTrustPlan(command, undefined, context);
   let blockedCommand: "lookup" | "unbound" | undefined;
   if (blockedWrapper === "command") {
     blockedCommand = isCommandLookup(command) ? "lookup" : "unbound";
@@ -210,6 +516,7 @@ function resolveOptionFilteredPositionalIndex(params: {
   argv: string[];
   startIndex: number;
   optionsWithValue?: ReadonlySet<string>;
+  optionKind?: (token: string) => "flag" | "value" | null;
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
@@ -225,12 +532,113 @@ function resolveOptionFilteredPositionalIndex(params: {
       return null;
     }
     if (token.startsWith("-")) {
-      if (!token.includes("=") && params.optionsWithValue?.has(token)) {
+      const kind =
+        !token.includes("=") && params.optionsWithValue?.has(token)
+          ? "value"
+          : params.optionKind?.(token);
+      if (kind === null) {
+        return null;
+      }
+      if (kind === "value") {
         i += 1;
       }
       continue;
     }
     return i;
+  }
+  return null;
+}
+
+function isRubyExecutable(executable: string): boolean {
+  return executable.startsWith("ruby") && isInterpreterLikeSafeBin(executable);
+}
+
+function rubyOptionKind(token: string): "flag" | "value" | null {
+  if (/^-[^-]/u.test(token)) {
+    const unrecognized = token
+      .slice(1)
+      .replace(/[acdlnpsUvw]|0[0-7]{0,3}|W(?:[0-7]|:[\w-]+$)?|K[EeSsUuNnAa]|E.+$|[Fi].*$/gu, "");
+    return unrecognized === "E" ? "value" : unrecognized === "" ? "flag" : null;
+  }
+  return /^--(?:debug|verbose|[ry]?jit|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+)$/u.test(
+    token,
+  ) ||
+    /^--[ry]jit-(?:disable|stats|trace-exits|(?:call-threshold|exec-mem-size)=\d+)$/u.test(token) ||
+    token === "--rjit-trace" ||
+    /^--yjit-(?:code-gc|stats=quiet|log(?:=.+)?|perf(?:=(?:fp|iseq|codegen|map))?)$/u.test(token) ||
+    /^--yjit-(?:cold-threshold|mem-size|trace-exits-sample-rate)=\d+$/u.test(token)
+    ? "flag"
+    : null;
+}
+
+function readNodeOptions(argv: string[], inspectStart?: number) {
+  let index = inspectStart ?? 1;
+  let check = false;
+  let test = false;
+  let defaultModule = false;
+  let next = argv[index] ?? "";
+  while (next.startsWith("-")) {
+    const option = parseInlineOptionToken(next);
+    const name = option.name.replaceAll("_", "-");
+    if ((name === "--test" || name === "--no-test") && inspectStart === undefined) {
+      test = name === "--test";
+      index++;
+    } else if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
+      const value = option.hasInlineValue ? option.inlineValue : argv[index + 1];
+      if (
+        !value ||
+        (!option.hasInlineValue && value.startsWith("-")) ||
+        (name === "--input-type" && !/^(?:module|commonjs)(?:-typescript)?$/u.test(value)) ||
+        (name === "--test-reporter" && !/^(?:dot|junit|lcov|spec|tap)$/u.test(value)) ||
+        (name === "--stack-trace-limit" && !/^\d+$/u.test(value))
+      ) {
+        break;
+      }
+      if (name === "--experimental-default-type") {
+        if (value !== "module" && value !== "commonjs") {
+          break;
+        }
+        defaultModule = value === "module";
+      }
+      index += option.hasInlineValue ? 1 : 2;
+    } else if (
+      NODE_RUNTIME_FLAGS.has(name) ||
+      (option.hasInlineValue &&
+        (name === "--print-wasm-code-function-index" ||
+          name === "--trace-allocation-stack-interval" ||
+          name === "--trace-duplicate-threshold-kb") &&
+        /^(?:[+-]?\d+)?$/u.test(option.inlineValue)) ||
+      (option.hasInlineValue
+        ? NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue)
+        : NODE_BARE_FLAGS.has(name))
+    ) {
+      if (name === "-c" || name === "--check" || name === "--no-check") {
+        check = name !== "--no-check";
+      }
+      index++;
+    } else {
+      break;
+    }
+    next = argv[index] ?? "";
+  }
+  return { index, check, test, defaultModule };
+}
+
+function pythonScriptOperand(argv: string[]): number | null {
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token === "--") {
+      return i + 1 < argv.length && argv[i + 1] !== "-" ? i + 1 : null;
+    }
+    if (!token.startsWith("-")) {
+      return i;
+    }
+    if (token === "-" || /^-[^-cmWX]*[cm]/u.test(token)) {
+      return null;
+    }
+    if (PYTHON_VALUE_OPTIONS.has(token) || /^-[^-cmWX]+[WX]$/u.test(token)) {
+      i++;
+    }
   }
   return null;
 }
@@ -371,10 +779,7 @@ function hasNodeFileLoadingOption(argv: string[]): boolean {
 }
 
 function isInformationalInvocation(argv: string[]): boolean {
-  return (
-    argv.length === 2 &&
-    ["--help", "--version", "-h", "-v"].includes(argv[1]?.trim().toLowerCase() ?? "")
-  );
+  return argv.length === 2 && INTERPRETER_INFO_FLAGS.has(argv[1]?.trim().toLowerCase() ?? "");
 }
 
 export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[]): boolean {
@@ -390,7 +795,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
     return false;
   }
   if (
-    (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) ||
+    (isRubyExecutable(executable) && hasRubyUnsafeApprovalFlag(unwrapped.argv)) ||
     (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv))
   ) {
     return false;
@@ -412,8 +817,9 @@ function isMutableScriptRunner(executable: string): boolean {
 async function resolveDirectScriptExecutableIndex(
   unwrapped: { argv: string[]; baseIndex: number },
   cwd: string | undefined,
+  literal: boolean,
 ): Promise<number | null> {
-  const executable = readTrimmedArgToken(unwrapped.argv, 0);
+  const executable = literal ? (unwrapped.argv[0] ?? "") : readTrimmedArgToken(unwrapped.argv, 0);
   if (
     PACKAGE_MANAGER_EXECUTABLES.has(normalizeExecutableToken(executable)) ||
     !looksLikeExplicitPathToken(executable) ||
@@ -429,6 +835,7 @@ async function resolveMutableFileOperandIndex(
   argv: string[],
   cwd: string | undefined,
   unwrapped = unwrapArgvForMutableOperand(argv),
+  literal = false,
 ): Promise<number | null> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
@@ -468,14 +875,25 @@ async function resolveMutableFileOperandIndex(
       return unwrapped.baseIndex + denoIndex;
     }
   }
-  if (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
-    return null;
+  if (isRubyExecutable(executable)) {
+    const index = resolveOptionFilteredPositionalIndex({
+      argv: unwrapped.argv,
+      startIndex: 1,
+      optionsWithValue: RUBY_VALUE_OPTIONS,
+      optionKind: rubyOptionKind,
+    });
+    if (index !== null) {
+      return unwrapped.baseIndex + index;
+    }
+    if (hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
+      return null;
+    }
   }
   if (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
     return null;
   }
   if (!isMutableScriptRunner(executable)) {
-    return await resolveDirectScriptExecutableIndex(unwrapped, cwd);
+    return await resolveDirectScriptExecutableIndex(unwrapped, cwd, literal);
   }
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
@@ -710,6 +1128,8 @@ export const PROGRAM_SEARCH_DENIED = {
 
 export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
+  sourceArgv?: string[];
+  literalPath?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
@@ -720,6 +1140,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       ok: true;
       argvIndex: number | null;
       programFile?: string;
+      additionalFileIndices?: number[];
+      interpreter?: "python" | "node";
       powerShellFile?: string;
       powerShellReceiver?: string;
       consoleFile?: { argvIndex: number; token: string };
@@ -754,12 +1176,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup environment",
     };
   }
-  if (
-    hasUnbindableRuntimeApprovalOption({
-      argv: unwrapped.argv,
-      executable,
-    })
-  ) {
+  const literal = Boolean(params.literalPath && !unwrapped.opaqueMultiplexerSeen);
+  const runtimeFile = resolveRuntimeFile(unwrapped.argv, executable);
+  if (runtimeFile === "unsafe") {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
@@ -813,16 +1232,22 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           },
         )
       : null;
-  const program = resolveProgramFile(unwrapped.argv, executable, {
-    resolvedExecutable:
-      mawk && !mawk.policyBlocked
-        ? path.basename(mawk.execution.resolvedRealPath ?? "")
-        : undefined,
-    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-    sourceArgv: params.argv,
-    env: params.env,
-  });
-  if (program !== null) {
+  const program =
+    runtimeFile ??
+    resolveProgramFile(unwrapped.argv, executable, {
+      resolvedExecutable:
+        mawk && !mawk.policyBlocked
+          ? path.basename(mawk.execution.resolvedRealPath ?? "")
+          : undefined,
+      expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+      sourceArgv: params.sourceArgv ?? params.argv,
+      env: params.env,
+    });
+  if (program === "diagnostic") {
+    if (literal) {
+      return { ok: true, argvIndex: null };
+    }
+  } else if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;
     }
@@ -832,9 +1257,109 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
       };
     }
-    return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
+    return {
+      ok: true,
+      argvIndex: unwrapped.baseIndex + program.index,
+      programFile: program.file,
+      additionalFileIndices:
+        typeof runtimeFile === "object"
+          ? runtimeFile?.additionalFileIndices?.map((index) => unwrapped.baseIndex + index)
+          : undefined,
+    };
   }
-  const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
+  if (literal) {
+    if (PYTHON_EXECUTABLE.test(executable)) {
+      const script = pythonScriptOperand(unwrapped.argv);
+      return {
+        ok: true,
+        argvIndex: script === null ? null : unwrapped.baseIndex + script,
+        interpreter: "python",
+      };
+    }
+    if (executable.startsWith("node") && isInterpreterLikeSafeBin(executable)) {
+      const { argv, baseIndex } = unwrapped;
+      let options = readNodeOptions(argv);
+      let index = options.index;
+      if (options.test) {
+        const afterSeparator = argv[index] === "--";
+        if (afterSeparator) {
+          index++;
+        }
+        if (index >= argv.length || params.expansions?.size) {
+          return { ok: false, message: UNBOUND_INTERPRETER.message };
+        }
+        const additionalFileIndices: number[] = [];
+        for (let i = index; i < argv.length; i++) {
+          const file = argv[i];
+          if (
+            !file ||
+            file === "-" ||
+            (file.startsWith("-") && (!afterSeparator || index !== argv.length - 1)) ||
+            (process.platform !== "win32" && file.includes("\\")) ||
+            /[*?[\]{}]|[!+@]\(/u.test(file)
+          ) {
+            return { ok: false, message: UNBOUND_INTERPRETER.message };
+          }
+          if (i > index) {
+            additionalFileIndices.push(baseIndex + i);
+          }
+        }
+        return { ok: true, argvIndex: baseIndex + index, additionalFileIndices };
+      }
+      const next = argv[index] ?? "";
+      const diagnostic = next.startsWith("--") ? next.replaceAll("_", "-") : next;
+      if (
+        (index === argv.length - 1 &&
+          (INTERPRETER_INFO_FLAGS.has(next) ||
+            ["--v8-options", "--completion-bash"].includes(diagnostic))) ||
+        (diagnostic === "--prof-process" &&
+          (index === argv.length - 2 ||
+            (index === argv.length - 3 && argv[index + 1] === "--preprocess")) &&
+          /^[^-]/u.test(argv.at(-1) ?? ""))
+      ) {
+        return { ok: true, argvIndex: null };
+      }
+      if (next === "--") {
+        index++;
+      }
+      if (options.check && (index === argv.length || argv[index] === "-")) {
+        return { ok: true, argvIndex: null };
+      }
+      if (argv[index] === "inspect") {
+        index++;
+        const target = argv[index] ?? "";
+        if (/^[^:]+:\d+$/u.test(target)) {
+          return UNBOUND_INTERPRETER;
+        }
+        options = readNodeOptions(argv, /^--port=\d+$/u.test(target) ? index + 1 : index);
+        index = options.index;
+        if (argv[index] === "--") {
+          index++;
+        }
+        if (argv[index] === "inspect") {
+          return UNBOUND_INTERPRETER;
+        }
+      }
+      const script = argv[index];
+      if (script && script !== "-" && (argv[index - 1] === "--" || !script.startsWith("-"))) {
+        return {
+          ok: true,
+          argvIndex: baseIndex + index,
+          interpreter: options.defaultModule ? undefined : "node",
+        };
+      }
+      if (next !== "--" && detectInlineEvalArgv([executable, next])) {
+        return UNBOUND_INTERPRETER;
+      }
+      return { ok: false, message: UNBOUND_INTERPRETER.message };
+    }
+  }
+  const argvIndex = await resolveMutableFileOperandIndex(
+    params.argv,
+    params.cwd,
+    unwrapped,
+    literal,
+  );
   if (argvIndex === null) {
     const unbound =
       params.shellCommand === null
@@ -851,11 +1376,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
     return { ok: true, argvIndex: null };
   }
-  const rawOperand = readTrimmedArgToken(params.argv, argvIndex);
+  const rawOperand = literal ? params.argv[argvIndex] : readTrimmedArgToken(params.argv, argvIndex);
   if (
     !rawOperand ||
     (POSIX_SHELL_WRAPPERS.has(executable) &&
-      (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd)))
+      (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd, literal)))
   ) {
     return {
       ok: false,

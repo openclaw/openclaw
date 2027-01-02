@@ -93,8 +93,12 @@ export function hasLiteralShellWords(
   );
 }
 
-export async function isAmbiguousShellScriptPath(token: string, cwd?: string): Promise<boolean> {
-  if (token !== token.trim()) {
+export async function isAmbiguousShellScriptPath(
+  token: string,
+  cwd?: string,
+  literal = false,
+): Promise<boolean> {
+  if (!literal && token !== token.trim()) {
     return true;
   }
   const parts = token.split("/");

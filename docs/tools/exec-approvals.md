@@ -482,9 +482,9 @@ Set `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` under `tools.exec.*`
 
 ## Interpreter/runtime commands
 
-Script approvals require one verifiable local file, including for `python3 script.py`, `pnpm exec`,
-`pnpm node`, `npm exec`, and `npx`. For multiple files, use an explicit allowlist or sandbox.
-The Gateway can approve supported inline code by command text. After changing `PATH`, use absolute
+Scripts normally need one verifiable local file. For redirected `node --test`, the Gateway
+rechecks each named file under one approval. File changes stop execution. For unsupported batches, use an
+allowlist or sandbox. Supported inline code uses command text. After `PATH` changes, use absolute
 executable paths.
 
 In `mode=auto`, some commands always go to a human instead of the reviewer:

@@ -1,5 +1,30 @@
 const DOUBLE_QUOTE_ESCAPES = new Set(["\\", '"', "$", "`", "\n", "\r"]);
 
+const lineJoins = String.raw`(?:\\\n)*`;
+const fd = String.raw`(?:\d${lineJoins})`;
+const fileOperator = String.raw`(?:>${lineJoins}[>&|]?|<(?!${lineJoins}<)${lineJoins}[>&]?)`;
+const fileRedirect = new RegExp(`${fd}*${fileOperator}`, "uy");
+const dashRedirect = new RegExp(`${fd}?${fileOperator}`, "uy");
+const combinedRedirect = new RegExp(`&${lineJoins}>${lineJoins}>?`, "uy");
+
+function startsDollarExpansion(
+  raw: string,
+  dollar: number,
+  quoted: boolean,
+  zsh: boolean,
+): boolean {
+  let index = dollar + 1;
+  while (raw.startsWith("\\\n", index)) {
+    index += 2;
+  }
+  const next = raw.charAt(index);
+  return (
+    /[\w@*#?$!({[-]/u.test(next) ||
+    (!quoted && (next === "'" || next === '"')) ||
+    (zsh && /[+=^~\p{L}]/u.test(next))
+  );
+}
+
 function isDoubleQuoteEscape(next: string | undefined): next is string {
   return Boolean(next && DOUBLE_QUOTE_ESCAPES.has(next));
 }
@@ -51,9 +76,18 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
+  fileRedirects?: {
+    shell: string;
+    onUnsupported: () => void;
+    onRedirect: () => void;
+    expansion: (
+      start: number,
+      argvIndex?: number,
+    ) => { end: number; literal?: string | null } | undefined;
+  };
   allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
-  onUnquotedTilde?: (argvIndex: number) => void;
+  onUnquotedTilde?: (argvIndex: number, prefix: string) => void;
   onUnquotedZshExpansion?: (argvIndex: number) => void;
 };
 
@@ -84,6 +118,18 @@ function splitQuotedArgs(
   options?: ShellSyntaxOptions,
 ): string[] | null {
   const rejectShellSyntax = options?.rejectShellSyntax;
+  const redirects = rejectShellSyntax && options?.fileRedirects;
+  const zsh = options?.fileRedirects?.shell === "zsh";
+  const redirect =
+    redirects &&
+    (zsh
+      ? /&>>?[!|]?|\d?(?:>>?&?[!|]?|<(?!<)[>&]?)/uy
+      : redirects.shell === "dash"
+        ? dashRedirect
+        : fileRedirect);
+  let requiresRedirect = false;
+  let sawRedirect = false;
+  let redirectTarget = false;
   const backslashEscapes = syntax !== "command";
   const tokens: string[] = [];
   let buf = "";
@@ -93,7 +139,10 @@ function splitQuotedArgs(
 
   const pushToken = () => {
     if (buf.length > 0 || ((rejectShellSyntax || syntax === "prompt") && wordStarted)) {
-      tokens.push(buf);
+      if (!redirectTarget) {
+        tokens.push(buf);
+      }
+      redirectTarget = false;
       buf = "";
     }
     wordStarted = false;
@@ -109,7 +158,35 @@ function splitQuotedArgs(
       continue;
     }
     if (rejectShellSyntax && quote !== "'" && ch === "\\" && /[\r\n]/u.test(raw[i + 1] ?? "")) {
-      return null;
+      if (!redirect) {
+        return null;
+      }
+      requiresRedirect = true;
+      if (raw[i + 1] === "\r") {
+        buf += quote ? "\\\r" : "\r";
+        wordStarted = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (redirects && quote !== "'" && (ch === "$" || ch === "`")) {
+      const span = redirects.expansion(i, redirectTarget ? undefined : tokens.length);
+      if (span) {
+        buf += span.literal ?? raw.slice(i, span.end);
+        wordStarted = true;
+        i = span.end - 1;
+        requiresRedirect = true;
+        continue;
+      }
+    }
+    if (rejectShellSyntax && quote !== "'" && ch === "$") {
+      const next = raw.charAt(i + 1);
+      if (quote ? next !== '"' : next && !/[ \t]/u.test(next)) {
+        if (!redirects || startsDollarExpansion(raw, i, quote === '"', zsh)) {
+          return null;
+        }
+        requiresRedirect = true;
+      }
     }
     if (backslashEscapes && !quote && ch === "\\") {
       escaped = true;
@@ -128,7 +205,7 @@ function splitQuotedArgs(
       if (ch === quote) {
         quote = undefined;
       } else {
-        if (rejectShellSyntax && quote === '"' && ((ch === "$" && next !== '"') || ch === "`")) {
+        if (rejectShellSyntax && quote === '"' && ch === "`") {
           return null;
         }
         buf += ch;
@@ -140,20 +217,70 @@ function splitQuotedArgs(
       wordStarted = true;
       continue;
     }
+    if (redirect && ((!wordStarted && !redirectTarget) || /[<>&]/u.test(ch))) {
+      const operator = ch === "&" && !zsh ? combinedRedirect : redirect;
+      operator.lastIndex = i;
+      const match = operator.exec(raw);
+      if (match) {
+        if (
+          redirects &&
+          !zsh &&
+          redirects.shell !== "bash" &&
+          (ch === "&" || /^\d\d/u.test(match[0].replaceAll("\\\n", "")))
+        ) {
+          redirects.onUnsupported();
+          return null;
+        }
+        pushToken();
+        if (redirectTarget) {
+          return null;
+        }
+        redirectTarget = true;
+        sawRedirect = true;
+        i = operator.lastIndex - 1;
+        continue;
+      }
+    }
+    if (redirect && (ch === ";" || ch === "\n")) {
+      if (ch === "\n" && !tokens.length && !wordStarted && !redirectTarget) {
+        continue;
+      }
+      if (!/^(?:[ \t\n]|\\\n|#[^\n]*(?:\n|$))*$/u.test(raw.slice(i + 1))) {
+        return null;
+      }
+      break;
+    }
     if (syntax === "shell" && ch === "#" && (rejectShellSyntax ? !wordStarted : buf.length === 0)) {
+      if (redirect) {
+        const end = raw.indexOf("\n", i);
+        if (end === -1) {
+          break;
+        }
+        i = end - 1;
+        continue;
+      }
       if (rejectShellSyntax) {
         return null;
       }
       break;
     }
-    if (rejectShellSyntax && /[*?[]/u.test(ch)) {
+    const checkArgv = rejectShellSyntax && !redirectTarget;
+    if (
+      checkArgv &&
+      redirects &&
+      (ch === "~" || (zsh && ch === "=")) &&
+      /[^\S \t\n]/u.test(raw[i - 1] ?? "")
+    ) {
+      return null;
+    }
+    if (checkArgv && /[*?[]/u.test(ch)) {
       if (!options?.onUnquotedGlob) {
         return null;
       }
       options.onUnquotedGlob(tokens.length);
     }
     if (
-      rejectShellSyntax &&
+      checkArgv &&
       (ch === "#" ||
         ch === "^" ||
         (ch === "=" &&
@@ -162,35 +289,40 @@ function splitQuotedArgs(
       options?.onUnquotedZshExpansion?.(tokens.length);
     }
     if (
-      rejectShellSyntax &&
+      checkArgv &&
       ch === "~" &&
       (!options?.allowLiteralTilde || !wordStarted || /[=:]$/u.test(buf))
     ) {
       if (!options?.onUnquotedTilde) {
         return null;
       }
-      options.onUnquotedTilde(tokens.length);
-    } else if (
-      rejectShellSyntax &&
-      (/[;&|<>`\r\n(){}]/u.test(ch) ||
-        (ch === "$" && i + 1 < raw.length && !/[ \t]/u.test(raw.charAt(i + 1))))
-    ) {
+      options.onUnquotedTilde(tokens.length, buf);
+    } else if (rejectShellSyntax && /[;&|<>`\n(){]/u.test(ch)) {
       return null;
     }
-    if (/\s/.test(ch)) {
-      if (rejectShellSyntax && ch !== " " && ch !== "\t") {
-        return null;
-      }
+    if (ch === " " || ch === "\t" || (!rejectShellSyntax && /\s/u.test(ch))) {
       pushToken();
       continue;
+    }
+    if (rejectShellSyntax && /[}\s]/u.test(ch)) {
+      if (!redirect) {
+        return null;
+      }
+      requiresRedirect = true;
     }
     buf += ch;
     wordStarted = true;
   }
 
-  if (escaped || (!allowUnclosedQuotes && quote)) {
+  if (escaped || (!allowUnclosedQuotes && quote) || (requiresRedirect && !sawRedirect)) {
     return null;
   }
   pushToken();
+  if (redirectTarget) {
+    return null;
+  }
+  if (sawRedirect && redirects) {
+    redirects.onRedirect();
+  }
   return tokens;
 }

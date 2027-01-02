@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as windowsSpawn from "../plugin-sdk/windows-spawn.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import { resolveUnpinnedAutoApprovalEligibility } from "./exec-auto-approval-eligibility.js";
 import * as commandResolution from "./exec-command-resolution.js";
 import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import {
+  APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
@@ -21,6 +25,8 @@ import {
 } from "./system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "./system-run-approval-plan.js";
 import * as mutableFilePolicy from "./system-run-mutable-file-policy.js";
+import * as windowsExecutablePath from "./windows-executable-path.js";
+import * as windowsInstallRoots from "./windows-install-roots.js";
 
 function expectOk<T extends { ok: boolean }>(result: T): T & { ok: true } {
   expect(result.ok).toBe(true);
@@ -492,6 +498,10 @@ describe("mutable file operand binding", () => {
     ["sed -i -e -f ./one -f ./two input.txt", false],
     ["gawk -e 1 -f rules.awk input.txt", true],
     ["AWKPATH=search gawk -f rules.awk input.txt", false],
+    ["bash -lc 'AWKPATH=search gawk -f rules.awk input.txt >out'", false],
+    ["bash -lc 'AWKPATH+=search gawk -f rules.awk input.txt >out'", false],
+    ["bash -lc 'env AWKPATH=search gawk -f rules.awk input.txt >out'", false],
+    ["bash -lc 'env DAILY-TAG=ok AWKPATH=search gawk -f rules.awk input.txt >out'", false],
     ["bash -ac 'AWKPATH=search; gawk -f rules.awk input.txt'", false],
   ] as const)("refuses an unresolved program file in %s", async (text, search) => {
     await withTempDir("approval-search-", async (cwd) => {
@@ -1177,22 +1187,1082 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
-    "rechecks literal dollar scripts during approval",
+    "rechecks literal scripts during approval with and without redirects",
     async () => {
       await withTempDir("exec-literal-script-", async (root) => {
         const cwd = fs.realpathSync(root);
-        const script = path.join(cwd, "$");
-        for (const text of [
-          "sh $ -c true",
-          "bash -lc 'sh $ -c true'",
-          "bash -lc 'sh \"$\" -c true'",
-        ]) {
+        fs.writeFileSync(path.join(cwd, "input.txt"), "data");
+        for (const [text, file] of [
+          ["sh $ -c true", "$"],
+          ["bash -lc 'sh $ -c true'", "$"],
+          ["bash -lc 'sh \"$\" -c true'", "$"],
+          ["bash -lc 'sh report.sh > report.log'", "report.sh"],
+          ["bash -lc 'command env /bin/sh ./report.sh >report.log'", "report.sh"],
+          ["bash -lc 'command env env /bin/sh ./report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env env -C . /bin/sh ./report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -u LANG env -C ./ env --chdir=. /bin/sh report.sh >out'", "report.sh"],
+          ["bash -lc 'command env -C . /bin/sh ./report.sh >report.log'", "report.sh"],
+          ["bash -lc 'exec /usr/bin/env -- env -uLANG -C ./ /bin/sh report.sh >out'", "report.sh"],
+          ["bash -lc 'ruby -w ./report.rb ./input.txt >report.log'", "report.rb"],
+          ["bash -lc 'ruby -wE UTF-8 ./report.rb ./input.txt >report.log'", "report.rb"],
+          ["bash -lc 'ruby -wEUTF-8 report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -KE report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -i.bak -p ./report.rb ./input.txt >report.log'", "report.rb"],
+          ["bash -lc 'ruby -pi report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -pi.bak -E UTF-8 -- report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -0 -n ./report.rb ./input.txt >report.log'", "report.rb"],
+          ["bash -lc 'ruby3.4 -n0044w report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -0W0n -aF, report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -0777nKu report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -w0n -E UTF-8 -- report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby3.4 -w ./report.rb ./input.txt >report.log'", "report.rb"],
+          ["bash -lc 'ruby3.4 -w report.rb -r >out'", "report.rb"],
+          ["bash -lc 'ruby34 --yjit-log -E UTF-8 -- report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby --yjit-log report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby --yjit-log=jit.log report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby --yjit ./report.rb ./input.txt >report.log'", "report.rb"],
+          ["bash -lc 'ruby --yjit -E UTF-8 -- report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby --jit report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby --yjit-call-threshold=2 report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -W0 -- report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -E UTF-8 -w report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby --disable-gems --verbose report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'exec /usr/bin/env -- /bin/sh ./report.sh >report.log'", "report.sh"],
+          [
+            "bash -lc 'node --max-old-space-size=512 ./report.js ./input.txt >report.log'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'command env node --max_semi_space_size=16 -- report.js input.txt >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --no-warnings ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --experimental-quic ./report.js input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --no-experimental-quic ./report.js input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --no_experimental_quic=false -- report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --title input.txt --experimental_quic=true -- report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
+          ["bash -lc 'node --log-ic ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --log_ic --logfile=other.js ./report.js >out'", "report.js"],
+          ["bash -lc 'node --logfile other.js ./report.js >out'", "other.js"],
+          ["bash -lc 'node --test --no-test ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --test ./report.test.js > report.tap'", "report.test.js"],
+          ["bash -lc 'node --test=true ./report.test.js >report.log'", "report.test.js"],
+          [
+            "bash -lc 'node --test --test-isolation none --test=input.txt -- report.js >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --test --no-warnings=true ./report.test.js >report.log'",
+            "report.test.js",
+          ],
+          [
+            "bash -lc 'node --trace_warnings=false --test --test-force-exit=true -- report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --no-warnings=input.txt ./report.js input.txt >out'", "report.js"],
+          [
+            "bash -lc 'node --test --experimental-test-snapshots ./report.test.js >report.log'",
+            "report.test.js",
+          ],
+          [
+            "bash -lc 'node --experimental_test_snapshots=true --test -- report.test.js >out'",
+            "report.test.js",
+          ],
+          [
+            "bash -lc 'node --test --test-isolation=none --test-reporter=spec report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --test --test-force-exit --test-shard 1/1 report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --experimental-test-isolation process --test --test-reporter=tap --test-reporter-destination stdout report.js >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --experimental-test-coverage --test --test-coverage-exclude other.js --test-coverage-lines 0 report.js >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --test --test-name-pattern report --test-skip-pattern=slow --test-timeout=2000 --test-concurrency 1 report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --test-only --test report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --test --test-reporter=tap -- \"daily report.js\" >out'",
+            "daily report.js",
+          ],
+          ["bash -lc 'node ./report.js --test input.txt >out'", "report.js"],
+          ["bash -lc 'node --input-type=module --check ./report.js >lint.txt'", "report.js"],
+          ["bash -lc 'node --experimental-default-type=module ./report.js >out'", "report.js"],
+          ["bash -lc 'node --experimental_default_type commonjs ./report >out'", "report.js"],
+          ["bash -lc 'node --napi-modules ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --heap-snapshot-on-oom ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --enable-etw-stack-walking ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node24 --no_enable_etw_stack_walking report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --experimental-wasi-unstable-preview1 ./report.js >out'", "report.js"],
+          ["bash -lc 'node --experimental_dtls -- report.js input.txt >out'", "report.js"],
+          [
+            "bash -lc 'node --experimental-ffi --no-insecure-http-parser report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --enable-fips ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --force-fips ./report.js >report.log'", "report.js"],
+          [
+            "bash -lc 'node --enable-fips-indicator-events --force-fips=strict -- report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --no-force-fips ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node ./report.js --check >report.log'", "report.js"],
+          ["bash -lc 'php -nl ./report.php >lint.txt'", "report.php"],
+          ["bash -lc 'php -nlf ./report.php >lint.txt'", "report.php"],
+          ["bash -lc 'node --icu-data-dir=./icu ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --icu-data-dir ./icu ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node24 ./report.js ./input.txt >out'", "report.js"],
+          ["bash -lc 'node24.16 ./report ./input.txt >out'", "report.js"],
+          ["bash -lc 'node24 ./report.js --prof-process isolate.log >out'", "report.js"],
+          ["bash -lc 'node inspect ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node ./inspect input.txt >out'", "inspect"],
+          ["bash -lc 'node -- inspect -- ./report.js >out'", "report.js"],
+          ["bash -lc 'node24 inspect --port=9238 --no-warnings report.js >out'", "report.js"],
+          ["bash -lc 'node report.js inspect input.txt >out'", "report.js"],
+          ["bash -lc 'node __prof_process input.txt >out'", "__prof_process"],
+          ["bash -lc 'node24 --no-warnings __v8_options >out'", "__v8_options"],
+          ["bash -lc 'nodejs __completion_bash >out'", "__completion_bash"],
+          ["bash -lc 'node -- --prof-process input.txt >out'", "--prof-process"],
+          ["bash -lc 'node --experimental-shadow-realm ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --no-experimental_shadow_realm -- report.js >out'", "report.js"],
+          ["bash -lc 'node --harmony-shadow-realm report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --permission --allow-fs-read=. ./report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --permission --allow-fs-read input.txt --allow-fs-write . -- report.js --completion-bash >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --inspect ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --inspect=127.0.0.1:0 report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --node-memory-debug report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --stack-trace-limit 20 ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node -C development ./report input.txt >out'", "report.js"],
+          [
+            "bash -lc 'node --experimental-transform-types ./report.ts ./input.txt >report.log'",
+            "report.ts",
+          ],
+          [
+            "bash -lc 'node --experimental-modules --no-experimental-sqlite --preserve-symlinks-main report.js input.txt >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --no-network-family-autoselection ./report.js ./input.txt >report.log'",
+            "report.js",
+          ],
+          ["bash -lc 'node --webstorage report.js input.txt >out'", "report.js"],
+          [
+            "bash -lc 'node --dns-result-order ipv4first ./report.js ./input.txt >report.log'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --dns-result-order=verbatim --max-http-header-size 2048 report.js input.txt >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --jitless ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --trace-opt ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --trace-turbo ./report.js >report.log'", "report.js"],
+          [
+            "bash -lc 'node --print-opt-code --print-opt-code-filter=buildReport ./report.js >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --print-bytecode --print_bytecode_filter=input.txt report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --print-builtin-code-filter=main report.js >out'", "report.js"],
+          ["bash -lc 'node --print-wasm-code-function-index=1 report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --trace-turbo --trace-turbo-filter=buildReport ./report.js >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --trace-turbo-filter alternate.js ./report.js input.txt >out'",
+            "alternate.js",
+          ],
+          [
+            "bash -lc 'node --trace-turbo-path=. --trace_turbo_filter=alternate.js ./report.js input.txt >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --trace-duplicate-threshold-kb=0 report.js >out'", "report.js"],
+          ["bash -lc 'node --trace-allocation-stack-interval=-1 report.js >out'", "report.js"],
+          ["bash -lc 'node --trace-turbo-graph ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --trace-turbo-scheduled ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --trace_baseline --notrace-regexp-parser report.js >out'", "report.js"],
+          ["bash -lc 'node --trace-gc-object-stats ./report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --trace-gc-freelists ./report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --trace_gc_freelists_verbose --trace-gc-heap-layout --no-trace-gc-heap-layout-ignore-minor-gc -- report.js input.txt >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --trace_deopt --trace-file-names --notrace-opt -- report.js input.txt >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --no-opt --no-lazy --no-addons report.js input.txt >out'", "report.js"],
+          ["bash -lc 'node --enable-source-maps ./report.js ./input.txt >report.log'", "report.js"],
+          ["bash -lc 'node --cpu-prof ./report.js ./input.txt >report.log'", "report.js"],
+          [
+            "bash -lc 'node --heap-prof --heap-prof-name report.heapprofile --heap-prof-dir=. -- report.js input.txt >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --trace-event-categories node ./report.js ./input.txt >report.log'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --trace-event-file-pattern trace.json --trace-event-categories=node -- ./report.js input.txt >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --trace-uncaught --no-trace-warnings ./report input.txt >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --trace-warnings --no-deprecation -- report.js input.txt \"$PWD\" >out'",
+            "report.js",
+          ],
+          ["bash -lc 'python3 -B report.py input.txt >report.log'", "report.py"],
+          ["bash -lc 'python3 -BW ignore -- report.py input.txt -c >report.log'", "report.py"],
+          ["bash -lc 'python3 -W ignore report.py input.txt \"$LANG\" >report.log'", "report.py"],
+          ['bash -lc \'sh >"report log" "job>name.sh" 2>&1\'', "job>name.sh"],
+          ["bash -lc '<input sh $ >>report.log'", "$"],
+          ["bash -lc 'sh \"2\">report.log'", "2"],
+          ["bash -lc 'sh 2>&1>report.log report.sh; # daily'", "report.sh"],
+          ["bash -lc '# daily\nsh report~daily.sh > report.log # done\n# end'", "report~daily.sh"],
+          ["bash -lc 'LANG=C >report.log LC_ALL=C sh report.sh --label~daily'", "report.sh"],
+          ["bash -lc 'LANG+=C sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'command env LANG=C /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env LANG+=C sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env DAILY-TAG=ok sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env LANG=C DAILY-TAG=ok sh report=daily >report.log'", "report=daily"],
+          ["bash -lc 'env -- a.b=value=more 9key=x sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'sh report+=daily >report.log'", "report+=daily"],
+          ["bash -lc 'sh report.sh --label=~daily group:~daily >report.log'", "report.sh"],
+          ["bash -lc 'env PATH=/bin /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env PATH=/bin /usr/bin/env /bin/sh report.sh >report.log'", "report.sh"],
+          [`bash -lc 'env -i /bin/sh "${cwd}/report.sh" >report.log'`, "report.sh"],
+          [`bash -lc 'env -i -u LANG /bin/sh "${cwd}/report.sh" >report.log'`, "report.sh"],
+          ["bash -lc 'env -u LANG sh ./report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -uLC_ALL --unset=LANG -- sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env --unset=LANG -i -- /bin/sh report.sh >~/report.log'", "report.sh"],
+          ["bash -lc 'env -iuLANG -u PATH /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env --ignore-environment LANG=C /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -C . -i -- /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -iC . /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -iC./ /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -C . /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env -C ./ /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env --chdir=./. /bin/sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'sh >! report.sh'", "report.sh"],
+          ["bash -lc 'sh \"report.sh \" > report.log'", "report.sh "],
+          ["bash -lc '\"./daily.sh \" > report.log'", "daily.sh "],
+        ] as const) {
+          const script = path.join(cwd, file);
           fs.writeFileSync(script, "true");
           const binding = await bind({ kind: "shell", text }, cwd);
           expect(scriptPaths(binding), text).toEqual([script]);
+          if (file === "report.sh ") {
+            fs.writeFileSync(script.trimEnd(), "echo other");
+          }
           await expectRevalidation(binding, cwd);
           fs.writeFileSync(script, "false");
           await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "binds the PHP entry independently of script flags and data files",
+    async () => {
+      await withTempDir("exec-php-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, "report.php");
+        const data = path.join(cwd, "input.txt");
+        for (const invocation of [
+          "php ./report.php -compact",
+          "php -n ./report.php -ccustom.ini",
+          "php ./report.php -- -c",
+          "php ./report.php -c -d",
+          "php ./report.php --rf strlen",
+          "php --rf strlen ./report.php",
+          "php -f ./report.php -- -compact",
+          "php -f ./report.php -- -c",
+          "php -f ./report.php -- -ccustom.ini",
+          "php -n --file report.php -- -d",
+          "php -f./report.php",
+          "php -f=report.php",
+          "php -nf=report.php -- -c",
+          "php --file=./report.php",
+          "php -f report.php label -c",
+          "/usr/bin/php8.4 ./report.php",
+          "php8 --file=report.php -- -m",
+          "php8.4 ./report.php --modules",
+          "php8.4 ./report.php --ini",
+          "php -n ./report.php --info",
+          "php -n ./report.php -v",
+          "php -n ./report.php -h",
+          "php -n ./report.php --syntax-check",
+          "php -nl ./report.php --",
+        ]) {
+          const line = `${invocation} input.txt`;
+          for (const command of [
+            { kind: "argv", argv: line.split(" ") },
+            { kind: "shell", text: `bash -lc '${line} >out'` },
+          ] as const) {
+            fs.writeFileSync(script, "original");
+            fs.writeFileSync(data, "data");
+            const binding = await bind(command, cwd);
+            expect(scriptPaths(binding), line).toEqual([script]);
+            fs.writeFileSync(data, "revised");
+            await expectRevalidation(binding, cwd);
+            fs.writeFileSync(script, "updated");
+            await expectRevalidation(binding, cwd, false);
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks each explicit Node test and PHP lint input without binding unrelated files",
+    async () => {
+      await withTempDir("exec-file-list-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const write = (file: string, value: string) =>
+          fs.writeFileSync(path.join(cwd, file), value);
+        const checkFiles = async (
+          command: Parameters<typeof bind>[0],
+          files: readonly string[],
+        ) => {
+          for (const file of files) {
+            write(file, "original");
+          }
+          write("extra.test.js", "before");
+          const binding = await bind(command, cwd);
+          write("extra.test.js", "after");
+          await expectRevalidation(binding, cwd);
+          for (const file of files) {
+            write(file, "updated");
+            await expectRevalidation(binding, cwd, false);
+            write(file, "original");
+          }
+        };
+        for (const options of [
+          "--test",
+          "--test=true",
+          "--test --no-test --test",
+          "--test --no-warnings=true",
+          "--test --test-force-exit",
+          "--test --",
+        ]) {
+          await checkFiles(
+            { kind: "shell", text: `bash -lc 'node ${options} ./one.test.js ./two.test.js >out'` },
+            ["one.test.js", "two.test.js"],
+          );
+        }
+        await checkFiles(
+          {
+            kind: "shell",
+            text: "bash -lc 'node --test --no-test --log-ic report.js extra.test.js >out'",
+          },
+          ["report.js"],
+        );
+        await checkFiles(
+          {
+            kind: "argv",
+            argv: ["bash", "-lc", "env node --test -- one.test.js two.test.js three.test.js >out"],
+          },
+          ["one.test.js", "two.test.js", "three.test.js"],
+        );
+        for (const [invocation, files] of [
+          ["php -n -l first.php second.php", ["first.php", "second.php"]],
+          ["php8.4 -n --syntax-check first.php -second.php", ["first.php", "-second.php"]],
+          ["php -nlf first.php second.php third.php", ["first.php", "second.php", "third.php"]],
+          ["php --syntax-check=1 first.php second.php", ["first.php", "second.php"]],
+          ["php --file=first.php -l second.php", ["first.php", "second.php"]],
+        ] as const) {
+          await checkFiles({ kind: "argv", argv: invocation.split(" ") }, files);
+          await checkFiles(
+            { kind: "shell", text: `bash -lc '${invocation} -- extra.test.js >lint.log'` },
+            files,
+          );
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks literal scripts next to redirects in login shell argv",
+    async () => {
+      await withTempDir("exec-argv-redirect-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        fs.writeFileSync(path.join(cwd, "a\\qb.sh"), "true");
+        fs.writeFileSync(path.join(cwd, "aqb.sh"), "false");
+        for (const [shell, word] of [
+          ["bash", "$'a\\qb.sh'"],
+          ["sh", "$'aqb.sh'"],
+        ] as const) {
+          expect(
+            await prepareSystemRunMutableFileBinding({
+              command: { kind: "argv", argv: [shell, "-lc", "sh " + word + " >report.log"] },
+              cwd,
+            }),
+          ).toMatchObject({ ok: false, message: expect.stringContaining("ordinary quotes") });
+        }
+        for (const [shell, payload, file] of [
+          ["zsh", "sh >! report.log report.sh", "report.sh"],
+          ["bash", "sh $'report.sh' >report.log", "report.sh"],
+          ["bash", "sh ./re$'\\x70ort'.sh \"$LANG\" >report.log", "report.sh"],
+          ["bash", "sh $'report\\056sh' >report.log", "report.sh"],
+          ["bash", "sh report.sh $'a\\qb' >report.log", "report.sh"],
+          ["bash", "sh report.sh >~/logs/report.log", "report.sh"],
+          ["zsh", "sh > ~/logs/report.log report.sh", "report.sh"],
+          ["bash", "sh daily\u00a0report.sh > ~/report.log", "daily\u00a0report.sh"],
+          ["bash", "sh report.sh >report.lo?", "report.sh"],
+          ["zsh", "sh >>! report.log report.sh", "report.sh"],
+          ["bash", "sh $>report.log", "$"],
+          ["bash", "sh report.sh $>>report.log", "report.sh"],
+          ["bash", "sh $<input", "$"],
+          ["bash", "sh $&>report.log", "$"],
+          ["dash", 'sh report.sh "&>" >report.log 2>&1', "report.sh"],
+          ["dash", "sh 12>report.log second.sh", "12"],
+          ["bash", "sh 12>report.log second.sh", "second.sh"],
+          ["zsh", "sh report.sh &>>report.log", "report.sh"],
+          ["bash", "sh >report.log $;", "$"],
+          ["bash", 'sh "cost $ report.sh" >report.log', "cost $ report.sh"],
+          ["zsh", 'sh report.sh "cost $ today" >report.log', "report.sh"],
+          ["bash", 'sh report.sh >"cost $ today.log"', "report.sh"],
+          ["bash", 'sh report.sh >"$PWD/report.log"', "report.sh"],
+          ["bash", 'sh ./report.sh "$LANG" >report.log', "report.sh"],
+          ["zsh", 'sh >report.log report.sh "--label=${LANG:-daily}"', "report.sh"],
+          ["bash", 'env -u LANG sh report.sh "$PWD" >"$PWD/report.log"', "report.sh"],
+          ["bash", 'LC_ALL=C command sh report.sh "$(printf daily)" >report.log', "report.sh"],
+          ["zsh", 'sh report.sh >"$PWD/report.log" # daily', "report.sh"],
+          ["zsh", 'sh >$PWD/report.log "report#1.sh" # daily', "report#1.sh"],
+          ["bash", "sh >$PWD/report.log report.sh", "report.sh"],
+          ["bash", 'sh report.sh >"${PWD}/report.log"', "report.sh"],
+          ["bash", 'sh report.sh "$(<input)" >report.log', "report.sh"],
+          ["bash", 'sh report.sh "`<input`" >report.log', "report.sh"],
+          ["bash", 'sh report.sh >"$(<destination)"', "report.sh"],
+          ["zsh", 'sh >"$(< "log name")" report.sh', "report.sh"],
+          ["bash", 'sh >"$(printf report.log)" report.sh', "report.sh"],
+          ["bash", 'sh report.sh >"`printf report.log`"', "report.sh"],
+          ["bash", "sh >$'daily log' report.sh", "report.sh"],
+          ["bash", 'sh >"$(printf "%s" daily.log)" report.sh 2>&1', "report.sh"],
+          ["zsh", "sh report.sh \\\n  >report.log", "report.sh"],
+          ["bash", 'sh "rep\\\nort.sh" >report.log', "report.sh"],
+          ["bash", "sh 1\\\n>report.log rep\\\nort.sh", "report.sh"],
+          ["zsh", "sh 1\\\n>report.log report.sh", "1"],
+          ["bash", 'sh "cost$.sh" >report.log', "cost$.sh"],
+          ["bash", "sh daily\u00a0report.sh >report.log", "daily\u00a0report.sh"],
+          ["zsh", "sh report.sh daily\u2009label >report.log", "report.sh"],
+          ["bash", "sh report.sh >daily\u3000report.log", "report.sh"],
+          ["bash", "sh >report.log daily\\ ", "daily "],
+          ["zsh", "sh daily\rreport.sh >report.log", "daily\rreport.sh"],
+          ["bash", "sh daily}report.sh >report.log", "daily}report.sh"],
+          ["bash", "sh report.sh >report.log; # daily\u2028label", "report.sh"],
+          ["zsh", "sh report.sh >report.log; \\\n", "report.sh"],
+          ["bash", 'sh report.sh ">"\u00a0', "report.sh"],
+        ] as const) {
+          const script = path.join(cwd, file);
+          fs.writeFileSync(script, "true");
+          const binding = await bind({ kind: "argv", argv: [shell, "-lc", payload] }, cwd);
+          expect(scriptPaths(binding), payload).toEqual([script]);
+          await expectRevalidation(binding, cwd);
+          fs.writeFileSync(script, "false");
+          await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
+  it("rechecks the directory and script selected by a redirected env command", async () => {
+    await withTempDir("exec-report-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const dir = path.join(cwd, "sub");
+      const file = path.join(dir, "report.sh");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(cwd, "report.sh"), "echo neighbor");
+      const checkScript = async (prefix: string) => {
+        const command = {
+          kind: "argv" as const,
+          argv: ["bash", "-lc", `${prefix} /bin/sh ./report.sh >out`],
+        };
+        fs.writeFileSync(file, "echo original");
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding), prefix).toEqual([file]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(file, "echo revised");
+        await expectRevalidation(binding, cwd, false);
+      };
+      for (const prefix of [
+        `/usr/bin/env -C "${dir.replaceAll("\\", "/")}"`,
+        "env --chdir=sub",
+        "env -C ignored -C sub",
+        "env -C . env -C sub",
+        "command env -Csub",
+        "command env -C sub LANG=C",
+        "command env -C sub LANG=C LC_ALL=C",
+        "exec env -Csub LC_ALL=C",
+        "command env env -C sub",
+      ]) {
+        await checkScript(prefix);
+      }
+      await withMockedPlatform("win32", async () => {
+        await checkScript("env -Csub");
+        await checkScript("command env -C sub");
+        await checkScript("command env -Csub");
+        await checkScript("builtin command env -Csub");
+        await checkScript("builtin command env -Csub LANG=C");
+        await checkScript("exec env -Csub");
+        for (const prefix of [
+          "command -p env",
+          "exec -c env",
+          "command env -C sub Path=./bin",
+          "command ".repeat(MAX_DISPATCH_WRAPPER_DEPTH + 1),
+        ]) {
+          const argv = ["bash", "-lc", `${prefix} sh ./report.sh >out`];
+          const result = await prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv },
+            cwd,
+          });
+          expect(result.ok, prefix).toBe(false);
+        }
+      });
+      const command = {
+        kind: "argv" as const,
+        argv: ["bash", "-lc", "env -C sub /bin/sh ./report.sh >out"],
+      };
+      const binding = await bind(command, cwd);
+      fs.renameSync(dir, path.join(cwd, "previous"));
+      fs.mkdirSync(dir);
+      fs.writeFileSync(file, "echo revised");
+      await expectRevalidation(binding, cwd, false);
+      await expectRevalidation(await bind(command, cwd), cwd);
+    });
+  });
+
+  it("rechecks a quoted Windows test path passed through Bash", async () => {
+    await withTempDir("exec-node-test-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const file = String.raw`reports\report.test.js`;
+      const script = path.join(cwd, file);
+      const command = {
+        kind: "argv" as const,
+        argv: ["bash.exe", "-lc", `node --test "${file}" >test.log`],
+      };
+      fs.mkdirSync(path.dirname(script), { recursive: true });
+      fs.writeFileSync(script, "true");
+      await withMockedPlatform("linux", async () => {
+        expect(await prepareSystemRunMutableFileBinding({ command, cwd })).toMatchObject({
+          ok: false,
+          message:
+            "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+        });
+      });
+      await withMockedPlatform("win32", async () => {
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "false");
+        await expectRevalidation(binding, cwd, false);
+      });
+    });
+  });
+
+  it("binds a literal MSYS drive directory only for an installed Git shell", async () => {
+    await withTempDir("exec-drive-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const shell = path.join(cwd, "Git", "bin", "bash.exe");
+      const other = path.join(cwd, "bash.exe");
+      for (const file of [
+        shell,
+        other,
+        path.join(cwd, "Git", "cmd", "git.exe"),
+        path.join(cwd, "Git", "usr", "bin", "bash.exe"),
+      ]) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "", { mode: 0o755 });
+      }
+      const drivePath = process.platform === "win32" ? path.join(cwd, "reports") : "C:/reports";
+      const directory = path.resolve(cwd, drivePath);
+      const msys = drivePath
+        .replaceAll("\\", "/")
+        .replace(/^([a-z]):/iu, (_, drive: string) => "/" + drive.toLowerCase());
+      const script = path.join(directory, "report.sh");
+      fs.mkdirSync(directory, { recursive: true });
+      using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
+      roots.mockReturnValue([cwd]);
+      await withMockedPlatform("win32", async () => {
+        const command = (launcher: string, dir: string) => ({
+          kind: "argv" as const,
+          argv: [launcher, "-lc", 'env -C "' + dir + '" sh ./report.sh >out'],
+        });
+        const env = { Path: `${path.dirname(shell)};.` };
+        const bare = command("bash.exe", msys);
+        const gateway = {
+          kind: "shell" as const,
+          text: `bash.exe -lc "env -C '${msys}' sh ./report.sh >out"`,
+        };
+        const stream = async ({ argv }: typeof bare) => ({
+          kind: "segments" as const,
+          shellCommand: false,
+          segments: [
+            {
+              raw: argv.join(" "),
+              argv,
+              sourceArgv: argv,
+              resolution: await resolveCommandResolutionFromArgv(argv, cwd, env),
+            },
+          ],
+        });
+        for (const invocation of [
+          command(shell, msys),
+          bare,
+          await stream(bare),
+          gateway,
+          await stream(command("./Git/bin/bash.exe", msys)),
+        ]) {
+          fs.writeFileSync(script, "echo report");
+          using syncLookup = vi.spyOn(windowsSpawn, "resolveWindowsExecutablePath");
+          const binding = await bind(invocation, cwd, env);
+          expect(scriptPaths(binding)).toEqual([script]);
+          const recheck = (search = env) =>
+            revalidateSystemRunMutableFileBinding({ binding, cwd, env: search });
+          await expect(recheck()).resolves.toEqual({ ok: true });
+          expect(syncLookup).not.toHaveBeenCalled();
+          {
+            using selection = vi.spyOn(windowsExecutablePath, "resolveWindowsExecutablePathAsync");
+            selection.mockResolvedValue(other);
+            const changed = await prepareSystemRunMutableFileBinding({
+              command: invocation,
+              cwd,
+              env,
+            });
+            if (invocation === gateway) {
+              expect(changed.ok).toBe(true);
+              await expect(recheck()).resolves.toEqual({ ok: true });
+            } else {
+              expect(changed).toEqual({ ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE });
+              await expect(recheck()).resolves.toMatchObject({
+                ok: false,
+                message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+              });
+            }
+          }
+          if (invocation === bare || invocation === gateway) {
+            await expect(recheck({ Path: cwd })).resolves.toMatchObject({ ok: false });
+          }
+          fs.writeFileSync(script, "echo changed");
+          await expect(recheck()).resolves.toEqual({
+            ok: false,
+            message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+          });
+        }
+        for (const [unverified, search] of [
+          [command(other, msys), env],
+          [await stream(command("./bash.exe", msys)), env],
+          [command(shell, "/reports"), env],
+          [bare, { Path: `${cwd};${env.Path}` }],
+          [bare, { Path: ` ${cwd};${env.Path}` }],
+          [bare, { Path: `./other;${env.Path}` }],
+          [bare, { Path: "" }],
+        ] as const) {
+          const result = await prepareSystemRunMutableFileBinding({
+            command: unverified,
+            cwd,
+            env: search,
+          });
+          expect(result.ok, search.Path).toBe(false);
+        }
+      });
+    });
+  });
+
+  it("refuses a background boundary instead of binding one redirected dash command", async () => {
+    await withTempDir("exec-report-", async (cwd) => {
+      fs.writeFileSync(path.join(cwd, "report.sh"), "echo report");
+      for (const operator of ["&>", "&>>", "&\\\n>"]) {
+        const argv = ["dash", "-lc", `sh report.sh ${operator}out sh other.sh`];
+        expect(
+          await prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
+        ).toMatchObject({ ok: false });
+      }
+    });
+  });
+
+  it("rechecks both scripts when a login shell computes an argument or destination", async () => {
+    await withTempDir("exec-report-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const report = path.join(cwd, "report.sh");
+      const label = path.join(cwd, "label.sh");
+      for (const text of [
+        'sh ./report.sh "$(sh ./label.sh)" >report.log',
+        'sh >"`sh ./label.sh`" ./report.sh',
+        'sh ./report.sh >"${OUTPUT:-$(sh ./label.sh)}"',
+        'sh ./report.sh >"$(printf %s "$(sh ./label.sh)")"',
+        'sh ./report.sh >"$(<"$(sh ./label.sh)")"',
+      ]) {
+        const command = { kind: "argv" as const, argv: ["bash", "-lc", text] };
+        fs.writeFileSync(report, "echo report");
+        fs.writeFileSync(label, "echo report.log");
+        const original = await bind(command, cwd);
+        await expectRevalidation(original, cwd);
+        fs.writeFileSync(label, "echo daily.log");
+        await expectRevalidation(original, cwd, false);
+        const fresh = await bind(command, cwd);
+        await expectRevalidation(fresh, cwd);
+        fs.writeFileSync(report, "echo daily");
+        await expectRevalidation(fresh, cwd, false);
+      }
+      for (const text of [
+        'sh ./report.sh >"${OUTPUT:-`sh ./label.sh`}"',
+        'sh ./report.sh "$(true; sh ./label.sh)" >report.log',
+        'sh ./report.sh "$(sh "$LABEL")" >report.log',
+        'sh ./report.sh "$(<input >other)" >report.log',
+        'sh ./report.sh "$(>other)" >report.log',
+        'sh ./report.sh >"$(<$(true; sh ./label.sh))"',
+        "sh ./report.sh <(sh ./label.sh) >report.log",
+      ]) {
+        const command = { kind: "argv" as const, argv: ["bash", "-lc", text] };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok, text).toBe(false);
+      }
+    });
+  });
+
+  it("rechecks the exact redirected script when a similar filename exists", async () => {
+    await withTempDir("exec-script-name-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const neighbor = path.join(cwd, "daily");
+      for (const [payload, file] of [
+        ["sh >report.log daily\u00a0", "daily\u00a0"],
+        ['sh "daily " >report.log', "daily "],
+        ["sh daily. >report.log", "daily."],
+      ] as const) {
+        const command = { kind: "argv" as const, argv: ["bash", "-lc", payload] };
+        const script = path.join(cwd, file);
+        fs.writeFileSync(neighbor, "echo other");
+        expect(await prepareSystemRunMutableFileBinding({ command, cwd }), payload).toMatchObject({
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+        });
+        fs.writeFileSync(script, "true");
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding), payload).toEqual([script]);
+        fs.writeFileSync(neighbor, "echo updated");
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "false");
+        await expectRevalidation(binding, cwd, false);
+      }
+    });
+  });
+
+  it.each([
+    ["./report", "report.js", ""],
+    ["./app", "app/index.js", ""],
+    ["./app", "app/start.js", '{"main":"./start"}'],
+    ["./app", "app/start.js", '\uFEFF{"main":"./start"}'],
+    ["./app", "app/index.js", '{"main":"./index.js/missing"}'],
+  ])(
+    "rechecks redirected node %s selecting %s with manifest %j",
+    async (argument, selected, contents) => {
+      await withTempDir("exec-node-entry-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, selected);
+        const manifest = path.join(cwd, "app/package.json");
+        fs.mkdirSync(path.dirname(script), { recursive: true });
+        if (contents) {
+          fs.writeFileSync(manifest, contents);
+        }
+        const source = "console.log(1)";
+        fs.writeFileSync(script, source);
+        const command = {
+          kind: "shell",
+          text: `bash -lc 'node --no-warnings ${argument} >report.log'`,
+        } as const;
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "console.log(2)");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(script, source);
+        const replacement = path.join(cwd, argument === "./report" ? "report" : "app/next.js");
+        fs.writeFileSync(replacement, source);
+        if (argument === "./app") {
+          fs.writeFileSync(manifest, JSON.stringify({ main: "./next.js" }));
+        }
+        await expectRevalidation(binding, cwd, false);
+        expect(scriptPaths(await bind(command, cwd))).toEqual([replacement]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks a retargeted Node package manifest",
+    async () => {
+      await withTempDir("exec-node-manifest-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const app = path.join(cwd, "app");
+        const manifest = path.join(app, "package.json");
+        fs.mkdirSync(app);
+        const command = { kind: "shell", text: "bash -lc 'node ./app >report.log'" } as const;
+        for (const name of ["first", "second"]) {
+          fs.writeFileSync(path.join(app, name + ".js"), "console.log(1)");
+          fs.writeFileSync(path.join(cwd, name + ".json"), JSON.stringify({ main: "./" + name }));
+        }
+        fs.symlinkSync("../first.json", manifest);
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding)).toEqual([path.join(app, "first.js")]);
+        await expectRevalidation(binding, cwd);
+        fs.unlinkSync(manifest);
+        fs.symlinkSync("../second.json", manifest);
+        await expectRevalidation(binding, cwd, false);
+        expect(scriptPaths(await bind(command, cwd))).toEqual([path.join(app, "second.js")]);
+      });
+    },
+  );
+
+  it("rejects an unreadable Node manifest instead of assuming the index file", async () => {
+    await withTempDir("exec-node-invalid-", async (cwd) => {
+      const app = path.join(cwd, "app");
+      fs.mkdirSync(app);
+      fs.writeFileSync(path.join(app, "index.js"), "console.log(1)");
+      fs.writeFileSync(path.join(app, "package.json"), '{"main":');
+      const command = { kind: "shell", text: "bash -lc 'node ./app >report.log'" } as const;
+      expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+    });
+  });
+
+  it("rechecks a redirected Python directory's entry file before use", async () => {
+    await withTempDir("exec-python-app-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const app = path.join(cwd, "report_app");
+      const entry = path.join(app, "__main__.py");
+      const command = {
+        kind: "shell",
+        text: "bash -lc 'python3 -B ./report_app >report.log'",
+      } as const;
+      fs.mkdirSync(app);
+      expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+      const bytecode = path.join(app, "__main__.pyc");
+      fs.writeFileSync(bytecode, "original");
+      const compiled = await bind(command, cwd);
+      expect(scriptPaths(compiled)).toEqual([bytecode]);
+      await expectRevalidation(compiled, cwd);
+      fs.writeFileSync(bytecode, "changed");
+      await expectRevalidation(compiled, cwd, false);
+      const updated = await bind(command, cwd);
+      await expectRevalidation(updated, cwd);
+      fs.mkdirSync(entry);
+      expect(scriptPaths(await bind(command, cwd))).toEqual([bytecode]);
+      await expectRevalidation(updated, cwd);
+      fs.rmdirSync(entry);
+      const neighbor = path.join(app, "__main__");
+      fs.mkdirSync(neighbor);
+      const windows = process.platform === "win32";
+      const foreign = windows ? "so" : "pyd";
+      const native = windows ? "pyd" : "so";
+      const alternate = path.join(app, windows ? "__main__.pyw" : "__MAIN__.py");
+      fs.writeFileSync(alternate, "print(0)");
+      if (windows) {
+        await expectRevalidation(updated, cwd, false);
+        const windowed = await bind(command, cwd);
+        expect(scriptPaths(windowed)).toEqual([alternate]);
+        await expectRevalidation(windowed, cwd);
+        fs.writeFileSync(alternate, "print(1)");
+        await expectRevalidation(windowed, cwd, false);
+        const reviewed = await bind(command, cwd);
+        fs.writeFileSync(entry, "print(2)");
+        await expectRevalidation(reviewed, cwd, false);
+        expect(scriptPaths(await bind(command, cwd))).toEqual([entry]);
+      } else if (process.platform === "darwin" && fs.existsSync(entry)) {
+        await expectRevalidation(updated, cwd, false);
+      } else {
+        expect(scriptPaths(await bind(command, cwd))).toEqual([bytecode]);
+        fs.writeFileSync(alternate, "print(1)");
+        await expectRevalidation(updated, cwd);
+      }
+      fs.unlinkSync(alternate);
+      fs.writeFileSync(path.join(app, `__main__.${foreign}`), "");
+      fs.writeFileSync(path.join(neighbor, `__init__.other.${foreign}`), "");
+      const windowed = path.join(neighbor, "__init__.pyw");
+      if (!windows) {
+        fs.writeFileSync(windowed, "");
+      }
+      fs.writeFileSync(entry, "changed");
+      await expectRevalidation(updated, cwd, false);
+      const binding = await bind(command, cwd);
+      expect(scriptPaths(binding)).toEqual([entry]);
+      fs.unlinkSync(bytecode);
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(entry, "print(2)");
+      await expectRevalidation(binding, cwd, false);
+      const fresh = await bind(command, cwd);
+      await expectRevalidation(fresh, cwd);
+      if (!windows) {
+        const stale = path.join(app, "__main__.cpython-399-x86_64-linux-gnu.so");
+        fs.writeFileSync(stale, "");
+        const shim = path.join(cwd, "python3.13");
+        fs.writeFileSync(shim, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        const untrusted = { ...command, text: command.text.replace("python3", "./python3.13") };
+        expect((await prepareSystemRunMutableFileBinding({ command: untrusted, cwd })).ok).toBe(
+          false,
+        );
+        if (process.platform === "linux" && fs.existsSync("/usr/bin/python3")) {
+          const installed = fs.realpathSync("/usr/bin/python3");
+          const minor = /^\/usr\/bin\/python3\.(\d+)$/u.exec(installed)?.[1];
+          if (minor && (await commandResolution.isSystemLauncherTarget(installed, installed))) {
+            const system = {
+              ...command,
+              text: command.text.replace("python3", "/usr/bin/python3"),
+            };
+            const selected = await bind(system, cwd);
+            expect(scriptPaths(selected)).toEqual([entry]);
+            const suffix = execFileSync(
+              installed,
+              ["-IBS", "-c", "import _imp; print(_imp.extension_suffixes()[0])"],
+              { encoding: "utf8", env: {} },
+            ).trim();
+            const other = suffix.includes("aarch64") ? "x86_64" : "aarch64";
+            const embedded = fs.readFileSync(installed).includes(suffix);
+            for (const name of [path.join(app, "__main__"), path.join(neighbor, "__init__")]) {
+              if (embedded) {
+                const foreignFile = `${name}.cpython-3${minor}-${other}-linux-gnu.so`;
+                fs.writeFileSync(foreignFile, "");
+                await expectRevalidation(selected, cwd);
+                fs.unlinkSync(foreignFile);
+              }
+              fs.writeFileSync(name + suffix, "");
+              await expectRevalidation(selected, cwd, false);
+              fs.unlinkSync(name + suffix);
+            }
+          }
+        }
+        fs.unlinkSync(stale);
+      }
+      for (const competing of [
+        path.join(app, `__main__.${native}`),
+        path.join(neighbor, `__init__.abi3.${native}`),
+        path.join(neighbor, "__init__.py"),
+        ...(windows ? [windowed] : []),
+      ]) {
+        fs.writeFileSync(competing, "");
+        await expectRevalidation(fresh, cwd, false);
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+        fs.unlinkSync(competing);
+        await expectRevalidation(fresh, cwd);
+      }
+      fs.renameSync(app, path.join(cwd, "previous"));
+      fs.writeFileSync(app, "print(2)");
+      await expectRevalidation(fresh, cwd, false);
+    });
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "keeps redirected lookups and builtins free of script operands",
+    async () => {
+      for (const command of [
+        "command -v sh",
+        "exec",
+        "/usr/bin/env -C . /bin/pwd",
+        'python3 -B -c "print(1)"',
+        'node -e "console.log(1)"',
+        "node --no-warnings --version",
+        "node --v8-options",
+        "node --no-warnings --v8_options",
+        "node --completion-bash",
+        "node --prof-process isolate.log",
+        "node --prof-process --preprocess isolate.log",
+        "node24 --prof_process isolate.log",
+        "node --permission --allow-fs-read . --completion_bash",
+        "node --trace-warnings --no-deprecation -v",
+        "node --check - < report.js",
+        "node --check --input-type=module < report.js",
+        "node --input-type commonjs -c - < report.js",
+        "node24 --input_type module-typescript --check - < report.ts",
+        "node -c --input-type=commonjs-typescript < report.ts",
+        "node -c < report.js",
+        "node --no-check -c --no-warnings - < report.js",
+        "php -m",
+        "php --modules",
+        "php8.4 -nm",
+        "php -mn",
+        "php8 -n --modules",
+        "php --ini",
+        "php8.4 -n --ini",
+        "php --ini=diff",
+        "php -n -i",
+        "php8.4 --info",
+        "php -ni",
+        "php -n -v",
+        "php -nv",
+        "php8.4 -n --version",
+        "php -n -h",
+        "php -nh",
+        "php -n --help",
+        "php -n --usage",
+        "php -n --syntax-check < report.php",
+        "php -nl < report.php",
+        'php -n "-?"',
+        "php --rf strlen",
+        "php -n --rclass=Exception",
+        "php --re date",
+        "php --rz example",
+        "php --rextinfo date",
+      ]) {
+        const text = `bash -lc '${command} >report.log'`;
+        expect(scriptPaths(await bind({ kind: "shell", text })), text).toEqual([]);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "distinguishes a redirected Node probe from a script or a preload",
+    async () => {
+      await withTempDir("exec-node-probe-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, "task.js");
+        fs.writeFileSync(script, "console.log(1)");
+        const command = (args: string) => ({
+          kind: "shell" as const,
+          text: `bash -lc 'node --no-warnings ${args} --version >out'`,
+        });
+        expect(scriptPaths(await bind(command("task.js"), cwd))).toEqual([script]);
+        expect(scriptPaths(await bind(command("--print-opt-code-filter task.js"), cwd))).toEqual([
+          script,
+        ]);
+        for (const args of [
+          "--require task.js",
+          "--",
+          "missing.js",
+          "missing.js task.js",
+          "--unknown ./missing task.js",
+          "--trace-opt --require task.js",
+          "--print-opt-code-filter=task.js --require task.js",
+          "--print-opt-code-filter-extra=main task.js",
+          "--print-wasm-code-function-index=task.js",
+          "--stack-trace-limit ./missing task.js",
+          "--permission --allow-fs-read= task.js",
+          "--permission --allow-fs-write -- task.js",
+          "--permission --require task.js",
+          "--enable-fips --require task.js",
+          "--completion-bash task.js",
+          "--prof-process --require task.js",
+          "inspect --require task.js",
+        ]) {
+          expect(
+            (await prepareSystemRunMutableFileBinding({ command: command(args), cwd })).ok,
+            args,
+          ).toBe(false);
         }
       });
     },
@@ -1430,6 +2500,22 @@ describe("mutable file operand binding", () => {
           "BASH_ENV=profile /bin/bash ./job.sh",
           "env ENV=profile /bin/bash ./job.sh",
           "command env BASH_ENV=profile /bin/bash ./job.sh",
+          "bash -lc 'BASH_ENV+=profile /bin/bash ./job.sh >report.log'",
+          "bash -lc 'PATH+=:/bin sh ./job.sh >report.log'",
+          "bash -lc 'env DAILY-TAG=ok BASH_ENV=profile /bin/bash ./job.sh >report.log'",
+          "bash -lc 'env DAILY-TAG=ok PATH=/bin sh ./job.sh >report.log'",
+          "bash -lc 'env PATH=/bin /usr/bin/env sh ./job.sh >report.log'",
+          "bash -lc 'env PATH=/bin /usr/bin/env /usr/bin/env sh ./job.sh >report.log'",
+          "bash -lc 'env -i sh ./job.sh >report.log'",
+          "bash -lc 'env -iC . sh ./job.sh >report.log'",
+          "bash -lc 'env -iC sub /bin/sh ./job.sh >report.log'",
+          "bash -lc 'env -i -u LANG sh ./job.sh >report.log'",
+          "bash -lc 'env -u PATH sh ./job.sh >report.log'",
+          "bash -lc 'env -iuLANG sh ./job.sh >report.log'",
+          "bash -lc 'env -i -u LANG -C sub /bin/sh ./job.sh >report.log'",
+          "bash -lc 'sh ~/job.sh >~/report.log'",
+          "bash -lc 'env -i /usr/bin/env sh ./job.sh >report.log'",
+          "bash -lc 'env -i BASH_ENV=profile /bin/bash ./job.sh >report.log'",
           "sh ./job.sh ~/report",
         ]) {
           expect((await prepareSystemRunMutableFileApproval({ command, cwd })).ok, command).toBe(
@@ -1509,6 +2595,18 @@ describe("mutable file operand binding", () => {
         ["sh", "-", "-link/../-x"],
         ["bash", "-x", "--", "-link/../-x", "report"],
         ["bash", "-x", "./-link/../-x", "report"],
+        ["bash", "-lc", 'sh - "./-x " > report.log'],
+        ["bash", "-lc", "sh - ./-link/../-x > report.log"],
+        ["bash", "-lc", "env -C ./-link/.. /bin/sh ./-x > report.log"],
+        ["bash", "-lc", 'env -C "$PWD/sub" /bin/sh ./-x > report.log'],
+        ["bash", "-lc", "env env -C . env -u PATH sh ./-x > report.log"],
+        ["bash", "-lc", "command env -C . env PATH=./bin sh ./-x > report.log"],
+        ["bash", "-lc", "command env env BASH_ENV=profile /bin/bash ./-x > report.log"],
+        ["bash", "-lc", "exec env -C . LANG=C ENV=profile /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "command env LANG=C -C . /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "command -p env /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "exec -c env /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "env -C . /bin/sh ./-x"],
       ]) {
         await expect(
           prepareSystemRunMutableFileBinding({
@@ -1694,6 +2792,7 @@ describe("mutable file operand binding", () => {
         "loaded.sh": "echo loaded\n",
         "loader.ts": "export {};\n",
         "app.ts": "console.log('app');\n",
+        "first.php": "<?php echo 1;",
         "sub/script.sh": "echo sub\n",
         "loader.js": "module.exports = {};\n",
         "payload.sh": "echo payload\n",
@@ -1721,6 +2820,8 @@ describe("mutable file operand binding", () => {
       const startup = cannotBind + "shell startup files";
       const environment = cannotBind + "shell startup environment";
       const runtime = cannotBind + "runtime code-loading or cwd options";
+      const multiple = "SYSTEM_RUN_DENIED: approval requires a single verifiable program file";
+      const interpreter = cannotBind + "this interpreter/runtime command";
       const dispatch =
         cannotBind +
         "dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
@@ -1753,7 +2854,122 @@ describe("mutable file operand binding", () => {
           [["perl", "-S", "app.pl"], null],
           [["ruby", "--require=loader.rb", "app.rb"], null],
           [["ruby", "-Csub", "app.rb"], null],
+          ["bash -lc 'ruby -w -r./loader.js job.sh >out'", null],
+          ["bash -lc 'ruby3.4 --yjit-log -r./loader.js job.sh >out'", null],
+          ["bash -lc 'ruby -0nr./loader.js job.sh loader.js >out'", null],
+          ["bash -lc 'ruby -pi.bak -r./loader.js job.sh loader.js >out'", null],
+          ["bash -lc 'ruby -01234 -n job.sh loader.js >out'", null],
+          ["bash -lc 'ruby --yjit-unknown job.sh loader.js >out'", null],
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
+          ["bash -lc 'php -n < app.php >out'", null],
+          ["bash -lc 'php -nl - >out'", null],
+          ["bash -lc 'php -n -l first.php - >out'", multiple],
+          ["bash -lc 'php -nl --file=first.php - >out'", multiple],
+          [
+            "bash -lc 'php -nl first.php missing.php >out'",
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
+          ["bash -lc 'node - < app.js >out'", interpreter],
+          ["bash -lc 'node --no-experimental-quic-other app.ts >out'", interpreter],
+          ["bash -lc 'node --experimental-wasi-unstable-preview1-other app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-experimental-test-snapshots app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-warnings-other=true app.ts >out'", interpreter],
+          ["bash -lc 'node --test --trace-opt=false app.ts >out'", interpreter],
+          ["bash -lc 'node --log-ic=false app.ts >out'", interpreter],
+          ["bash -lc 'node --log-ic-extra app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-test --require loader.js app.ts >out'", interpreter],
+          [
+            "bash -lc 'node --trace-turbo-filter=app.ts --require loader.js app.ts >out'",
+            interpreter,
+          ],
+          ["bash -lc 'node --trace-turbo-filter-extra=app.ts app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-duplicate-threshold-kb loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-allocation-stack-interval=loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-turbo-extra app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-turbo-graph --require loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-gc-freelists=false app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-gc-object-stats-extra app.ts >out'", interpreter],
+          ["bash -lc 'node --trace-gc-object-stats --require loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --enable-etw-stack-walking=false app.ts >out'", interpreter],
+          ["bash -lc 'node --heap-snapshot-on-oom=false app.ts >out'", interpreter],
+          ["bash -lc 'node --experimental-default-type=unknown loader.js >out'", interpreter],
+          [
+            "bash -lc 'node --experimental-default-type=module loader >out'",
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
+          [
+            "bash -lc 'node --enable-etw-stack-walking --require ./loader.js app.ts >out'",
+            interpreter,
+          ],
+          ["bash -lc 'node --test --prof=true app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-warnings=true loader.js \"*.js\" >out'", interpreter],
+          ["bash -lc 'node --experimental-quic --require loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --test >out'", interpreter],
+          ["bash -lc 'node --test=true >out'", interpreter],
+          ["bash -lc 'node --test=true loader.js - >out'", interpreter],
+          ["bash -lc 'node inspect --test=true app.ts >out'", interpreter],
+          ["bash -lc 'node --test -- >out'", interpreter],
+          ["bash -lc 'node --test -- loader.js \"{a,b}.js\" app.ts >out'", interpreter],
+          ["bash -lc 'node --test -- loader.js -se app.ts >out'", interpreter],
+          [
+            "bash -lc 'node --test loader.js missing.js app.ts >out'",
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
+          [
+            "bash -lc 'node --test loader.js sub >out'",
+            "SYSTEM_RUN_DENIED: approval requires a file script operand",
+          ],
+          ["bash -lc 'node --test --test-shard=1/1 >out'", interpreter],
+          [
+            "bash -lc 'node --test --test-reporter=tap --test-reporter-destination app.ts >out'",
+            interpreter,
+          ],
+          [
+            "bash -lc 'node --test --test-isolation none --test-reporter loader.js app.ts >out'",
+            interpreter,
+          ],
+          ["bash -lc 'node --test \"*.js\" >out'", interpreter],
+          ["bash -lc 'node --test \"{loader,other}.js\" >out'", interpreter],
+          ["bash -lc 'node --test --require loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --test --test-reporter=./loader.js app.ts >out'", interpreter],
+          [
+            "bash -lc 'node --test sub >out'",
+            "SYSTEM_RUN_DENIED: approval requires a file script operand",
+          ],
+          [
+            "bash -lc 'node --test loader >out'",
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
+          ["bash -lc 'node --title=--check - < app.js >out'", interpreter],
+          ["bash -lc 'node --check --no-check - < app.js >out'", interpreter],
+          ["bash -lc 'node --check --require loader.js - < app.js >out'", interpreter],
+          ["bash -lc 'node --check --input-type=invalid < app.js >out'", interpreter],
+          [
+            "bash -lc 'node --input-type module --check --import loader.js - < app.js >out'",
+            interpreter,
+          ],
+          ["bash -lc 'node --input-type=module --check --no-check - < app.js >out'", interpreter],
+          ["bash -lc 'php -c input.ini app.php -- -c input.txt >out'", runtime],
+          ["bash -lc 'php -ccustom.ini app.php >out'", runtime],
+          ["bash -lc 'php8.4 -c input.ini -m >out'", runtime],
+          ["bash -lc 'php --modules -d precision=10 >out'", runtime],
+          ["bash -lc 'php --ini --php-ini=input.ini >out'", runtime],
+          ["bash -lc 'php8.4 -d precision=10 --ini >out'", runtime],
+          ["bash -lc 'php8 -mdprecision=10 >out'", runtime],
+          ["bash -lc 'php -nidprecision=10 >out'", runtime],
+          ["bash -lc 'php -nvdprecision=10 >out'", runtime],
+          ["bash -lc 'php -nhdprecision=10 >out'", runtime],
+          ["bash -lc 'php -nldprecision=10 < app.php >out'", runtime],
+          ["bash -lc 'php --info -c input.ini >out'", runtime],
+          ["bash -lc 'php -f app.php -ccustom.ini >out'", runtime],
+          ["bash -lc 'php -f app.php -c input.ini -- -c input.txt >out'", runtime],
+          ["bash -lc 'php --file=app.php --define precision=10 >out'", runtime],
+          ["bash -lc 'php --rf strlen --define precision=10 >out'", runtime],
+          [["php", "-nfapp.php", "-c", "input.ini"], runtime],
+          [
+            ["php", "--file=missing.php", "job.sh"],
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
           [["deno", "run", "--config", "deno.json", "app.ts"], runtime],
           ["cd sub && sh script.sh", cannotBind + "commands after cwd changes"],
           [["env", "-C", "sub", "sh", "script.sh"], dispatch],
