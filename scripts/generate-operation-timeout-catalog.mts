@@ -38,8 +38,22 @@ type Surface =
   | "build argument"
   | "service"
   | "environment operation";
-type Entry = { surface: Surface; key: string; unit: Unit; fallback: Fallback; locations: string[] };
-type Add = (surface: Surface, key: string, unit: Unit, fallback: Fallback, line: number) => void;
+type Entry = {
+  surface: Surface;
+  key: string;
+  unit: Unit;
+  fallback: Fallback;
+  maximum?: number;
+  locations: string[];
+};
+type Add = (
+  surface: Surface,
+  key: string,
+  unit: Unit,
+  fallback: Fallback,
+  line: number,
+  maximum?: number,
+) => void;
 const KEYED_CALL =
   /^(?:resolve(?:Package(?:Lifecycle)?|Ui(?:Request)?)?Timeout(?:Ms|Seconds)|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
 const runtime = "runtime-dependent";
@@ -389,8 +403,20 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
       const line = node.loc!.start.line;
       const target = imported(node.callee, scope, file);
       const owner = target && owners.get(target.module);
-      if (owner && KEYED_CALL.test(target.name)) {
+      if (target && owner && KEYED_CALL.test(target.name)) {
         const unit = target.name.endsWith("Seconds") ? "s" : "ms";
+        const parent = path.parent;
+        const bound =
+          t.isCallExpression(parent) &&
+          parent.arguments.length === 2 &&
+          t.isMemberExpression(parent.callee, { computed: false }) &&
+          t.isIdentifier(parent.callee.object, { name: "Math" }) &&
+          t.isIdentifier(parent.callee.property, { name: "min" }) &&
+          !scope.getBinding("Math")
+            ? parent.arguments.find((arg) => arg !== node)
+            : undefined;
+        const maximum =
+          t.isNumericLiteral(bound) && Number.isFinite(bound.value) ? bound.value : undefined;
         const record = (
           keyExpr: t.Node | undefined,
           val: t.Node | undefined,
@@ -412,6 +438,7 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
               ? "sentinel: " + value + " (caller-defined behavior)"
               : value,
             at,
+            maximum,
           );
         };
         record(keyNode, valueNode, scope, line);
@@ -442,7 +469,14 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
               } else {
                 const key = simple(call.node.arguments[k], call.scope);
                 if (typeof key === "string" && KEY.test(key)) {
-                  add(owner, key, unit, readFallback(valueNode, scope), call.node.loc!.start.line);
+                  add(
+                    owner,
+                    key,
+                    unit,
+                    readFallback(valueNode, scope),
+                    call.node.loc!.start.line,
+                    maximum,
+                  );
                 }
               }
             }
@@ -968,7 +1002,7 @@ export function buildTimeoutCatalog(
   const schemaKeys = new Set<string>();
   const addFor =
     (file: string): Add =>
-    (surface, key, unit, fallback, line) => {
+    (surface, key, unit, fallback, line, maximum) => {
       if (
         surface === "env" &&
         (key === "OPENCLAW_TIMEOUTS" ||
@@ -989,8 +1023,21 @@ export function buildTimeoutCatalog(
           schemaKeys.add(key);
         }
       }
-      const id = JSON.stringify([surface, key, unit, fallback]);
-      const row = entries.get(id) ?? { surface, key, unit, fallback, locations: [] };
+      const id = JSON.stringify([
+        surface,
+        key,
+        unit,
+        fallback,
+        ...(maximum === undefined ? [] : [maximum]),
+      ]);
+      const row = entries.get(id) ?? {
+        surface,
+        key,
+        unit,
+        fallback,
+        ...(maximum === undefined ? {} : { maximum }),
+        locations: [],
+      };
       const location = file + (line ? ":" + line : "");
       if (!row.locations.includes(location)) {
         row.locations.push(location);
@@ -1050,13 +1097,10 @@ export function buildTimeoutCatalog(
         !coreSchema || row.surface !== "config" || schemaKeys.has(row.key.replaceAll("[]", ".*")),
     )
     .toSorted(([a], [b]) => cmp(a, b))
-    .map(([, { surface, key, unit, fallback: value, locations }]) => ({
-      surface,
-      key,
-      unit,
-      fallback: value,
-      locations: locations.toSorted(cmp),
-    }));
+    .map(([, row]) => {
+      row.locations.sort(cmp);
+      return row;
+    });
 }
 function repositoryFiles() {
   return new Set(
@@ -1098,7 +1142,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const result =
     '{\n  "schemaVersion": 1,\n  "generatedBy": "' +
     SCRIPT +
-    '",\n  "scope": "Static fallbacks at production declarations and recognized resolver calls; distinct caller defaults are retained. A schema-only setting is not proof of its runtime fallback. A source reference is not an end-to-end test. Units describe fallbacks, not the units of overrides. Operation rows use the runtime map; environment operation rows read the launch environment (OPENCLAW_TIMEOUTS). Desktop, Omarchy and Rust native controls also read their own launch environment. UI uses browser/Gateway settings. Apple, Android and Wear use device settings; apple-shared identifies shared Apple code, not availability on every device. Config, env, service, browser storage, build argument and flag rows identify separate controls or service directives, not keys for the operation map. Family rows are patterns, not literal keys.",\n  "entries": [\n' +
+    '",\n  "scope": "Static fallbacks at production declarations and recognized resolver calls; distinct caller defaults are retained. A schema-only setting is not proof of its runtime fallback. A source reference is not an end-to-end test. Units describe fallbacks and any reported maximum, not the units of overrides. A maximum identifies a statically recognized cap at that call site. Operation rows use the runtime map; environment operation rows read the launch environment (OPENCLAW_TIMEOUTS). Desktop, Omarchy and Rust native controls also read their own launch environment. UI uses browser/Gateway settings. Apple, Android and Wear use device settings; apple-shared identifies shared Apple code, not availability on every device. Config, env, service, browser storage, build argument and flag rows identify separate controls or service directives, not keys for the operation map. Family rows are patterns, not literal keys.",\n  "entries": [\n' +
     rows.map((row) => "    " + JSON.stringify(row)).join(",\n") +
     "\n  ]\n}\n";
   if (mode === "--check") {
