@@ -49,7 +49,7 @@ type GatewaySessionLifecycleEventParams = {
   clientRunId?: string;
   event: LifecycleEventLike & { preserveSessionActivity?: true };
   assertCommitAllowed?: () => void;
-  expectedStart?: { at: number | undefined };
+  expectedStart?: { at: number | undefined; runId: string | undefined };
   recordFailureNotice?: false;
   onFailureNoticeRecorded?: () => void;
   expectedWriter?: {
@@ -152,7 +152,7 @@ export function prepareGatewaySessionLifecycleEvent(
     const sessionEntry = await prepared;
     const persist = (
       assertCommitAllowed = params.assertCommitAllowed,
-      expectedStart?: { at: number | undefined },
+      expectedStart?: { at: number | undefined; runId: string | undefined },
     ) =>
       persistPreparedGatewaySessionLifecycleEvent(
         { ...params, assertCommitAllowed, expectedStart },
@@ -170,7 +170,10 @@ export function prepareGatewaySessionLifecycleEvent(
         const generation = params.event.lifecycleGeneration ?? getAgentEventLifecycleGeneration();
         const startedAt = sessionEntry.entry?.startedAt;
         offerLaterSave(error, JSON.stringify([sessionEntry.canonicalKey, runId, startedAt]), () =>
-          persist(() => assertAgentRunLifecycleGenerationCurrent(generation), { at: startedAt }),
+          persist(() => assertAgentRunLifecycleGenerationCurrent(generation), {
+            at: startedAt,
+            runId: sessionEntry.entry?.lifecycleRunId,
+          }),
         );
       }
       if (
