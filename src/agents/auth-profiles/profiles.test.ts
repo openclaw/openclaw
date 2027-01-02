@@ -4,7 +4,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
-import * as cliCredentials from "../cli-credentials.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { AUTH_STORE_VERSION } from "./constants.js";
 import { createApiKeyCredential as apiKey, oauthCred } from "./credential-fixtures.test-support.js";
@@ -1012,7 +1011,7 @@ describe("setAuthProfileOrder", () => {
           provider: "anthropic",
           order: ["anthropic:synthetic"],
         }),
-      ).rejects.toThrow(/not saved.*list.*retry/i);
+      ).rejects.toThrow(/no longer available.*not saved/i);
 
       expect(loadPersisted(agentDir)?.order?.anthropic ?? null).toBeNull();
     }, true));
@@ -1028,35 +1027,34 @@ describe("setAuthProfileOrder", () => {
           provider: "anthropic",
           order: ["openai:other"],
         }),
-      ).rejects.toThrow(/openai/i);
+      ).rejects.toThrow(/is for openai, not anthropic/i);
 
       expect(loadPersisted(agentDir)?.order?.anthropic ?? null).toBeNull();
     }, true));
 
-  it("preserves ordering for a valid external-only MiniMax CLI profile", () =>
+  it("preserves ordering for prepared external-only profiles and prepared provider aliases", () =>
     withProfileState(async ({ agentDir }) => {
       fs.mkdirSync(agentDir, { recursive: true });
-      const spy = vi.spyOn(cliCredentials, "readMiniMaxCliCredentialsCached").mockReturnValue({
-        type: "oauth",
+      const updated = await setAuthProfileOrder({
+        agentDir,
         provider: "minimax-portal",
-        access: "minimax-access",
-        refresh: "minimax-refresh",
-        expires: Date.now() + 3_600_000,
+        order: ["minimax-portal:minimax-cli"],
+        externalProfileProviders: { "minimax-portal:minimax-cli": "minimax-portal" },
       });
-      try {
-        const updated = await setAuthProfileOrder({
-          agentDir,
-          provider: "minimax-portal",
-          order: ["minimax-portal:minimax-cli"],
-        });
+      expect(updated?.order?.["minimax-portal"]).toEqual(["minimax-portal:minimax-cli"]);
+      expect(loadPersisted(agentDir)?.order?.["minimax-portal"]).toEqual([
+        "minimax-portal:minimax-cli",
+      ]);
+      expect(loadPersisted(agentDir)?.profiles["minimax-portal:minimax-cli"]).toBeUndefined();
 
-        expect(updated?.order?.["minimax-portal"]).toEqual(["minimax-portal:minimax-cli"]);
-        expect(loadPersisted(agentDir)?.order?.["minimax-portal"]).toEqual([
-          "minimax-portal:minimax-cli",
-        ]);
-        expect(loadPersisted(agentDir)?.profiles["minimax-portal:minimax-cli"]).toBeUndefined();
-      } finally {
-        spy.mockRestore();
-      }
+      saveProfile("ws-alias:one", apiKey("ws-alias", "sk-alias"), agentDir);
+      const aliased = await setAuthProfileOrder({
+        agentDir,
+        provider: "ws-target",
+        order: ["ws-alias:one"],
+        resolveProvider: (provider) => (provider === "ws-alias" ? "ws-target" : provider),
+      });
+      expect(aliased?.order?.["ws-target"]).toEqual(["ws-alias:one"]);
+      expect(loadPersisted(agentDir)?.order?.["ws-target"]).toEqual(["ws-alias:one"]);
     }, true));
 });

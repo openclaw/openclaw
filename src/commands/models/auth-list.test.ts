@@ -15,6 +15,20 @@ import { modelsAuthOrderGetCommand, modelsAuthOrderUpdateCommand } from "./auth-
 import { listUnavailableAuthProfiles } from "./auth-unavailability.js";
 
 const mocks = vi.hoisted(() => ({
+  AuthProfileOrderStaleError: class AuthProfileOrderStaleError extends Error {
+    constructor(
+      readonly profileId: string,
+      readonly provider: string,
+      readonly actualProvider?: string,
+    ) {
+      super(
+        actualProvider === undefined
+          ? `Auth profile "${profileId}" is no longer available; profile priority was not saved.`
+          : `Auth profile "${profileId}" is for ${actualProvider}, not ${provider}; profile priority was not saved.`,
+      );
+      this.name = "AuthProfileOrderStaleError";
+    }
+  },
   ensureAuthProfileStore: vi.fn(),
   setAuthProfileOrder: vi.fn(),
   refreshRunningGatewayAuthState: vi.fn(async () => undefined),
@@ -37,6 +51,8 @@ vi.mock("../../agents/agent-scope.js", () => ({
 
 // mock-isolation: Listing formats synthetic profiles without reading host stores or external CLIs.
 vi.mock("../../agents/auth-profiles.js", () => ({
+  AuthProfileOrderStaleError: mocks.AuthProfileOrderStaleError,
+  collectExternalAuthProfileProviders: () => undefined,
   ensureAuthProfileStoreAsync: async (...args: unknown[]) => mocks.ensureAuthProfileStore(...args),
   setAuthProfileOrder: mocks.setAuthProfileOrder,
   externalCliDiscoveryForProviderAuth: mocks.externalCliDiscoveryForProviderAuth,
@@ -498,13 +514,7 @@ describe("models auth order", () => {
       agentDir: `/tmp/openclaw/agents/${agent}`,
       provider,
       order: ids,
-      ...(ids
-        ? {
-            externalCli: expect.objectContaining({
-              externalCliProviderIds: [provider],
-            }),
-          }
-        : {}),
+      ...(ids ? { resolveProvider: expect.any(Function) } : {}),
     });
   }
   beforeEach(() => {
@@ -564,6 +574,19 @@ describe("models auth order", () => {
     await expect(
       modelsAuthOrderUpdateCommand({ provider: "anthropic", order: ["anthropic:a"] }, runtime),
     ).rejects.toThrow("Failed to update auth state");
+    expect(mocks.refreshRunningGatewayAuthState).not.toHaveBeenCalled();
+  });
+
+  it("keeps the selected agent in stale-order recovery errors", async () => {
+    mocks.setAuthProfileOrder.mockRejectedValueOnce(
+      new mocks.AuthProfileOrderStaleError("anthropic:a", "anthropic"),
+    );
+    await expect(
+      modelsAuthOrderUpdateCommand(
+        { agent: "ops", provider: "anthropic", order: ["anthropic:a"] },
+        runtime,
+      ),
+    ).rejects.toThrow(/models auth list --provider anthropic --agent ops/);
     expect(mocks.refreshRunningGatewayAuthState).not.toHaveBeenCalled();
   });
 });

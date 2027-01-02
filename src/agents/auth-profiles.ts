@@ -24,6 +24,8 @@ export {
   resolveAuthStorePathForDisplayAsync,
 } from "./auth-profiles/paths.js";
 export {
+  AuthProfileOrderStaleError,
+  collectExternalAuthProfileProviders,
   dedupeProfileIds,
   listProfilesForProvider,
   markAuthProfileSuccess,

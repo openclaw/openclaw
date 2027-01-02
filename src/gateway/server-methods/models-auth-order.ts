@@ -4,7 +4,11 @@ import {
   validateModelsAuthOrderSetParams,
   validateModelsAuthProfileRenameParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveExplicitAuthOrderSelection } from "../../agents/auth-profiles.js";
+import {
+  AuthProfileOrderStaleError,
+  collectExternalAuthProfileProviders,
+  resolveExplicitAuthOrderSelection,
+} from "../../agents/auth-profiles.js";
 import {
   resolveAuthProfileDisplayNameTarget,
   setAuthProfileDisplayName,
@@ -171,12 +175,32 @@ export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
           return;
         }
         const { saveModelAuthProfileOrder } = await import("../../commands/models/auth-order.js");
-        const updated = await saveModelAuthProfileOrder({
-          cfg: preparedSnapshot.config,
-          agentDir: preparedSnapshot.agentDir,
-          provider: authProvider,
-          order: profileIds,
-        });
+        const externalProfileProviders = collectExternalAuthProfileProviders(
+          preparedSnapshot.authStore,
+          profileIds,
+        );
+        let updated: Awaited<ReturnType<typeof saveModelAuthProfileOrder>>;
+        try {
+          updated = await saveModelAuthProfileOrder({
+            cfg: preparedSnapshot.config,
+            agentDir: preparedSnapshot.agentDir,
+            provider: authProvider,
+            order: profileIds,
+            ...(externalProfileProviders ? { externalProfileProviders } : {}),
+            ...(profileIds
+              ? {
+                  resolveProvider: (candidate: string, options?: { storedCredential?: boolean }) =>
+                    resolveProviderIdForAuth(candidate, { ...authAliasLookupParams, ...options }),
+                }
+              : {}),
+          });
+        } catch (error) {
+          if (error instanceof AuthProfileOrderStaleError) {
+            rejectInvalidOrder(`${error.message} Refresh Models and retry.`);
+            return;
+          }
+          throw error;
+        }
         if (!updated) {
           respond(
             false,

@@ -13,8 +13,7 @@ import {
   loadCandidateAuthProfileStoreAsync,
 } from "./candidate-stores.js";
 import { normalizeAuthProfileCredential } from "./credential-normalize.js";
-import { listRuntimeExternalAuthProfiles } from "./external-auth-runtime.js";
-import type { ExternalCliOverlayOptions } from "./external-auth.js";
+import { isPersistedExternalCliAuthProfile } from "./external-cli-sync.js";
 import { withOAuthProfileLocks, type OAuthProfileLockKey } from "./oauth-profile-lock.js";
 import {
   listOAuthRefreshGenerationPeers,
@@ -87,17 +86,62 @@ function replaceProviderAuthState<T>(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+export class AuthProfileOrderStaleError extends Error {
+  constructor(
+    readonly profileId: string,
+    readonly provider: string,
+    readonly actualProvider?: string,
+  ) {
+    super(
+      actualProvider === undefined
+        ? `Auth profile "${profileId}" is no longer available; profile priority was not saved.`
+        : `Auth profile "${profileId}" is for ${actualProvider}, not ${provider}; profile priority was not saved.`,
+    );
+    this.name = "AuthProfileOrderStaleError";
+  }
+}
+
+export function collectExternalAuthProfileProviders(
+  store: AuthProfileStore | null | undefined,
+  profileIds: readonly string[] | null | undefined,
+): Record<string, string> | undefined {
+  if (!store || !profileIds?.length) {
+    return undefined;
+  }
+  const external = new Set(store.runtimeExternalProfileIds ?? []);
+  const persisted = new Set(store.runtimePersistedProfileIds ?? []);
+  const providers: Record<string, string> = {};
+  for (const profileId of profileIds) {
+    if (persisted.has(profileId)) {
+      continue;
+    }
+    const credential = store.profiles[profileId];
+    if (!credential) {
+      continue;
+    }
+    if (
+      external.has(profileId) ||
+      (credential.type === "oauth" && isPersistedExternalCliAuthProfile({ profileId, credential }))
+    ) {
+      providers[profileId] = credential.provider;
+    }
+  }
+  return Object.keys(providers).length > 0 ? providers : undefined;
+}
+
 export async function setAuthProfileOrder(params: {
   agentDir?: string;
   provider: string;
   order?: string[] | null;
   sharedStoreWrite?: boolean;
-  externalCli?: ExternalCliOverlayOptions;
+  externalProfileProviders?: Readonly<Record<string, string>>;
+  resolveProvider?: (provider: string, options?: { storedCredential?: boolean }) => string;
 }): Promise<AuthProfileStore | null> {
-  const providerKey = resolveProviderIdForAuth(
-    params.provider,
-    params.externalCli?.config ? { config: params.externalCli.config } : undefined,
-  );
+  const resolveProvider =
+    params.resolveProvider ??
+    ((provider: string, options?: { storedCredential?: boolean }) =>
+      resolveProviderIdForAuth(provider, options));
+  const providerKey = resolveProvider(params.provider);
   const sanitized = params.order ? normalizeStringEntries(params.order) : [];
   const deduped = dedupeProfileIds(sanitized);
   const order = deduped.length > 0 ? deduped : undefined;
@@ -106,28 +150,11 @@ export async function setAuthProfileOrder(params: {
     agentDir: params.agentDir,
     sharedStoreWrite: params.sharedStoreWrite,
     ...(order ? { saveOptions: { preserveOrderProfileIds: order } } : {}),
-    updater: (store, owner, sharedStore) => {
+    updater: (store, _owner, sharedStore) => {
       if (!order && listProviderAuthStateEntries(store.order, providerKey).length === 0) {
         return false;
       }
       if (order) {
-        let externalProfiles: Map<string, string> | undefined;
-        const getExternalProfileProvider = (profileId: string): string | undefined => {
-          externalProfiles ??= new Map(
-            listRuntimeExternalAuthProfiles({
-              store,
-              agentDir: params.agentDir,
-              env: owner?.env ?? getScopedAuthProfileEnv(),
-              externalCli: {
-                allowKeychainPrompt: false,
-                ...params.externalCli,
-                externalCliProviderIds: params.externalCli?.externalCliProviderIds ?? [providerKey],
-                externalCliProfileIds: params.externalCli?.externalCliProfileIds ?? order,
-              },
-            }).map((profile) => [profile.profileId, profile.credential.provider]),
-          );
-          return externalProfiles.get(profileId);
-        };
         for (const profileId of order) {
           const credentialProvider =
             (Object.hasOwn(store.profiles, profileId)
@@ -136,21 +163,15 @@ export async function setAuthProfileOrder(params: {
             (sharedStore && Object.hasOwn(sharedStore.profiles, profileId)
               ? sharedStore.profiles[profileId]?.provider
               : undefined) ??
-            getExternalProfileProvider(profileId);
+            (params.externalProfileProviders &&
+            Object.hasOwn(params.externalProfileProviders, profileId)
+              ? params.externalProfileProviders[profileId]
+              : undefined);
           if (credentialProvider === undefined) {
-            throw new Error(
-              `Auth profile "${profileId}" is no longer available; profile priority was not saved. Run openclaw models auth list --provider ${providerKey} to see available profiles, then retry.`,
-            );
+            throw new AuthProfileOrderStaleError(profileId, params.provider);
           }
-          if (
-            resolveProviderIdForAuth(credentialProvider, {
-              ...(params.externalCli?.config ? { config: params.externalCli.config } : {}),
-              storedCredential: true,
-            }) !== providerKey
-          ) {
-            throw new Error(
-              `Auth profile "${profileId}" is for ${credentialProvider}, not ${params.provider}; profile priority was not saved.`,
-            );
+          if (resolveProvider(credentialProvider, { storedCredential: true }) !== providerKey) {
+            throw new AuthProfileOrderStaleError(profileId, params.provider, credentialProvider);
           }
         }
       }
