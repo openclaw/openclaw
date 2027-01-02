@@ -446,7 +446,11 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
         getDeferredEditors: () => surface.deferredEditors,
       });
       policy.apply(result.toolsAllow);
-      expect(setActiveToolsByName).toHaveBeenLastCalledWith(["apply_patch"], ["apply_patch"]);
+      expect(policy.apply(["*"]).callableToolNames).toEqual(["apply_patch"]);
+      expect(setActiveToolsByName).toHaveBeenLastCalledWith(
+        ["edit", "write", "apply_patch"],
+        ["apply_patch"],
+      );
       expect(policy.apply(["edit"]).callableToolNames).toEqual(["edit"]);
     } finally {
       resetGlobalHookRunner();
@@ -499,6 +503,17 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
         config: { tools: { ...config.tools, exec: { applyPatch: { enabled: true } } } },
       });
       expect(toolNames(overridden.compactTools(tools(all)).tools)).toEqual(all);
+      const agentOverride = rawRuntime({
+        runtimePlan,
+        agentId: "main",
+        config: {
+          tools: { ...config.tools, exec: { applyPatch: { enabled: true } } },
+          agents: {
+            entries: { main: { tools: { exec: { applyPatch: { workspaceOnly: false } } } } },
+          },
+        },
+      });
+      expect(toolNames(agentOverride.compactTools(tools(all)).tools)).toEqual(expected);
       const allowed = rawRuntime({
         runtimePlan,
         config: { tools: { ...config.tools, alsoAllow: ["write", "apply_patch"] } },

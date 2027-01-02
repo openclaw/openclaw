@@ -71,6 +71,7 @@ type GooglePromptCacheEntry = {
   | {
       status: "failed";
       retryAfter: number;
+      retryTarget?: { cachedContent: string; expireTime: string };
       statusCode?: number;
       errorMessage?: string;
     }
@@ -352,19 +353,16 @@ export async function prepareGooglePromptCacheStreamFn(
         resolvedRetention === "long"
           ? GOOGLE_PROMPT_CACHE_LONG_REFRESH_WINDOW_MS
           : GOOGLE_PROMPT_CACHE_SHORT_REFRESH_WINDOW_MS;
-      const existingCachedContent =
-        latestEntry?.status === "ready"
-          ? readGooglePromptCacheName(latestEntry.cachedContent)
-          : null;
-      const expiry =
-        latestEntry?.status === "ready" && existingCachedContent
-          ? readFutureExpireTime(latestEntry.expireTime, now)
-          : null;
-      const profileTierChanged =
-        !configuredRetention &&
-        latestEntry?.status === "ready" &&
-        latestEntry.cacheRetention !== resolvedRetention;
-      if (expiry && !profileTierChanged && expiry.timestamp - now > refreshWindowMs) {
+      const retryTarget = latestEntry?.status === "failed" ? latestEntry.retryTarget : undefined;
+      const target = latestEntry?.status === "ready" ? latestEntry : retryTarget;
+      const existingCachedContent = readGooglePromptCacheName(target?.cachedContent);
+      const expiry = existingCachedContent ? readFutureExpireTime(target?.expireTime, now) : null;
+      const requiresTierRefresh =
+        Boolean(retryTarget) ||
+        (!configuredRetention &&
+          latestEntry?.status === "ready" &&
+          latestEntry.cacheRetention !== resolvedRetention);
+      if (expiry && !requiresTierRefresh && expiry.timestamp - now > refreshWindowMs) {
         return existingCachedContent;
       }
       let reusableCachedContent = expiry ? existingCachedContent : null;
@@ -379,7 +377,7 @@ export async function prepareGooglePromptCacheStreamFn(
             body: JSON.stringify({ ttl }),
             signal,
           });
-          if (profileTierChanged && response.status === 404) {
+          if (requiresTierRefresh && response.status === 404) {
             await cancelUnreadResponseBody(response);
             response = undefined;
             reusableCachedContent = null;
@@ -430,17 +428,20 @@ export async function prepareGooglePromptCacheStreamFn(
           ...entryMetadata,
           ...result,
         });
-      } else if (!reusableCachedContent || profileTierChanged) {
+      } else if (!reusableCachedContent || requiresTierRefresh) {
         await appendGooglePromptCacheEntry(sessionManager, {
           status: "failed",
           ...entryMetadata,
+          ...(reusableCachedContent && expiry
+            ? { retryTarget: { cachedContent: reusableCachedContent, expireTime: expiry.value } }
+            : {}),
           retryAfter:
             resolveExpiresAtMsFromDurationMs(GOOGLE_PROMPT_CACHE_RETRY_BACKOFF_MS, {
               nowMs: now,
             }) ?? 0,
         });
       }
-      return result?.cachedContent ?? (profileTierChanged ? null : reusableCachedContent);
+      return result?.cachedContent ?? (requiresTierRefresh ? null : reusableCachedContent);
     })();
     if (!cachedContent) {
       log.debug(

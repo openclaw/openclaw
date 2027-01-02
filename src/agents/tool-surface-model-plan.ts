@@ -2,7 +2,6 @@ import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import {
-  resolveAgentConfig,
   resolveSelectedSessionAgentId,
   tryResolveLegacyDataOwnerAgentId,
   tryResolveSoleAgentId,
@@ -15,6 +14,7 @@ import {
   isCodeModeEngagedForModel,
   resolveCodeModeConfig,
 } from "./code-mode-runtime.js";
+import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveModelProfileSelection } from "./model-profile-selection.js";
 import { profileCodeModeDefaultsSchema, profileToolSearchDefaultsSchema } from "./model-profile.js";
 import {
@@ -164,12 +164,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   const editor = modelProfile?.editor;
-  const patch =
-    editor &&
-    ((runtimeConfig && owner
-      ? resolveAgentConfig(runtimeConfig, owner)?.tools?.exec?.applyPatch
-      : undefined) ??
-      runtimeConfig?.tools?.exec?.applyPatch);
+  const patch = editor && resolveExecToolConfig({ cfg: runtimeConfig, agentId: owner }).applyPatch;
   const editorPreference =
     editor && patch?.enabled === undefined && !patch?.allowModels?.length
       ? editor.preference

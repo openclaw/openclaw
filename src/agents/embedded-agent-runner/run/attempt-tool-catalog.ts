@@ -198,7 +198,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         executeTool: input.executeCodeModeTool,
         codeModeSkills,
         preserveToolNames: localModelLeanPreserveToolNames,
-        sessionPermissionPolicy: input.setup.sessionPermissionPolicy,
+        sessionPermissionPolicy: preparedToolBase.sessionPermissionPolicy,
         requireWorkspaceOnly: attempt.requireWorkspaceOnly,
         pinnedTools: preparedToolBase.toolSurfaceRuntime.plan.editorPreference
           ? readToolPin?.()

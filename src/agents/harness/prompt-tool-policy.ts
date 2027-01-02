@@ -22,6 +22,7 @@ import {
   applyEmbeddedToolEntryCap,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
@@ -189,10 +190,14 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
       : undefined;
   return {
     apply: (input: { toolsAllow?: string[]; forceToolNames?: readonly string[] } = {}) => {
-      const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(input.toolsAllow, {
+      const requested = mergeForcedEmbeddedAttemptToolsAllow(input.toolsAllow, {
         forceToolNames: input.forceToolNames,
       });
-      const hidden = toolsAllow === undefined ? params.deferredEditors : undefined;
+      const hidden =
+        params.deferredEditors?.size && !promptToolsAllowRestrictsTools(requested)
+          ? params.deferredEditors
+          : undefined;
+      const toolsAllow = hidden ? undefined : requested;
       const allowedTools = hidden
         ? baselineTools.filter((tool) => !hidden.has(tool.name) || getPluginToolMeta(tool))
         : filterTools(baselineTools, toolsAllow);

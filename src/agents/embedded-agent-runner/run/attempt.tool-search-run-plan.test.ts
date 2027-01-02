@@ -40,6 +40,7 @@ async function plan(
     workspaceSession?: boolean;
     checkCatalog?: (
       catalog: Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>,
+      clearWorkspace: () => void,
     ) => Promise<void>;
     uncompactedTools?: AnyAgentTool[];
     catalogToolCount?: number;
@@ -119,7 +120,13 @@ async function plan(
       modelRegistry: ModelRegistry.inMemory(authStorage),
     } satisfies EmbeddedRunAttemptParams;
     const seed = surface.compactTools(uncompactedTools);
+    let sessionPermissionPolicy = options.workspaceSession
+      ? { mode: "workspace" as const, root: attempt.workspaceDir }
+      : undefined;
     const preparedToolBase = {
+      get sessionPermissionPolicy() {
+        return sessionPermissionPolicy;
+      },
       settleSessionEventSteerEligibility() {},
       bindRunAbortDeadline() {},
       toolHookContext: {
@@ -200,9 +207,7 @@ async function plan(
     const result = await prepareEmbeddedAttemptToolCatalog({
       attempt,
       setup: createAttemptSetupFixture({
-        sessionPermissionPolicy: options.workspaceSession
-          ? { mode: "workspace", root: attempt.workspaceDir }
-          : undefined,
+        sessionPermissionPolicy,
         sandbox: options.sandboxed ? createSandboxTestContext() : null,
         getProviderRuntimeHandle: () => ({
           provider: attempt.provider,
@@ -222,7 +227,10 @@ async function plan(
       abortSignal: abort.signal,
       executeCodeModeTool: async () => ({ content: [], details: undefined }),
     });
-    await options.checkCatalog?.(result);
+    await options.checkCatalog?.(result, () => {
+      sessionPermissionPolicy = undefined;
+      result.refreshTools(() => {});
+    });
     return {
       ...result.toolSearchRunPlan,
       emptyExplicitToolAllowlistError: result.emptyExplicitToolAllowlistError,
@@ -235,6 +243,25 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it("restores broader editors when the live Workspace policy clears", async () => {
+    const names = ["edit", "write", "apply_patch"];
+    await plan({
+      uncompactedTools: names.map(tool),
+      editorPreference: "apply_patch",
+      toolSearch: false,
+      allow: null,
+      clientTools: [],
+      workspaceSession: true,
+      config: {
+        tools: { fs: { workspaceOnly: false }, exec: { applyPatch: { workspaceOnly: true } } },
+      },
+      checkCatalog: async (catalog, clearWorkspace) => {
+        expect(catalog.effectiveTools.map((t) => t.name)).toEqual(["apply_patch"]);
+        clearWorkspace();
+        expect(catalog.effectiveTools.map((t) => t.name)).toEqual(names);
+      },
+    });
+  });
   it.each(["apply_patch", "edit_write"] as const)(
     "keeps %s across context-only turns and retains the hook fallback",
     async (editorPreference) => {
@@ -289,8 +316,13 @@ describe("embedded attempt tool catalog", () => {
                 getDeferredEditors: () => catalog.deferredEditors,
               });
               expect(policy.apply(undefined).callableToolNames).toEqual(expected);
-              expect(active).toEqual(expected);
+              const advertised = ["edit", "write", "apply_patch"];
+              expect(active).toEqual(advertised);
               expect(policy.apply([fallback]).callableToolNames).toEqual([fallback]);
+              expect(active).toEqual(advertised);
+              expect(policy.apply(["*"]).callableToolNames).toEqual(expected);
+              expect(policy.apply([]).callableToolNames).toEqual([]);
+              expect(active).toEqual(advertised);
             },
           });
         }

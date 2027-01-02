@@ -141,10 +141,8 @@ export function applyPromptBuildToolsAllow<
     const definition = params.session.getToolDefinition(name);
     return definition ? [getToolDefinitionSource(definition) ?? definition] : [];
   });
-  const deferredEditors =
-    params.toolsAllow === undefined ? params.getDeferredEditors?.() : undefined;
   const promptPolicy = createAgentHarnessPromptToolPolicy({
-    deferredEditors,
+    deferredEditors: params.getDeferredEditors?.(),
     diagnosticIdentity: params.diagnosticIdentity,
     tools: registeredTools,
     catalogRef: params.catalogRef,
@@ -172,11 +170,7 @@ export function applyPromptBuildToolsAllow<
       .tools.filter((tool) => allowedNames.has(normalizeToolPolicyName(tool.name)));
   const allowedUncompactedTools = filterTools(params.uncompactedEffectiveTools);
   const allowedTools = filterTools(params.tools);
-  const activeToolNames = deferredEditors
-    ? params.baseline.activeToolNames.filter(
-        (name) => !deferredEditors.has(name) || directToolNames.includes(name),
-      )
-    : [...params.baseline.activeToolNames];
+  const activeToolNames = [...params.baseline.activeToolNames];
   const caps = new Map(
     promptPolicy.tools
       .filter(boundToolOperations)

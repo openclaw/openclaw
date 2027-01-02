@@ -602,8 +602,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   };
 
   try {
-    const toolsRaw = await constructTools(params.setup.sessionPermissionPolicy, toolAbortSignal);
+    let sessionPermissionPolicy = params.setup.sessionPermissionPolicy;
+    const toolsRaw = await constructTools(sessionPermissionPolicy, toolAbortSignal);
     return {
+      get sessionPermissionPolicy() {
+        return sessionPermissionPolicy;
+      },
       settleSessionEventSteerEligibility: (promptToolsAllow: string[] | undefined) => {
         if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
           sessionEventSteerEligibility.eligible = false;
@@ -649,6 +653,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         });
         const nextTools = await constructTools(permission, toolAbortSignal);
         toolsRaw.splice(0, toolsRaw.length, ...nextTools);
+        sessionPermissionPolicy = permission;
       },
       get webSearchUnconfigured() {
         return webSearchUnconfigured;
