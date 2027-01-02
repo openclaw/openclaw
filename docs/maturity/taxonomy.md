@@ -7,7 +7,7 @@ summary: "Reference for the product areas and categories behind the OpenClaw mat
 
 # Maturity taxonomy
 
-The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 50 surfaces in 4 families, 280 categories, and 2072 capabilities.
+The taxonomy is the model behind the [maturity scorecard](/maturity/scorecard): 53 surfaces in 4 families, 321 categories, and 2129 capabilities.
 
 ## How to read this page
 
@@ -30,7 +30,7 @@ A surface is a product area such as Gateway runtime, Discord, or the macOS app. 
 
 **CLI**: M4 Stable. Normal setup and repair paths are documented across install, CLI, and gateway docs. Platform-specific Windows paths are tracked in the Windows via WSL2 and Native Windows rows.
 
-Categories: [CLI Setup](/install/index) (LTS), [Onboarding and Auth Setup](/cli/onboard) (LTS), [Plugin and Channel Setup](/cli/onboard), [Gateway Service Management](/cli/gateway) (LTS), [CLI Observability](/cli/status) (LTS), [Doctor](/cli/doctor) (LTS), [Updates and Upgrades](/install/updating) (LTS).
+Categories: [CLI Setup](/install/index) (LTS), [Onboarding and Auth Setup](/cli/onboard) (LTS), [Plugin and Channel Setup](/cli/onboard), [Gateway Service Management](/cli/gateway) (LTS), [CLI Observability](/cli/status) (LTS), [Doctor](/cli/doctor) (LTS), [Updates and Upgrades](/install/updating) (LTS), [Import from Other Agents](/cli/migrate) (unscored).
 
 <a id="gateway-runtime" />
 
@@ -40,9 +40,16 @@ Categories: [Approvals and Remote Execution](/gateway/protocol) (LTS), [HTTP API
 
 <a id="agent-runtime" />
 
-**Agent Runtime**: M3 Beta. Main loop, models, provider routing, and tool streaming are first-class, but provider behavior shifts weekly and needs scenario proof per release.
+**Agent Runtime**: M3 Beta. Core turns and tool handling are distinct from external runtimes, subagents, managed worktrees and Code Mode. Verify cancellation, restart and result collection independently of model selection.
 
-Categories: [Agent Turn Execution](/concepts/agent-loop) (LTS), [External Runtimes and Subagents](/concepts/agent-runtimes), [Hosted Provider Execution](/providers/openai) (LTS), [Local and Self-hosted Providers](/providers/ollama), [Model and Runtime Selection](/concepts/models) (LTS), [Provider Auth](/concepts/models) (LTS), [Streaming and Progress](/concepts/streaming), [Tool Calls and Response Handling](/concepts/agent-loop) (LTS), [Tool Execution Controls](/gateway/sandbox-vs-tool-policy-vs-elevated) (LTS).
+Categories: [Agent Turn Execution](/concepts/agent-loop) (LTS), [External Runtimes](/concepts/agent-runtimes), [Hosted Provider Execution](/providers/openai) (LTS), [Local and Self-hosted Providers](/providers/ollama), [Model and Runtime Selection](/concepts/models) (LTS), [Provider Auth](/concepts/models) (LTS), [Streaming and Progress](/concepts/streaming), [Tool Calls and Response Handling](/concepts/agent-loop) (LTS), [Tool Execution Controls](/gateway/sandbox-vs-tool-policy-vs-elevated) (LTS), [Managed Worktrees](/concepts/managed-worktrees) (LTS), [Subagents and Result Collection](/tools/subagents), [Code Mode Execution and Continuation](/tools/code-mode) (LTS), [Delegation Limits and Recovery](/tools/subagents/operations) (unscored), [Code Mode Discovery and Limits](/tools/code-mode) (unscored).
+
+<a id="control-ui" />
+<a id="gateway-web-app" />
+
+**Control UI**: M3 Beta. Check WebChat, operator configuration, browser access, dashboards, connected screens and Talk independently. A successful configuration edit does not demonstrate conversation recovery or mobile browser support.
+
+Categories: [Browser Realtime Talk](/web/control-ui), [Browser Access and Trust](/web/control-ui), [Configuration](/web/control-ui), [Browser UI](/web/control-ui), [WebChat Conversations](/web/control-ui), [Operator Console](/web/control-ui), [Dashboards and Widgets](/web/dashboards), [Connected Screen Layout](/tools/screen), [Dashboard Access and Continuity](/web/dashboards) (unscored).
 
 <a id="channel-framework" />
 
@@ -56,25 +63,6 @@ Categories: [Channel Actions Commands and Approvals](/channels/groups), [Channel
 
 Categories: [Health and Repair](/gateway/health) (LTS), [Logging](/gateway/logging) (LTS), [Diagnostic Collection](/gateway/diagnostics), [Telemetry Export](/plugins/hooks), [Session Diagnostics](/gateway/opentelemetry) (LTS).
 
-<a id="control-ui" />
-<a id="gateway-web-app" />
-
-**Control UI**: M3 Beta. Web UI is documented with pairing, chat, PWA, Talk, push, and remote Gateway flows. Promote after cross-browser and mobile-PWA scorecards.
-
-Categories: [Browser Realtime Talk](/web/control-ui), [Browser Access and Trust](/web/control-ui), [Configuration](/web/control-ui), [Browser UI](/web/control-ui), [WebChat Conversations](/web/control-ui), [Operator Console](/web/control-ui).
-
-<a id="plugins" />
-
-**Plugins**: M3 Beta. Broad docs and strong internal runtime evidence exist across manifests, discovery, loading, provider/tool architecture, and approval boundaries. Keep the row at beta until public SDK API/subpaths and external distribution proof are stronger.
-
-Categories: [Authoring and Packaging plugins](/plugins/building-plugins) (LTS), [Bundled plugins](/plugins/plugin-inventory) (LTS), [Canvas plugin](/plugins/reference/canvas), [Installing and running plugins](/plugins/architecture) (LTS), [Channel plugins](/plugins/sdk-channel-plugins) (LTS), [Provider and tool plugins](/plugins/sdk-provider-plugins) (LTS), [Plugin approvals](/plugins/plugin-permission-requests) (LTS), [Publishing plugins](/cli/plugins) (LTS), [Testing plugins](/plugins/sdk-testing).
-
-<a id="security-auth-pairing-and-secrets" />
-
-**Security, auth, pairing, and secrets**: M3 Beta. Good docs and hardening surfaces exist. Promote after regular upgrade/security scenario runs prove no setup regressions.
-
-Categories: [Approval Policy and Tool Safeguards](/tools/exec-approvals) (LTS), [Gateway Auth and Remote Access](/gateway/security/index) (LTS), [Channel Access Control](/channels/pairing) (LTS), [Device and Node Pairing](/gateway/protocol) (LTS), [Plugin Trust](/plugins/manifest), [Credential and Secret Hygiene](/gateway/authentication) (LTS).
-
 <a id="automation-and-durable-work" />
 <a id="automation-cron-hooks-tasks-polling" />
 
@@ -82,18 +70,44 @@ Categories: [Approval Policy and Tool Safeguards](/tools/exec-approvals) (LTS), 
 
 Categories: [Cron Jobs](/automation/cron-jobs), [Event Ingress](/channels/telegram), [Automation Hooks](/automation/hooks), [Background Work](/automation/index), [Heartbeat](/automation/index), [Polling Controls](/cli/message).
 
+<a id="plugins" />
+
+**Plugins**: M3 Beta. Broad docs and strong internal runtime evidence exist across manifests, discovery, loading, provider/tool architecture, and approval boundaries. Keep the row at beta until public SDK API/subpaths and external distribution proof are stronger.
+
+Categories: [Authoring and Packaging plugins](/plugins/building-plugins) (LTS), [Bundled plugins](/plugins/plugin-inventory) (LTS), [Canvas plugin](/plugins/reference/canvas), [Installing and running plugins](/plugins/architecture) (LTS), [Channel plugins](/plugins/sdk-channel-plugins) (LTS), [Provider and tool plugins](/plugins/sdk-provider-plugins) (LTS), [Plugin approvals](/plugins/plugin-permission-requests) (LTS), [Publishing plugins](/cli/plugins) (LTS), [Testing plugins](/plugins/sdk-testing), [Agent Templates](/cli/templates) (unscored), [Personal and Shared Skills](/tools/skills) (unscored).
+
+<a id="security-auth-pairing-and-secrets" />
+
+**Security, auth, pairing, and secrets**: M3 Beta. Good docs and hardening surfaces exist. Promote after regular upgrade/security scenario runs prove no setup regressions.
+
+Categories: [Approval Policy and Tool Safeguards](/tools/exec-approvals) (LTS), [Gateway Auth and Remote Access](/gateway/security/index) (LTS), [Channel Access Control](/channels/pairing) (LTS), [Device and Node Pairing](/gateway/protocol) (LTS), [Plugin Trust](/plugins/manifest), [Credential and Secret Hygiene](/gateway/authentication) (LTS).
+
 <a id="session-memory-and-state-lifecycle" />
 <a id="session-memory-and-context-engine" />
 
-**Session, memory, and state lifecycle**: M3 Beta. OpenClaw has durable sessions, memory, backup and restore, state migrations, and cross-client attachment. Maturity still depends on portability guarantees, recovery discipline, transcript durability, compaction quality, and cross-client parity.
+**Session, memory, and state lifecycle**: M3 Beta. This surface covers transcript continuity, search, compaction, session recovery and agent memory integration. Knowledge vault operations and database administration have separate review scopes.
 
-Categories: [CLI Session and Transcript Management](/concepts/session), [Token Management](/concepts/compaction) (LTS), [Context Engine](/concepts/context) (LTS), [Cross-client History and Session Parity](/web/webchat), [Diagnostics, Maintenance, and Recovery](/gateway/diagnostics), [Core Prompts and Context](/concepts/context) (LTS), [Memory](/reference/memory-config), [Session Routing](/concepts/session) (LTS), [Transcript Persistence](/reference/session-management-compaction) (LTS).
+Categories: [CLI Session and Transcript Management](/concepts/session), [Token Management](/concepts/compaction) (LTS), [Context Engine](/concepts/context) (LTS), [Cross-client History and Session Parity](/web/webchat), [Diagnostics, Maintenance, and Recovery](/gateway/diagnostics), [Core Prompts and Context](/concepts/context) (LTS), [Memory](/reference/memory-config), [Session Routing](/concepts/session) (LTS), [Transcript Persistence](/reference/session-management-compaction) (LTS), [Transcript Search and Reopening](/concepts/session-search), [Knowledge Memory Integration](/plugins/knowledge/memory-provider), [Search Visibility and Index Lifecycle](/concepts/session-search) (unscored).
 
+<a id="tui" />
+
+**TUI**: M2 Alpha. The terminal client supports local and Gateway sessions. Commands, rendering, shell execution and session management have scenario coverage. Beta also requires reliable Gateway authentication, history loading and reconnects in a packaged client.
+
+Categories: [Runtime Modes](/cli/tui), [Input and Commands](/web/tui), [Session Management](/web/tui), [Local Shell Execution](/web/tui), [Rendering and Output Safety](/web/tui).
+
+<a id="media-intake-understanding-and-delivery" />
 <a id="media-understanding-and-media-generation" />
 
-**Media understanding and media generation**: M2 Alpha. Broad capability surface exists, but provider variance, file limits, and node/app parity make this not stable yet.
+**Media intake, understanding and delivery**: M2 Alpha. Assess input handling, understanding, speech and delivery to a conversation. Generation checks here stop at the tool and message boundary. Provider behavior and shared job processing are reviewed separately.
 
-Categories: [Media Intake and Access](/tools/media-overview), [Channel Media Handling](/nodes/images), [Media Configuration](/tools/media-overview), [Text-to-Speech Delivery](/tools/tts), [Media Understanding](/nodes/audio), [Media Generation](/tools/image-generation).
+Categories: [Media Intake and Access](/tools/media-overview), [Channel Media Handling](/nodes/images), [Media Configuration](/tools/media-overview), [Text-to-Speech Delivery](/tools/tts), [Media Understanding](/nodes/audio), [Image Tool Invocation and Delivery](/tools/image-generation), [Music Tool Invocation and Delivery](/tools/music-generation), [Video Tool Invocation and Delivery](/tools/video-generation).
+
+<a id="external-apps-and-interoperability" />
+<a id="openclaw-app-sdk" />
+
+**External apps and interoperability**: M2 Alpha. Evaluate the public SDK and its version compatibility separately from ACP and ACPX sessions, MCP client and server behavior, and A2A peers. Passing a conversation test does not establish transport or approval compatibility.
+
+Categories: [Client API](/gateway/external-apps), [Gateway Access](/gateway/external-apps), [Agent Conversations](/gateway/external-apps), [Events and Approvals](/gateway/external-apps), [Resource Helpers](/gateway/external-apps), [SDK Compatibility](/gateway/external-apps), [ACP and ACPX Sessions](/cli/acp), [MCP Client](/tools/mcp), [MCP Server](/cli/mcp), [A2A Peers and Tasks](/channels/a2a).
 
 <a id="voice-and-realtime-talk" />
 
@@ -101,24 +115,29 @@ Categories: [Media Intake and Access](/tools/media-overview), [Channel Media Han
 
 Categories: [Talk Providers](/providers/openai), [Realtime Talk Sessions](/nodes/talk), [Speech and Transcription](/nodes/talk), [Native App Talk](/nodes/talk), [Voice Wake and Routing](/nodes/voicewake), [Talk Observability](/web/control-ui).
 
-<a id="tui" />
-
-**TUI**: M2 Alpha. Present in docs and source, but less visible as a primary user workflow. Needs explicit scenario definition.
-
-Categories: [Runtime Modes](/cli/tui), [Input and Commands](/web/tui), [Session Management](/web/tui), [Local Shell Execution](/web/tui), [Rendering and Output Safety](/web/tui).
-
 <a id="clawhub" />
 
 **ClawHub**: M2 Alpha. Public docs and ecosystem concept exist. Needs install, trust, update, rollback, and compatibility scorecards.
 
 Categories: [Publishing](/clawhub/publishing), [Catalog Discovery](/tools/plugin), [Compatibility and Trust](/tools/plugin), [Plugin Lifecycle and Health](/tools/plugin).
 
-<a id="external-apps-and-interoperability" />
-<a id="openclaw-app-sdk" />
+<a id="knowledge" />
 
-**External apps and interoperability**: M2 Alpha. External apps can use the public SDK, attach to sessions, or interoperate through ACP/ACPX, MCP, and A2A. These paths are real but still have uneven packaging, discovery, transport, approval, and compatibility guarantees.
+**Knowledge**: Outside ranking (unscored). Review evidence, retrieval, store access and maintenance as vault operations. Session memory checks cover how an agent consumes the resulting records.
 
-Categories: [Client API](/gateway/external-apps), [Gateway Access](/gateway/external-apps), [Agent Conversations](/gateway/external-apps), [Events and Approvals](/gateway/external-apps), [Resource Helpers](/gateway/external-apps), [Compatibility](/gateway/external-apps).
+Categories: [Capture and Source Ingestion](/plugins/knowledge/ingestion) (unscored), [Retrieval and Citation Accuracy](/plugins/knowledge/retrieval) (unscored), [Corrections and History](/plugins/knowledge/corrections) (unscored), [Store Access and Maintenance](/plugins/knowledge/stores-and-access) (unscored).
+
+<a id="shared-agents-and-collaboration" />
+
+**Shared agents and collaboration**: Outside ranking (unscored). Assess collaboration among trusted operators. Session ownership and visibility are not tenant isolation. Operators requiring separate trust boundaries need separate agents or Gateways.
+
+Categories: [Session Ownership and Handoff](/concepts/multi-user) (unscored), [Mentions, Drafts and Visibility](/concepts/multi-user) (unscored), [Personal Accounts and Role Changes](/concepts/multi-user) (unscored).
+
+<a id="state-storage-and-portability" />
+
+**State storage and portability**: Outside ranking (unscored). Check database selection, migration and disaster recovery independently of a session restart. PostgreSQL qualification depends on platform, store family and version.
+
+Categories: [SQLite and PostgreSQL Operation](/gateway/postgresql) (unscored), [Database Migration and Upgrade](/gateway/postgresql) (unscored), [Backup and Disaster Recovery](/gateway/postgresql) (unscored).
 
 ## Platform surfaces
 
@@ -136,28 +155,35 @@ Categories: [CLI Setup](/platforms/macos), [Local Gateway Integration](/platform
 
 <a id="android-app" />
 
-**Android app**: M4 Stable. Official Google Play distribution exists, source build/run docs are maintained, and the Android app is documented as a normal companion node for users.
+**Android app**: M4 Stable. Google Play distribution and everyday companion use are established. Check device permissions, background behavior and voice on physical devices independently of installation.
 
 Categories: [Media Capture](/platforms/android), [Mobile Chat](/platforms/android), [Connection Setup](/platforms/android), [Distribution](/platforms/android), [Settings](/platforms/android), [Voice](/platforms/android), [Device Runtime](/platforms/android).
 
 <a id="ios-app" />
 
-**iOS app**: M4 Stable. Official App Store distribution exists, relay-backed push is documented, and the iOS app is documented as a normal companion node for users.
+**iOS app**: M4 Stable. App Store distribution and relay-backed push are documented. Evaluate pairing recovery, background notifications, device commands and voice on physical devices, not from distribution alone.
 
 Categories: [Media and Sharing](/platforms/ios), [Chat and Sessions](/platforms/ios), [Gateway Setup and Diagnostics](/platforms/ios), [Distribution](/platforms/ios), [Device Commands](/platforms/ios), [Notifications and Background](/platforms/ios), [Voice](/platforms/ios).
 
+<a id="containers-and-cloud-execution" />
+<a id="docker-and-podman-hosting" />
+
+**Containers and cloud execution**: M3 Beta. Docker and Podman hosting depend on persistent state, upgrades and image validation. Assess cloud allocation, session recovery and worker images separately from local containers and agent sandboxes.
+
+Categories: [Container Setup](/install/docker), [Container Operations](/install/podman), [Image Release and Validation](/install/docker), [Agent Sandbox and Tooling](/install/docker), [Cloud Worker Setup](/gateway/cloud-workers), [Cloud Session Recovery](/gateway/cloud-sessions), [Worker Images and Retention](/gateway/cloud-workers/warm-images), [Cloud Placement and Desktop Control](/gateway/cloud-workers/placement-and-machine-selection).
+
 <a id="windows-via-wsl2" />
 
-**Windows via WSL2**: M3 Beta. Recommended Windows path with systemd/user-service guidance and boot-chain docs. Promote after repeated install/update scorecards.
+**Windows via WSL2**: M3 Beta. WSL2 provides a Linux-compatible Gateway on Windows. Verify boot, service recovery and network access in a user-managed distribution separately from the distribution that Windows Hub manages.
 
 Categories: [WSL Setup](/platforms/windows) (LTS), [CLI](/platforms/windows) (LTS), [Gateway Service Lifecycle](/platforms/windows) (LTS), [Gateway Access and Exposure](/gateway/authentication) (LTS), [Diagnostics and Repair](/platforms/windows) (LTS), [Browser and Control UI](/tools/browser/troubleshooting).
 
 <a id="chromeos-raspberry-pi-and-small-linux-devices" />
 <a id="raspberry-pi-and-small-linux-devices" />
 
-**ChromeOS, Raspberry Pi, and small Linux devices**: M3 Beta. Raspberry Pi and ChromeOS/Crostini guides cover supported Linux-based Gateway paths. Needs platform-specific release smoke proof to move higher.
+**ChromeOS, Raspberry Pi, and small Linux devices**: M3 Beta. Evaluate Raspberry Pi and other small Linux hosts for ARM compatibility, boot persistence and memory limits. ChromeOS has a separate Crostini lifecycle check because the Linux environment does not always start at boot.
 
-Categories: [Setup and Compatibility](/platforms/chromeos), [Remote Access and Auth](/install/raspberry-pi), [Gateway Runtime](/gateway/index), [Performance and Diagnostics](/install/raspberry-pi).
+Categories: [Raspberry Pi and ARM Linux Setup](/install/raspberry-pi), [Remote Access and Auth](/install/raspberry-pi), [Gateway Runtime](/gateway/index), [Performance and Diagnostics](/install/raspberry-pi), [ChromeOS and Crostini](/platforms/chromeos).
 
 <a id="macos-companion-app" />
 
@@ -171,23 +197,17 @@ Categories: [Canvas](/platforms/mac/canvas), [Local Setup](/platforms/mac/bundle
 
 Categories: [App Distribution](/platforms/linux), [Gateway Connectivity](/platforms/linux), [Chat and Sessions](/platforms/linux), [Desktop Capabilities](/platforms/linux), [Status and Diagnostics](/platforms/linux).
 
-<a id="containers-and-cloud-execution" />
-<a id="docker-and-podman-hosting" />
-
-**Containers and cloud execution**: M3 Beta. OpenClaw supports local container hosting and cloud-worker execution. The main workflows exist, but cloud lifecycle, recovery, placement, and image guarantees remain less mature than the local Docker and Podman path.
-
-Categories: [Container Setup](/install/docker), [Container Operations](/install/podman), [Image Release and Validation](/install/docker), [Agent Sandbox and Tooling](/install/docker).
-
+<a id="windows-hub" />
 <a id="windows-app-node" />
 <a id="native-windows-companion-app" />
 
-**Windows App / Node**: M3 Beta. The Windows App ships signed x64 and ARM64 installers from openclaw/openclaw-windows-node with local or remote Gateway setup, native chat, diagnostics, updates, and opt-in Windows node capabilities.
+**Windows Hub**: M3 Beta. Windows Hub is the recommended Windows desktop app. Its x64 and ARM64 installers support local, remote and SSH connections, native chat, diagnostics and optional node commands. Paused Tauri downloads are outside this assessment.
 
-Categories: [Installation and Updates](/platforms/windows), [Gateway Connection](/platforms/windows), [Chat Sessions](/platforms/windows), [Status and Repair](/platforms/windows), [Desktop Tools and Permissions](/platforms/windows).
+Categories: [Installation and Updates](/platforms/windows), [Gateway Connection](/platforms/windows), [Chat Sessions](/platforms/windows), [Status and Repair](/platforms/windows), [Desktop Tools and Permissions](/platforms/windows), [Hub-Managed Gateway Installation](/platforms/windows) (unscored).
 
 <a id="native-windows" />
 
-**Native Windows**: M2 Alpha. Core CLI/Gateway flows work, but docs still recommend WSL2 for the full experience and list native caveats.
+**Native Windows**: M2 Alpha. The PowerShell installer supports native CLI and Gateway use. Check Scheduled Task startup, networking, upgrades and uninstall independently of Windows Hub and WSL2.
 
 Categories: [CLI](/install/index) (LTS), [Gateway Management](/platforms/windows), [Networking](/platforms/windows), [Updates](/install/updating).
 
@@ -197,31 +217,25 @@ Categories: [CLI](/install/index) (LTS), [Gateway Management](/platforms/windows
 
 Categories: [Deployment Setup](/install/kubernetes), [Configuration and Secrets](/install/kubernetes), [Access and Exposure](/install/kubernetes), [Cluster Lifecycle](/install/kubernetes).
 
-<a id="nix-install-path" />
-
-**Nix install path**: M1 Experimental. Optional install flow. Needs clearer support promise before alpha/beta promotion.
-
-Categories: [Install Handoff](/install/nix), [Plugin Lifecycle](/plugins/manage-plugins), [Activation and App UX](/install/nix), [Config and State](/install/nix), [Service Runtime and Guards](/install/nix).
-
 <a id="watchos-companion-surfaces" />
 
-**watchOS companion surfaces**: M1 Experimental. Source has Watch app/extension surfaces; public docs do not yet present this as a user feature.
+**watchOS companion surfaces**: Outside ranking (preview). The iOS app distributes the watch companion. Review standalone Talk and direct node connections separately from paired notifications, approvals and recovery.
 
 Categories: [Delivery and Recovery](/platforms/ios), [Exec Approvals](/tools/exec-approvals), [Distribution and Support](/platforms/ios), [Notifications and Replies](/platforms/ios), [Watch App UI](/platforms/ios).
+
+<a id="nix-install-path" />
+
+**Nix install path**: Outside ranking (external). OpenClaw maintains the Nix installation path in a separate repository. Verify activation, updates and rollback there rather than treating it as a core installer.
+
+Categories: [Install Handoff](/install/nix), [Plugin Lifecycle](/plugins/manage-plugins), [Activation and App UX](/install/nix), [Config and State](/install/nix), [Service Runtime and Guards](/install/nix).
 
 ## Channel surfaces
 
 <a id="discord" />
 
-**Discord**: M4 Stable. Deep docs and broad feature coverage. Voice/delegation paths should stay separately scored as beta/alpha.
+**Discord**: M4 Stable. Stable applies to core messaging and routing. Evaluate thread delegation, native controls and realtime voice separately, including reconnects, call recovery and approval delivery.
 
-Categories: [Channel Setup and Operations](/channels/discord) (LTS), [Access and Identity](/channels/discord) (LTS), [Conversation Routing and Delivery](/channels/discord) (LTS), [Media and Rich Content](/channels/discord) (LTS), [Native Controls and Approvals](/channels/discord), [Realtime Voice and Calls](/channels/discord).
-
-<a id="telegram" />
-
-**Telegram**: M3 Beta. Core channel is mature enough for regular use, but high-variance UX and media edge cases need recurring scenario proof.
-
-Categories: [Channel Setup and Operations](/channels/telegram) (LTS), [Access and Identity](/channels/telegram) (LTS), [Conversation Routing and Delivery](/channels/telegram) (LTS), [Media and Rich Content](/channels/telegram) (LTS), [Native Controls and Approvals](/channels/telegram) (LTS).
+Categories: [Channel Setup and Operations](/channels/discord) (LTS), [Access and Identity](/channels/discord) (LTS), [Conversation Routing and Delivery](/channels/discord) (LTS), [Media and Rich Content](/channels/discord) (LTS), [Native Controls and Approvals](/channels/discord), [Realtime Voice and Calls](/channels/discord), [Thread-Bound Agent Delegation](/channels/discord) (LTS).
 
 <a id="slack" />
 
@@ -229,12 +243,11 @@ Categories: [Channel Setup and Operations](/channels/telegram) (LTS), [Access an
 
 Categories: [Channel Setup and Operations](/channels/slack) (LTS), [Access and Identity](/channels/slack) (LTS), [Conversation Routing and Delivery](/channels/slack) (LTS), [Media and Rich Content](/channels/slack) (LTS), [Native Controls and Approvals](/channels/slack) (LTS).
 
-<a id="imessage" />
-<a id="imessage-and-bluebubbles" />
+<a id="telegram" />
 
-**iMessage**: M3 Beta. Supported iMessage runs through imsg on a signed-in macOS Messages host. Keep macOS permissions, SSH wrapper, SIP/private API, and legacy BlueBubbles migration caveats visible without presenting the removed transport as an active channel.
+**Telegram**: M3 Beta. Core channel is mature enough for regular use, but high-variance UX and media edge cases need recurring scenario proof.
 
-Categories: [Channel Setup and Operations](/announcements/bluebubbles-imessage), [Access and Identity](/channels/imessage), [Conversation Routing and Delivery](/channels/imessage), [Media and Rich Content](/channels/imessage), [Native Controls and Approvals](/channels/imessage).
+Categories: [Channel Setup and Operations](/channels/telegram) (LTS), [Access and Identity](/channels/telegram) (LTS), [Conversation Routing and Delivery](/channels/telegram) (LTS), [Media and Rich Content](/channels/telegram) (LTS), [Native Controls and Approvals](/channels/telegram) (LTS).
 
 <a id="whatsapp" />
 
@@ -242,9 +255,16 @@ Categories: [Channel Setup and Operations](/announcements/bluebubbles-imessage),
 
 Categories: [Channel Setup and Operations](/channels/whatsapp), [Access and Identity](/channels/whatsapp), [Conversation Routing and Delivery](/channels/whatsapp), [Media and Rich Content](/channels/whatsapp), [Native Controls and Approvals](/channels/whatsapp).
 
+<a id="imessage" />
+<a id="imessage-and-bluebubbles" />
+
+**iMessage**: M3 Beta. Supported iMessage runs through imsg on a signed-in macOS Messages host. Keep macOS permissions, SSH wrapper, SIP/private API, and legacy BlueBubbles migration caveats visible without presenting the removed transport as an active channel.
+
+Categories: [Channel Setup and Operations](/channels/imessage), [Access and Identity](/channels/imessage), [Conversation Routing and Delivery](/channels/imessage), [Media and Rich Content](/channels/imessage), [Native Controls and Approvals](/channels/imessage), [Legacy BlueBubbles Migration](/channels/imessage-from-bluebubbles).
+
 <a id="matrix" />
 
-**Matrix**: M2 Alpha. Supported via bundled plugin. Needs bridge, auth, and room lifecycle scorecards.
+**Matrix**: M2 Alpha. The downloadable Matrix plugin supports direct messages, rooms, threads, media and encrypted conversations. Live scenarios cover approvals, verification and recovery. Beta still needs fresh installation and upgrade checks across homeservers.
 
 Categories: [Channel Setup and Operations](/channels/matrix), [Access and Identity](/channels/matrix), [Conversation Routing and Delivery](/channels/matrix), [Media and Rich Content](/channels/matrix), [Native Controls and Approvals](/channels/matrix), [Encryption and Verification](/channels/matrix).
 
@@ -269,7 +289,7 @@ Categories: [Channel Setup and Operations](/channels/signal), [Access and Identi
 <a id="regional-channel-cohort" />
 <a id="feishu-qq-bot-wechat-yuanbao-zalo-zalo-personal-regional-channels" />
 
-**Regional channel cohort**: M2 Alpha. Important regional coverage, but public support level should be calibrated per account type, upstream approval, and maintainer proof.
+**Regional channel cohort**: Outside ranking (directory). Account types, enrollment rules and delivery guarantees differ by integration. Check the specific channel and account type rather than relying on a regional score.
 
 Categories: [Channel Setup and Operations](/channels/index), [Access and Identity](/channels/pairing), [Conversation Routing and Delivery](/channels/channel-routing), [Media and Rich Content](/channels/feishu).
 
@@ -278,7 +298,7 @@ Categories: [Channel Setup and Operations](/channels/index), [Access and Identit
 <a id="community-channel-cohort" />
 <a id="mattermost-line-irc-nextcloud-talk-nostr-twitch-tlon-synology-chat" />
 
-**Community channel cohort**: M2 Alpha. Supported surfaces exist, but maturity likely varies by upstream and maintainer coverage. Score individually later.
+**Community channel cohort**: Outside ranking (directory). Use the channel directory to find setup instructions. Compare setup, delivery and recovery for the specific integration, not a shared community score.
 
 Categories: [Channel Setup and Operations](/channels/index), [Access and Identity](/channels/pairing), [Conversation Routing and Delivery](/channels/channel-routing), [Media and Rich Content](/channels/mattermost).
 
@@ -294,13 +314,13 @@ Categories: [Channel Setup and Operations](/cli/voicecall), [Access and Identity
 
 <a id="browser-automation-exec-and-sandbox-tools" />
 
-**Browser automation, exec, and sandbox tools**: M3 Beta. Core tools are documented, but host security and permission UX should stay under active scorecard review.
+**Browser automation, exec, and sandbox tools**: M3 Beta. Browser control, command execution and sandbox policy have separate review criteria. Check browser reconnects, approval round trips and sandbox lifecycle independently.
 
 Categories: [Browser Automation](/tools/browser-control), [Tool Invocation and Execution](/tools/exec) (LTS), [Sandbox and Tool Policy](/gateway/sandboxing) (LTS).
 
 <a id="openai-and-codex-provider-path" />
 
-**OpenAI and Codex provider path**: M3 Beta. Deep docs, OAuth/subscription path, realtime voice, image, and compatibility behavior. Provider churn keeps this from Stable without release-scorecard proof.
+**OpenAI and Codex provider path**: M3 Beta. The native Codex harness has its own lifecycle and recovery checks. Review API transport, model authentication, multimodal input and realtime audio independently of harness success.
 
 Categories: [Model and Auth](/providers/openai) (LTS), [Responses and Tool Compatibility](/providers/openai) (LTS), [Native Codex Harness](/plugins/codex-harness) (LTS), [Image and Multimodal Input](/providers/openai), [Voice and Realtime Audio](/providers/openai).
 
@@ -328,21 +348,22 @@ Categories: [Provider Setup and Credentials](/providers/google), [Model Routing 
 
 Categories: [Provider Setup and Auth](/providers/openrouter), [Chat Runtime and Normalization](/providers/openrouter), [Provider Recovery and Diagnostics](/concepts/model-failover), [Media Generation and Speech](/providers/openrouter).
 
+<a id="local-model-providers-ollama-vllm-sglang-lm-studio" />
+
+**Local model providers: Ollama, vLLM, SGLang, LM Studio**: M2 Alpha. Compare native Ollama and LM Studio behavior separately from vLLM and SGLang compatibility. Discovery, tool handling, streaming and memory limits depend on the backend and host.
+
+Categories: [Provider Setup, Lifecycle, and Diagnostics](/gateway/local-models), [Ollama](/providers/ollama), [Shared OpenAI-Compatible Server Contract](/providers/vllm), [Local Memory and Embeddings](/concepts/memory), [Network Safety and Prompt Controls](/gateway/security/index), [LM Studio](/providers/lmstudio), [vLLM Thinking Controls](/providers/vllm), [SGLang Compatibility](/providers/sglang).
+
+<a id="image-video-and-music-providers" />
 <a id="image-video-and-music-generation-tools" />
 
-**Image, video, and music generation tools**: M2 Alpha. Capability exists across providers, but quality, latency, and parameter compatibility vary too much for beta without per-provider proof.
+**Image, video and music providers**: M2 Alpha. Assess image, video and music providers separately after tool dispatch. Shared model selection, job processing and asset handoff have one owner here. A successful provider response does not prove delivery to a conversation.
 
 Categories: [Media Routing and Discovery](/gateway/config-agents), [Media Operation Lifecycle and Delivery](/tools/media-overview), [Image Generation](/tools/image-generation), [Video Generation](/tools/video-generation), [Music Generation](/tools/music-generation).
 
-<a id="local-model-providers-ollama-vllm-sglang-lm-studio" />
-
-**Local model providers: Ollama, vLLM, SGLang, LM Studio**: M2 Alpha. Useful and documented, but environment variance is high.
-
-Categories: [Provider Setup, Lifecycle, and Diagnostics](/gateway/local-models), [Native Provider Plugins](/providers/ollama), [OpenAI-Compatible Runtime Compatibility](/providers/vllm), [Local Memory and Embeddings](/concepts/memory), [Network Safety and Prompt Controls](/gateway/security/index).
-
 <a id="long-tail-hosted-providers" />
 
-**Long-tail hosted providers**: M2 Alpha. Many docs/reference pages exist; score should be generated from provider metadata plus live smoke coverage.
+**Long-tail hosted providers**: Outside ranking (directory). Provider capabilities vary by endpoint, model and account. Check individual provider setup, tool calls, streaming and recovery rather than applying a shared reliability rating.
 
 Categories: [Hosted LLM Providers](/providers/index), [Hosted Media Providers](/plugins/manifest), [Provider Operations](/providers/index).
 

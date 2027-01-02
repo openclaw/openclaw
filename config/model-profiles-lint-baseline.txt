@@ -1,9 +1,7 @@
 # Model profile debt by rule and path. Shrink with node scripts/check-model-profiles-lint.mts --prune.
 no-empty-profile-spec extensions/anthropic/model-profiles/opus-5-6.yml	1
 no-empty-profile-spec extensions/anthropic/model-profiles/opus-5.yml	1
-no-empty-profile-spec extensions/openai/model-profiles/gpt-5-6-sol.yml	1
 no-empty-profile-spec extensions/openai/model-profiles/gpt-6-astra.yml	1
-no-empty-profile-spec extensions/openai/model-profiles/gpt-6-sol.yml	1
 no-scalar-leaf-wrapper extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml	1
 no-scalar-leaf-wrapper extensions/amazon-bedrock/model-profiles/claude.yml	1
 no-scalar-leaf-wrapper extensions/amazon-bedrock/model-profiles/ergo.yml	1
@@ -81,12 +79,6 @@ no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-2.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-3.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-4.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-binary.yml	1
-no-self-blob-url extensions/openai/model-profiles/gpt-5-6-sol.yml	2
-no-self-blob-url extensions/openai/model-profiles/gpt-6-astra.yml	2
-no-self-blob-url extensions/openai/model-profiles/gpt-6-sol.yml	2
-no-self-blob-url src/agents/model-profiles/base.yml	6
-no-self-blob-url src/agents/model-profiles/gpt-5.yml	2
-no-self-blob-url src/agents/model-profiles/small.yml	3
 profile-leaf-count-ratchet extensions/amazon-bedrock-mantle/model-profiles	1
 profile-leaf-count-ratchet extensions/amazon-bedrock/model-profiles	2
 profile-leaf-count-ratchet extensions/anthropic/model-profiles	11
@@ -100,7 +92,7 @@ profile-leaf-count-ratchet extensions/minimax/model-profiles	2
 profile-leaf-count-ratchet extensions/mistral/model-profiles	6
 profile-leaf-count-ratchet extensions/moonshot/model-profiles	3
 profile-leaf-count-ratchet extensions/ollama/model-profiles	1
-profile-leaf-count-ratchet extensions/openai/model-profiles	5
+profile-leaf-count-ratchet extensions/openai/model-profiles	3
 profile-leaf-count-ratchet extensions/openrouter/model-profiles	1
 profile-leaf-count-ratchet extensions/particle/model-profiles	1
 profile-leaf-count-ratchet extensions/qwen/model-profiles	11

@@ -140,6 +140,14 @@ export type CliToolUseStartDelta = {
 
 export type CliToolInputDelta = LiveEditDiffProgress;
 
+export type CliNativeToolResultCheckpoint = {
+  sessionId: string;
+  assistantId: string;
+  resultId: string;
+  toolCallId: string;
+  resultType: string;
+};
+
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
   nativeCheckpoint?: { resultId: string; assistantId?: string };
   webSearchResults?: Array<{ url: string; title: string }>;
@@ -177,6 +185,9 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   onToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onToolInputDelta?: (delta: CliToolInputDelta) => void;
   onToolResult?: (delta: CliToolResultDelta) => void;
+  onNativeToolResultCheckpoint?: (
+    checkpoint: Omit<CliNativeToolResultCheckpoint, "sessionId">,
+  ) => void;
   onDisplayToolUseStart?: (delta: CliToolUseStartDelta) => void;
   onDisplayToolResult?: (delta: CliToolResultDelta) => void;
   onCommentaryText?: (text: string) => void;
