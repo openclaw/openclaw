@@ -80,7 +80,7 @@ export type SandboxBackendHandle = {
   };
   skillRuntimeTransport?: {
     initialWorkspaceCopy?: boolean;
-    /** Distinguish workspaces on separate gateways that reuse a runtime ID. */
+    /** Required for managed copies. Distinguishes gateways and workspaces sharing a runtime ID. */
     publicationScope?: string;
     prepare: (signal?: AbortSignal) => Promise<void>;
     runCommand: (

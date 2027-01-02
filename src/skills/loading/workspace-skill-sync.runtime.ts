@@ -127,14 +127,11 @@ function readSyncedSkillKey(selection: { identity: string; skillName: string }) 
 
 type GuestPublisher = Pick<SandboxBackendHandle, "id" | "runtimeId" | "skillRuntimeTransport">;
 
-function guestCopyOwner(backend: GuestPublisher) {
-  return sha256Hex(
-    JSON.stringify([
-      backend.id,
-      backend.runtimeId,
-      backend.skillRuntimeTransport?.publicationScope,
-    ]),
-  );
+function guestCopyOwner(backend: GuestPublisher | undefined) {
+  const scope = backend?.skillRuntimeTransport?.publicationScope;
+  return backend && scope?.trim()
+    ? sha256Hex(JSON.stringify([backend.id, backend.runtimeId, scope]))
+    : undefined;
 }
 
 export async function retireWorkspaceSkillGenerations(params: {
@@ -183,7 +180,18 @@ export async function retireWorkspaceSkillGenerations(params: {
         const settledGuestCopies: SyncedGuestCopy[] = [];
         const remote = params.managedRemote;
         const retireGuest = remote?.skillRuntimeTransport?.retire;
-        if (manifest && runtime?.guestCopies?.length && retireGuest && remote) {
+        const owner = guestCopyOwner(remote);
+        if (manifest && runtime?.guestCopies?.length && retireGuest && owner) {
+          const defer = (error: unknown) => {
+            assertCurrent();
+            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+              throw error;
+            }
+            skillsLogger.warn("Deferred old guest skill cleanup until the next idle turn", {
+              error,
+            });
+          };
+          let obsolete: Set<string>;
           try {
             const next = await planSkillRetirement(
               directory,
@@ -201,23 +209,31 @@ export async function retireWorkspaceSkillGenerations(params: {
               registeredConsumers,
             );
             assertCurrent();
-            const obsolete = obsoleteSkillDestinations(
+            obsolete = obsoleteSkillDestinations(
               runtime,
               next ?? { ...runtime, guestCopies: undefined },
               manifest.destinations,
             );
-            const owner = guestCopyOwner(remote);
-            for (const copy of runtime.guestCopies) {
-              const { destination, revision, receipt } = copy;
-              if (copy.owner !== owner || !obsolete.has(destination)) {
-                continue;
-              }
+          } catch (error) {
+            defer(error);
+            return;
+          }
+          // A changed or unavailable host bundle protects its own copy. Independent
+          // receipts must still reach the durable checkpoint in this pass.
+          let deferred = false;
+          for (const copy of runtime.guestCopies) {
+            const { destination, revision, receipt } = copy;
+            if (copy.owner !== owner || !obsolete.has(destination)) {
+              continue;
+            }
+            try {
               const bundle = prepareSkillBundle(
                 await readSkillBundleTree(path.join(directory, destination)),
               );
               assertCurrent();
               if (bundle.revision !== revision) {
-                return;
+                deferred = true;
+                continue;
               }
               const { signal } = createSkillRuntimeBudget(params.signal);
               await retireGuest({
@@ -229,15 +245,12 @@ export async function retireWorkspaceSkillGenerations(params: {
               assertCurrent();
               signal.throwIfAborted();
               settledGuestCopies.push(copy);
+            } catch (error) {
+              defer(error);
+              deferred = true;
             }
-          } catch (error) {
-            assertCurrent();
-            if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
-              throw error;
-            }
-            skillsLogger.warn("Deferred old guest skill cleanup until the next idle turn", {
-              error,
-            });
+          }
+          if (deferred && !settledGuestCopies.length) {
             return;
           }
         }
@@ -1088,9 +1101,21 @@ export async function syncWorkspaceSkills(params: {
       }
       return { usage, generation: { ...previous } };
     };
+    let checkpoint: SyncedSkillsManifest = manifest ?? {
+      destinations: {},
+      skillRootsFingerprint,
+      skillsVersion: -1,
+      sourceVersion: -1,
+    };
+    const writeCheckpoint = async (next: SyncedSkillsManifest) => {
+      await filesystem({ operation: "manifest", target, durable: true, manifest: next });
+      assertCurrent?.();
+      checkpoint = next;
+    };
     const publisher = sandboxRuntime?.backend;
     const transport = publisher?.skillRuntimeTransport;
     const publishSelection = transport?.publish;
+    const owner = guestCopyOwner(publisher);
     const deliver =
       publisher &&
       publishSelection &&
@@ -1110,18 +1135,17 @@ export async function syncWorkspaceSkills(params: {
           signal.throwIfAborted();
           const destination = path.basename(folder);
           const request = { destination, files: bundle.files, signal };
-          const result = verifyOnly
-            ? (await transport?.verify?.(request)) === true
-              ? "verified"
-              : "failed"
-            : await publishSelection(request);
+          const result =
+            verifyOnly || (transport?.retire && !owner)
+              ? (await transport?.verify?.(request)) === true
+                ? "verified"
+                : "failed"
+              : await publishSelection(request);
           assertCurrent?.();
-          signal.throwIfAborted();
-          if (result === "failed") {
-            return result;
-          }
           if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
-            const owner = guestCopyOwner(publisher);
+            if (!owner) {
+              throw new Error("Skill publication requires a scoped guest receipt.");
+            }
             const copy = { owner, destination, revision: bundle.revision, receipt: result.created };
             const previous = guestCopies.findIndex(
               (row) => row.owner === owner && row.destination === destination,
@@ -1131,7 +1155,18 @@ export async function syncWorkspaceSkills(params: {
             } else {
               guestCopies[previous] = copy;
             }
+            // A subsequent verified reply carries no creation receipt. Persist ownership
+            // before checking the guest deadline or selecting another skill.
+            await writeCheckpoint({
+              ...checkpoint,
+              runtime: { generations: [], ...checkpoint.runtime, guestCopies: [...guestCopies] },
+            });
+            signal.throwIfAborted();
             return "verified" as const;
+          }
+          signal.throwIfAborted();
+          if (result === "failed") {
+            return result;
           }
           if (result === "occupied") {
             return { files, revision: bundle.revision };
@@ -1492,30 +1527,24 @@ export async function syncWorkspaceSkills(params: {
     }
 
     if (params.sandboxRuntime) {
-      await filesystem({
-        operation: "manifest",
-        target,
-        durable: true,
-        manifest: {
-          ...(runtimeState(committedGenerations)
-            ? { runtime: runtimeState(committedGenerations) }
-            : {}),
-          destinations: Object.fromEntries([
-            ...[...priorOrdinaryPlans].map((plan) => [
-              plan.identity,
-              path.basename(plan.destinationPath),
-            ]),
-            ...preservedLegacyDestinations,
-            ...plans
-              .filter((plan) => pendingRuntimePlans.has(plan.identity) && plan.destinationPath)
-              .map((plan) => [plan.identity, path.basename(plan.destinationPath!)]),
+      await writeCheckpoint({
+        ...(runtimeState(committedGenerations)
+          ? { runtime: runtimeState(committedGenerations) }
+          : {}),
+        destinations: Object.fromEntries([
+          ...[...priorOrdinaryPlans].map((plan) => [
+            plan.identity,
+            path.basename(plan.destinationPath),
           ]),
-          skillRootsFingerprint,
-          skillsVersion: -1,
-          sourceVersion: -1,
-        },
+          ...preservedLegacyDestinations,
+          ...plans
+            .filter((plan) => pendingRuntimePlans.has(plan.identity) && plan.destinationPath)
+            .map((plan) => [plan.identity, path.basename(plan.destinationPath!)]),
+        ]),
+        skillRootsFingerprint,
+        skillsVersion: -1,
+        sourceVersion: -1,
       });
-      assertCurrent?.();
     }
 
     let copyFailed = false;

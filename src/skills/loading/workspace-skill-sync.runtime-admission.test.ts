@@ -1540,6 +1540,152 @@ describe("registered guests upgrading a released workspace", () => {
     },
   );
 
+  it.each(["edited", "missing", "disconnected"] as const)(
+    "retires independent guest copies around a deferred %s copy",
+    async (fault) => {
+      const f = await createFixture();
+      const receipts = new Map<string, string>();
+      const retired: string[] = [];
+      let blocked: string | undefined;
+      const backend: SandboxBackendHandle = {
+        ...guest("guest-copies"),
+        skillRuntimeTransport: {
+          publicationScope: "gateway",
+          prepare: async () => {},
+          runCommand: vi.fn(),
+          publish: async ({ destination }) => {
+            if (receipts.has(destination)) {
+              return "verified";
+            }
+            const created = "a".repeat(64) + "-" + String(receipts.size).repeat(64);
+            receipts.set(destination, created);
+            return { created };
+          },
+          retire: async ({ destination, receipt }) => {
+            if (destination === blocked) {
+              throw new Error("disconnected");
+            }
+            expect(receipt).toBe(receipts.get(destination));
+            retired.push(destination);
+          },
+        },
+      };
+      f.selection.backend = backend;
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        container: backend.runtimeId,
+        family: "node",
+        executable: "/bin/node",
+      });
+      for (const revision of [1, 2, 3]) {
+        await fs.writeFile(path.join(f.skill, "helper.mjs"), `console.log(${revision});\n`);
+        await f.publish();
+        expect(await f.sync()).toHaveLength(1);
+      }
+      expect(receipts.size).toBe(3);
+      const [first, middle, last] = [...receipts.keys()];
+      const root = path.join(f.target, "skills");
+      const file = path.join(root, middle!, "SKILL.md");
+      const bytes = await fs.readFile(file);
+      const mode = (await fs.stat(file)).mode & 0o777;
+      f.config.skills!.entries = { demo: { enabled: false } };
+      expect(await f.sync()).toEqual([]);
+      if (fault === "disconnected") {
+        blocked = middle;
+      } else {
+        await fs.rm(file);
+        if (fault === "edited") {
+          await fs.writeFile(file, "operator edit", { flag: "wx", mode });
+        }
+      }
+      const cleanup = (publicationScope: string) =>
+        retireWorkspaceSkillGenerations({
+          qualified: [],
+          targetWorkspaceDir: f.target,
+          managedRemote: {
+            ...backend,
+            skillRuntimeTransport: { ...backend.skillRuntimeTransport!, publicationScope },
+          },
+          assertCurrent: () => {},
+          retire: async (run) => run(() => {}),
+        });
+      await cleanup("");
+      expect(retired).toEqual([]);
+      await cleanup("gateway");
+      expect(retired).toEqual([first, last]);
+      const manifest = JSON.parse(
+        await fs.readFile(path.join(root, ".openclaw-sync.json"), "utf8"),
+      );
+      expect(manifest.runtime.guestCopies).toEqual([
+        expect.objectContaining({ destination: middle, receipt: receipts.get(middle!) }),
+      ]);
+      await fs.access(path.dirname(file));
+      for (const completed of [first, last]) {
+        await expect(fs.access(path.join(root, completed!))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
+      if (fault === "edited") {
+        expect(await fs.readFile(file, "utf8")).toBe("operator edit");
+        await fs.rm(file);
+      }
+      if (fault !== "disconnected") {
+        await fs.writeFile(file, bytes, { flag: "wx", mode });
+      }
+      blocked = undefined;
+      await cleanup("gateway");
+      await cleanup("gateway");
+      expect(retired).toEqual([first, last, middle]);
+      await expect(fs.access(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it("refuses unscoped publication and checkpoints created receipts before selection", async () => {
+    const f = await createFixture();
+    const publish = vi
+      .fn<PublishSkill>()
+      .mockResolvedValue({ created: "a".repeat(64) + "-" + "b".repeat(64) });
+    const transport = {
+      publicationScope: "  ",
+      prepare: async () => {},
+      runCommand: vi.fn(),
+      publish,
+      retire: vi.fn(),
+    };
+    f.selection.backend = { ...guest("guest-retry"), skillRuntimeTransport: transport };
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      container: "guest-retry",
+      family: "node",
+      executable: "/bin/node",
+    });
+    expect(await f.sync()).toEqual([]);
+    expect(publish).not.toHaveBeenCalled();
+    transport.publicationScope = "gateway";
+    const filesystem = refresh.syncSkillsFilesystem;
+    const spy = vi.spyOn(refresh, "syncSkillsFilesystem").mockImplementation(async (...args) => {
+      const [request] = args;
+      if (
+        request.operation === "manifest" &&
+        (request.manifest as { skillsVersion: number }).skillsVersion !== -1 &&
+        publish.mock.calls.length
+      ) {
+        throw new Error("interrupted final selection");
+      }
+      return filesystem(...args);
+    });
+    await expect(f.sync()).rejects.toThrow("interrupted final selection");
+    spy.mockRestore();
+    expect(publish).toHaveBeenCalledOnce();
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.skillsVersion).toBe(-1);
+    expect(manifest.runtime.guestCopies).toEqual([
+      expect.objectContaining({ destination: publish.mock.calls[0]![0].destination }),
+    ]);
+  });
+
   it.each([true, false])(
     "defers guest cleanup until the last reader exits (created here: %s)",
     async (owned) => {
@@ -1562,6 +1708,7 @@ describe("registered guests upgrading a released workspace", () => {
         id: "managed",
         configLabel: "fixture",
         skillRuntimeTransport: {
+          publicationScope: "gateway",
           prepare: vi.fn(async () => {}),
           runCommand: vi.fn(),
           publish,
