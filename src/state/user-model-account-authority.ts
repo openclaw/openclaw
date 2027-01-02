@@ -15,6 +15,7 @@ import {
 import { observeSqliteWorkerAdmissionFinish } from "../infra/sqlite-worker-operation-settlement.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { trackSharedOAuthRefresh } from "./auth-profile-overlap.js";
 import { findOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
 import { registerOpenClawAgentDatabaseReadCandidateResource } from "./openclaw-agent-db-resources.js";
 import {
@@ -538,19 +539,56 @@ export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerCont
     ]),
   );
   const changedSources = new Set<string>();
+  let overlap: ReturnType<typeof trackSharedOAuthRefresh> | undefined =
+    trackSharedOAuthRefresh(identity);
   const unsubscribe = authProfileCredentialPublication.subscribeFacts((change) => {
     if (change.kind !== "committed" && change.kind !== "unknown") {
       return;
     }
     const source = change.kind === "committed" ? change.receipt.source.identity : change.identity;
+    if (source === identity && (change.kind !== "committed" || !overlap?.observe(change.receipt))) {
+      overlap = undefined;
+    }
     if (typeof source === "string" && !publications.has(source)) {
       changedSources.add(source);
     }
   });
   return {
     committed(receipts: AuthProfileCredentialReceipts) {
+      let sharedResolved = false;
+      const concurrent = overlap;
+      overlap = undefined;
+      if (
+        concurrent &&
+        owners.get(identity) === root &&
+        !root.uncertain &&
+        !root.canonicalPath &&
+        !authCapture.getStore()
+      ) {
+        const shared = receipts.filter(
+          (receipt) =>
+            ("source" in receipt ? receipt.source.identity : receipt.identity) === identity,
+        );
+        const match = concurrent.resolve(context, shared);
+        sharedResolved = match !== undefined;
+        if (match === "incoming") {
+          const verified = nativeAuthProfileCredentialPublication.begin({
+            identity,
+            assertCurrent: context.admission.assertCurrent,
+            publishPending: false,
+          });
+          try {
+            verified.committed(shared.at(-1));
+          } finally {
+            verified.finish(true);
+          }
+        }
+      }
       for (const receipt of receipts) {
         const source = "source" in receipt ? receipt.source.identity : receipt.identity;
+        if (sharedResolved && source === identity) {
+          continue;
+        }
         if (typeof source === "string") {
           if (receipt.canonicalPath) {
             ownerFor(source).canonicalPath = receipt.canonicalPath;
@@ -571,6 +609,7 @@ export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerCont
       }
     },
     finish(known: boolean) {
+      overlap = undefined;
       unsubscribe();
       for (const publication of publications.values()) {
         publication.finish(known, known);
