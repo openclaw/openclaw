@@ -9,12 +9,18 @@ import {
   unregisterInternalHook,
   type InternalHookHandler,
 } from "../../../hooks/internal-hooks.js";
+import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
+import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
+import { USER_BOOTSTRAP_MAX_CHARS } from "../../embedded-agent-helpers/bootstrap.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../../workspace-bootstrap-read.js";
-import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
+import {
+  loadEmbeddedAttemptBootstrapContext,
+  prepareEmbeddedAttemptBootstrap,
+} from "./attempt-bootstrap-prepare.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { buildAttemptSystemPrompt } from "./attempt-system-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -62,7 +68,7 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       workspace: agentWorkspace,
       ...(options.contextInjection ? { contextInjection: options.contextInjection } : {}),
     };
-    return await prepareEmbeddedAttemptBootstrap({
+    const input = {
       modelProfile: options.attempt?.runtimePlan?.modelProfile,
       attempt: {
         sessionId: "session-1",
@@ -78,10 +84,45 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
         resolvedWorkspace: sessionWorkspace,
         sessionWorktreePath: options.sessionWorktreePath,
       }),
-      hasReadTool: options.hasReadTool ?? true,
       isRawModelRun: options.isRawModelRun ?? false,
-    });
+    };
+    const context = await loadEmbeddedAttemptBootstrapContext(input);
+    return {
+      ...(await prepareEmbeddedAttemptBootstrap({
+        ...input,
+        context,
+        hasReadTool: options.hasReadTool ?? true,
+      })),
+      personalUserProfileId: context.personalUserProfileId,
+    };
   }
+
+  it("selects a personal profile only while its overlay reaches the prompt", async () => {
+    await withOpenClawTestState({ layout: "state-only" }, async () => {
+      const profile = ensureProfileForEmail("alice@example.test").id;
+      ensureProfileForEmail("bob@example.test");
+      const workspace = await makeWorkspace("personal-workspace", { "USER.md": "Shared" });
+      const personalFile = path.join(workspace, "users", profile, "USER.md");
+      const select = async (contextInjection?: "never") =>
+        (
+          await prepare(workspace, workspace, {
+            contextInjection,
+            attempt: { sessionUserProfileId: profile },
+          })
+        ).personalUserProfileId;
+      try {
+        expect(await select()).toBeUndefined();
+        await fs.mkdir(path.dirname(personalFile), { recursive: true });
+        await fs.writeFile(personalFile, "Prefers short answers.");
+        expect(await select()).toBe(profile);
+        expect(await select("never")).toBeUndefined();
+        await fs.writeFile(personalFile, "x".repeat(USER_BOOTSTRAP_MAX_CHARS + 1));
+        expect(await select()).toBeUndefined();
+      } finally {
+        closeOpenClawStateDatabaseForTest();
+      }
+    });
+  });
 
   it("budgets replacement content and skips raw bootstrap hooks", async () => {
     const root = await makeWorkspace("profile-hook", {
