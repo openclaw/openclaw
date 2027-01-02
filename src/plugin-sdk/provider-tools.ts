@@ -10,6 +10,7 @@ import {
   getPublishedRuntimeToolInputSchema,
   normalizeOpenAIStrictCompatSchema,
   inheritToolSchemaTruncation,
+  prepareToolParameterSchemaNormalizer,
   SCHEMA_MAP_KEYS,
   SCHEMA_NESTED_KEYS,
   stripUnsupportedSchemaKeywords,
@@ -19,6 +20,10 @@ import {
 } from "@openclaw/ai/internal/tool-schema";
 import { isRecord as isSchemaRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
+import {
+  DecisionEvaluateInput,
+  DecisionEvaluateUnionFreeInput,
+} from "../agents/tools/decision-tool-schema.js";
 import { memoizeFrozenPlainDataProjection } from "../shared/immutable-data.js";
 import {
   mergeLiteralSchemas,
@@ -409,10 +414,26 @@ function acceptsUndeclaredKey(variant: Record<string, unknown>, key: string): bo
   });
 }
 
+const DECISION_TOOL_NAME = "decision_evaluate";
+
 export function normalizeDeepSeekToolSchemas(
   ctx: ProviderNormalizeToolSchemasContext,
 ): AnyAgentTool[] {
-  return normalizeToolSchemasIfChanged(ctx, normalizeDeepSeekSchema);
+  return normalizeToolSchemasIfChanged(ctx, (schema, toolName) => {
+    if (toolName === DECISION_TOOL_NAME) {
+      // Model compatibility already adapted this schema, so compare and return adapted copies.
+      const adapt = prepareToolParameterSchemaNormalizer({
+        modelProvider: ctx.provider,
+        modelId: ctx.modelId,
+        modelCompat: extractToolSchemaModelCompat(ctx.model),
+        toolName,
+      });
+      if (isDeepStrictEqual(schema, adapt(DecisionEvaluateInput))) {
+        return adapt(DecisionEvaluateUnionFreeInput);
+      }
+    }
+    return normalizeDeepSeekSchema(schema);
+  });
 }
 
 export function inspectDeepSeekToolSchemas(

@@ -6,8 +6,63 @@ import { decisionBatchV1ToV2 } from "../../decisions/compatibility.js";
 import type { DecisionOutcomeV2 } from "../../decisions/host-outcomes.js";
 import { validateDecisionBatchV2 } from "../../decisions/input-validation.js";
 import type { DecisionBatchV2 } from "../../decisions/types-v2.js";
-import { isPlainDecisionRecord } from "../../decisions/validation-common.js";
+import {
+  finiteJson,
+  isPlainDecisionRecord,
+  validDecisionCriteria,
+} from "../../decisions/validation-common.js";
 import { textResult } from "./tool-results.js";
+
+const descriptionRule = "a description can be a string, object, array, or null";
+const questionRules = new Map([
+  [
+    "boolean",
+    `criteria must be omitted, null, or an object that maps only "true" and "false" to descriptions; ${descriptionRule}`,
+  ],
+  [
+    "choice",
+    `criteria must be an object that maps at least 2 labels to descriptions; ${descriptionRule}`,
+  ],
+  [
+    "score",
+    `criteria must be an array of at least 2 descriptions, lowest level first; ${descriptionRule}`,
+  ],
+  [
+    "tags",
+    `criteria must be an object that maps at least 1 tag ID to a description; ${descriptionRule}`,
+  ],
+  ["sort", "criteria must be omitted"],
+  ["box", "instructions are required and criteria must be omitted"],
+]);
+
+/** Names the first question that breaks its type's rule, without repeating any submitted values. */
+function describeInvalidQuestion(value: unknown): string | undefined {
+  if (isProxy(value) || !isPlainDecisionRecord(value)) {
+    return undefined;
+  }
+  const questions: unknown = Object.getOwnPropertyDescriptor(value, "questions")?.value;
+  if (
+    finiteJson(questions, { rejectProxies: true }) !== "valid" ||
+    !isPlainDecisionRecord(questions)
+  ) {
+    return undefined;
+  }
+  for (const [id, question] of Object.entries(questions)) {
+    if (!isPlainDecisionRecord(question) || typeof question.type !== "string") {
+      continue;
+    }
+    const { type } = question;
+    const valid =
+      type === "sort" || type === "box"
+        ? !Object.hasOwn(question, "criteria") && (type === "sort" || question.instructions != null)
+        : validDecisionCriteria(type, question.criteria);
+    const rule = questionRules.get(type);
+    if (!valid && rule) {
+      return `question ${JSON.stringify(id.slice(0, 64))} (${type}): ${rule}`;
+    }
+  }
+  return undefined;
+}
 
 export function parseDecisionEvaluateInput(value: unknown): DecisionBatchV2 | null {
   try {
@@ -35,6 +90,10 @@ export function parseDecisionEvaluateInput(value: unknown): DecisionBatchV2 | nu
     const batch = { state: descriptors.state?.value, questions: descriptors.questions?.value };
     return validateDecisionBatchV2(batch) ? batch : null;
   } catch {
+    const invalidQuestion = describeInvalidQuestion(value);
+    if (invalidQuestion) {
+      throw new Error(`Invalid decision_evaluate input: ${invalidQuestion}; no evidence was sent.`);
+    }
     throw new Error(
       "Invalid decision_evaluate input: provide state and a nonempty questions map. Use contractVersion 2 with tagged state for media, box, sort, or tags; no evidence was sent.",
     );
