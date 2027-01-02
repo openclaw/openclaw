@@ -1283,6 +1283,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
             };
             resizeWarning = {
               type: "text",
+              openclawDownscaleNotice: true,
               text:
                 `[Image warning] ${label} exceeded gateway dimension/pixel limits and was resized from ` +
                 `${metadata.width}×${metadata.height} to ${resized.width}×${resized.height}.`,
@@ -1354,6 +1355,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
           ...(durationMs !== undefined ? { durationMs } : {}),
           ...(mediaKind === "video" && width !== undefined ? { width } : {}),
           ...(mediaKind === "video" && height !== undefined ? { height } : {}),
+          ...(resizeWarning ? { downscaled: true } : {}),
         });
         if (resizeWarning) {
           blocks.push(resizeWarning);

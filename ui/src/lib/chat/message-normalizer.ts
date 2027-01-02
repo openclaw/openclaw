@@ -72,6 +72,9 @@ function normalizeImageContentBlock(
         image[key] = value;
       }
     }
+    if (item.downscaled === true) {
+      image.downscaled = true;
+    }
     return { type: "image", sources: [image], inlineSlot: true };
   }
   if (item.type === "image_url") {

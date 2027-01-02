@@ -783,6 +783,58 @@ describe("chat transcript rendering", () => {
     expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe("");
   });
 
+  const answerAtCap = "x".repeat(486) + " Stop now.";
+  const longName = (letter: string) => letter.repeat(241) + ".png";
+  it.each([
+    ["image only", "", false, ["report.png"], "report.png: Downscaled."],
+    ["prose", "Your report.", false, ["report.png"], "Your report. report.png: Downscaled."],
+    [
+      "failure and prose",
+      "Partial result",
+      true,
+      ["report.png"],
+      "missing.pdf: Not sent. File not found. Check the path and try again. Partial result report.png: Downscaled.",
+    ],
+    ["answer at the cap", answerAtCap, false, ["report.png"], answerAtCap],
+    ["long image name only", "", false, ["a".repeat(600) + ".png"], "Downscaled."],
+    ["two long image names", "Done.", false, [longName("a"), longName("b")], "Done. Downscaled."],
+    ["image not resized", "Your chart.", false, [], "Your chart."],
+  ])(
+    "announces the resize status after the answer (%s)",
+    async (_name, prose, failed, resized, expected) => {
+      const transcript = createTestTranscript();
+      const container = createComposerContainer();
+      const existing = { role: "user", content: "Send the report" };
+      renderChatInto(container, { transcript, messages: [existing] });
+      await waitForElement(container, ".chat-virtual-row");
+      const content = [
+        ...(failed
+          ? [
+              {
+                type: "attachment_error",
+                attachment: { code: "file-not-found", kind: "document", label: "missing.pdf" },
+              },
+            ]
+          : []),
+        ...(prose ? [{ type: "text", text: prose }] : []),
+        { type: "image", artifactId: "chart", alt: "chart.png" },
+        ...resized.flatMap((alt) => [
+          { type: "image", artifactId: alt, alt, downscaled: true },
+          {
+            type: "text",
+            text: `[Image warning] ${alt} was resized.`,
+            openclawDownscaleNotice: true,
+          },
+        ]),
+      ];
+      renderChatInto(container, {
+        transcript,
+        messages: [existing, { role: "assistant", content }],
+      });
+      expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(expected);
+    },
+  );
+
   it.each(["ordinary"])(
     "announces named attachment failures within the cap in %s assistant rows",
     async (flow) => {

@@ -14,6 +14,7 @@ export type ImageBlock = {
   sizeBytes?: number;
   width?: number;
   height?: number;
+  downscaled?: true;
 } & ({ url: string; artifactId?: string } | { url?: undefined; artifactId: string });
 
 export type ArtifactDownloadResolver = (

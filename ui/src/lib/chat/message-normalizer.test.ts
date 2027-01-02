@@ -132,31 +132,43 @@ describe("message-normalizer", () => {
     },
   );
 
-  it.each(["assistant", "user"])(
-    "omits only confirmed assistant companion blocks for %s",
-    (role) => {
-      const notice = {
-        type: "text",
-        text: "Operational status",
-        openclawFallback: true,
-      };
-      const answer = { type: "text", text: "The work continued." };
-      const ordinary = { type: "text", text: "Other status", openclawStatusNotice: true };
-      const content = [notice, answer, ordinary];
-      const source = { role, content, text: content.map((block) => block.text).join("\n") };
-      const expected = [...(role === "user" ? [notice.text] : []), answer.text, ordinary.text].join(
-        "\n",
+  it.each(
+    ["openclawFallback", "openclawDownscaleNotice"].flatMap((marker) =>
+      ["assistant", "user"].map((role) => ({ marker, role })),
+    ),
+  )("omits only confirmed assistant companion blocks for $role ($marker)", ({ marker, role }) => {
+    const notice = {
+      type: "text",
+      text: "Operational status",
+      [marker]: true,
+    };
+    const answer = { type: "text", text: "The work continued." };
+    const ordinary = { type: "text", text: "Other status", openclawStatusNotice: true };
+    const content = [notice, answer, ordinary];
+    const source = { role, content, text: content.map((block) => block.text).join("\n") };
+    const expected = [...(role === "user" ? [notice.text] : []), answer.text, ordinary.text].join(
+      "\n",
+    );
+    expect(extractTextCached(source)).toBe(expected);
+    const normalized = normalizeMessage(source);
+    expect(
+      normalized.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"),
+    ).toBe(expected);
+    expect(source.content).toEqual([notice, answer, ordinary]);
+  });
+
+  it("keeps the downscaled marker on managed image blocks", () => {
+    const sources = (block: Record<string, unknown>) =>
+      normalizeMessage({ role: "assistant", timestamp: 1, content: [block] }).content.flatMap(
+        (item) => (item.type === "image" ? item.sources : []),
       );
-      expect(extractTextCached(source)).toBe(expected);
-      const normalized = normalizeMessage(source);
-      expect(
-        normalized.content
-          .flatMap((block) => (block.type === "text" ? [block.text] : []))
-          .join("\n"),
-      ).toBe(expected);
-      expect(source.content).toEqual([notice, answer, ordinary]);
-    },
-  );
+    const managed = { type: "image", url: "/media/chart", artifactId: "chart-artifact" };
+
+    expect(sources({ ...managed, downscaled: true })).toEqual([
+      expect.objectContaining({ artifactId: "chart-artifact", downscaled: true }),
+    ]);
+    expect(sources(managed)[0]).not.toHaveProperty("downscaled");
+  });
 
   it("degrades missing transcript entries to an empty unknown message", () => {
     expect(normalizeMessage(undefined)).toMatchObject({ role: "unknown", content: [] });

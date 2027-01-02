@@ -9,7 +9,7 @@ import { waitForFast } from "../../../test-helpers/wait-for.ts";
 import { CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import { MessageImages, type MessageImagesProps } from "./chat-message-images-solid.tsx";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
-import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
+import { type ImageBlock, releaseChatMediaResourceOwner } from "./chat-message-media.ts";
 import "../../../test-helpers/load-styles.ts";
 
 const containers: HTMLElement[] = [];
@@ -260,6 +260,63 @@ describe("chat image loading geometry", () => {
     }
   });
 
+  it("labels downscaled images under their preview", async () => {
+    const container = mount(500);
+    const sizes = [
+      [765, 4094],
+      [4000, 2250],
+      [1200, 800],
+    ] as const;
+    const fetchMock = vi.fn();
+    for (const [width, height] of sizes) {
+      fetchMock.mockResolvedValueOnce(svgResponse(width, height));
+    }
+    vi.stubGlobal("fetch", fetchMock);
+    const images = projectMessageMedia(
+      {},
+      sizes.map(([width, height], index) => ({
+        type: "image" as const,
+        sources: [
+          {
+            ...outgoingImage(`image-${index}.png`, width, height),
+            ...(index < 2 ? { downscaled: true as const } : {}),
+          },
+        ],
+      })),
+    ).images;
+    drawImages(container, { images, role: "assistant" });
+    await waitForFast(() => expect(container.querySelectorAll("img")).toHaveLength(3));
+    await decodeImages(container);
+    const [narrow, wide, plain] = [...container.querySelectorAll<HTMLElement>(".chat-image-frame")];
+    for (const tile of [narrow!, wide!]) {
+      const badge = tile.querySelector<HTMLElement>(".label")!;
+      expect(badge.textContent).toBe("Downscaled");
+      expect(badge.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        tile.querySelector(".chat-image-surface")!.getBoundingClientRect().bottom,
+      );
+    }
+    expect(plain!.querySelector(".label")).toBeNull();
+  });
+
+  it("keeps the downscaled disclosure when a thumbnail fetch fails", async () => {
+    const container = mount(500);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 })));
+    drawImages(container, {
+      images: [{ ...outgoingImage("report.png", 765, 4094), downscaled: true as const }],
+      nextMessage: true,
+    });
+    await waitForFast(() => expect(frame(container).getAttribute("aria-busy")).toBe("false"));
+    const card = attachmentCard(container)!;
+    expect(card.querySelector(".chat-assistant-attachment-card__status-meta")!.textContent).toBe(
+      "Downscaled · Preview unavailable",
+    );
+    await waitForFast(() =>
+      expect(
+        frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
+      ).not.toBeNull(),
+    );
+  });
+
   it("replaces a legacy immutable thumbnail rendition before loading its preview", async () => {
     const container = mount(500);
     const source = `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/thumbnail?v=2`;
@@ -308,50 +365,70 @@ describe("chat image loading geometry", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it("reserves the menu footprint before the next short panorama preview", async () => {
-    await page.viewport(800, 600);
-    const container = mount(500);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => svgResponse(1200, 30)),
-    );
-    drawImages(container, {
-      images: ["First panorama", "Second panorama"].map((alt) => ({
-        url: `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/full`,
-        alt,
-        width: 1200,
-        height: 30,
-      })),
-      role: "assistant",
-    });
-    await waitForFast(() => {
-      expect(container.querySelectorAll("img")).toHaveLength(2);
-      expect(container.querySelectorAll(".chat-image-actions")).toHaveLength(2);
-    });
-    await Promise.all([...container.querySelectorAll("img")].map((image) => image.decode()));
-    const frames = [...container.querySelectorAll<HTMLElement>(".chat-image-frame")];
-    const first = frames[0]!;
-    const menu = first.querySelector<HTMLElement>(".chat-image-actions")!;
-    const surface = first.querySelector<HTMLElement>(".chat-image-surface")!;
-    const box = surface.getBoundingClientRect();
-    expect(box.width / box.height).toBeCloseTo(40, 0);
-    expect(menu.getBoundingClientRect().height).toBe(44);
-    expect(frames[1]!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-      menu.getBoundingClientRect().bottom,
-    );
-  });
+  it.each([false, true])(
+    "reserves the menu footprint before the next short panorama preview (downscaled=%s)",
+    async (downscaled) => {
+      await page.viewport(800, 600);
+      const container = mount(500);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => svgResponse(1200, 30)),
+      );
+      drawImages(container, {
+        images: ["First panorama", "Second panorama"].map((alt) => {
+          const image: ImageBlock = {
+            url: `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/full`,
+            alt,
+            width: 1200,
+            height: 30,
+          };
+          if (downscaled) {
+            image.downscaled = true;
+          }
+          return image;
+        }),
+        role: "assistant",
+      });
+      await waitForFast(() => {
+        expect(container.querySelectorAll("img")).toHaveLength(2);
+        expect(container.querySelectorAll(".chat-image-actions")).toHaveLength(2);
+      });
+      await Promise.all([...container.querySelectorAll("img")].map((image) => image.decode()));
+      const frames = [...container.querySelectorAll<HTMLElement>(".chat-image-frame")];
+      const first = frames[0]!;
+      const menu = first.querySelector<HTMLElement>(".chat-image-actions")!;
+      const surface = first.querySelector<HTMLElement>(".chat-image-surface")!;
+      const box = surface.getBoundingClientRect();
+      expect(box.width / box.height).toBeCloseTo(40, 0);
+      expect(menu.getBoundingClientRect().height).toBe(44);
+      expect(frames[1]!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        menu.getBoundingClientRect().bottom,
+      );
+      const badge = first.querySelector<HTMLElement>(".label");
+      expect(Boolean(badge)).toBe(downscaled);
+      if (badge) {
+        const label = badge.getBoundingClientRect();
+        expect(label.top).toBeGreaterThanOrEqual(menu.getBoundingClientRect().bottom);
+        expect(frames[1]!.getBoundingClientRect().top).toBeGreaterThanOrEqual(label.bottom);
+      }
+    },
+  );
 
   it.each(
     [1440, 390].flatMap((viewport) => ["ltr", "rtl"].map((direction) => ({ viewport, direction }))),
   )(
     "anchors image actions around tiny and tall previews at $viewport px in $direction",
     async ({ viewport, direction }) => {
-      await page.viewport(viewport, 1800);
+      await page.viewport(viewport, 3200);
       const container = mount(Math.min(500, viewport - 32));
       container.dir = direction;
+      container.style.overflowWrap = "anywhere";
       const variants = [
         ["Tiny generated image", 16, 16, true],
         ["Tall generated image", 420, 1800, true],
+        ["Below overlay threshold", 898, 4094, true],
+        ["At overlay threshold", 914, 4094, true],
+        ["Above overlay threshold", 921, 4094, true],
         ["Narrow generated image", 80, 1600, true],
         ["Narrow image without dimensions", 80, 1600, false],
         ["Tiny image without dimensions", 1, 1, false],
@@ -361,7 +438,7 @@ describe("chat image loading geometry", () => {
         fetchMock.mockResolvedValueOnce(svgResponse(width, height));
         return Object.assign(
           outgoingImage(alt, sized ? width : undefined, sized ? height : undefined),
-          { alt },
+          { alt, ...(sized && height !== 1800 ? { downscaled: true as const } : {}) },
         );
       });
       vi.stubGlobal("fetch", fetchMock);
@@ -379,7 +456,16 @@ describe("chat image loading geometry", () => {
         400,
         container.querySelector(".chat-group-messages")!.clientWidth,
       );
-      for (const [index, expectedWidth] of [160, 84, 18, fallbackWidth, fallbackWidth].entries()) {
+      for (const [index, expectedWidth] of [
+        160,
+        84,
+        79,
+        80,
+        81,
+        18,
+        fallbackWidth,
+        fallbackWidth,
+      ].entries()) {
         const element = frames[index]!;
         await page.getByAltText(images[index]!.alt, { exact: true }).hover();
         for (const animation of element.getAnimations({ subtree: true })) {
@@ -412,6 +498,22 @@ describe("chat image loading geometry", () => {
         ).toBe(true);
         expect(surfaceRect.width).toBeCloseTo(expectedWidth, 0);
         expect(getComputedStyle(surface).overflow).toBe("hidden");
+        const badge = element.querySelector(".label");
+        expect(Boolean(badge)).toBe(variants[index]![3] && variants[index]![2] !== 1800);
+        if (badge) {
+          const column = container.querySelector(".chat-group-messages")!.getBoundingClientRect();
+          const label = badge.getBoundingClientRect();
+          expect(label.top).toBeGreaterThanOrEqual(surfaceRect.bottom);
+          expect(label.height).toBeLessThan(24);
+          expect(label.left).toBeGreaterThanOrEqual(column.left);
+          expect(label.right).toBeLessThanOrEqual(column.right);
+          const apart =
+            label.top >= actionsRect.bottom ||
+            label.bottom <= actionsRect.top ||
+            label.left >= actionsRect.right ||
+            label.right <= actionsRect.left;
+          expect(apart).toBe(true);
+        }
       }
     },
   );
