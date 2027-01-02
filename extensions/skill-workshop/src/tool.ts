@@ -258,7 +258,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
     let written: string | undefined;
     ctx.onInstructions = (bytes) => {
       if (bytes === null) {
-        revisions.delete(revisionKey);
+        revisions.set(revisionKey, draftRevision(undefined));
       } else {
         revisions.set(revisionKey, draftRevision(bytes));
         written = bytes.toString();

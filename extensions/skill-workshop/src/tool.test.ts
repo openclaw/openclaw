@@ -241,6 +241,18 @@ describe("Workshop draft revisions", () => {
     );
   });
 
+  it("keeps a skill recreated by someone else after this run archived it", async () => {
+    const tool = workshop({ runId: "other-recreate" });
+    await tool("view");
+    await tool("archive");
+    const replacement = content + "New instructions.\n";
+    await workshop()("create", { content: replacement });
+    const id = await save("other-recreate");
+    await expect(applyWorkshopDraft(ctx, id)).rejects.toThrow("changed");
+    expect(await workshop()("view")).toContain("New instructions.");
+    expect(await listWorkshopDrafts({}, "main")).toMatchObject([{ id }]);
+  });
+
   it("forgets archived text and tracks a new creation by the same agent", async () => {
     const tool = workshop({ runId: "recreate" });
     await tool("view");
