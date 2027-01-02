@@ -76,8 +76,6 @@ function fixture() {
     writeFileSync(join(repo, "source.txt"), tag + "\n");
     git("commit", "-qam", tag);
   }
-  // No real mount tools on PATH. The fixture still executes checkout, pack,
-  // repack and fsck with Git and observes the real Linux child counters.
   function tool(name: string, body: string) {
     writeFileSync(join(bin, name), "#!/bin/sh\nset -eu\n" + body + "\n", { mode: 0o700 });
   }
@@ -114,7 +112,7 @@ describe.runIf(process.platform === "linux")("sandbox template Git refresh", () 
     expect(run().stderr).toContain("empty root");
     expect(readFileSync(owned, "utf8")).toBe("private");
     unlinkSync(owned);
-    git("branch", "-f", "fixture-source-one", "fixture-base");
+    git("commit", "--allow-empty", "-qm", "child instead of sibling");
     const same = run();
     expect(same.status).toBe(1);
     expect(same.stderr).toContain("Regenerate");

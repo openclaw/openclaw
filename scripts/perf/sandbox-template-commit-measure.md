@@ -123,6 +123,10 @@ and preceding filesystem transactions settle outside the measured samples.
 Retired commits/blobs must remain inaccessible; selected source, retained
 synthetic dependencies, unchanged-file identity, and `git fsck` must pass.
 
+The runner waits for the mount command to finish before handling cancellation.
+It reaps descendants before waiting for their output pipes to close, so a
+surviving helper cannot keep the volume busy. The checkout observer opens the
+child's I/O counters before Git starts and reads them after exit, before reaping.
 The script unmounts its private volume on exit. The kernel releases the loop
 device after the last reference closes. A failed run leaves `complete: false`
 and the samples completed before failure. Remove the container and staging

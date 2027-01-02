@@ -190,8 +190,6 @@ function nativeTools(home, metrics) {
     });
     const interrupt = () => child.kill("SIGKILL");
     signal?.addEventListener("abort", interrupt, { once: true });
-    // Git helpers may keep pipes and the mount open after their parent exits.
-    // Read during execution, but reap any descendants before waiting on EOF.
     const output = stdout === "pipe" ? new Response(child.stdout).arrayBuffer() : null;
     const errors = new Response(child.stderr).text();
     let exitCode;
@@ -379,7 +377,6 @@ async function run({ fixture, root, output, lockChange, gib }) {
       closeSync(fd);
     }
     await command(["mkfs.btrfs", image]);
-    // Once mount starts, wait for its result before acting on cancellation.
     stop.signal.throwIfAborted();
     await command(["mount", "-t", "btrfs", "-o", "loop,nodev,nosuid", image, mount], {
       signal: null,
