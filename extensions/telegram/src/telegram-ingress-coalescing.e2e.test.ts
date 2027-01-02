@@ -1362,4 +1362,37 @@ describe("Telegram durable ingress coalescing", () => {
     expect(downstreamTurns.mock.calls[0]?.[0].Body).toContain("Forwarded context");
     await tombstones(601, 602);
   });
+
+  it("emits MessageSidFirst and MessageSidLast for a coalesced forwarded photo and text burst", async () => {
+    saveRemoteMedia.mockResolvedValueOnce({
+      id: "photo-1",
+      path: "/tmp/photo-1.jpg",
+      size: 4,
+      contentType: "image/jpeg",
+    });
+    await spool(
+      forwardedPhotoUpdate({ updateId: 611, messageId: 10 }),
+      forwardedTextUpdate({ updateId: 612, messageId: 11, text: "Forwarded caption note" }),
+    );
+    const { monitor } = await createMonitor({ onRuntimeError: vi.fn() });
+    const forwardWindow = holdForwardWindow();
+
+    try {
+      monitor.start();
+      await monitor.waitForIdle();
+      forwardWindow.flush();
+      await monitor.waitForDeferredClaims();
+    } finally {
+      forwardWindow.restore();
+      await monitor.stop();
+    }
+
+    expect(downstreamTurns).toHaveBeenCalledOnce();
+    expect(downstreamTurns.mock.calls[0]?.[0]).toMatchObject({
+      MessageSid: "11",
+      MessageSidFirst: "10",
+      MessageSidLast: "11",
+    });
+    await tombstones(611, 612);
+  });
 });

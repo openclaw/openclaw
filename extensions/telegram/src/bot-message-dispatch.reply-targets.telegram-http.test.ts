@@ -1038,12 +1038,17 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     },
   );
 
-  it("aligns preview and final reply target for coalesced multi-message batches without synthetic quotes", async () => {
+  it("aligns preview and final reply target for coalesced multi-message batches with a valid last-message quote", async () => {
     const context = createContext();
     context.msg = {
       ...context.msg,
       message_id: 4,
       text: "First batched line\n\nSecond batched line",
+    };
+    context.replyTargetMsg = {
+      ...context.msg,
+      message_id: 7,
+      text: "Second batched line",
     };
     context.ctxPayload.MessageSid = "7";
     context.ctxPayload.MessageSidFirst = "4";
@@ -1070,10 +1075,44 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     expect(sends).toHaveLength(1);
     expect(sends[0]?.fields.reply_parameters).toEqual({
       message_id: 7,
+      quote: "Second batched line",
+      quote_position: 0,
       allow_sending_without_reply: true,
     });
     expect(calls.some((call) => call.method === "deleteMessage")).toBe(false);
     expect([...visibleMessages.keys()]).toEqual([1]);
+  });
+
+  it("preserves a valid native quote from the last message in a photo-plus-text batch with streaming off", async () => {
+    const context = createContext();
+    context.msg = {
+      ...context.msg,
+      message_id: 10,
+      text: "Forwarded note excerpt",
+    };
+    context.replyTargetMsg = {
+      ...context.msg,
+      message_id: 11,
+      text: "Forwarded note excerpt",
+    };
+    context.ctxPayload.MessageSid = "11";
+    context.ctxPayload.MessageSidFirst = "10";
+    context.ctxPayload.MessageSidLast = "11";
+    await dispatchProgressTurn(async () => undefined, {
+      context,
+      mode: "off",
+      toolProgress: false,
+      replyToMode: "first",
+      finalReply: { text: "Reviewed the forwarded photo and note.", replyToCurrent: true },
+    });
+    const sends = calls.filter((call) => call.method === "sendMessage");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.fields.reply_parameters).toEqual({
+      message_id: 11,
+      quote: "Forwarded note excerpt",
+      quote_position: 0,
+      allow_sending_without_reply: true,
+    });
   });
 
   it("keeps msg.message_id as draft reply target when MessageSid is a synthetic numeric override", async () => {

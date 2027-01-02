@@ -29,6 +29,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import {
   canSharePartialAnswerPreview,
+  prepareAnswerLaneAfterToolProgress,
   resetLaneState,
   rotateAnswerLaneAfterQueuedBlocksSettle,
 } from "./bot-message-dispatch-draft.js";
@@ -566,10 +567,7 @@ export async function deliverFinalAnswerText(
       finalPayload.isError !== true &&
       canSharePartialAnswerPreview(turn)
     ) {
-      turn.activeAnswerDraftIsToolProgressOnly = false;
-      turn.lastAnswerPartialText = "";
-      turn.answerLane.lastPartialText = "";
-      turn.progressCompositor.resetActivity({ suppressed: true });
+      await prepareAnswerLaneAfterToolProgress(turn);
     } else if (!turn.activeAnswerDraftIsToolProgressOnly) {
       await rotateAnswerLaneAfterQueuedBlocksSettle(turn);
     }

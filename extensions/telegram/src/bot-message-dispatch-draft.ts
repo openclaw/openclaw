@@ -249,7 +249,7 @@ export function canSharePartialAnswerPreview(turn: Turn): boolean {
   );
 }
 
-async function prepareAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> {
+export async function prepareAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> {
   if (!turn.activeAnswerDraftIsToolProgressOnly) {
     return false;
   }
@@ -257,6 +257,7 @@ async function prepareAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> 
   if (reusePreview) {
     turn.activeAnswerDraftIsToolProgressOnly = false;
     turn.lastAnswerPartialText = "";
+    turn.answerLane.lastPartialText = "";
   } else {
     await retireAnswerLane(turn);
   }
