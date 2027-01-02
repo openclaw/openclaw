@@ -493,7 +493,7 @@ ui_error() {
     if [[ -n "$GUM" ]]; then
         "$GUM" log --level error "$msg"
     else
-        echo -e "${ERROR}✗${NC} ${msg}"
+        printf '%b✗%b %s\n' "${ERROR}" "${NC}" "${msg}"
     fi
 }
 

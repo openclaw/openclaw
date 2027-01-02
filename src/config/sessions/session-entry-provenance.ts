@@ -195,6 +195,8 @@ export type SessionCreatorSource = {
   sessionId: string;
   requesterSenderIsOwner: boolean;
   spawnDepth: number;
+  startedByAutomation?: true;
+  scopeLimit?: readonly string[];
 };
 
 export function resolveSessionLimitSource(

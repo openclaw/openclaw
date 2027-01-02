@@ -11,6 +11,7 @@ import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -170,7 +171,11 @@ async function wakesDuring(
   using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
   await run();
   await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
-  return turns.mock.calls.map(([text, options]) => ({ text, target: options.expectedTarget }));
+  return turns.mock.calls.map(([text, options]) => ({
+    text,
+    options,
+    target: options.expectedTarget,
+  }));
 }
 
 async function exitAfterRestart(
@@ -606,6 +611,46 @@ describe("configured channel owner's saved work after a restart", () => {
       );
     }));
 
+  it.each([
+    { name: "one run", sharedRuns: undefined, run: { runId: "launch-A" } },
+    { name: "several runs", sharedRuns: true, run: {} },
+  ])("tells plugins the run of a saved turn only when it is certain: $name", (testCase) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      const { sharedRuns, run } = testCase;
+      const shared = {
+        id: "exec:first",
+        to: chatRef(exec.target),
+        kind: "exec" as const,
+        text: [text("exec:first"), text("exec:second")].join("\n"),
+        originFacts: { sourceRunId: "launch-A", sharedRuns },
+      };
+      const second = { ...shared, id: "exec:second" };
+      await oweExec(shared.id, source, { sourceRunId: "launch-A" });
+      await oweExec(second.id, source, { sourceRunId: sharedRuns ? "launch-B" : "launch-A" });
+      await owedResults.fold(shared, [second]);
+      const [wake, ...more] = await wakesDuring(() => scan(exec));
+      expect(more).toEqual([]);
+      const { options, target } = wake!;
+      expect([wake!.text, options.sourceRunId]).toEqual([shared.text, "launch-A"]);
+      const context = buildSessionEventContext({
+        cfg: {},
+        agentId: "main",
+        sessionKey: exec.target.sessionKey,
+        text: wake!.text,
+        options,
+        occurrenceId: shared.id,
+        target: target!,
+        assertCurrent() {},
+      });
+      expect(context.InputProvenance).toEqual({
+        kind: "internal_system",
+        sourceTool: "exec",
+        ...run,
+      });
+    }),
+  );
+
   const anna = { senderId: owner.senderId, senderName: "Anna" };
   const bob = { senderId: owner.senderId, senderName: "Bob" };
   const inGroup = { ...anna, chatType: "group", groupId: "ops", groupSpace: "server" };
@@ -951,6 +996,50 @@ describe("configured channel owner's saved work after a restart", () => {
         finished.resolve();
       }
       await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+    }));
+
+  it("keeps the requester when a recovered result needs another try after a second restart", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec, replay } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      try {
+        using saved = vi.spyOn(owedResults, "owe");
+        using turns = vi
+          .spyOn(handoff, "enqueueSessionEventForHost")
+          .mockImplementation((message, options) => ({
+            id: "failed-turn",
+            cancel: () => false,
+            accepted: Promise.resolve({ ok: true }),
+            settled: owedResults
+              .withhold(
+                {
+                  id: options.sourceTurnId!,
+                  to: chatRef(exec.target),
+                  kind: "exec",
+                  text: message,
+                },
+                "failed",
+              )
+              .then(() => ({
+                status: "failed" as const,
+                executionStarted: true,
+                delivered: false,
+                error: "model unavailable",
+              })),
+          }));
+        using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+        await scan(exec);
+        await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce(), { timeout: 10_000 });
+        await saved.mock.results[0]?.value;
+        expect(turns).toHaveBeenCalledOnce();
+        gatewayWork.markGatewayRestartDraining();
+        await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+      } finally {
+        gatewayWork.resetGatewayWorkAdmission();
+      }
+      expect(await replay()).toEqual([
+        [expect.stringContaining(text("exec:first")), expectedOwner],
+      ]);
     }));
 
   it("lets Stop end a result that waits for its turn after a restart", () =>
@@ -1329,7 +1418,7 @@ describe("a running command's result", () => {
         }),
       );
     }
-    const start = async (senderId?: string) => {
+    const start = async (senderId?: string, sessionEventModel: ModelRef = runModel) => {
       const process = withExecRequestOwners(
         createProcessSessionFixture({ id: randomUUID(), backgrounded: true }),
         options.job ? [createExecRequestOwner({ agentId, sessionKey, runId })] : undefined,
@@ -1346,7 +1435,7 @@ describe("a running command's result", () => {
             agentId,
             sessionKey,
             sessionEventDelivery: options.publicReply ? undefined : false,
-            sessionEventModel: runModel,
+            sessionEventModel,
           },
           () =>
             handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -1403,9 +1492,9 @@ describe("a running command's result", () => {
         await publishCanonicalUserChannelPolicy(next.gateway, undefined);
       },
       /** Starts one more command from the turn that has this permission. */
-      startFrom: async (authority: typeof exec.sourceAuthority) => {
+      startFrom: async (authority: typeof exec.sourceAuthority, model?: ModelRef) => {
         authorities.set(undefined, authority);
-        processes.push(await start());
+        processes.push(await start(undefined, model));
       },
       finish: async (duringTurn?: Parameters<typeof wakesDuring>[1]) => {
         try {
@@ -1675,7 +1764,9 @@ describe("a running command's result", () => {
       (await pendingInputs.listSessionPendingInputs(exec.target)).items.map(
         ({ state, endCause }) => ({ state, endCause }),
       );
-    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+    const authorityOf = (
+      wake?: Pick<Awaited<ReturnType<typeof wakesDuring>>[number], "text" | "target">,
+    ) => {
       assert.isDefined(wake?.target);
       return readSessionEventTargetOperatorAuthority(wake.target);
     };
@@ -1828,7 +1919,9 @@ describe("a running command's result", () => {
   });
 
   describe("started by a signed-in person who has gone offline", () => {
-    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+    const authorityOf = (
+      wake?: Pick<Awaited<ReturnType<typeof wakesDuring>>[number], "text" | "target">,
+    ) => {
       assert.isDefined(wake?.target);
       const authority = readSessionEventTargetOperatorAuthority(wake.target);
       assert.isDefined(authority);
@@ -2040,6 +2133,67 @@ describe("a running command's result", () => {
         assert.isDefined(wake?.target);
         expect(readSessionEventTargetProducingRunModel(wake.target)).toEqual(runModel);
       }));
+
+    it.each([
+      { name: "share a turn when the rights are equal", change: {}, turns: 1 },
+      {
+        name: "stay apart when a fallback model started one",
+        change: {},
+        model: { provider: "test-provider", model: "fallback" },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one has fewer scopes",
+        change: { scopes: ["operator.sessions.write"] },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one has a smaller grant",
+        change: {
+          grant: {
+            owner: false,
+            automations: "none" as const,
+            skillAuthoring: false,
+            questionReplace: false,
+            commands: "none" as const,
+          },
+        },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one has no confirmed identity",
+        change: { canonicalIdentity: null },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one can be ended on its own",
+        change: { signal: new AbortController().signal },
+        turns: 2,
+      },
+    ])("results from two permissions $name", ({ change, model, turns }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+        });
+        let endTurn: (() => void) | undefined;
+        const [first] = await exec.finish((target) => {
+          endTurn = authorityOf({ text: "", target }).retain?.();
+        });
+        const authority = authorityOf(first);
+        await exec.startFrom(authority);
+        await exec.startFrom(
+          createAdmittedRunOperatorAuthority({ ...authority, ...change }),
+          model,
+        );
+        const wakes = await exec.finish();
+        expect(wakes.map(({ text }) => text.split("\n").length)).toEqual(
+          turns === 1 ? [2] : [1, 1],
+        );
+        endTurn?.();
+      }),
+    );
 
     it("shares one check between two results, and waits while it is not possible", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {

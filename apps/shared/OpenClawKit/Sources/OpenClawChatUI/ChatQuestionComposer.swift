@@ -85,7 +85,6 @@ public struct OpenClawChatWorkingLine: View {
 
     public var body: some View {
         ChatTypingIndicatorBubble(
-            showsAssistantAvatar: false,
             status: self.showsPhrases ? ChatWorkingPhrase.resources[ChatWorkingPhrase.index(
                 seed: self.seed, bucket: self.bucket)] : nil)
             .task {

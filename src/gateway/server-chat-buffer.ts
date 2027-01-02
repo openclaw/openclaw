@@ -18,6 +18,7 @@ export type ChatRunBufferState = {
       published?: boolean;
       start?: number;
       end?: number | null;
+      trimmed?: true;
       scope?: number;
       publishThinkingReceipt?: (messageId: string, sessionKey?: string, sessionId?: string) => void;
     }
@@ -53,7 +54,7 @@ export const bufferVisibleText = (record: ChatRunBufferState) => {
     .filter((item) => typeof item.end === "number" && item.end > offset)
     .toSorted((a, b) => (a.start ?? 0) - (b.start ?? 0));
   const retired = (item: (typeof items)[number]) => item.committed && item.published !== false;
-  if (!items.some(retired)) {
+  if (!items.some((item) => item.trimmed || retired(item))) {
     return text;
   }
   let visible = "";
@@ -266,6 +267,27 @@ export const retireBuffer = (record: ChatRunBufferState, itemIds: readonly strin
     record.display.reset = true;
   }
   return changed;
+};
+
+export const trimSavedReplies = (record: ChatRunBufferState) => {
+  const { assistantItems: items, rawBuffer = "", rawOffset = 0 } = record;
+  for (const item of items?.values() ?? []) {
+    const { source, end } = item;
+    for (const reply of source?.nativeReplies?.values() ?? []) {
+      if (
+        typeof end === "number" &&
+        reply.end > (item.start ?? 0) &&
+        reply.end <= end &&
+        reply.start !== undefined &&
+        !rawBuffer.slice((item.start ?? 0) - rawOffset, reply.start - rawOffset).trim() &&
+        reply.savedItemId &&
+        items?.get(reply.savedItemId)?.committed
+      ) {
+        item.start = reply.end;
+        item.trimmed = true;
+      }
+    }
+  }
 };
 
 export const retireSource = (

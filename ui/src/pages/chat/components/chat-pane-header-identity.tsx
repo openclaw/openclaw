@@ -18,7 +18,7 @@ import { isSessionTitlePending, resolveSessionTitleText } from "../../../lib/ses
 import { nativeListener } from "../../../lib/solid-native-listener.ts";
 import type { ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
-import { SideChatSwitcher } from "./side-chat-switcher.tsx";
+import { SideChatSwitcher } from "./side-chat-switcher-lazy.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 

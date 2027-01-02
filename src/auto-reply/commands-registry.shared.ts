@@ -56,7 +56,7 @@ type BuiltinCommandOptions = Omit<
 
 function defineCommandArgument(
   name: string,
-  description: string,
+  description = "",
   options: BuiltinCommandArgumentOptions = {},
 ): BuiltinCommandArgument {
   return { name, description, type: "string", ...options };
@@ -64,7 +64,7 @@ function defineCommandArgument(
 
 function choiceMenu(
   name: string,
-  description: string,
+  description: string | undefined,
   choices: BuiltinCommandArgument["choices"],
 ): Pick<BuiltinCommandOptions, "args" | "argsMenu"> {
   return { args: [defineCommandArgument(name, description, { choices })], argsMenu: "auto" };
@@ -72,7 +72,7 @@ function choiceMenu(
 
 function freeformArgs(
   name: string,
-  description: string,
+  description: string | undefined,
   options: Pick<BuiltinCommandArgumentOptions, "required"> = {},
 ): Pick<BuiltinCommandOptions, "args"> {
   return {
@@ -122,9 +122,36 @@ function definePathCommand(
     textAliases,
     args,
     argsParsing: "none",
-    formatArgs: COMMAND_ARG_FORMATTERS[key],
   });
 }
+
+const ttsActions = ["on", "off", "status", "provider", "limit", "summary", "audio", "help"];
+
+const argumentHelp = {
+  search: "Words to search for",
+  dashboard: "Dashboard requirements",
+  learn: "Sources and what to learn from them",
+  loop: "[interval] prompt, or status/stop",
+  goal: "status, start, edit, pause, resume, complete, block, clear",
+  objective: "Goal objective or note",
+  diagnostics: "Optional note for Codex feedback upload",
+  login: "Provider or connection method",
+  fork: "Optional title for the new conversation",
+  exportSession: "Output path inside workspace (default: workspace)",
+  exportTrajectory: "Output directory (default: workspace)",
+  ttsValue: "Provider, limit, or text",
+  duration: "Duration (24h, 90m) or off",
+  target: "Run id, index, or session key",
+  subagentInput: "Additional input (limit/message)",
+  acpValue: "Action arguments",
+  steer: "Steering message",
+  followup: "Followup message",
+  name: "New session name (omit to see a suggestion)",
+  compact: "Extra compaction instructions",
+  fast: "on, off, ultrafast, auto, default, or status",
+  model: "Model id; add -s for session, -a for agent, or -g for global scope",
+  debounce: "debounce duration (e.g. 500ms, 2s)",
+};
 
 export function buildBuiltinChatCommands(
   params: { listThinkingLevels?: ListThinkingLevels } = {},
@@ -135,7 +162,15 @@ export function buildBuiltinChatCommands(
     const levels = configuredThinkingLevels(provider, model, catalog, agentRuntime);
     return ["default", ...levels.filter((level) => level !== "default")];
   };
-  return buildDisplayChatCommands({
+  const commands = buildDisplayChatCommands({
+    ttsActions: ttsActions.map((value) => ({
+      value,
+      label: value.charAt(0).toUpperCase() + value.slice(1),
+    })),
+    security: ["deny", "allowlist", "full"],
+    ask: ["off", "on-miss", "always"],
+    drop: ["old", "new", "summarize"],
+    argumentHelp,
     think: ({ provider, model, catalog, agentRuntime }) =>
       listThinkingLevelChoices(provider, model, catalog, agentRuntime),
     goal: (args) => splitCommandAction(args.trim(), "status").action === "status",
@@ -171,9 +206,20 @@ export function buildBuiltinChatCommands(
         "• Help – Show usage guide",
     },
   });
+  for (const command of commands) {
+    if (Object.hasOwn(COMMAND_ARG_FORMATTERS, command.key)) {
+      command.formatArgs = COMMAND_ARG_FORMATTERS[command.key];
+    }
+  }
+  return commands;
 }
 
 export function buildDisplayChatCommands(native?: {
+  ttsActions: BuiltinCommandArgument["choices"];
+  security: string[];
+  ask: string[];
+  drop: string[];
+  argumentHelp: typeof argumentHelp;
   think: BuiltinCommandArgument["choices"];
   fast: BuiltinCommandArgument["choices"];
   tts: ChatCommandDefinition["argsMenu"];
@@ -181,6 +227,7 @@ export function buildDisplayChatCommands(native?: {
   login: ChatCommandDefinition["activeRunSafe"];
   acp: ChatCommandDefinition["activeRunSafe"];
 }): ChatCommandDefinition[] {
+  const help = native?.argumentHelp;
   return [
     defineBuiltinCommand("help", "Show available commands.", "status", "essential", {
       activeRunSafe: true,
@@ -189,7 +236,7 @@ export function buildDisplayChatCommands(native?: {
     defineBuiltinCommand("commands", "List or search all commands.", "status", "power", {
       activeRunSafe: true,
       modelIndependent: "always",
-      ...freeformArgs("search", "Words to search for", { required: false }),
+      ...freeformArgs("search", help?.search, { required: false }),
     }),
     defineBuiltinCommand("tools", "List available runtime tools.", "status", "standard", {
       activeRunSafe: true,
@@ -208,14 +255,14 @@ export function buildDisplayChatCommands(native?: {
       "Create or update this session's dashboard.",
       "tools",
       "standard",
-      freeformArgs("request", "Dashboard requirements"),
+      freeformArgs("request", help?.dashboard),
     ),
     defineBuiltinCommand(
       "learn",
       "Save lessons from recent work or named sources to skills or memory.",
       "tools",
       "standard",
-      freeformArgs("request", "Sources and what to learn from them"),
+      freeformArgs("request", help?.learn),
     ),
     defineBuiltinCommand(
       "loop",
@@ -224,7 +271,7 @@ export function buildDisplayChatCommands(native?: {
       "standard",
       {
         modelIndependent: (args) => !args || args.toLowerCase() === "help",
-        ...freeformArgs("spec", "[interval] prompt, or status/stop", { required: false }),
+        ...freeformArgs("spec", help?.loop, { required: false }),
       },
     ),
     defineBuiltinCommand("status", "Show current status.", "status", "essential", {
@@ -244,14 +291,10 @@ export function buildDisplayChatCommands(native?: {
         );
       },
       args: [
-        defineCommandArgument(
-          "action",
-          "status, start, edit, pause, resume, complete, block, clear",
-          {
-            choices: ["status", "start", "edit", "pause", "resume", "complete", "block", "clear"],
-          },
-        ),
-        defineCommandArgument("text", "Goal objective or note", { captureRemaining: true }),
+        defineCommandArgument("action", help?.goal, {
+          choices: ["status", "start", "edit", "pause", "resume", "complete", "block", "clear"],
+        }),
+        defineCommandArgument("text", help?.objective, { captureRemaining: true }),
       ],
     }),
     defineBuiltinCommand(
@@ -261,14 +304,14 @@ export function buildDisplayChatCommands(native?: {
       "standard",
       {
         modelIndependent: "always",
-        ...freeformArgs("note", "Optional note for Codex feedback upload"),
+        ...freeformArgs("note", help?.diagnostics),
       },
     ),
     defineBuiltinCommand("login", "Connect a model provider.", "management", "standard", {
       modelIndependent: "always",
       activeRunSafe: native?.login,
       nativeProviders: ["discord", "slack", "telegram"],
-      args: [defineCommandArgument("provider", "Provider or connection method")],
+      args: [defineCommandArgument("provider", help?.login)],
     }),
     defineBuiltinCommand(
       "openclaw",
@@ -327,7 +370,7 @@ export function buildDisplayChatCommands(native?: {
         modelIndependent: "always",
         activeRunSafe: true,
         args: [
-          defineCommandArgument("title", "Optional title for the new conversation", {
+          defineCommandArgument("title", help?.fork, {
             captureRemaining: true,
           }),
         ],
@@ -342,7 +385,7 @@ export function buildDisplayChatCommands(native?: {
         modelIndependent: "always",
         textAliases: ["/export-session", "/export"],
         args: [
-          defineCommandArgument("path", "Output path inside workspace (default: workspace)", {
+          defineCommandArgument("path", help?.exportSession, {
             required: false,
           }),
         ],
@@ -357,7 +400,7 @@ export function buildDisplayChatCommands(native?: {
         modelIndependent: "always",
         textAliases: ["/export-trajectory", "/trajectory"],
         args: [
-          defineCommandArgument("path", "Output directory (default: workspace)", {
+          defineCommandArgument("path", help?.exportTrajectory, {
             required: false,
           }),
         ],
@@ -367,18 +410,9 @@ export function buildDisplayChatCommands(native?: {
       modelIndependent: "always",
       args: [
         defineCommandArgument("action", "TTS action", {
-          choices: [
-            { value: "on", label: "On" },
-            { value: "off", label: "Off" },
-            { value: "status", label: "Status" },
-            { value: "provider", label: "Provider" },
-            { value: "limit", label: "Limit" },
-            { value: "summary", label: "Summary" },
-            { value: "audio", label: "Audio" },
-            { value: "help", label: "Help" },
-          ],
+          choices: native?.ttsActions ?? ttsActions,
         }),
-        defineCommandArgument("value", "Provider, limit, or text", { captureRemaining: true }),
+        defineCommandArgument("value", help?.ttsValue, { captureRemaining: true }),
       ],
       argsMenu: native?.tts,
     }),
@@ -398,7 +432,7 @@ export function buildDisplayChatCommands(native?: {
           defineCommandArgument("action", "idle | max-age | unbind", {
             choices: ["idle", "max-age", "unbind"],
           }),
-          defineCommandArgument("value", "Duration (24h, 90m) or off", { captureRemaining: true }),
+          defineCommandArgument("value", help?.duration, { captureRemaining: true }),
         ],
         argsMenu: "auto",
       },
@@ -415,8 +449,8 @@ export function buildDisplayChatCommands(native?: {
           defineCommandArgument("action", "list | log | info", {
             choices: ["list", "log", "info"],
           }),
-          defineCommandArgument("target", "Run id, index, or session key"),
-          defineCommandArgument("value", "Additional input (limit/message)", {
+          defineCommandArgument("target", help?.target),
+          defineCommandArgument("value", help?.subagentInput, {
             captureRemaining: true,
           }),
         ],
@@ -451,7 +485,7 @@ export function buildDisplayChatCommands(native?: {
             "help",
           ],
         }),
-        defineCommandArgument("value", "Action arguments", { captureRemaining: true }),
+        defineCommandArgument("value", help?.acpValue, { captureRemaining: true }),
       ],
     }),
     defineBuiltinCommand(
@@ -469,7 +503,7 @@ export function buildDisplayChatCommands(native?: {
       {
         modelIndependent: "no-args",
         textAliases: ["/steer", "/tell"],
-        ...freeformArgs("message", "Steering message"),
+        ...freeformArgs("message", help?.steer),
       },
     ),
     defineBuiltinCommand(
@@ -477,7 +511,7 @@ export function buildDisplayChatCommands(native?: {
       "Run this message as a new turn without changing queue mode.",
       "management",
       "standard",
-      { modelIndependent: "no-args", ...freeformArgs("message", "Followup message") },
+      { modelIndependent: "no-args", ...freeformArgs("message", help?.followup) },
     ),
     definePathCommand(
       "config",
@@ -553,14 +587,14 @@ export function buildDisplayChatCommands(native?: {
     }),
     defineBuiltinCommand("name", "Name or rename the current session.", "session", "standard", {
       modelIndependent: "always",
-      ...freeformArgs("title", "New session name (omit to see a suggestion)"),
+      ...freeformArgs("title", help?.name),
     }),
     defineBuiltinCommand(
       "compact",
       "Compact the session context.",
       "session",
       "essential",
-      freeformArgs("instructions", "Extra compaction instructions"),
+      freeformArgs("instructions", help?.compact),
     ),
     defineBuiltinCommand("think", "Set thinking level.", "options", "essential", {
       modelIndependent: "always",
@@ -579,7 +613,7 @@ export function buildDisplayChatCommands(native?: {
     }),
     defineBuiltinCommand("fast", "Toggle fast mode.", "options", "standard", {
       modelIndependent: "always",
-      ...choiceMenu("mode", "on, off, ultrafast, auto, default, or status", native?.fast),
+      ...choiceMenu("mode", help?.fast, native?.fast),
     }),
     defineBuiltinCommand("reasoning", "Toggle reasoning visibility.", "options", "standard", {
       modelIndependent: "directive",
@@ -598,24 +632,18 @@ export function buildDisplayChatCommands(native?: {
           choices: ["auto", "sandbox", "gateway", "node"],
         }),
         defineCommandArgument("security", "deny, allowlist, or full", {
-          choices: ["deny", "allowlist", "full"],
+          choices: native?.security,
         }),
         defineCommandArgument("ask", "off, on-miss, or always", {
-          choices: ["off", "on-miss", "always"],
+          choices: native?.ask,
         }),
         defineCommandArgument("node", "Node id or name"),
       ],
       argsParsing: "none",
-      formatArgs: COMMAND_ARG_FORMATTERS.exec,
     }),
     defineBuiltinCommand("model", "Show or set the model.", "options", "essential", {
       modelIndependent: "directive",
-      args: [
-        defineCommandArgument(
-          "model",
-          "Model id; add -s for session, -a for agent, or -g for global scope",
-        ),
-      ],
+      args: [defineCommandArgument("model", help?.model)],
     }),
     defineBuiltinCommand(
       "models",
@@ -634,12 +662,11 @@ export function buildDisplayChatCommands(native?: {
         defineCommandArgument("mode", "queue mode", {
           choices: ["steer", "followup", "collect", "interrupt"],
         }),
-        defineCommandArgument("debounce", "debounce duration (e.g. 500ms, 2s)"),
+        defineCommandArgument("debounce", help?.debounce),
         defineCommandArgument("cap", "queue cap", { type: "number" }),
-        defineCommandArgument("drop", "drop policy", { choices: ["old", "new", "summarize"] }),
+        defineCommandArgument("drop", "drop policy", { choices: native?.drop }),
       ],
       argsParsing: "none",
-      formatArgs: COMMAND_ARG_FORMATTERS.queue,
     }),
     defineBuiltinCommand("bash", "Run shell commands on the host.", "tools", "power", {
       modelIndependent: "always",

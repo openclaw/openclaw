@@ -40,11 +40,14 @@ import {
   isExplicitRunStopSource,
   notifySessionRunStopped,
 } from "../../sessions/session-run-stopped.js";
+import { isRequestedChatStop } from "../chat-abort-diagnostics.js";
 import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
+  waitForUserStopPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
+import { SENDER_WITHOUT_PROFILE } from "../queued-chat-input-admission.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
@@ -278,11 +281,12 @@ export function prepareChatSessionAbort(
   );
   const terminalWrites: Promise<unknown>[] = [];
   const persistSessionAbort = createSessionAbortPersistence({
+    chatRunState: params.context.chatRunState,
+    stopRequested: isRequestedChatStop(params.diagnosticReason),
     sessionKey: params.sessionKey,
     agentId: params.agentId,
     lifecycleRevision: session?.entry?.lifecycleRevision,
     lifecycleGeneration: getAgentEventLifecycleGeneration(),
-    startedAt: session?.entry?.startedAt,
     stopReason: params.stopReason,
     assertCurrent: params.assertCurrent,
   });
@@ -384,7 +388,15 @@ export function prepareChatSessionAbort(
       pausesOnlyFor ||
       (held.length === waiting.length && (held.length || canRequesterAbortChatRun({}, requester)))
     ) {
-      params.onStopAuthorized?.(held, pausesOnlyFor);
+      const holdsSendersWithoutProfile =
+        canRequesterAbortChatRun({}, requester) &&
+        waiting.every((input) => inputStartedBy(input) || held.includes(input));
+      params.onStopAuthorized?.(
+        held,
+        pausesOnlyFor
+          ? [pausesOnlyFor, ...(holdsSendersWithoutProfile ? [SENDER_WITHOUT_PROFILE] : [])]
+          : undefined,
+      );
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
       for (const retirement of mcpRetirements.get(target) ?? []) {
@@ -556,15 +568,18 @@ export function prepareChatSessionAbort(
       }
       params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
+      const explicitStop = isExplicitRunStopSource(params.stopSource);
       const [worker, terminal, exec, waiting] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
-          Promise.all([
-            ...terminalWrites,
-            ...capturedTargets
-              .filter(({ runId }) => abortedRunIds.has(runId))
-              .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
-          ]),
+          Promise.all(
+            [
+              ...terminalWrites,
+              ...capturedTargets
+                .filter(({ runId }) => abortedRunIds.has(runId))
+                .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
+            ].map((write) => (explicitStop ? waitForUserStopPersistence(write) : write)),
+          ),
           commands.settle(),
           waitingTurns.settle(),
         ]),

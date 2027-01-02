@@ -19,6 +19,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import * as sqliteEntry from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import * as sessionWorker from "../../config/sessions/session-transcript-worker-resources.js";
 import { enqueueCommandInLane, getQueueSize } from "../../process/command-queue.js";
@@ -310,6 +311,35 @@ it("Stop with pauseQueued holds the waiting messages", async () => {
   expect(readPausedAt()).toEqual(expect.any(Number));
 });
 
+it.each([
+  { runId: "active", stops: true },
+  { runId: "already-finished", stops: false },
+  { runId: "queued", stops: false },
+])("Stop with pauseQueued for run $runId pauses only while that run is active", async (run) => {
+  const fixture = await setup({ pauseQueued: true, runId: run.runId });
+  await fixture.stop();
+  expect(fixture.respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: run.stops });
+  expect(aborted(fixture.active)).toBe(run.stops);
+  expect(fixture.queued.input.paused).toBe(run.stops ? true : undefined);
+  expect(aborted(fixture.queued)).toBe(false);
+  expect(readPausedAt() !== undefined).toBe(run.stops);
+});
+
+it("Stop with pauseQueued for a run in another chat leaves this chat alone", async () => {
+  const fixture = await setup({ pauseQueued: true, runId: "elsewhere" });
+  const elsewhere = createActiveRun("agent:main:dashboard:elsewhere", {
+    runId: "elsewhere",
+    agentId: "main",
+    sessionId: "elsewhere-session",
+    owner: { connId: fixture.client.connId },
+  });
+  registerRpcSource("elsewhere", elsewhere);
+  await fixture.stop();
+  expect([fixture.active, fixture.queued, elsewhere].map(aborted)).toEqual([false, false, false]);
+  expect(fixture.queued.input.paused).toBeUndefined();
+  expect(readPausedAt()).toBeUndefined();
+});
+
 it("Stop with pauseQueued holds a steer the stopped reply did not take", async () => {
   const fixture = await setup({ pauseQueued: true });
   const { input } = fixture.queued;
@@ -363,53 +393,82 @@ it("Stop with pauseQueued releases the messages again when the pause cannot be s
   expect(readPausedAt()).toBeUndefined();
 });
 
-it("Stop with pauseQueued by another writer holds their messages but not the session owner's", async () => {
+it("Stop with pauseQueued succeeds without the pause when the disk is full", async () => {
   const fixture = await setup({ pauseQueued: true });
-  const writer = roleClient("write", "other-writer");
-  writer.connId = "other-connection";
-  writer.connect.scopes = ["operator.write"];
-  writer.internal = { ...writer.internal, authenticatedOperator: true };
-  const profileId = writer.authenticatedUserProfile!.profileId;
-  const ownerId = fixture.client.authenticatedUserProfile!.profileId;
-  await patchSessionEntryCore({ agentId: "main", sessionKey: key }, () => ({
-    visibility: "shared",
-  }));
-  const startedBy = (id: string) =>
-    createTestOperatorAuthority({ profileId: id, canonicalIdentity: null, scopes: [] });
-  for (const run of [fixture.active, fixture.queued]) {
-    run.adapter.initiatingPersonalOperator = startedBy(profileId);
-    Object.assign(run.adapter, { requester: { connectionId: writer.connId } });
+  const save = vi
+    .spyOn(sqliteEntry, "patchSessionEntryCore")
+    .mockRejectedValue(
+      Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+    );
+  try {
+    await fixture.stop();
+    expect(save).toHaveBeenCalledOnce();
+  } finally {
+    save.mockRestore();
   }
-  const { mailbox, policy, target } = fixture.queued.input;
-  const foreign = reserveSessionControllerSource(mailbox.owner.id, {
-    target,
-    policy,
-    adapter: { initiatingPersonalOperator: startedBy(ownerId) },
-  });
-  foreign.phase = "waiting";
-  foreign.sentByChat = true;
-  expect(isSessionControllerSourceQueued(foreign)).toBe(true);
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: gatewayRequest("writer-stop", "sessions.abort", { key, pauseQueued: true }),
-    client: writer,
-    context: fixture.context,
-    respond,
-    isWebchatConnect: () => false,
-    extraHandlers: { "sessions.abort": sessionAbortHandlers["sessions.abort"]! },
-  });
-  const [ok, payload] = respond.mock.calls[0] ?? [];
-  expect({ ok, queuePaused: payload?.queuePaused }).toEqual({ ok: true, queuePaused: true });
-  expect([foreign.paused, fixture.queued.input.paused]).toEqual([undefined, true]);
-  const saved = readEntry();
-  const savedBefore = Date.now() - 60_000;
-  expect({
-    writer: isInputPaused(saved, savedBefore, profileId),
-    owner: isInputPaused(saved, savedBefore, ownerId),
-    unknownSender: isInputPaused(saved, savedBefore, undefined),
-    newMessage: isInputPaused(saved, Date.now() + 1, profileId),
-  }).toEqual({ writer: true, owner: false, unknownSender: true, newMessage: false });
+  const [ok, payload] = fixture.respond.mock.calls[0] ?? [];
+  expect(ok).toBe(true);
+  expect(payload).toMatchObject({ ok: true, queuePaused: false });
+  expect(aborted(fixture.active)).toBe(true);
+  expect(fixture.queued.input.paused).toBeUndefined();
+  expect(readPausedAt()).toBeUndefined();
 });
+
+it.each([
+  { caller: "another writer", manages: false },
+  { caller: "the session owner", manages: true },
+])(
+  "Stop with pauseQueued by $caller holds the same messages after a restart",
+  async ({ manages }) => {
+    const fixture = await setup({ pauseQueued: true });
+    const other = roleClient("write", "other-writer");
+    other.connId = "other-connection";
+    const [writer, colleague] = manages ? [fixture.client, other] : [other, fixture.client];
+    writer.connect.scopes = ["operator.write"];
+    writer.internal = { ...writer.internal, authenticatedOperator: true };
+    const profileId = writer.authenticatedUserProfile!.profileId;
+    const colleagueId = colleague.authenticatedUserProfile!.profileId;
+    await patchSessionEntryCore({ agentId: "main", sessionKey: key }, () => ({
+      visibility: "shared",
+    }));
+    const startedBy = (id: string) =>
+      createTestOperatorAuthority({ profileId: id, canonicalIdentity: null, scopes: [] });
+    for (const run of [fixture.active, fixture.queued]) {
+      run.adapter.initiatingPersonalOperator = startedBy(profileId);
+      Object.assign(run.adapter, { requester: { connectionId: writer.connId } });
+    }
+    const { mailbox, policy, target } = fixture.queued.input;
+    const [foreign, unknown] = [{ initiatingPersonalOperator: startedBy(colleagueId) }, {}].map(
+      (adapter) => {
+        const input = reserveSessionControllerSource(mailbox.owner.id, { target, policy, adapter });
+        input.phase = "waiting";
+        input.sentByChat = true;
+        expect(isSessionControllerSourceQueued(input)).toBe(true);
+        return input;
+      },
+    );
+    const respond = vi.fn();
+    await handleGatewayRequest({
+      req: gatewayRequest("writer-stop", "sessions.abort", { key, pauseQueued: true }),
+      client: writer,
+      context: fixture.context,
+      respond,
+      isWebchatConnect: () => false,
+      extraHandlers: { "sessions.abort": sessionAbortHandlers["sessions.abort"]! },
+    });
+    const [ok, payload] = respond.mock.calls[0] ?? [];
+    expect({ ok, queuePaused: payload?.queuePaused }).toEqual({ ok: true, queuePaused: true });
+    const live = [fixture.queued.input, foreign, unknown].map((input) => input?.paused === true);
+    expect(live).toEqual([true, false, manages]);
+    const saved = readEntry();
+    const savedBefore = Date.now() - 60_000;
+    const restored = [profileId, colleagueId, undefined].map((sender) =>
+      isInputPaused(saved, savedBefore, sender),
+    );
+    expect(restored).toEqual(live);
+    expect(isInputPaused(saved, Date.now() + 1, profileId)).toBe(false);
+  },
+);
 
 it.each([{ signedIn: true }, { signedIn: false }])(
   "Stop with pauseQueued never holds someone else's message: %j",
@@ -459,7 +518,11 @@ it.each([{ signedIn: true }, { signedIn: false }])(
 
 it.each([
   { name: "the run belongs to someone else", params: {}, startedBy: "another-connection" },
-  { name: "it names a single run", params: { runId: "active" }, startedBy: undefined },
+  {
+    name: "it names a run without its chat",
+    params: { runId: "active", key: undefined },
+    startedBy: undefined,
+  },
   {
     name: "it also clears the queue",
     params: { clearQueued: true as const },
@@ -798,14 +861,20 @@ it.each([
     "queued",
   ],
   ["inferred exact run", "sessions.abort", { runId: "queued" }, "queued"],
+  [
+    "native withdrawal",
+    "chat.abort",
+    { sessionKey: key, runId: "queued", discardPendingInput: true },
+    "queued",
+  ],
   ["whole chat clear", "chat.abort", { sessionKey: key }, "queued"],
 ] as const)(
-  "admits an owner's %s with a parked roster snapshot and bounded browser store reads",
+  "admits an owner's %s with a parked roster snapshot and bounded store reads",
   async (kind, method, stopParams, target) => {
     const fixture = await setup({});
     const client = Object.assign(createOperatorWsClient(), fixture.client);
     client.connect.scopes = ["operator.read", "operator.sessions.write"];
-    if (kind !== "native Stop") {
+    if (kind !== "native Stop" && kind !== "native withdrawal") {
       client.internal = {
         ...client.internal,
         authenticatedOperator: true,
@@ -832,7 +901,7 @@ it.each([
       return harness.awaitResponseFrame(id);
     };
     const receipt =
-      kind === "withdrawal"
+      "discardPendingInput" in stopParams
         ? expectDefined(
             await stageSessionPendingInput(
               { agentId: "main", sessionKey: key, sessionId },
@@ -878,9 +947,14 @@ it.each([
           await Promise.race([
             store.blocked.then(() => "ordinary store"),
             cancelled.promise.then(() => "cancelled"),
-            stop.then(() => "response"),
+            stop.then((response) => (response.ok ? "response" : response.error)),
           ]),
         ).toBe("cancelled");
+        if (receipt) {
+          expect(
+            await Promise.race([stop, store.blocked.then(() => "ordinary store")]),
+          ).toMatchObject({ ok: true });
+        }
         store.release();
       }
       expect(await stop).toMatchObject({

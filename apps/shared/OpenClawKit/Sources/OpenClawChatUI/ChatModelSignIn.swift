@@ -187,6 +187,7 @@ final class ChatModelSignInModel {
     var onSignedIn: ((String) -> Void)?
     private var closed = false
     private var cancelRequested = false
+    private var isRestarting = false
     private var accountsBeforeSignIn: Set<String> = []
     private var accountLookup: Task<Bool, Never>?
     private let retryDelay: Duration
@@ -326,6 +327,7 @@ final class ChatModelSignInModel {
         guard let id = self.sessionID, !self.cancelling else { return }
         self.cancelRequested = true
         if let accountLookup {
+            self.isRestarting = false
             accountLookup.cancel()
             return
         }
@@ -336,6 +338,9 @@ final class ChatModelSignInModel {
             try await self.closeSession(id)
         } catch where Self.isUnknownSession(error) && (!self.busy || self.step != nil) {
             if await self.retireIfContextLost(id) { return }
+            self.cancelling = false
+            self.busy = true
+            defer { self.busy = false }
             await self.finish(id, .unconfirmed)
         } catch {
             if await !self.canCancelLater(), await self.retireIfContextLost(id) { return }
@@ -343,6 +348,17 @@ final class ChatModelSignInModel {
                 self.outcome = .cancelUnconfirmed
             }
         }
+    }
+
+    func restart() async {
+        guard !self.isRestarting else { return }
+        self.isRestarting = true
+        defer { self.isRestarting = false }
+        await self.cancel()
+        guard self.isRestarting, let attempt = self.attempt,
+              self.usableAccounts(of: attempt).isSubset(of: self.accountsBeforeSignIn)
+        else { return }
+        await self.start(attempt)
     }
 
     private func canCancelLater() async -> Bool {
@@ -505,7 +521,7 @@ final class ChatModelSignInModel {
             } catch {
                 if await self.context.isCurrent() { return false }
             }
-            if self.cancelRequested { return false }
+            if Task.isCancelled { return false }
             try? await Task.sleep(for: self.retryDelay)
         }
         return false
@@ -661,21 +677,22 @@ final class ChatModelSignInModel {
     private func finish(_ id: String, _ outcome: ChatModelSignInOutcome) async {
         guard self.sessionID == id, self.accountLookup == nil else { return }
         self.step = nil
-        var showsNewAccount = false
-        if outcome == .unconfirmed, !self.cancelRequested {
+        var isSettled = false
+        if outcome == .unconfirmed {
+            let leaving = self.cancelRequested
             self.outcome = nil
-            let lookup = Task { await self.readSavedAccounts { await self.reconnect(id) } }
+            let lookup = Task { await self.readSavedAccounts { await self.reconnect(id, leaving: leaving) } }
             self.accountLookup = lookup
             let hasRead = await lookup.value
             self.accountLookup = nil
             if await self.retireIfContextLost(id) { return }
-            showsNewAccount = hasRead && self.attempt.map {
+            isSettled = hasRead && (leaving || self.attempt.map {
                 !self.usableAccounts(of: $0).isSubset(of: self.accountsBeforeSignIn)
-            } == true
+            } == true)
         }
         self.sessionID = nil
         guard await self.context.isCurrent(), !self.closed else { return }
-        self.outcome = showsNewAccount ? nil : outcome
+        self.outcome = isSettled ? nil : outcome
         // Native login publishes credentials before settling, including writes followed by errors.
         if outcome != .unconfirmed {
             do { try await self.readStatus() } catch { self.outcome = .endedStatusUnknown }

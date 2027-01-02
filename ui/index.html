@@ -61,7 +61,7 @@
         var bootPath = location.pathname.slice(bootBase.length) || "/";
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
-          : /^\/(?:settings\/)?sessions\/?$/.test(bootPath)
+          : /^\/(?:(?:settings\/)?sessions|systems)\/?$/.test(bootPath)
             ? "sessions"
             : /^\/(?:automations|cron)\/?$/.test(bootPath)
               ? "cron"
@@ -72,6 +72,13 @@
                   ? "chat"
                   : "other";
         root.setAttribute("data-openclaw-boot-route", bootRoute);
+        if (
+          /^\/settings\/(?:agents|devices|approvals|updates|lobsterdex|secrets)(?:\/|$)/.test(
+            bootPath,
+          )
+        ) {
+          root.style.setProperty("--boot-settings-width", "1120px");
+        }
         root.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
         var nativeHost = window.__OPENCLAW_NATIVE_EMBED__;
         var nativeIOS =
@@ -402,32 +409,6 @@
         --status-sidebar-divider: color-mix(in srgb, var(--boot-ink) 5%, transparent);
       }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton {
-        position: relative;
-        overflow: hidden;
-        border-radius: 6px;
-        background: color-mix(in srgb, var(--boot-ink) 8%, transparent);
-      }
-
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton::after {
-        content: none;
-        animation: none;
-      }
-
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton-line {
-        height: 14px;
-      }
-
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .skeleton-line--medium {
-        width: 65%;
-      }
-
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .skeleton-line--long {
-        width: 85%;
-      }
-
       .connect-splash--skeleton .connect-splash__status {
         display: block;
         position: absolute;
@@ -442,78 +423,77 @@
         text-align: center;
       }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton {
-        box-sizing: border-box;
-        gap: 0;
-        display: flex;
-        flex-direction: column;
-        width: 100%;
-        height: 100%;
-        min-width: 0;
-        min-height: 0;
-        padding: 0 18px 14px;
-      }
+      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) {
+        & .skeleton {
+          position: relative;
+          overflow: hidden;
+          border-radius: 6px;
+          background: color-mix(in srgb, var(--boot-ink) 8%, transparent);
+        }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton__header {
-        box-sizing: border-box;
-        display: flex;
-        flex: none;
-        align-items: center;
-        gap: 14px;
-        height: 44px;
-        margin-inline: -18px;
-        padding-inline: 12px;
-        padding-bottom: 0;
-        border-bottom: 1px solid var(--boot-line, var(--border));
-      }
+        & .skeleton::after {
+          content: none;
+          animation: none;
+        }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton__avatar {
-        flex: none;
-        width: 32px;
-        height: 32px;
-        border-radius: 50%;
-      }
+        & .skeleton-line {
+          height: 14px;
+        }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton__title {
-        width: 140px;
-      }
+        & .loading-skeleton {
+          box-sizing: border-box;
+          gap: 0;
+          display: flex;
+          flex-direction: column;
+          width: 100%;
+          height: 100%;
+          min-width: 0;
+          min-height: 0;
+          padding: 0 18px 14px;
+        }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton__messages {
-        display: flex;
-        flex: 1;
-        flex-direction: column;
-        gap: 48px;
-        width: min(100%, 48rem);
-        margin: 28px auto 0;
-      }
+        & .loading-skeleton__header {
+          box-sizing: border-box;
+          display: flex;
+          flex: none;
+          align-items: center;
+          gap: 14px;
+          height: 44px;
+          margin-inline: -18px;
+          padding-inline: 12px;
+          padding-bottom: 0;
+          border-bottom: 1px solid var(--boot-line, var(--border));
+        }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton__message {
-        display: grid;
-        gap: 14px;
-        width: 85%;
-      }
+        & .loading-skeleton__avatar {
+          flex: none;
+          width: 32px;
+          height: 32px;
+          border-radius: 50%;
+        }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton__message--user {
-        align-self: flex-end;
-        width: 48%;
-      }
+        & .loading-skeleton__title {
+          width: 140px;
+        }
 
-      :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-        .loading-skeleton__composer {
-        box-sizing: border-box;
-        flex: none;
-        width: min(100%, 48rem);
-        height: 92px;
-        margin: 8px auto 0;
-        border: 1px solid var(--boot-line, var(--border));
-        border-radius: 20px;
+        & .loading-skeleton__messages {
+          display: flex;
+          flex: 1;
+          flex-direction: column;
+          gap: 48px;
+          width: min(100%, 48rem);
+          margin: 28px auto 0;
+        }
+
+        & .loading-skeleton__composer {
+          box-sizing: border-box;
+          flex: none;
+          width: min(100%, 48rem);
+          height: 92px;
+          margin: 8px auto 0;
+          border: 1px solid var(--boot-line, var(--border));
+          border-radius: 20px;
+        }
       }
 
       html:not([data-openclaw-boot-chat]) #openclaw-boot-composer {
@@ -729,199 +709,247 @@
       }
 
       :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton {
-        padding-top: calc(clamp(44px, 5vh, 52px) + clamp(20px, 4vh, 40px));
-        padding-inline: 36px;
-      }
+        html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
+        .connect-splash[data-route="new"],
+        .content--new-session .lazy-view-state--route
+      ) {
+        & .loading-skeleton {
+          padding-top: calc(clamp(44px, 5vh, 52px) + clamp(20px, 4vh, 40px));
+          padding-inline: 36px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__header {
-        flex-direction: column;
-        gap: 12px;
-        height: auto;
-        margin: 0;
-        padding: 0;
-        border: 0;
-      }
+        & .loading-skeleton__header {
+          flex-direction: column;
+          gap: 12px;
+          height: auto;
+          margin: 0;
+          padding: 0;
+          border: 0;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__header
-        .loading-skeleton__avatar {
-        width: 96px;
-        height: 96px;
-      }
+        & .loading-skeleton__header .loading-skeleton__avatar {
+          width: 96px;
+          height: 96px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__title {
-        width: 160px;
-        height: 30px;
-      }
+        & .loading-skeleton__title {
+          width: 160px;
+          height: 30px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__messages {
-        flex: none;
-        gap: 0;
-        margin-top: 6px;
-      }
+        & .loading-skeleton__messages {
+          flex: none;
+          gap: 0;
+          margin-top: 6px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__message--user {
-        align-self: center;
-        width: 100%;
-        justify-items: center;
-        gap: 44px;
-      }
+        & .loading-skeleton__message--user {
+          display: grid;
+          align-self: center;
+          width: 100%;
+          justify-items: center;
+          gap: 44px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__message--user
-        > :first-child {
-        width: min(100%, 280px);
-        height: 20px;
-      }
+        & .loading-skeleton__message--user > :first-child {
+          width: min(100%, 280px);
+          height: 20px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__message--user
-        > :last-child {
-        width: 100%;
-        height: 32px;
-      }
+        & .loading-skeleton__message--user > :last-child {
+          width: 100%;
+          height: 32px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__message:not(.loading-skeleton__message--user) {
-        display: none;
-      }
+        & .loading-skeleton__message:not(.loading-skeleton__message--user) {
+          display: none;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-          .connect-splash[data-route="new"],
-          .content--new-session .lazy-view-state--route
-        )
-        .loading-skeleton__composer {
-        height: 144px;
-        border-radius: 12px;
-      }
+        & .loading-skeleton__composer {
+          height: 144px;
+          border-radius: 12px;
+        }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"]
-        )
-        .connect-splash__layout {
-        grid-template-columns: 288px minmax(0, 1fr);
+        @media (max-width: 768px),
+          (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+          & .loading-skeleton {
+            justify-content: center;
+            padding: 76px 18px 24px;
+          }
+
+          & .loading-skeleton__header .loading-skeleton__avatar {
+            width: 56px;
+            height: 56px;
+          }
+
+          & .loading-skeleton__title {
+            height: 24px;
+          }
+
+          & .loading-skeleton__message--user {
+            gap: 24px;
+          }
+        }
+
+        @media (max-width: 768px) and (max-height: 500px),
+          (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+          & .loading-skeleton {
+            padding-top: 64px;
+          }
+
+          & .loading-skeleton__header {
+            flex-direction: row;
+            justify-content: center;
+          }
+
+          & .loading-skeleton__header .loading-skeleton__avatar {
+            width: 36px;
+            height: 36px;
+          }
+
+          & .loading-skeleton__message--user > :first-child {
+            display: none;
+          }
+        }
       }
 
       :is(
         html:not([data-openclaw-boot-chat], [data-openclaw-boot-route="new"]) #openclaw-boot-shell,
         .connect-splash[data-route]:not([data-chat], [data-route="new"]),
-        .lazy-view-state--loading:not(
-          [data-chat],
-          [aria-busy="true"],
-          openclaw-chat-pane *,
-          .content--new-session *
-        )
+        .lazy-view-state--route:not([data-chat], .content--new-session *, openclaw-chat-pane *)
       ) {
         & .loading-skeleton {
-          padding: 6px 20px 32px;
-        }
-
-        & .loading-skeleton__header {
-          width: min(100%, 1120px);
-          height: 40px;
-          justify-content: center;
-          margin: 0 auto;
+          min-height: 0;
           padding: 0;
-          border: 0;
         }
 
         & .loading-skeleton__avatar,
-        & .loading-skeleton__composer {
+        & .loading-skeleton__composer,
+        & .loading-skeleton__messages:not(.loading-skeleton__content) {
           display: none;
         }
 
+        & .loading-skeleton__header {
+          height: 52px;
+          margin: 0;
+          padding: 0;
+          border: 0;
+          justify-content: center;
+        }
+
         & .loading-skeleton__title {
-          height: 26px;
-          width: 180px;
+          width: 144px;
+          height: 20px;
+        }
+      }
+
+      @media (min-width: 901px) {
+        :is(
+            html[data-openclaw-boot-route="sessions"] #openclaw-boot-shell,
+            .connect-splash[data-route="sessions"],
+            .content--systems .lazy-view-state--route
+          )
+          .loading-skeleton__header {
+          box-sizing: border-box;
+          width: min(100%, 888px);
+          height: 82px;
+          margin-inline: auto;
+          padding-inline: 24px;
+          justify-content: flex-start;
+        }
+      }
+
+      :is(
+        html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
+        .connect-splash[data-route="settings"],
+        .shell--settings .lazy-view-state--route
+      ) {
+        & .status-sidebar__panel {
+          padding: 14px 12px;
+          border-radius: 0;
         }
 
-        & .loading-skeleton__messages {
-          flex: none;
-          gap: 24px;
-          width: min(100%, 1120px);
-          margin-top: 32px;
+        & .status-sidebar__panel > *,
+        & [data-status-rail-item="pages"] {
+          display: none;
         }
 
-        & .loading-skeleton__message {
+        & .status-sidebar__panel::before,
+        & .status-sidebar__panel::after {
+          content: "";
+          display: block;
+          background: var(--boot-line);
+          border-radius: 6px;
+        }
+
+        & .status-sidebar__panel::before {
+          margin: 0 38px 20px;
+          width: 88px;
+          height: 20px;
+        }
+
+        & .status-sidebar__panel::after {
+          height: 32px;
+          border-radius: 12px;
+        }
+
+        & .connect-splash__main {
+          box-sizing: border-box;
+          overflow-y: scroll;
+          scrollbar-gutter: stable;
+          padding: 44px clamp(28px, 5vw, 72px) 0;
+        }
+
+        & .connect-splash__main::-webkit-scrollbar {
+          width: var(--scrollbar-size, 12px);
+        }
+
+        & .loading-skeleton__header {
+          box-sizing: border-box;
           width: 100%;
-          gap: 24px;
+          max-width: var(--boot-settings-width, 760px);
+          height: calc(26px * 1.2 + 8px);
+          margin-inline: auto;
+          padding-inline: 16px;
+          justify-content: flex-start;
         }
 
-        & .loading-skeleton__message--user {
-          align-self: stretch;
+        @media (max-width: 900px) {
+          & .connect-splash__main {
+            overflow: clip;
+            padding: 82px 24px 0;
+          }
+
+          & .loading-skeleton__header {
+            padding: 0;
+            max-width: none;
+          }
         }
       }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"]
-        )
-        .loading-skeleton {
-        padding: 44px clamp(28px, 5vw, 72px) 32px;
-      }
+      @media (max-width: 640px),
+        (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+        :is(
+          html:not([data-openclaw-boot-chat], [data-openclaw-boot-route="new"])
+            #openclaw-boot-shell,
+          .connect-splash[data-route]:not([data-chat], [data-route="new"])
+        ) {
+          & .connect-splash__main {
+            overflow: clip;
+            padding: 8px 0 0;
+          }
 
-      :is(
-          html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-          .connect-splash[data-route="settings"]
-        )
-        .loading-skeleton__header {
-        justify-content: flex-start;
+          & .loading-skeleton__header {
+            justify-content: center;
+            height: 45px;
+            padding: 0;
+          }
+        }
       }
 
       @media (max-width: 900px),
         (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
         .connect-splash__layout {
-          grid-template-columns: minmax(0, 1fr);
-        }
-
-        :is(
-            html[data-openclaw-boot-route="settings"] #openclaw-boot-shell,
-            .connect-splash[data-route="settings"]
-          )
-          .connect-splash__layout {
           grid-template-columns: minmax(0, 1fr);
         }
 
@@ -953,21 +981,20 @@
       }
 
       @media (max-width: 768px) {
-        :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-          .loading-skeleton {
-          padding: 0 16px 10px;
-        }
+        :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) {
+          & .loading-skeleton {
+            padding: 0 16px 10px;
+          }
 
-        :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-          .loading-skeleton__header {
-          height: 58px;
-          margin-inline: -16px;
-        }
+          & .loading-skeleton__header {
+            height: 58px;
+            margin-inline: -16px;
+          }
 
-        :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
-          .loading-skeleton__composer {
-          height: 52px;
-          border-radius: 22px;
+          & .loading-skeleton__composer {
+            height: 52px;
+            border-radius: 22px;
+          }
         }
 
         .connect-splash--skeleton .connect-splash__status {
@@ -976,91 +1003,6 @@
 
         .connect-splash[data-chat] .connect-splash__status {
           bottom: 112px;
-        }
-      }
-
-      @media (max-width: 768px),
-        (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton {
-          justify-content: center;
-          padding: 76px 18px 24px;
-        }
-
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton__header
-          .loading-skeleton__avatar {
-          width: 56px;
-          height: 56px;
-        }
-
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton__title {
-          height: 24px;
-        }
-
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton__message--user {
-          gap: 24px;
-        }
-      }
-
-      @media (max-width: 768px) and (max-height: 500px),
-        (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton {
-          padding-top: 64px;
-        }
-
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton__header {
-          flex-direction: row;
-          justify-content: center;
-        }
-
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton__header
-          .loading-skeleton__avatar {
-          width: 36px;
-          height: 36px;
-        }
-
-        :is(
-            html[data-openclaw-boot-route="new"] #openclaw-boot-shell,
-            .connect-splash[data-route="new"],
-            .content--new-session .lazy-view-state--route
-          )
-          .loading-skeleton__message--user
-          > :first-child {
-          display: none;
         }
       }
 
@@ -1508,13 +1450,7 @@
               <div class="loading-skeleton__messages" aria-hidden="true">
                 <div class="loading-skeleton__message loading-skeleton__message--user">
                   <div class="skeleton skeleton-line"></div>
-                  <div class="skeleton skeleton-line skeleton-line--medium"></div>
-                </div>
-                <div class="loading-skeleton__message">
-                  <div class="skeleton loading-skeleton__avatar"></div>
                   <div class="skeleton skeleton-line"></div>
-                  <div class="skeleton skeleton-line skeleton-line--long"></div>
-                  <div class="skeleton skeleton-line skeleton-line--medium"></div>
                 </div>
               </div>
               <div class="skeleton loading-skeleton__composer">

@@ -1,6 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CommandEntry } from "../../../../packages/gateway-protocol/src/index.js";
-import type { CommandArgValues } from "../../../../src/auto-reply/commands-args.types.js";
 import {
   buildDisplayChatCommands,
   canRunWithoutModel,
@@ -82,8 +81,6 @@ export function getSlashCommandTitle(
   return key ? translate(key) : undefined;
 }
 
-type LocalArgChoice = string | { value: string; label: string };
-
 type CommandLike = {
   key: string;
   name: string;
@@ -93,11 +90,11 @@ type CommandLike = {
   args?: Array<{
     name: string;
     required?: boolean;
+    dynamic?: boolean;
     choices?: NonNullable<ChatCommandDefinition["args"]>[number]["choices"];
   }>;
-  formatArgs?: (values: CommandArgValues) => string | undefined;
   category?: string;
-  tier?: string;
+  tier?: SlashCommandTier;
   source?: "native" | "plugin" | "skill";
   skillDisplayName?: string;
   skillModelVisible?: boolean;
@@ -211,28 +208,18 @@ const COMMAND_OVERRIDES: Partial<
   },
 };
 
-function choiceToValue(command: CommandLike, argName: string, choice: LocalArgChoice): string {
-  const value = typeof choice === "string" ? choice : choice.value;
-  return command.formatArgs?.({ [argName]: value }) ?? value;
-}
-
 function getArgOptions(command: CommandLike): string[] | undefined {
-  const firstArg = command.args?.[0];
-  if (!firstArg || !Array.isArray(firstArg.choices)) {
+  const first = command.args?.[0];
+  if (first?.dynamic || !Array.isArray(first?.choices)) {
     return undefined;
   }
-  const options = firstArg.choices
-    .map((choice) => choiceToValue(command, firstArg.name, choice))
+  const options = first.choices
+    .map((choice) => {
+      const value = typeof choice === "string" ? choice : choice.value;
+      return command.key === "exec" ? `host=${value}` : value;
+    })
     .filter(Boolean);
   return options.length ? options : undefined;
-}
-
-function mapTier(command: CommandLike): SlashCommandTier {
-  const raw = command.tier;
-  if (raw === "essential" || raw === "standard" || raw === "power") {
-    return raw;
-  }
-  return "standard";
 }
 
 function toSlashCommand(command: CommandLike, source: "local" | "remote"): SlashCommandDef | null {
@@ -266,7 +253,7 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     executeLocal: source === "local" && LOCAL_COMMANDS.has(command.key),
     modelIndependent: command.modelIndependent,
     argOptions: getArgOptions(command),
-    tier: source === "local" ? mapTier(command) : "standard",
+    tier: command.tier ?? "standard",
     ...(resolvedSource ? { source: resolvedSource } : {}),
     ...(command.skillDisplayName ? { skillDisplayName: command.skillDisplayName } : {}),
     ...(command.skillReferenceable !== undefined
@@ -319,16 +306,9 @@ export function replaceSlashCommands(next: SlashCommandDef[]) {
 
 export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCommandDef[] {
   const local = buildFallbackSlashCommands();
-  const reservedLocalNames = new Set<string>();
-  for (const command of local) {
-    reservedLocalNames.add(normalizeLowercaseStringOrEmpty(command.name));
-    for (const alias of command.aliases ?? []) {
-      const normalized = normalizeSlashIdentifier(alias);
-      if (normalized) {
-        reservedLocalNames.add(normalized);
-      }
-    }
-  }
+  const reservedLocalNames = new Set(
+    local.flatMap((command) => [command.name, ...(command.aliases ?? [])]),
+  );
   const mapped = entries
     .map<CommandLike | null>((entry) => {
       const aliases = (entry.textAliases ?? [])
@@ -339,17 +319,12 @@ export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCom
       if (!primaryName || reservedLocalNames.has(primaryName)) {
         return null;
       }
-      const args = entry.args?.map((arg) => ({
-        name: arg.name,
-        required: arg.required,
-        choices: arg.dynamic ? [] : arg.choices?.filter((choice) => choice.value),
-      }));
       return {
         key: primaryName,
         name: primaryName,
-        aliases: aliases.map((alias) => `/${alias}`),
+        aliases,
         description: entry.description,
-        args,
+        args: entry.args,
         category: entry.category,
         source: entry.source,
         skillDisplayName: entry.skillDisplayName?.trim() || undefined,
@@ -495,6 +470,14 @@ export function getSkillDisplayName(command: SlashCommandDef): string {
 
 function isReferenceableSkill(command: SlashCommandDef): boolean {
   return command.source === "skill" && command.skillReferenceable === true;
+}
+
+export function resolveSkillReference(name: string, commands: readonly SlashCommandDef[]) {
+  const lookup = name.toLowerCase().replaceAll("_", "-");
+  return (
+    commands.find((item) => isReferenceableSkill(item) && item.name === name) ??
+    commands.find((item) => isReferenceableSkill(item) && item.name.replaceAll("_", "-") === lookup)
+  );
 }
 
 export function getSkillCommandCompletions(

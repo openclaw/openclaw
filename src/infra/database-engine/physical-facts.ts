@@ -18,6 +18,7 @@ import {
   admitPostgresCapabilities,
   getAdmittedPostgresSchema,
   postgresSchemaHash,
+  PostgresSchemaSealRequiredError,
   readPostgresSchema,
   recordPostgresSchema,
   verifyPostgresSchema,
@@ -89,7 +90,7 @@ export function admitPostgresPhysicalFacts(params: {
               retained.catalog,
             ))
       ) {
-        throw new Error(
+        throw new PostgresSchemaSealRequiredError(
           `Read-only PostgreSQL admission requires a matching schema seal. ${recovery}`,
         );
       }

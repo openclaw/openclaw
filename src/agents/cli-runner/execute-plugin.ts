@@ -26,7 +26,7 @@ import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-tr
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
-import type { CliTerminalInterruption } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliTerminalInterruption } from "../cli-output-contracts.js";
 import { FailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
@@ -321,6 +321,7 @@ export async function executePluginOwnedProcess(params: {
   setOnActiveLoopbackAskUserDeadlineChange?: (listener: (() => void) | undefined) => void;
   onNoOutputTimeout?: (error: FailoverError) => void;
   onInterrupted?: (reason: CliTerminalInterruption["reason"]) => boolean;
+  saveUserMessage?: CliNativeReplyCallbacks["saveUserMessage"];
   mcpCapture?: {
     captureKey?: string;
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
@@ -433,6 +434,7 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
+        saveUserMessage: params.saveUserMessage,
         onInputSubmitted: (recorder) => {
           if (run.senderIsOwner) {
             recordCliSubmittedInput(

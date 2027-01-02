@@ -231,6 +231,7 @@ export type SessionForkRequest = {
 export function readAttemptAccount(attempt: {
   runtimePlan?: { auth: { forwardedAuthProfileId?: string } };
   resolvedApiKey?: string;
+  exchangedKeyHash?: string;
   authProfileStore?: Pick<AuthProfileStore, "profiles">;
 }): ServedAccount {
   const authProfileId = attempt.runtimePlan?.auth.forwardedAuthProfileId;
@@ -247,11 +248,13 @@ export function readAttemptAccount(attempt: {
       });
     return { authProfileId, ...(keyHash ? { keyHash } : {}) };
   }
-  const keyHash = fingerprintResolvedProviderAuth({
-    apiKey: attempt.resolvedApiKey,
-    mode: "api-key",
-    source: "attempt",
-  });
+  const keyHash =
+    attempt.exchangedKeyHash ??
+    fingerprintResolvedProviderAuth({
+      apiKey: attempt.resolvedApiKey,
+      mode: "api-key",
+      source: "attempt",
+    });
   return keyHash ? { keyHash } : {};
 }
 

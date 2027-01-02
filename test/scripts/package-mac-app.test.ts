@@ -25,7 +25,7 @@ import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { resolveNodeRuntimeExecutable } from "../../src/infra/node-runtime-executable.ts";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { createMacScriptTest } from "./mac-script-fixture.test-support.js";
+import { createMacScriptTest, installDiskImageRuntime } from "./mac-script-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scriptPath = "scripts/package-mac-app.sh";
@@ -826,6 +826,7 @@ function runSnapshotCreation(
   env: Record<string, string> = {},
 ) {
   const { root, buildPath, mount, operations, expectedCommit } = fixture;
+  installDiskImageRuntime(root);
   return runHelper(
     `
     set -euo pipefail
@@ -847,13 +848,20 @@ function runSnapshotCreation(
 }
 
 function snapshotImageInfoPlist(imagePath?: string): string {
+  const devices = ["/dev/disk8", "/dev/disk8s1", "/dev/disk11", "/dev/disk11s1"];
+  if (process.platform !== "darwin") {
+    const entities = devices.map((device) => ({ "dev-entry": device }));
+    return JSON.stringify({
+      images: imagePath ? [{ "image-path": imagePath, "system-entities": entities }] : [],
+    });
+  }
   const image = imagePath
     ? `<dict>
   <key>image-path</key>
   <string>${imagePath.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</string>
   <key>system-entities</key>
   <array>
-    ${["/dev/disk8", "/dev/disk8s1", "/dev/disk11", "/dev/disk11s1"]
+    ${devices
       .map((device) => `<dict><key>dev-entry</key><string>${device}</string></dict>`)
       .join("\n    ")}
   </array>
@@ -2522,6 +2530,7 @@ esac
         "empty.plist": snapshotImageInfoPlist(),
       });
       symlinkSync(work, alias, "dir");
+      installDiskImageRuntime(root);
       const hdiutil = path.join(root, "hdiutil");
       writeExecutable(
         hdiutil,

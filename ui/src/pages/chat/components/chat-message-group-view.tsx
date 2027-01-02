@@ -110,7 +110,7 @@ function RowReactions(props: {
   );
 }
 
-function PreparedMessage(props: {
+export function PreparedMessage(props: {
   group: MessageGroupData;
   item: GroupMessage;
   index: number;
