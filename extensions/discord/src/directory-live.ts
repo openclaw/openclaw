@@ -6,7 +6,7 @@ import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coe
 import { resolveDiscordAccount } from "./accounts.js";
 import { DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS } from "./api.js";
 import { rememberDiscordDirectoryUser } from "./directory-cache.js";
-import { listDiscordGuildChannels, listGuilds, searchDiscordGuildMembers } from "./guilds.js";
+import { iterateGuilds, listDiscordGuildChannels, searchDiscordGuildMembers } from "./guilds.js";
 import { normalizeDiscordDisplaySlug } from "./monitor/allow-list.js";
 import { normalizeDiscordToken } from "./token.js";
 
@@ -37,12 +37,15 @@ async function listDiscordDirectoryLive(
   }
   const { token, query, accountId } = access;
   const channelQuery = normalizeDiscordDisplaySlug(query);
-  const guilds = await listGuilds(token, fetch, { timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS });
+  const guilds = iterateGuilds(token, fetch, {
+    allPages: true,
+    timeoutMs: DISCORD_DIRECTORY_LOOKUP_TIMEOUT_MS,
+  });
   const rows: ChannelDirectoryEntry[] = [];
   const seenUserIds = new Set<string>();
   const limit =
     kind === "user" && typeof params.limit === "number" && params.limit > 0 ? params.limit : 25;
-  for (const guild of guilds) {
+  for await (const guild of guilds) {
     if (!guild.id || !guild.name) {
       continue;
     }
