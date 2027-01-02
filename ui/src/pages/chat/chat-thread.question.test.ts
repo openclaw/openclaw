@@ -7,10 +7,21 @@ import {
   requestQuestion,
 } from "../../app/question-prompt.test-support.ts";
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
+import {
+  dispatchPreloadError,
+  stubDocumentNavigation,
+} from "../../app/stale-chunk-reload.test-support.ts";
+import {
+  cancelStaleChunkRecovery,
+  installStaleChunkReloadListener,
+} from "../../app/stale-chunk-reload.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerQuestionPrompt } from "./chat-composer.test-support.ts";
-import { ChatQuestionSummary as ChatQuestionSummaryLoader } from "./chat-recorded-questions-loader.ts";
+import {
+  ChatQuestionSummary as ChatQuestionSummaryLoader,
+  loadRecordedQuestions,
+} from "./chat-recorded-questions-loader.ts";
 import { message, toolResult } from "./chat-thread-fixtures.test-support.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
@@ -256,6 +267,61 @@ it("shows the saved answer when the live card lost its outcome", () => {
   );
 
   expect(shown).toMatchObject([{ recorded: { answers: { answers: { choice: ["Yes"] } } } }]);
+});
+
+it.each([
+  ["matches a reused call ID within its run", ["run-a", "run-b"], ["Which format?"]],
+  ["leaves a reused call ID without runs unmatched", [undefined, undefined], []],
+])("%s", (_case, runs, shown) => {
+  const [first, second] = runs.map((runId) => ({ __openclaw: { runId } }));
+  const call = (question: string) => [
+    {
+      type: "toolCall",
+      id: "call-1",
+      name: "ask_user",
+      arguments: { questions: [{ ...formatQuestion, question }] },
+    },
+  ];
+  const saved = savedItems([
+    message("assistant", call("Which format?"), 950, first),
+    message("assistant", call("Which disk?"), 1_000, second),
+    toolResult("call-1", "ask_user", [{ type: "text", text: answeredText }], 1_200, first),
+  ]);
+
+  expect(
+    saved.flatMap((item) =>
+      item.kind === "question" ? item.recorded?.questions.map(({ question }) => question) : [],
+    ),
+  ).toEqual(shown);
+});
+
+it("keeps the page open when question cards are missing after an update", async () => {
+  vi.useFakeTimers();
+  const replace = stubDocumentNavigation();
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(
+        '<script>globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO={"buildId":"updated"};</script>',
+      ),
+  );
+  const uninstall = installStaleChunkReloadListener();
+  const error = new TypeError("Failed to fetch dynamically imported module: card.js");
+  const preload = vi.spyOn(ChatQuestionSummaryLoader, "preload").mockImplementation(() => {
+    dispatchPreloadError(error);
+    return Promise.reject(error);
+  });
+  onTestFinished(() => {
+    uninstall();
+    cancelStaleChunkRecovery();
+    preload.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  await expect(loadRecordedQuestions()).rejects.toBe(error);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(replace).not.toHaveBeenCalled();
 });
 
 it("keeps messages readable when the question card fails to load, then adds the card", async () => {

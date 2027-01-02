@@ -5,7 +5,7 @@ import { parseQuestion } from "../../app/question-prompt-parse.ts";
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatQuestionPanelEnglish } from "../../i18n/locales/en-chat-question-panel.ts";
-import type { ChatItem, RecordedQuestion } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, RecordedQuestion, ToolCard } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { isFinishedQuestion } from "./chat-recorded-questions-loader.ts";
@@ -53,7 +53,15 @@ function readQuestionOutcome(
   return { status: "answered", answers: { answers: Object.fromEntries(entries) } };
 }
 
-function findAskUserCall(history: readonly unknown[], resultIndex: number, callId: string) {
+function findAskUserCall(
+  history: readonly unknown[],
+  resultIndex: number,
+  { callId, runId }: ToolCard,
+) {
+  if (!callId) {
+    return undefined;
+  }
+  let found: { call: ToolCard; replies: unknown[] } | undefined;
   const replies: unknown[] = [];
   for (let index = resultIndex; index >= 0; index--) {
     const message = history[index];
@@ -61,15 +69,23 @@ function findAskUserCall(history: readonly unknown[], resultIndex: number, callI
       continue;
     }
     const cards = extractToolCardsCached(message);
-    const call = cards.find((card) => card.callId === callId && card.args !== undefined);
+    const call = cards.find(
+      (card) => card.callId === callId && card.runId === runId && card.args !== undefined,
+    );
     if (call) {
-      return { call, replies };
+      if (found) {
+        return undefined;
+      }
+      found = { call, replies: [...replies] };
+      if (runId) {
+        break;
+      }
     }
     if (cards.length === 0 && safeNormalizeMessage(message)?.role === "user") {
       replies.push(extractTextCached(message)?.trim());
     }
   }
-  return undefined;
+  return found;
 }
 
 export function createRecordedQuestionProjector(
@@ -85,7 +101,7 @@ export function createRecordedQuestionProjector(
       const outcome = isFinishedQuestion(result)
         ? readQuestionOutcome(result.outputText)
         : undefined;
-      const asked = outcome && callId ? findAskUserCall(history, index, callId) : undefined;
+      const asked = outcome && findAskUserCall(history, index, result);
       const questions = readAskedQuestions(asked?.call.args);
       if (!outcome || !asked || questions.length === 0) {
         return [];

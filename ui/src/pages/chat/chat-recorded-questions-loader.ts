@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { lazy, lazyModule } from "solid-js";
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { ignoreOptionalImportFailure, retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ToolCard } from "../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 
@@ -11,10 +11,17 @@ export const ChatQuestionSummary = lazy(() => import("./components/chat-question
   export: "ChatQuestionSummary",
 });
 
+function keepPageOnFailure<T>(load: Promise<T>): Promise<T> {
+  return load.catch((error: unknown) => {
+    ignoreOptionalImportFailure(error);
+    throw error;
+  });
+}
+
 export const loadRecordedQuestions = lazyModule(async () => {
   const [{ createRecordedQuestionProjector }] = await Promise.all([
-    import("./chat-recorded-questions.ts"),
-    ChatQuestionSummary.preload(),
+    keepPageOnFailure(import("./chat-recorded-questions.ts")),
+    keepPageOnFailure(ChatQuestionSummary.preload()),
   ]);
   return createRecordedQuestionProjector;
 });
