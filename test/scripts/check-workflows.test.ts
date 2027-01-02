@@ -2341,6 +2341,12 @@ describe("check-workflows", () => {
             status: 0,
             calls: ["version", "venv", "pip", "hook"],
           },
+          { phase: "stock-prek-no-python", status: 0, calls: ["version", "scan"] },
+          { phase: "stock-prek-no-store", status: 7, calls: ["version", "scan"] },
+          { phase: "stock-prek-venv", status: 0, calls: ["version", "venv", "scan"] },
+          { phase: "stock-prek-pip", status: 0, calls: ["version", "venv", "pip", "scan"] },
+          { phase: "stock-prek-signal", status: 1, calls: ["version", "venv", "pip"] },
+          { phase: "stock-prek-hook", status: 13, calls: ["version", "venv", "pip", "hook"] },
         ]),
     ...(hasPrekPackage()
       ? [
@@ -2363,8 +2369,8 @@ describe("check-workflows", () => {
     mkdirSync(stage, { mode: 0o700 });
     const stock = phase.startsWith("stock-");
     const npm = phase.startsWith("stock-npm-");
-    const readOnly = phase === "stock-npm-readonly" || phase === "stock-prek-actionlint";
-    const tool = npm || phase.endsWith("-actionlint") ? "actionlint" : "zizmor";
+    const readOnly = phase === "stock-npm-readonly" || phase.startsWith("stock-prek-");
+    const tool = npm || readOnly || phase.endsWith("-actionlint") ? "actionlint" : "zizmor";
     if (!stock) {
       writeFileSync(
         configPath,
@@ -2387,12 +2393,21 @@ describe("check-workflows", () => {
       if (!npm) {
         writeCommand(temp, "prek", [
           'if [ "$1" = --version ]; then echo version >> calls; echo "prek 0.6.2"; exit 0; fi',
-          "echo unexpected >> calls",
-          "exit 91",
+          'test "$1 $2" = "run --config" && test -f "$3" && test "$4" = actionlint || exit 91',
+          'case "$PREK_HOME" in "$TMPDIR"/*) ;; *) exit 92;; esac',
+          "echo scan >> calls",
+          'if [ "$PHASE" = stock-prek-no-store ]; then exit 7; fi',
+          "exit 0",
         ]);
       }
       mkdirSync(path.join(temp, ".cache"), { mode: 0o500 });
-      mkdirSync(path.join(temp, "pre-commit"), { mode: 0o700 });
+      const home = path.join(temp, "pre-commit");
+      mkdirSync(home, { mode: 0o700 });
+      if (phase !== "stock-prek-no-store") {
+        const index = new DatabaseSync(path.join(home, "db.db"));
+        index.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT)");
+        index.close();
+      }
       writeCommand(temp, "pnpm", ["echo unexpected >> calls", "exit 99"]);
     } else if (npm) {
       writeCommand(temp, "pnpm", [
@@ -2419,13 +2434,14 @@ describe("check-workflows", () => {
       'if [ "$1" = --version ]; then echo "Python $VERSION" >&2; exit 0; fi',
       'if [ "$1 $2" = "-m venv" ]; then',
       "  echo venv >> calls",
-      '  if [ "$PHASE" = venv ]; then exit 12; fi',
+      '  if [ "$PHASE" = venv ] || [ "$PHASE" = stock-prek-venv ]; then exit 12; fi',
       '  /bin/mkdir "$3/bin" && /bin/cp "$0" "$3/bin/python"',
       "  exit $?",
       "fi",
       'if [ "$*" = "-m pip install --disable-pip-version-check pre-commit==$PIN" ]; then',
       "  echo pip >> calls",
-      '  if [ "$PHASE" = pip ]; then exit 14; fi',
+      '  if [ "$PHASE" = pip ] || [ "$PHASE" = stock-prek-pip ]; then exit 14; fi',
+      '  if [ "$PHASE" = stock-prek-signal ]; then kill -TERM $$; fi',
       "  exit 0",
       "fi",
       'test "$1 $2 $3 $4" = "-m pre_commit run --config" && test -f "$5" || exit 20',
@@ -2435,9 +2451,12 @@ describe("check-workflows", () => {
         '" && test -z "$PREK_BINARY" || exit 22',
       ...(stock ? [] : ['command -p grep -q "zizmor --offline" "$5" || exit 23']),
       "echo hook >> calls",
-      'if [ "$PHASE" = hook ] || [ "$PHASE" = stock-zizmor ]; then exit 13; fi',
+      'if [ "$PHASE" = hook ] || [ "$PHASE" = stock-zizmor ] || [ "$PHASE" = stock-prek-hook ]; then exit 13; fi',
       "exit 0",
     ]);
+    if (phase === "stock-prek-no-python") {
+      rmSync(path.join(temp, "python3"));
+    }
     const marker = path.join(temp, "calls");
     writeFileSync(marker, "");
     const result = spawnSync(

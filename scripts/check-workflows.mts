@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
@@ -618,31 +618,45 @@ function bootstrapPreCommit(
 ) {
   const probe = spawnSync("python3", ["--version"], { env, encoding: "utf8" });
   const missing = `The pinned ${tool} hook needs pre-commit, prek ${PREK_VERSION} or Python 3.10+ with venv support.`;
+  if (probe.signal) {
+    throw new Error(`python3 stopped by ${probe.signal}`);
+  }
   if (probe.status !== 0) {
-    throw new Error(missing);
+    return new Error(missing);
   }
   const version = /Python (\d+)\.(\d+)/u.exec(probe.stdout + probe.stderr);
   if (version && (Number(version[1]) < 3 || (version[1] === "3" && Number(version[2]) < 10))) {
-    throw new Error(`${version[0]} cannot install pre-commit. ${missing}`);
+    return new Error(`${version[0]} cannot install pre-commit. ${missing}`);
   }
   const release = version?.[1] === "3" && version[2] === "10" ? "4.6.2" : "4.7.0";
   const staged = withPreCommitStage((stage) => {
     const venv = runChecked("python3", ["-m", "venv", stage], undefined, env);
+    if (venv?.message) {
+      throw new WorkflowFailure(venv);
+    }
     if (venv) {
-      throw new WorkflowFailure({ ...venv, message: `[check-workflows] ${missing}` });
+      return new WorkflowFailure({ ...venv, message: `[check-workflows] ${missing}` });
     }
     const python = join(stage, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-    run(
+    const pip = runChecked(
       python,
       ["-m", "pip", "install", "--disable-pip-version-check", `pre-commit==${release}`],
+      undefined,
       env,
     );
+    if (pip?.message) {
+      throw new WorkflowFailure(pip);
+    }
+    if (pip) {
+      return new WorkflowFailure(pip);
+    }
     invoke({ command: python, args: ["-m", "pre_commit"] });
-    return true;
+    return null;
   });
-  if (!staged) {
+  if (staged === undefined) {
     throw new Error("Cannot create a private temporary environment for pre-commit.");
   }
+  return staged;
 }
 
 function runHookRunner(
@@ -650,6 +664,7 @@ function runHookRunner(
   selected: string[],
   env: NodeJS.ProcessEnv,
   installed: PreCommitRunner | undefined,
+  temporaryPrek?: ReturnType<typeof installedPrek>,
 ) {
   const { tool, configText } = plan;
   const invoke = (runner: PreCommitRunner) => {
@@ -674,9 +689,19 @@ function runHookRunner(
   if (installed) {
     return invoke(installed);
   }
-  const local = plan.kind === "stock" && tool === "actionlint" ? undefined : installedPrek(env);
-  if (!local) {
-    return bootstrapPreCommit(tool, env, invoke);
+  const local = plan.kind === "stock" && tool === "actionlint" ? temporaryPrek : installedPrek(env);
+  if (
+    !local ||
+    (temporaryPrek && env.PRE_COMMIT_HOME && existsSync(join(env.PRE_COMMIT_HOME, "db.db")))
+  ) {
+    const unavailable = bootstrapPreCommit(tool, env, invoke);
+    if (!unavailable) {
+      return;
+    }
+    if (!local) {
+      throw unavailable;
+    }
+    console.warn("[check-workflows] Cannot bootstrap pre-commit. Using prek in temporary storage.");
   }
   return withConfiguredHook(configText, undefined, ({ home, file }) => {
     env.PREK_HOME = home;
@@ -746,7 +771,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     const config = warm ?? preparePrekConfig(configText, plan.cache);
     if (!config) {
       console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
-      return runHookRunner(plan, selected, env, installedPreCommit(env));
+      return runHookRunner(plan, selected, env, installedPreCommit(env), runner);
     }
     const { home, file } = config;
     const args = ["run", "--config", file, tool, "--files0-from", "-"];
