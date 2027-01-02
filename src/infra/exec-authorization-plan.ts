@@ -10,6 +10,7 @@ import type {
   CommandRisk,
   CommandStep,
 } from "./command-explainer/types.js";
+import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
 import {
   type ExecCommandAnalysis,
   type ExecCommandSegment,
@@ -36,6 +37,7 @@ import {
   hasPosixLoginStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeScript,
   POSIX_INLINE_COMMAND_FLAGS,
+  resolveShellPositionalCarrier,
 } from "./shell-inline-command.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
@@ -564,12 +566,13 @@ function canInspectAssignment(explanation: CommandExplanation) {
   );
 }
 
-function wrapperPayloadPlan(params: {
+async function wrapperPayloadPlan(params: {
+  context: PlanningContext;
   explanation: CommandExplanation;
   blockingRisk: ReturnType<typeof hasBlockingRisk>;
   topLevelSteps: CommandStepWithSegment[];
   nestedSteps: CommandStepWithSegment[];
-}): ExecAuthorizationGroup[] | null {
+}): Promise<ExecAuthorizationGroup[] | null> {
   const wrapper = params.topLevelSteps[0];
   if (
     !wrapper ||
@@ -602,12 +605,40 @@ function wrapperPayloadPlan(params: {
     }
     return null;
   }
+  if (
+    isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
+    params.topLevelSteps.length !== 1
+  ) {
+    return null;
+  }
+  const carrier = resolveShellPositionalCarrier(wrapper.segment.argv);
+  if (carrier) {
+    const name = normalizeExecutableToken(carrier.executable);
+    if (
+      !wrapper.segment.shellBinding &&
+      !wrapper.segment.inspection &&
+      !isDispatchWrapperExecutable(name) &&
+      !POSIX_PARSEABLE_SHELL_WRAPPERS.has(name) &&
+      name !== "find" &&
+      name !== "xargs" &&
+      !name.endsWith("-wrapper")
+    ) {
+      const child = await commandSegmentFromArgv(
+        [carrier.executable, ...(carrier.args ?? [])],
+        params.context,
+      );
+      if (!carrier.args) {
+        child.firstExpansion = 1;
+      }
+      wrapper.segment.inspection = [child];
+      wrapper.segment.shellBinding = "parsed";
+    }
+    return null;
+  }
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
   if (
-    isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
-    params.topLevelSteps.length !== 1 ||
     !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment))
   ) {
     return null;
@@ -784,7 +815,8 @@ async function planFromExplanation(params: {
       }
     }
   }
-  const payloadPlan = wrapperPayloadPlan({
+  const payloadPlan = await wrapperPayloadPlan({
+    context: params.context,
     explanation: params.explanation,
     blockingRisk,
     topLevelSteps,

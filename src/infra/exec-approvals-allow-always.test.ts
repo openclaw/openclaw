@@ -1441,6 +1441,9 @@ it.skipIf(process.platform === "win32")(
       expect(await f.allowed(direct, saved)).toBe(false);
       expect(await f.patterns(direct)).toEqual([]);
     }
+    const reordered = await f.evaluate("bash +c -- '$0 \"$2\"' report first second", saved);
+    expectApprovalRequired(reordered);
+    expect(reordered.segments[0]?.inspection?.[0]?.argv).toEqual(["report", "second"]);
     await f.expectAllowed(
       "bash -c '$0 $@' '' ' report ' ok",
       [{ pattern: tool, argPattern: f.hash([tool, "ok"]) }],
@@ -1449,7 +1452,16 @@ it.skipIf(process.platform === "win32")(
     const local = fixture();
     local.exe("bash");
     f.env.PATH = local.dir + ":" + f.env.PATH;
-    await f.reject(complete, saved);
+    const review = await f.evaluate(complete, saved);
+    expectApprovalRequired(review);
+    expect(review.segments).toMatchObject([
+      {
+        argv: ["bash", "+c", "--", '$0 "$@"', "report", ...args],
+        shellBinding: "parsed",
+        inspection: [{ argv: ["report", ...args] }],
+      },
+    ]);
+    expect((await f.persist(complete)).entries).toEqual([]);
   },
 );
 

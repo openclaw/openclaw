@@ -346,12 +346,25 @@ export function resolveShellPositionalCarrier(argv: readonly string[]) {
   if (!executable || executable !== executable.trim()) {
     return null;
   }
-  const args = argv.slice(index + 1);
-  const durable =
-    args.length === 0
-      ? !tail
-      : quoted || (unquoted && args.every(splits ? isSingleShellField : Boolean));
-  return { executable, args, durable };
+  const supplied = argv.slice(index + 1);
+  if (!forwarding) {
+    return { executable, args: [], durable: supplied.length === 0 };
+  }
+  const stable = splits ? isSingleShellField : Boolean;
+  if (quoted || unquoted) {
+    const args = quoted || supplied.every(stable) ? supplied : null;
+    return { executable, args, durable: args !== null && args.length > 0 };
+  }
+  const args: string[] = [];
+  for (const field of forwarding.split(/[ \t]+/u)) {
+    const position = /[1-9]/u.exec(field)?.[0];
+    const value = position && (supplied[Number(position) - 1] ?? "");
+    if (value === undefined || (!field.startsWith('"') && !stable(value))) {
+      return { executable, args: null, durable: false };
+    }
+    args.push(value);
+  }
+  return { executable, args, durable: false };
 }
 
 function powerShellSwitchKey(token: string): string | undefined {

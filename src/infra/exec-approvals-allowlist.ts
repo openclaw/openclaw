@@ -1353,7 +1353,7 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   return {
     path: candidatePath,
     trustPath,
-    argv: [trustPath, ...carrier.args],
+    argv: [trustPath, ...(carrier.args ?? [])],
     durable: carrier.durable,
   };
 }
