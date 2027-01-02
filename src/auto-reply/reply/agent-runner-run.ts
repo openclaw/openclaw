@@ -19,10 +19,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
-import {
-  markSessionControllerInputQueuedBehindStuckRun,
-  notifySessionControllerInputSteering,
-} from "../../sessions/session-controller.mailbox-source.js";
+import { notifySessionControllerInputSteering } from "../../sessions/session-controller.mailbox-source.js";
 import {
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -31,10 +28,7 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { hasReplySteeringRequesterMismatch } from "../../sessions/session-controller.message-join.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
-import {
-  isReplyOperationCleanupExhausted,
-  runAfterReplyOperationClear,
-} from "../../sessions/session-controller.state.js";
+import { runAfterReplyOperationClear } from "../../sessions/session-controller.state.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -58,6 +52,8 @@ import {
 import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { touchQueuedReplySessionActivity } from "./agent-runner-session-activity.js";
 import {
+  isInboundUserFollowup,
+  recordReplyFollowupAdmission,
   runActiveReplySteer,
   yieldPlanFollowupToQueuedInput,
 } from "./agent-runner-steer-adoption.js";
@@ -385,24 +381,19 @@ export async function runReplyAgent(
         typing.cleanup();
         return undefined;
       }
-      replyRunState.recordReplyFollowupAdmission(replyOperationRunState, {
-        explicitFollowup,
-        requesterMismatch: questionRequesterMismatch,
-        collaborationBlocked,
-        unavailableSteer:
-          effectiveShouldSteer && (isActive || messageInjectionDisposition === "rejected"),
-        followupRun,
-      });
       const queuedOperationOwner =
         controllerInput.mailbox.owner.active ?? activeReplyOperation ?? providedReplyOperation;
-      if (
-        replyOperationRunState &&
-        queuedOperationOwner &&
-        isReplyOperationCleanupExhausted(queuedOperationOwner)
-      ) {
-        replyOperationRunState.queuedBehindStuckRun = true;
-        markSessionControllerInputQueuedBehindStuckRun(controllerInput);
-      }
+      recordReplyFollowupAdmission(replyOperationRunState, {
+        explicitFollowup,
+        collaborationBlocked,
+        requesterMismatch: questionRequesterMismatch,
+        steeringUnavailableForUser:
+          effectiveShouldSteer &&
+          (isActive || messageInjectionDisposition === "rejected") &&
+          isInboundUserFollowup(followupRun),
+        queuedBehind: queuedOperationOwner,
+        controllerInput,
+      });
       if (queuedOperationOwner) {
         scheduleFollowupDrainAfterReplyOperationClear({
           operation: queuedOperationOwner,

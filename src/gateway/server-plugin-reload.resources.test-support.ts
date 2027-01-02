@@ -11,10 +11,18 @@ import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime
 import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../plugins/plugin-instance.types.js";
 import { waitForPluginRegistryRetirement } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { reportConfigReloadFailure } from "./config-reload-candidates.js";
+import {
+  PluginAdmittedWorkDeferredError,
+  PluginAdmittedWorkTimeoutError,
+  PluginSelfTurnReloadDeferredError,
+  pluginRetryTimeouts,
+} from "./server-plugin-reload-cleanup.js";
 import {
   reloadFailure,
   firstReloaded,
@@ -671,17 +679,57 @@ export function registerPluginRetainedWorkReloadTests(
     const instance = fixture.instance();
     const lease = createFixtureLease(fixture);
     const runInTurn = lease.run(() => AsyncLocalStorage.snapshot());
+    const retryScope = new AbortController();
+    const onIdle = vi.fn();
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     try {
+      const activeCallError = await instance
+        .run(() => fixture.reload())
+        .catch((error: unknown) => error);
+      expect(activeCallError).toBeInstanceOf(PluginRuntimeApplicationError);
+      assert(activeCallError instanceof PluginRuntimeApplicationError);
+      expect(activeCallError.message).toContain("own active call");
+      expect(activeCallError.details.committed).toBe(false);
+      expect(activeCallError.retryAfterDrain).toBe(false);
+      expect(activeCallError.cause).not.toBeInstanceOf(PluginAdmittedWorkDeferredError);
+
       runInTurn(() => instance.wrap(() => "plugin used by this turn")());
       expect(runInTurn(() => instance.hasActiveCall)).toBe(false);
-      await expect(runInTurn(() => fixture.reload())).rejects.toThrow("own active turn");
+      const refusal = await runInTurn(() => fixture.reload()).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(PluginRuntimeApplicationError);
+      assert(refusal instanceof PluginRuntimeApplicationError);
+      expect(refusal.message).toContain("own active turn");
+      expect(refusal.details.committed).toBe(false);
+      expect(refusal.retryAfterDrain).toBe(true);
+      expect(refusal.cause).toBeInstanceOf(PluginSelfTurnReloadDeferredError);
+      expect(refusal.cause).toBeInstanceOf(PluginAdmittedWorkDeferredError);
+      expect(refusal.cause).not.toBeInstanceOf(PluginAdmittedWorkTimeoutError);
+      assert(refusal.cause instanceof PluginAdmittedWorkDeferredError);
+      expect(refusal.cause.instances).toEqual([instance]);
       expect(prepareConfigEffects).not.toHaveBeenCalled();
       expectServing(fixture, instance);
 
+      const retry = reportConfigReloadFailure({
+        error: refusal,
+        candidate: null,
+        retry: undefined,
+        signal: retryScope.signal,
+        onIdle,
+        log,
+      });
+      expect(retry).toBeDefined();
+      expect(pluginRetryTimeouts.get(instance)).toBeUndefined();
+      await Promise.resolve();
+      expect(onIdle).not.toHaveBeenCalled();
+
       await lease[Symbol.asyncDispose]();
+      await vi.waitFor(() => expect(onIdle).toHaveBeenCalledTimes(1));
+      expect(pluginRetryTimeouts.get(instance)).toBeUndefined();
+
       allowEffects = true;
       await expect(runInTurn(() => fixture.reload())).resolves.toMatchObject(firstReloaded);
     } finally {
+      retryScope.abort();
       await lease[Symbol.asyncDispose]();
     }
   });

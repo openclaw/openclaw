@@ -63,6 +63,7 @@ const deliveryByHandoff = new WeakMap<
     successfulToolNames: Set<string>;
     delivered: AttemptDeliveryState;
     precedingReplies: ReplyPayload[];
+    inputProgress: InputProgress;
     sourceInput: ReturnType<typeof readSourceReplyProgress>;
   }
 >();
@@ -214,9 +215,12 @@ function attachCompletedMedia(
   return mergeAttemptToolMediaPayloads({ payloads, ...carry.takeForAnswer() }) ?? payloads;
 }
 
+type InputProgress = { firstInputSeen: boolean };
+
 function currentInputSends(
   state: InputDelivery,
   precedingReplies: ReplyPayload[],
+  inputProgress: InputProgress,
   params: RunEmbeddedAgentParamsWithSessionFile,
   pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>,
   inherited?: AttemptDeliveryState,
@@ -227,6 +231,8 @@ function currentInputSends(
   const inputMedia = splitInputMedia(state);
   let start = 0;
   for (const [i, raw] of previous.entries()) {
+    const beforeFirstInput = !inputProgress.firstInputSeen;
+    inputProgress.firstInputSeen = true;
     const segment = segments[i];
     const end = segment?.textEnd ?? start;
     if (segment?.replyRetained || (!segment && !raw.messagingToolSourceReplyPayloads.length)) {
@@ -269,7 +275,11 @@ function currentInputSends(
     }
     for (const item of completed) {
       const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
-      setReplyPayloadMetadata(reply, { precedingInputAnswer: true, precedingInputSends });
+      setReplyPayloadMetadata(reply, {
+        precedingInputAnswer: true,
+        ...(beforeFirstInput ? { beforeFirstInput: true as const } : {}),
+        precedingInputSends,
+      });
       precedingReplies.push(reply);
     }
   }
@@ -308,6 +318,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   // These unsent answers must survive the cap on confirmed send history.
   // Terminal delivery takes ownership of the whole list.
   const precedingReplies = inherited?.precedingReplies ?? [];
+  const inputProgress = inherited?.inputProgress ?? { firstInputSeen: false };
   let delivered = inherited?.delivered;
   let sourceInput = inherited?.sourceInput;
   const currentInput = () => readSourceReplyProgress(callbacks.replyOperation);
@@ -337,7 +348,13 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       attempt.answerSegments?.length
         ? {
             ...attempt,
-            ...currentInputSends(attempt, precedingReplies, callbacks, pendingToolMedia),
+            ...currentInputSends(
+              attempt,
+              precedingReplies,
+              inputProgress,
+              callbacks,
+              pendingToolMedia,
+            ),
           }
         : attempt,
     );
@@ -347,6 +364,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         successfulToolNames,
         delivered,
         precedingReplies,
+        inputProgress,
         sourceInput,
       });
     }
@@ -478,6 +496,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
           const current = currentInputSends(
             normalized,
             precedingReplies,
+            inputProgress,
             callbacks,
             pendingToolMedia,
             delivered,
@@ -491,7 +510,13 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         }
         delivered = {
           ...delivered,
-          ...currentInputSends(delivered, precedingReplies, callbacks, pendingToolMedia),
+          ...currentInputSends(
+            delivered,
+            precedingReplies,
+            inputProgress,
+            callbacks,
+            pendingToolMedia,
+          ),
           sourceReplyDeliveryState: undefined,
         };
       }

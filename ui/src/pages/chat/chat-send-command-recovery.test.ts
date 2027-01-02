@@ -562,6 +562,8 @@ describe("sending a recalled prompt over a reply draft", () => {
     "/goal clear",
     "/loop status",
     "/loop STATUS",
+    "/loop help",
+    "/loop HeLp",
   ])("sends only %s and keeps the reply and paste on the restored draft", async (command) => {
     const host = await recallAndSend(command, {
       "chat.send": (params: unknown) => ({
@@ -639,6 +641,7 @@ describe("sending a recalled prompt over a reply draft", () => {
     ["/loop", "/loop\n\nBudget notes"],
     ["/loop 10m Review the budget", "/loop 10m Review the budget\n\nBudget notes"],
     ["/loop status of the budget", "/loop status of the budget\n\nBudget notes"],
+    ["/loop help\n  Review the budget", "/loop help\n  Review the budget\n\nBudget notes"],
     ["/loop stop", "/loop stop\n\nBudget notes"],
   ])("sends the paste with a recalled %s command", async (command, expected) => {
     const host = makeChatHost({
