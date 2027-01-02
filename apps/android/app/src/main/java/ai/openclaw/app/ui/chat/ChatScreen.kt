@@ -1109,6 +1109,7 @@ internal fun ChatScreen(
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
     inboundMediaBasePath = inboundMediaBasePath,
     embedScriptsAllowed = embedScriptsAllowed,
+    attachmentExport = rememberChatAttachmentExportUi(viewModel.chatAttachmentExporter, online = healthOk, reconnect = viewModel::refreshGatewayConnection),
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
