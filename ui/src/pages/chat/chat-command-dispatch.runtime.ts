@@ -4,6 +4,7 @@ import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-co
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
+import { normalizeChatAttachment } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -53,6 +54,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { isPastedTextAttachment } from "./pasted-text-card.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -374,6 +376,10 @@ export async function executeQueuedChatCommand(
       setChatError(host, initialAccess.reason);
       return "blocked";
     }
+    if (isChatResetCommand(item.text) === false) {
+      return sendAsChatMessage(resetTarget);
+    }
+    const composerOwner = host.captureComposerRecoveryOwner?.();
     const confirmation = await confirmConversationResetForCurrentSession(host, {
       sessionKey: route,
       ...(outbox.agentId ? { agentId: outbox.agentId } : {}),
@@ -386,13 +392,44 @@ export async function executeQueuedChatCommand(
       return setCommandState("waiting-idle") ? "blocked" : "stop";
     }
     if (confirmation === "cancelled") {
+      if (!isChatCommandTargetCurrent(host, resetTarget)) {
+        return "stop";
+      }
+      const pastedText =
+        item.resetDraftAttachments
+          ?.map(normalizeChatAttachment)
+          .filter(
+            (attachment): attachment is ChatAttachment =>
+              attachment !== null && isPastedTextAttachment(attachment),
+          ) ?? [];
+      const composer = composerOwner ? composerOwner.resolveOwner() : host;
+      if (pastedText.length && !composer) {
+        return "blocked";
+      }
+      if (pastedText.length && composer) {
+        await composer.awaitComposerRestoration?.();
+        if (!ownerIsCurrent() || !isChatCommandTargetCurrent(host, resetTarget)) {
+          return "stop";
+        }
+        if (composerOwner && composerOwner.resolveOwner() !== composer) {
+          return "blocked";
+        }
+      }
       if (!chatOutboxOwner(host).remove(host, item.id)) {
         return "stop";
+      }
+      if (pastedText.length && composer) {
+        composer.chatAttachments = [...composer.chatAttachments, ...pastedText];
+        composer.composerDraftChanged?.();
       }
       return "continue";
     }
     const result = await sendAsChatMessage(resetTarget);
-    if (result === "continue" && isChatResetCommand(item.text)) {
+    if (
+      result === "continue" &&
+      isChatResetCommand(item.localCommandArgs ? `/reset ${item.localCommandArgs}` : "/reset") ===
+        true
+    ) {
       releaseLaterPositions();
     }
     return result;

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
@@ -9,14 +9,19 @@ import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
 } from "./attachment-payload-store.ts";
-import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import {
+  createStagedAttachment,
+  reloadChatDocumentStorage,
+} from "./chat-delivery-attachments.test-support.ts";
 import {
   createBrowserAnnotationAttachment,
   findChatSendPayload,
   makeChatHost,
   makeRequestMock,
 } from "./chat-host.test-support.ts";
-import { row } from "./chat-outbox-recovery.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { idleChatHistory, row } from "./chat-outbox-recovery.test-support.ts";
+import { updateQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
@@ -189,15 +194,20 @@ const registeredPasteCard = (text: string) =>
     file: new File([text], "pasted-text-2.txt", { type: "text/plain" }),
   });
 
-it.each(["/clear", "/reset"])(
-  "keeps a pasted-text card staged when %s is cancelled",
-  async (command) => {
-    const notes = "Meeting notes.\n".repeat(80);
+it.each([
+  { command: "/clear", pasteOnly: false },
+  { command: "/reset", pasteOnly: false },
+  { command: "/reset \r:soft Review this", pasteOnly: true },
+  { command: "/reset soft\0", pasteOnly: true },
+])(
+  "keeps a pasted-text card when $command is cancelled (paste-only: $pasteOnly)",
+  async ({ command, pasteOnly }) => {
+    const notes = `${pasteOnly ? `${command}\n\n` : ""}${"Meeting notes.\n".repeat(80)}`;
     const card = registeredPasteCard(notes);
     const confirmConversationReset = vi.fn(async () => false);
     const host = makeChatHost({
       requestHandlers: {},
-      chatMessage: command,
+      chatMessage: pasteOnly ? "" : command,
       chatAttachments: [card],
       confirmConversationReset,
     });
@@ -213,11 +223,152 @@ it.each(["/clear", "/reset"])(
   },
 );
 
+it("delivers the reset paste without consuming a newer draft", async () => {
+  const text = "/reset \r:soft Review this\n\n" + "Meeting notes.\n".repeat(80);
+  const card = registeredPasteCard(text);
+  const file = createStagedAttachment("reset-sibling");
+  const newerCard = pasteCard("Next note.\n".repeat(80));
+  const delivery = createDeferred<{ status: string }>();
+  const send = vi.fn(() => delivery.promise);
+  const confirmConversationReset = vi.fn(async () => true);
+  const host = makeChatHost({
+    chatMessage: "",
+    chatAttachments: [card, file],
+    confirmConversationReset,
+    requestHandlers: { "chat.send": send, "chat.history": idleChatHistory() },
+  });
+  const submission = handleSendChat(host);
+  try {
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(confirmConversationReset).toHaveBeenCalledOnce();
+    expect(findChatSendPayload(host).message).toBe(
+      "/reset soft Review this\n\n" + "Meeting notes.\n".repeat(80).trimEnd(),
+    );
+    expect(host.chatAttachments.map(({ id }) => id)).toEqual([file.id]);
+    host.chatMessage = "Next draft";
+    host.chatAttachments = [...host.chatAttachments, newerCard];
+  } finally {
+    delivery.resolve({ status: "started" });
+    await submission;
+  }
+  expect(host.chatMessage).toBe("Next draft");
+  expect(host.chatAttachments.map(({ id }) => id)).toEqual([file.id, newerCard.id]);
+  expect(getChatAttachmentDataUrl(card)).toBeNull();
+  expect(getChatAttachmentDataUrl(file)).not.toBeNull();
+  expect(getChatAttachmentDataUrl(newerCard)).toBe(newerCard.dataUrl);
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+});
+
+it("keeps a pending reset paste out of a later submission", async () => {
+  const text = "/reset \r:soft Review this\n\n" + "Keep this with its reset.\n".repeat(60);
+  const host = makeChatHost({
+    chatMessage: "",
+    chatAttachments: [registeredPasteCard(text)],
+    chatRunId: "prior-run",
+    confirmConversationReset: async () => false,
+    requestHandlers: {
+      "chat.send": { status: "ok" },
+      "chat.history": idleChatHistory(),
+      "sessions.list": sessionListFixture([], 0),
+    },
+  });
+  await handleSendChat(host);
+  const stored = listStoredChatOutboxes(host)[0]?.queue[0];
+  expect(stored).toMatchObject({ text: text.trimEnd(), localCommandName: "reset" });
+  expect(stored?.attachments ?? []).toEqual([]);
+  expect(stored?.attachmentPayload).toBeUndefined();
+  host.chatMessage = "Next draft";
+  await handleSendChat(host);
+  host.chatRunId = null;
+  await resumeStoredChatOutboxes(host);
+  await vi.waitFor(() => expect(host.chatQueue).toEqual([]));
+  expect(findChatSendPayload(host).message).toBe("Next draft");
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+  expect(host.chatAttachments).toHaveLength(1);
+  expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(
+    "data:text/plain;base64," + Buffer.from(text).toString("base64"),
+  );
+});
+
+it.each(["confirm", "cancel", "cancel during restore"] as const)(
+  "settles a restored reset without duplicating its paste (%s)",
+  async (order) => {
+    const text = "/reset \r:soft Review this\n\n" + "Keep this with its reset.\n".repeat(60);
+    const source = makeChatHost({
+      chatMessage: "",
+      chatAttachments: [registeredPasteCard(text)],
+      chatRunId: "prior-run",
+      requestHandlers: {},
+    });
+    await handleSendChat(source);
+    expect(source.chatAttachments).toEqual([]);
+    updateQueuedMessage(source, source.chatQueue[0]!.id, (item) => ({
+      ...item,
+      resetDraftAttachments: [
+        ...(item.resetDraftAttachments ?? []),
+        null,
+        { id: "incomplete-recovery-card" },
+      ],
+    }));
+    reloadChatDocumentStorage(source.chatAttachments);
+    const restoring = createDeferred();
+    const cancelled = order === "cancel" || order === "cancel during restore";
+    const host = Object.assign(
+      makeChatHost({
+        chatMessage: "",
+        chatAttachments: [],
+        confirmConversationReset: vi.fn(async () => !cancelled),
+        requestHandlers: {
+          "chat.send": { status: "ok" },
+          "chat.history": idleChatHistory(),
+          "sessions.list": sessionListFixture([], 0),
+        },
+      }),
+      { awaitComposerRestoration: () => restoring.promise },
+    );
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const draining = resumeStoredChatOutboxes(host);
+    try {
+      if (order === "cancel during restore") {
+        await vi.waitFor(() => expect(host.confirmConversationReset).toHaveBeenCalledOnce());
+        expect(host.chatQueue).toHaveLength(1);
+        host.chatMessage = "Saved draft";
+        host.chatAttachments = [pasteCard("Separate saved note")];
+      }
+    } finally {
+      restoring.resolve();
+      await draining;
+    }
+    await vi.waitFor(() => expect(host.chatQueue).toEqual([]));
+    if (cancelled) {
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+      expect(host.chatAttachments).toHaveLength(order === "cancel during restore" ? 2 : 1);
+      if (order === "cancel during restore") {
+        expect(host.chatMessage).toBe("Saved draft");
+        expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(
+          pasteCard("Separate saved note").dataUrl,
+        );
+      }
+      expect(getChatAttachmentDataUrl(host.chatAttachments.at(-1)!)).toBe(
+        "data:text/plain;base64," + Buffer.from(text).toString("base64"),
+      );
+      return;
+    }
+    expect(findChatSendPayload(host).message).toBe(
+      "/reset soft Review this\n\n" + "Keep this with its reset.\n".repeat(60).trimEnd(),
+    );
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+    expect(host.chatAttachments).toEqual([]);
+  },
+);
+
 it("sends a pasted-text card as the /reset soft message", async () => {
   const pasted = "Carry this note.\n".repeat(80);
+  const confirmConversationReset = vi.fn(async () => false);
   const host = makeChatHost({
     chatMessage: "/reset soft",
     chatAttachments: [registeredPasteCard(pasted)],
+    confirmConversationReset,
     requestHandlers: { "chat.send": { status: "started" } },
   });
 
@@ -226,6 +377,7 @@ it("sends a pasted-text card as the /reset soft message", async () => {
   await vi.waitFor(() =>
     expect(findChatSendPayload(host).message).toBe(`/reset soft\n\n${pasted.trimEnd()}`),
   );
+  expect(confirmConversationReset).not.toHaveBeenCalled();
   expect(host.chatAttachments).toEqual([]);
 });
 

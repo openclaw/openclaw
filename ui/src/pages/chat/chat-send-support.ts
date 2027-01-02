@@ -80,12 +80,15 @@ export function formatChatQueueAdmissionError(
   return editing ? t("chat.queue.editStorageFailed") : chatOfflineQueueStorageError();
 }
 
-export function isChatResetCommand(text: string) {
-  const parsed = parseSlashCommand(text);
-  return (
-    parsed?.command.key === "new" ||
-    (parsed?.command.key === "reset" && !/^soft(?:\s|$)/i.test(parsed.args))
-  );
+export function isChatResetCommand(text: string): boolean | null {
+  const normalized = text
+    .replace(/[^\P{Cc}\P{ASCII}\t\n\r]/gu, "")
+    .replace(/\r\n?/g, "\n")
+    .trim();
+  const command = parseSlashCommand(normalized)?.command.key;
+  return !text.includes("\0") && (command === "new" || command === "reset")
+    ? !/^\/reset[^\S\n]*:?\s*soft(?:\s|$)/i.test(normalized)
+    : null;
 }
 
 export function acceptsChatAmbientContext(

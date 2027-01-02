@@ -57,6 +57,7 @@ export type ChatHost = ToolStreamHost &
     onChatSendDispatched?: (client: NonNullable<ChatHost["client"]>, runId: string) => void;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    awaitComposerRestoration?: () => Promise<void>;
     autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;

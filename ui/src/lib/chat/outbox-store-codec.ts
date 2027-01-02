@@ -120,7 +120,7 @@ export function hasValidQueuedRoutingSessionKey(
   );
 }
 
-function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
+export function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   if (!isRecord(entry)) {
     return null;
   }
@@ -295,6 +295,9 @@ export function normalizeStoredQueueItem(
   }
   if (attachments.length) {
     item.attachments = attachments;
+  }
+  if (Array.isArray(entry.resetDraftAttachments)) {
+    item.resetDraftAttachments = entry.resetDraftAttachments;
   }
   if (typeof entry.refreshSessions === "boolean") {
     item.refreshSessions = entry.refreshSessions;

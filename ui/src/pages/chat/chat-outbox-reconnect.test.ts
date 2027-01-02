@@ -724,13 +724,14 @@ it("keeps a rejected offline message ahead of the later ones until it is retried
 });
 
 it.each([
-  { command: "/reset", confirmed: true },
-  { command: "/reset", confirmed: false },
-  { command: "/clear", confirmed: true },
-  { command: "/clear", confirmed: false },
+  { command: "/reset", confirmed: true, releasePosition: true },
+  { command: "/reset", confirmed: false, releasePosition: false },
+  { command: "/clear", confirmed: true, releasePosition: true },
+  { command: "/clear", confirmed: false, releasePosition: false },
+  { command: "/reset \r:soft Review this", confirmed: true, releasePosition: false },
 ])(
-  "drops the old position behind an own $command only once it succeeded: $confirmed",
-  async ({ command, confirmed }) => {
+  "settles the old position behind an own $command after confirmation: $confirmed",
+  async ({ command, confirmed, releasePosition }) => {
     const queue = await saveOffline("anchor", command, "After");
     expect(queue.at(-1)).toMatchObject({ text: "After", expectedLeafEntryId: "anchor" });
     const send = vi.fn(ack("ok"));
@@ -743,7 +744,10 @@ it.each([
     await waitForFast(() => expect(host.chatQueue).toEqual([]));
     const sent = requireRecord(send.mock.lastCall?.[0], "message behind the command");
     expect(sent.message).toBe("After");
-    expect(sent.expectedLeafEntryId === "anchor").toBe(!confirmed);
+    expect(sent.expectedLeafEntryId === "anchor").toBe(!releasePosition);
+    if (command.includes("\r")) {
+      expect(send.mock.calls[0]?.[0]).toMatchObject({ message: "/reset soft Review this" });
+    }
   },
 );
 

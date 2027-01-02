@@ -3,6 +3,7 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { projectAgentToolActivity } from "../../../../src/infra/agent-activity-events.js";
+import { CHAT_RESET_MODE_CASES } from "../../../../test/fixtures/chat-reset-modes.ts";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type {
@@ -111,6 +112,7 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { beginChatSending, resetChatSending } from "./chat-send-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { isChatResetCommand } from "./chat-send-support.ts";
 import { switchChatSetting } from "./chat-session.ts";
 import { getPendingChatPickerPatch, patchChatSessionSettings } from "./chat-settings-patches.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -2430,6 +2432,45 @@ describe("handleSendChat", () => {
       }
     },
   );
+
+  it("matches reset modes after input cleanup", () => {
+    for (const [input, hardReset] of CHAT_RESET_MODE_CASES) {
+      expect(isChatResetCommand(input) === true, JSON.stringify(input)).toBe(hardReset);
+    }
+  });
+
+  it.each([
+    { name: "soft", text: "/reset soft Keep this note", confirms: false },
+    { name: "hard after input cleanup", text: "/reset soft\fReview this", confirms: true },
+    { name: "hard after newline cleanup", text: "/reset \r:soft Review this", confirms: true },
+    { name: "invalid reset input", text: "/reset soft\0", confirms: true },
+  ])("preserves reset mode after queue reload ($name)", async ({ text, confirms }) => {
+    const first = makeChatHost({
+      chatQueue: [createQueuedLocalCommand("reset-after-reload", text)],
+      requestHandlers: {},
+    });
+    admitHostQueueItems(first);
+    reloadChatDocumentStorage([]);
+    const confirmConversationReset = vi.fn(async () => false);
+    const restored = makeChatHost({
+      confirmConversationReset,
+      requestHandlers: {
+        "chat.history": () => idleChatHistory(),
+        "chat.send": { status: "started" },
+      },
+    });
+
+    await resumeStoredChatOutboxes(restored);
+
+    expect(confirmConversationReset).toHaveBeenCalledTimes(confirms ? 1 : 0);
+    expect(requestCalls(restored.request, "chat.send")).toHaveLength(confirms ? 0 : 1);
+    if (!confirms) {
+      expect(findRequestPayload(restored.request, "chat.send", "restored reset")).toMatchObject({
+        message: text,
+      });
+    }
+    expect(listStoredChatOutboxes(restored)).toEqual([]);
+  });
 
   it("does not apply a queued reset acknowledgement from a replaced Gateway", async () => {
     const ack = createDeferred<{ runId: string; status: "ok" }>();

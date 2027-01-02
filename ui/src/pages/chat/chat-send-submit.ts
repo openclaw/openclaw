@@ -233,7 +233,7 @@ async function submitChat(
     (localSlashCommandKeepsDraftInput(rawParsedCommand.command.key) ||
       rawParsedCommand.command.key === "models" ||
       (rawParsedCommand.command.key === "model" && rawParsedCommand.args === "") ||
-      (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
+      (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage) === true));
   const draftCommand =
     !keepsDraftInput && !widgetPrompt && !forwardsInlineHelp ? rawParsedCommand : null;
   const draftPolicy =
@@ -579,17 +579,21 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
+          const resetMode = isChatResetCommand(message);
           const { previousRecall } = clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
-            isChatResetCommand(message),
+            resetMode === true,
             { args: parsed.args, name: key },
             resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser) ??
               undefined,
           );
           if (!queued) {
             return;
+          }
+          if (fromComposer && key === "reset" && resetMode !== false && draft.pastedText) {
+            queued.resetDraftAttachments = draft.pastedText;
           }
           queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);
@@ -856,7 +860,7 @@ async function submitChat(
               : clip,
           )
         : attachments,
-      refreshSessions: Boolean(intent) || isChatResetCommand(message),
+      refreshSessions: Boolean(intent) || isChatResetCommand(message) === true,
       sendAttempts: 0,
       sendRunId,
       ...(refreshTarget?.history.sessionId ? { sessionId: refreshTarget.history.sessionId } : {}),
