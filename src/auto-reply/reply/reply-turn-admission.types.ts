@@ -82,6 +82,7 @@ type FollowupSessionOwner = {
 
 export type AdmittedFollowupTurn = {
   readonly runId: string;
+  queuedToolProgress?: ReturnType<NonNullable<InternalGetReplyOptions["createQueuedToolProgress"]>>;
   queued: InternalFollowupRun;
   operation: ReplyOperation;
   config: OpenClawConfig;

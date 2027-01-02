@@ -48,6 +48,7 @@ import {
   retainAutomationReasoningWithFinal,
 } from "./automation-reply-payloads.js";
 import { deliverBlockReply } from "./block-reply-delivery.js";
+import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import {
   createFollowupPayloadPreparer,
   resolveFollowupPayloadContext,
@@ -627,6 +628,8 @@ export async function deliverFollowupDecision(params: {
   let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
   const adoptQueuedProgressDraft = defaults.opts?.adoptQueuedFollowupProgressDraft;
   for (let payload of payloads) {
+    let releaseToolProgressSlot: ((finalDelivered: boolean) => void) | undefined;
+    using _ = { [Symbol.dispose]: () => releaseToolProgressSlot?.(false) };
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
       originatingChannel,
@@ -662,12 +665,29 @@ export async function deliverFollowupDecision(params: {
         logVerbose("followup queue: origin reply suppressed by source policy");
         continue;
       }
+      const toolProgress =
+        kind === "tool" &&
+        payload.channelData?.openclawToolProgressId &&
+        payload.channelData?.openclawToolActivity &&
+        !requiresDurableToolResultDelivery(payload)
+          ? turn.queuedToolProgress
+          : undefined;
+      if (toolProgress) {
+        releaseToolProgressSlot = await toolProgress.acquireSourceReplySendSlot(
+          turn.operation.abortSignal,
+        );
+      }
+      const grouped = await toolProgress?.render(payload);
+      if (grouped === "suppressed" || (!grouped && toolProgress?.isFinalDelivered())) {
+        continue;
+      }
       const progressContinuation =
         kind === "final" ? getReplyPayloadMetadata(payload)?.progressContinuation : undefined;
       if (
-        progressContinuation &&
-        adoptQueuedProgressDraft &&
-        (await adoptQueuedProgressDraft(payload, progressContinuation.adopt))
+        grouped === "delivered" ||
+        (progressContinuation &&
+          adoptQueuedProgressDraft &&
+          (await adoptQueuedProgressDraft(payload, progressContinuation.adopt)))
       ) {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);

@@ -169,6 +169,13 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
             ctx,
             {
               ...replyOptions,
+              acquireSourceReplySendSlot: state.acquireSourceReplySendSlot,
+              ...(replyOptions?.groupedToolProgress === true
+                ? { groupedToolProgress: state.harnessGroupedToolProgress === true }
+                : {}),
+              createQueuedToolProgress: shouldRouteToOriginating
+                ? undefined
+                : replyOptions?.createQueuedToolProgress,
               ...observeAgentRunStart(replyOptions, () => {
                 if (
                   !explicitFollowupStartNotice &&

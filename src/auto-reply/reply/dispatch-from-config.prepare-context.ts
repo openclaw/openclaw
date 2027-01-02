@@ -184,7 +184,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     }),
     "empty",
   );
-  const { configuredVisibleReplies, harnessDefaultVisibleReplies } =
+  const { configuredVisibleReplies, harnessDefaultVisibleReplies, harnessGroupedToolProgress } =
     await resolveVisibleRepliesPolicy({
       cfg,
       chatType,
@@ -194,6 +194,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       sessionKey: acpDispatchSessionKey,
       sessionStore: sessionStoreEntry.store,
       turnModelOverride: params.replyOptions?.modelOverride,
+      includeGroupedToolProgress: params.replyOptions?.groupedToolProgress === true,
     });
   const effectiveVisibleReplies = configuredVisibleReplies ?? harnessDefaultVisibleReplies;
   const prefersMessageToolDelivery =
@@ -511,6 +512,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     };
   }
   const nextState = Object.assign(state, {
+    harnessGroupedToolProgress: harnessGroupedToolProgress === true,
     sendBindingNotice,
     pluginOwnedBinding,
     pluginBindingSessionKey,

@@ -300,6 +300,55 @@ async function withLocalSource(
   );
 }
 
+it("does not take the turn's progress slot for a send to another conversation", async () => {
+  await withLocalSource("message_tool_only", async ({ tool }) => {
+    const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
+    operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+    let acquires = 0;
+    operation.acquireSourceReplySendSlot = async () => {
+      acquires += 1;
+      return () => {};
+    };
+    try {
+      await tool.execute("other", {
+        action: "send",
+        message: "Elsewhere.",
+        target: "99999",
+        final: true,
+      });
+      expect(acquires).toBe(0);
+      await tool.execute("current", { action: "send", message: "Here.", final: true });
+      expect(acquires).toBe(1);
+    } finally {
+      operation.complete();
+    }
+  });
+});
+
+it("holds a turn's progress slot through acceptance and releases it on failed final sends", async () => {
+  await withLocalSource("message_tool_only", async ({ tool, handleAction }) => {
+    const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
+    operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+    const released: boolean[] = [];
+    operation.acquireSourceReplySendSlot = async () => (accepted) => {
+      expect(accepted).toBe(operation.sourceReplyDelivered);
+      released.push(accepted);
+    };
+    try {
+      await tool.execute("progress", { action: "send", message: "Working.", final: false });
+      expect(released).toEqual([]);
+      handleAction.mockRejectedValueOnce(new Error("test send rejected"));
+      await expect(
+        tool.execute("failed", { action: "send", message: "No receipt.", final: true }),
+      ).rejects.toThrow("test send rejected");
+      await tool.execute("final", { action: "send", message: "Done.", final: true });
+      expect(released).toEqual([false, true]);
+    } finally {
+      operation.complete();
+    }
+  });
+});
+
 it.each(["automatic", "message_tool_only"] as const)(
   "persists and captures a local final source answer once in %s mode",
   async (mode) => {

@@ -53,6 +53,7 @@ import {
   sendReplyWithTranscriptMirror,
   transcriptMirrorForDeliveredPayload,
 } from "./dispatch-from-config.transcript.js";
+import type { LedgerQueuedSend } from "./dispatch-from-config.turn-ledger.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply.js";
 import {
   resolveRoutedReplyDeliveryOutcome,
@@ -137,8 +138,16 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     isDispatchFinalReplySessionWriterAuthorized(payload, sessionKey);
   const shouldSuppressLateTextOnlyToolProgress = (payload: ReplyPayload) =>
     finalReplyDeliveryStarted && !requiresDurableToolResultDelivery(payload);
+  const groupedSourceProgress =
+    replyOptions?.groupedToolProgress === true &&
+    state.harnessGroupedToolProgress === true &&
+    !shouldRouteToOriginating &&
+    state.sourceReplyDeliveryMode === "message_tool_only";
+  let lastCommentaryDelivery: LedgerQueuedSend | undefined;
   const { flushPendingCommentaryProgress, noteCommentaryProgress } =
     createDispatchCommentaryProgress({
+      serialize: groupedSourceProgress,
+      usePlainCommentary: () => groupedSourceProgress,
       shouldSendToolSummaries: shouldSendToolSummariesAsync,
       shouldSuppressDelivery: shouldSuppressProgressDelivery,
       isAborted: () => state.isDispatchOperationAborted(),
@@ -148,9 +157,28 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         ? sendPayloadAsync
         : (payload) => {
             markInboundDedupeReplayUnsafe();
-            turnLedger.sendQueued("tool", payload);
+            const delivery = turnLedger.sendQueued(
+              "tool",
+              groupedSourceProgress ? { ...payload, isCommentary: true } : payload,
+            );
+            if (groupedSourceProgress && delivery.queued) {
+              lastCommentaryDelivery = delivery;
+            }
           },
     });
+  const acquireSlot = replyOptions?.acquireSourceReplySendSlot;
+  const acquireSourceReplySendSlot =
+    groupedSourceProgress && acquireSlot
+      ? async (signal?: AbortSignal) => {
+          await runWithDispatchAbortSignal(signal, async () => {
+            await flushPendingCommentaryProgress();
+            if (lastCommentaryDelivery) {
+              await (lastCommentaryDelivery.outcome ?? dispatcher.waitForIdle());
+            }
+          });
+          return acquireSlot(signal);
+        }
+      : acquireSlot;
   const shouldSuppressMessageToolOnlyTextErrorProgress = async (payload: ReplyPayload) => {
     if (
       state.sourceReplyDeliveryMode !== "message_tool_only" ||
@@ -682,6 +710,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     shouldDeliverVerboseProgressDespiteSourceSuppression,
     shouldDeliverForcedToolProgressDespiteSourceSuppression,
     shouldSuppressLateTextOnlyToolProgress,
+    groupedSourceProgress,
+    acquireSourceReplySendSlot,
     flushPendingCommentaryProgress,
     noteCommentaryProgress,
     shouldSuppressMessageToolOnlyTextErrorProgress,

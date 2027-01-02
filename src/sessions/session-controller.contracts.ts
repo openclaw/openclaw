@@ -14,6 +14,7 @@ import type { FollowupRunPayload } from "../auto-reply/reply/queue/followup-run-
 import type { QueueSettings } from "../auto-reply/reply/queue/queue-settings.types.js";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type { ReplyOperationStaleReason } from "../auto-reply/reply/reply-run-finalization-lease.js";
+import type { AcquireSourceReplySendSlot } from "../auto-reply/source-reply-delivery-mode.types.js";
 import type { SessionEntryTargetPatchScope } from "../config/sessions/session-accessor.types.js";
 import type { SessionActor } from "../config/sessions/session-actor-contract.js";
 import type { SessionAdmissionDatabaseClaim } from "../config/sessions/session-admission-claim.types.js";
@@ -185,6 +186,7 @@ export type ReplyOperation = {
   markGlobalLaneWaitEnded(): void;
   markTerminalRecovery(): void;
   markSteeredInputAccepted(params: { inboundAudio: boolean }): void;
+  acquireSourceReplySendSlot?: AcquireSourceReplySendSlot;
   markSourceReplyDelivered(): void;
   onSourceReplyDelivered(listener: () => void): () => void;
   /** @deprecated Use bindToolAuthoritySnapshotAsync. Removal is pending until published plugins have migrated. */

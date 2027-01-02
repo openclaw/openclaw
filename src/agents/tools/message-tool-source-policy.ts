@@ -123,6 +123,24 @@ export function enforceSourceReplyOnlyMessageAction(params: {
   }
   enforceSourceReplyOnlyTextDirectives(params.args);
 
+  const violation = resolveSourceReplyTargetViolation(params);
+  if (violation) {
+    throw sourceReplyPolicyError(violation);
+  }
+}
+
+type SourceReplyTargetContext = {
+  args: Record<string, unknown>;
+  currentChannelProvider?: string;
+  currentChannelId?: string;
+  currentMessagingTarget?: string;
+  currentThreadTs?: string;
+  currentMessageId?: string | number;
+  currentAccountId?: string;
+  trustedTurnContext?: AgentRuntimeMessageActionContext;
+};
+
+function resolveSourceReplyTargetViolation(params: SourceReplyTargetContext): string | null {
   const sourceContext = params.trustedTurnContext?.toolContext ?? params;
   const sourceChannel = normalizeMessageChannel(sourceContext.currentChannelProvider);
   const sourceTargets = uniqueValues(
@@ -131,14 +149,12 @@ export function enforceSourceReplyOnlyMessageAction(params: {
       .filter((target): target is string => Boolean(target)),
   );
   if (!sourceChannel || sourceTargets.length === 0) {
-    throw sourceReplyPolicyError(
-      "Completion source replies require an authoritative current conversation.",
-    );
+    return "Completion source replies require an authoritative current conversation.";
   }
 
   const requestedChannel = readToolStringParam(params.args, "channel");
   if (requestedChannel && normalizeMessageChannel(requestedChannel) !== sourceChannel) {
-    throw sourceReplyPolicyError("Completion source replies cannot target another channel.");
+    return "Completion source replies cannot target another channel.";
   }
 
   const requestedAccountId = readToolStringParam(params.args, "accountId");
@@ -149,13 +165,13 @@ export function enforceSourceReplyOnlyMessageAction(params: {
     requestedAccountId &&
     normalizeOptionalAccountId(requestedAccountId) !== normalizeOptionalAccountId(sourceAccountId)
   ) {
-    throw sourceReplyPolicyError("Completion source replies cannot use another channel account.");
+    return "Completion source replies cannot use another channel account.";
   }
 
   const sourceThreadId = normalizeOptionalString(sourceContext.currentThreadTs);
   const requestedThreadId = normalizeOptionalStringifiedId(params.args.threadId);
   if (requestedThreadId && requestedThreadId !== sourceThreadId) {
-    throw sourceReplyPolicyError("Completion source replies cannot target another thread.");
+    return "Completion source replies cannot target another thread.";
   }
 
   const requestedReplyTo = readToolStringParam(params.args, "replyTo");
@@ -165,9 +181,7 @@ export function enforceSourceReplyOnlyMessageAction(params: {
     requestedReplyTo !== sourceMessageId &&
     requestedReplyTo !== sourceThreadId
   ) {
-    throw sourceReplyPolicyError(
-      "Completion source replies cannot reply outside the current thread.",
-    );
+    return "Completion source replies cannot reply outside the current thread.";
   }
 
   const explicitTargets = uniqueValues(
@@ -194,9 +208,22 @@ export function enforceSourceReplyOnlyMessageAction(params: {
         ),
       )
     ) {
-      throw sourceReplyPolicyError(
-        "Completion source replies cannot target another conversation or thread.",
-      );
+      return "Completion source replies cannot target another conversation or thread.";
     }
   }
+  return null;
+}
+
+export function messageSendTargetsCurrentSource(params: {
+  action: string;
+  args: Record<string, unknown>;
+  currentChannelProvider?: string;
+  currentChannelId?: string;
+  currentMessagingTarget?: string;
+  currentThreadTs?: string;
+  currentMessageId?: string | number;
+  currentAccountId?: string;
+  trustedTurnContext?: AgentRuntimeMessageActionContext;
+}): boolean {
+  return params.action === "send" && resolveSourceReplyTargetViolation(params) === null;
 }

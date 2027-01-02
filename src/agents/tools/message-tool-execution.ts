@@ -90,6 +90,7 @@ import {
   enforceSourceReplyOnlyMessageAction,
   enforceSourceReplyOnlyTextDirectives,
   enforceTrustedTurnExplicitAccount,
+  messageSendTargetsCurrentSource,
   resolveSourceReplySinkDeliveryMode,
 } from "./message-tool-source-policy.js";
 import { buildMessageToolThreadingContext } from "./message-tool-threading-context.js";
@@ -597,6 +598,23 @@ function* createMessageToolSteps(
       const hasExactSourceTurn =
         action === "send" &&
         normalizeOptionalString(trustedTurnContext?.toolContext?.currentSourceTurnId) !== undefined;
+      const sendsToCurrentSource =
+        action === "send" &&
+        messageSendTargetsCurrentSource({
+          action,
+          args: params,
+          currentChannelProvider: effectiveCurrentChannel.currentChannelProvider,
+          currentChannelId: effectiveCurrentChannel.currentChannelId,
+          currentMessagingTarget: effectiveCurrentChannel.currentMessagingTarget,
+          currentThreadTs,
+          currentMessageId: options?.currentMessageId,
+          currentAccountId: agentAccountId,
+          trustedTurnContext,
+        });
+      const release =
+        sendsToCurrentSource && sourceReplyFinal !== false
+          ? await sourceReplyOperation?.acquireSourceReplySendSlot?.(signal)
+          : undefined;
       return await withChannelReadAuthority(
         action === "download-file" || scheduledRead || assertDashboardReadCurrent
           ? assertActionCurrent
@@ -894,7 +912,7 @@ function* createMessageToolSteps(
           );
         },
         signal,
-      );
+      ).finally(() => release?.(sourceReplyOperation?.sourceReplyDelivered === true));
     },
   };
   return bindAgentToolAvailability(tool, {

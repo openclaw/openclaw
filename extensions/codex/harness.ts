@@ -265,6 +265,7 @@ export function createCodexAppServerAgentHarness(
     conversationToolPolicyNativeTools: CODEX_NATIVE_TOOL_REQUIREMENTS,
     deliveryDefaults: {
       visibleReplies: "message_tool",
+      groupedToolProgress: true,
     },
     authBootstrap: "harness",
     resolveScheduledAuthProfileId: async (authority) => {

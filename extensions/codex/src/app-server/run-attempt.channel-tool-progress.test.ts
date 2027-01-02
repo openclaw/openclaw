@@ -60,6 +60,56 @@ describe("Codex channel tool progress", () => {
     await run;
   });
 
+  it("publishes one start and one outcome for a completed Matrix native tool even without a start notification", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const harness = createStartedThreadHarness();
+    const params = createTestParams();
+    const onToolResult = vi.fn<NonNullable<typeof params.onToolResult>>();
+    const onAgentEvent = vi.fn<NonNullable<typeof params.onAgentEvent>>();
+    Object.assign(params, {
+      onAgentEvent,
+      messageChannel: "matrix",
+      sourceReplyDeliveryMode: "message_tool_only",
+      verboseLevel: "on",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.notify(
+      itemNotification("item/completed", {
+        type: "commandExecution",
+        id: "late-start",
+        command: "true",
+        cwd: params.workspaceDir,
+        status: "completed",
+        exitCode: 0,
+        aggregatedOutput: "",
+      }),
+    );
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    const preparedItems = onAgentEvent.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.stream === "item" && event.data.toolCallId === "late-start");
+    expect(preparedItems).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          itemId: "tool:late-start",
+          phase: "end",
+          suppressChannelProgress: true,
+        }),
+      }),
+    );
+    expect(preparedItems.every((event) => event.data.suppressChannelProgress === true)).toBe(true);
+    expect(onToolResult.mock.calls.map(([p]) => p.channelData)).toEqual(
+      ["running", "done"].map((outcome) => ({
+        openclawToolProgressId: "tool:late-start",
+        openclawToolActivity: { name: "bash", outcome },
+      })),
+    );
+  });
+
   it.each<[string, JsonObject?, JsonObject?]>([
     [
       "bash",

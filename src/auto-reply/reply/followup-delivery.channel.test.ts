@@ -321,6 +321,63 @@ describe("follow-up delivery channel boundary", () => {
     expect(onBlockReply).toHaveBeenCalledTimes(routable ? 0 : 1);
   });
 
+  it("offers queued tool summaries only after origin routing and preserves ordinary delivery", async () => {
+    const turn = createTurn();
+    let finalDelivered = false;
+    const release = vi.fn();
+    const render = vi
+      .fn()
+      .mockResolvedValueOnce("delivered")
+      .mockResolvedValueOnce("suppressed")
+      .mockResolvedValueOnce(undefined);
+    turn.queuedToolProgress = {
+      render,
+      acquireSourceReplySendSlot: async () => release,
+      close: vi.fn(),
+      isFinalDelivered: () => finalDelivered,
+    };
+    const summary = {
+      text: "Bash",
+      channelData: {
+        openclawToolProgressId: "tool:1",
+        openclawToolActivity: { name: "Bash", outcome: "running" },
+      },
+    };
+    const diagnostic = {
+      text: "Bash: full diagnostic",
+      channelData: { openclawToolProgressId: "tool:1" },
+    };
+    const media = { mediaUrl: "https://example.org/file.png" };
+    const prompt = { text: "Approve?", channelData: { execApproval: { id: "ask" } } };
+    const observed = vi.fn();
+    const options = { kind: "tool" as const, onObservedReplyDelivery: observed };
+    turn.queued.deliveryCorrelations = [{ begin() {}, shouldSuppressReply: () => true }];
+    await sendToOrigin(turn, [summary], options);
+    expect(render).not.toHaveBeenCalled();
+    turn.queued.deliveryCorrelations = [];
+    await sendToOrigin(turn, [summary, summary], options);
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(observed).toHaveBeenCalledExactlyOnceWith(false);
+    expect(channelState.deliver).not.toHaveBeenCalled();
+    channelState.outcomes = ["delivered", "delivered", "delivered", "delivered", "delivered"];
+    await sendToOrigin(turn, [{ text: "Checking." }, summary, media, prompt], options);
+    await sendToOrigin(turn, [{ text: "Answer." }]);
+    expect(render).toHaveBeenCalledTimes(3);
+    expect(channelState.deliver).toHaveBeenCalledTimes(5);
+    finalDelivered = true;
+    render.mockResolvedValueOnce("delivered").mockResolvedValueOnce(undefined);
+    await sendToOrigin(turn, [summary, summary], options);
+    expect(render).toHaveBeenCalledTimes(5);
+    expect(channelState.deliver).toHaveBeenCalledTimes(5);
+    await sendToOrigin(turn, [diagnostic], options);
+    expect(render).toHaveBeenCalledTimes(5);
+    expect(channelState.deliver).toHaveBeenCalledTimes(6);
+    render.mockRejectedValueOnce(new Error("Edit failed"));
+    await expect(sendToOrigin(turn, [summary], options)).rejects.toThrow("Edit failed");
+    expect(release).toHaveBeenCalledTimes(6);
+    expect(release).toHaveBeenLastCalledWith(false);
+  });
+
   it("offers the progress draft for finals only", async () => {
     const adoptQueuedFollowupProgressDraft = vi.fn(async () => true);
     const block = setReplyPayloadMetadata(

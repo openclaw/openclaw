@@ -9,14 +9,21 @@ import type {
 } from "openclaw/plugin-sdk/reply-runtime";
 import type { CoreConfig, MatrixConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
 import type { MatrixClient } from "../sdk.js";
+import { onMatrixMessageBoundary } from "../tool-progress-boundary.js";
 import { formatMatrixToolProgressMarkdownCode } from "./handler-helpers.js";
-import { loadMatrixDraftStream, type MatrixDraftStreamHandle } from "./handler-runtime.js";
+import {
+  loadMatrixDraftStream,
+  loadMatrixSendModule,
+  type MatrixDraftStreamHandle,
+} from "./handler-runtime.js";
+import { createMatrixToolGroups } from "./handler-tool-groups.js";
 
 export type MatrixReplyDispatchInfo = ReplyDispatchRuntimeInfo & {
   blockSourceRange?: readonly [start: number, end: number];
 };
 
 export async function createMatrixDraftController(params: {
+  groupDirectToolProgress?: boolean;
   streaming: MatrixStreamingMode;
   previewToolProgressEnabled: boolean;
   replyToMode: ReplyToMode;
@@ -60,6 +67,87 @@ export async function createMatrixDraftController(params: {
           log: logVerboseMessage,
         }),
       )
+    : undefined;
+  const createGroups = () =>
+    createMatrixToolGroups(async (text, eventId, allowFreshNotice = true) => {
+      const api = await loadMatrixSendModule();
+      const options = {
+        client,
+        cfg,
+        accountId,
+        threadId: threadTarget,
+        msgtype: "m.notice" as const,
+        includeMentions: false,
+        groupedToolProgress: true,
+      };
+      try {
+        if (eventId) {
+          try {
+            if (await api.editMessageMatrix(roomId, eventId, text, options)) {
+              return eventId;
+            }
+            logVerboseMessage(
+              `matrix: grouped tool progress edit rejected for ${eventId}; posting a fresh notice`,
+            );
+          } catch (err) {
+            logVerboseMessage(
+              `matrix: grouped tool progress edit failed for ${eventId}: ${String(err)}`,
+            );
+          }
+          if (!allowFreshNotice) {
+            return undefined;
+          }
+        } else if (!allowFreshNotice) {
+          return undefined;
+        }
+        const sentMessageId = (
+          await api.sendSingleTextMessageMatrix(roomId, text, {
+            ...options,
+            replyToId: draftReplyToId,
+          })
+        ).messageId;
+        if (eventId && typeof client.redactEvent === "function") {
+          await client.redactEvent(roomId, eventId).catch((err: unknown) => {
+            logVerboseMessage(
+              `matrix: failed redacting stale grouped tool notice ${eventId}: ${String(err)}`,
+            );
+          });
+        }
+        return sentMessageId;
+      } catch (err) {
+        logVerboseMessage(`matrix: grouped tool progress delivery failed: ${String(err)}`);
+        return undefined;
+      }
+    });
+  const toolGroups = params.groupDirectToolProgress && draftStream ? createGroups() : undefined;
+  const registerGroupBoundary = (groups: ReturnType<typeof createGroups>) =>
+    onMatrixMessageBoundary(roomId, accountId, threadTarget, groups.boundary);
+  const removeBoundaryListener = toolGroups && registerGroupBoundary(toolGroups);
+  const finishToolGroups = () => {
+    removeBoundaryListener?.();
+    toolGroups?.clear();
+  };
+  const createQueuedToolProgress: GetReplyOptions["createQueuedToolProgress"] = toolGroups
+    ? () => {
+        const groups = createGroups();
+        const unregister = registerGroupBoundary(groups);
+        return {
+          acquireSourceReplySendSlot: groups.acquireSourceReplySendSlot,
+          isFinalDelivered: groups.isFinalDelivered,
+          render: async (payload) => {
+            const result = await groups.render(payload);
+            if (!result) {
+              groups.boundary();
+              return undefined;
+            }
+            return result === "suppressed" ? result : "delivered";
+          },
+          close: () => {
+            unregister();
+            groups.clear();
+          },
+        };
+      }
     : undefined;
   const shouldSuppressDefaultToolProgressMessages =
     Boolean(draftStream) && (previewToolProgressEnabled || progressDraftStreaming);
@@ -173,6 +261,9 @@ export async function createMatrixDraftController(params: {
   return {
     draftStream,
     previewLifecycle,
+    toolGroups,
+    createQueuedToolProgress,
+    finishToolGroups,
     cancelProgressDraft: () => progressDraft.cancel(),
     buildPreviewToolProgressReplyOptions,
     captureDraftBlockBoundary,

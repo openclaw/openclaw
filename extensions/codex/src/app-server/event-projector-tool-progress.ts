@@ -52,6 +52,7 @@ import type {
 import {
   isCodexCommandBearingToolCall,
   resolveCodexToolProgressDetailMode,
+  shouldEmitCodexToolSummary,
 } from "./tool-progress-normalization.js";
 
 const TRANSCRIPT_PROGRESS_SUPPRESSED_TOOL_NAMES = new Set([
@@ -74,6 +75,10 @@ export type ToolTranscriptCallInput = {
   name: string;
   arguments?: unknown;
   hideFromChannelProgress?: boolean;
+  codeModeWrapper?: "empty" | "with-output";
+  codeModeWrapperOwnerId?: string;
+  deferredGroupedCodeMode?: boolean;
+  parentToolCallId?: string;
 };
 
 export type ToolTranscriptResultInput = {
@@ -82,9 +87,13 @@ export type ToolTranscriptResultInput = {
   text?: string;
   isError: boolean;
   outcomeUnknown?: true;
+  hideFromChannelProgress?: true;
+  yieldedWhileRunning?: true;
   captureTruncated?: true;
   details?: unknown;
   resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
+  codeModeWrapper?: "empty" | "with-output";
+  codeModeWrapperOwnerId?: string;
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -110,6 +119,9 @@ export class CodexToolProgressProjection {
   private readonly sideEffectingNativeIds = new Set<string>();
   private hasDynamicSideEffects = false;
   private readonly transcriptProgressCallIds = new Set<string>();
+  private readonly groupedWrapperIds = new Set<string>();
+  private readonly deferredGroupedCodeModeIds = new Set<string>();
+  private readonly groupedWrapperChildIds = new Set<string>();
   readonly approvalTimeoutKinds = new Map<string, CodexApprovalKind>();
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
@@ -439,6 +451,25 @@ export class CodexToolProgressProjection {
   }
 
   recordTranscriptCall(params: ToolTranscriptCallInput): void {
+    if (params.parentToolCallId) {
+      this.groupedWrapperChildIds.add(params.parentToolCallId);
+    }
+    if (
+      this.params.groupedToolProgress &&
+      params.codeModeWrapper &&
+      this.groupedWrapperChildIds.has(params.codeModeWrapperOwnerId ?? params.id)
+    ) {
+      if (params.codeModeWrapper === "empty") {
+        this.transcriptProgressSuppressedIds.add(params.id);
+      } else {
+        this.groupedWrapperIds.add(params.id);
+      }
+      return;
+    }
+    if (this.params.groupedToolProgress && params.deferredGroupedCodeMode) {
+      this.deferredGroupedCodeModeIds.add(params.id);
+      return;
+    }
     if (params.hideFromChannelProgress || !shouldEmitTranscriptToolProgress(params.name)) {
       this.transcriptProgressSuppressedIds.add(params.id);
     } else {
@@ -486,6 +517,7 @@ export class CodexToolProgressProjection {
     itemId: string;
     text: string;
     finalOutput?: boolean;
+    activity?: { name: string; outcome: "running" | "done" | "failed" | "unknown" };
     isError?: boolean;
   }): void {
     const rawText = params.text.trim();
@@ -502,7 +534,12 @@ export class CodexToolProgressProjection {
         this.params.onToolResult?.({
           text,
           ...((this.params.messageChannel || this.params.messageProvider) && {
-            channelData: { openclawToolProgressId: `tool:${params.itemId}` },
+            channelData: {
+              openclawToolProgressId: `tool:${params.itemId}`,
+              ...(this.params.groupedToolProgress && params.activity
+                ? { openclawToolActivity: params.activity }
+                : {}),
+            },
           }),
           ...(params.isError === true ? { isError: true } : {}),
         }),
@@ -511,9 +548,7 @@ export class CodexToolProgressProjection {
   }
 
   private shouldEmitToolResult(): boolean {
-    return typeof this.params.shouldEmitToolResult === "function"
-      ? this.params.shouldEmitToolResult()
-      : this.params.verboseLevel === "on" || this.params.verboseLevel === "full";
+    return shouldEmitCodexToolSummary(this.params);
   }
 
   private shouldEmitToolOutput(): boolean {
@@ -550,10 +585,25 @@ export class CodexToolProgressProjection {
     this.emitToolResultMessage({
       itemId: params.id,
       text: formatNativeToolSummary(params.name, meta),
+      activity: { name: params.name, outcome: "running" },
     });
   }
 
   recordTranscriptResult(params: ToolTranscriptResultInput): void {
+    if (params.hideFromChannelProgress) {
+      return;
+    }
+    if (this.params.groupedToolProgress && this.deferredGroupedCodeModeIds.delete(params.id)) {
+      if (this.groupedWrapperChildIds.has(params.codeModeWrapperOwnerId ?? params.id)) {
+        if (params.codeModeWrapper === "empty") {
+          this.transcriptProgressSuppressedIds.add(params.id);
+          return;
+        }
+        if (params.codeModeWrapper === "with-output") {
+          this.groupedWrapperIds.add(params.id);
+        }
+      }
+    }
     if (
       (params.name === "progress_card" && !params.isError) ||
       this.transcriptProgressSuppressedIds.has(params.id) ||
@@ -568,8 +618,26 @@ export class CodexToolProgressProjection {
         isError: true,
       });
     }
-    if (!this.transcriptProgressCallIds.has(params.id)) {
+    const wrapper = this.groupedWrapperIds.delete(params.id);
+    if (params.yieldedWhileRunning && !wrapper) {
+      // A yielded cell keeps its original notice running until the owning Wait settles it.
+      return;
+    }
+    if (!wrapper && !this.transcriptProgressCallIds.has(params.id)) {
       this.emitTranscriptToolCallProgress({ id: params.id, name: params.name, arguments: {} });
+    }
+    if (
+      this.params.groupedToolProgress &&
+      !wrapper &&
+      this.shouldEmitToolResult() &&
+      this.resultSummaryItemIds.has(params.id)
+    ) {
+      const outcome = params.outcomeUnknown ? "unknown" : params.isError ? "failed" : "done";
+      this.emitToolResultMessage({
+        itemId: params.id,
+        text: formatNativeToolSummary(params.name),
+        activity: { name: params.name, outcome },
+      });
     }
     if (
       !this.params.onToolResult ||

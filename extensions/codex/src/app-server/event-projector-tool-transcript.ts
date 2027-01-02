@@ -17,6 +17,9 @@ import {
   codeModeCommandFailed,
   isCodeModeNestedCallId,
   readCodeModeNativeCall,
+  readCodeModeResult,
+  codeModeScriptUsesTools,
+  codeModeWrapperKind,
   type CodeModeNativeCall,
 } from "./event-projector-code-mode.js";
 import {
@@ -64,8 +67,6 @@ const NATIVE_PATCH_REJECTION_RE =
   /^\s*(?:patch rejected:\s*writing outside of the project;\s*rejected by user approval settings|apply_patch verification failed:\s*\S[\s\S]*)\s*$/iu;
 const NATIVE_COMMAND_WORKSPACE_REJECTION_RE =
   /^\s*command rejected:\s*writing outside of the project;\s*rejected by user approval settings\s*$/iu;
-const CODE_MODE_RESULT_RE =
-  /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
 const CODE_MODE_YIELD_RE = /^\s*Script running with cell ID (\S+)/u;
 const MAX_TOOL_APPROVAL_REVIEWS = 16;
 
@@ -229,22 +230,25 @@ export class CodexToolTranscriptProjection {
     }
     const status = itemStatus(item);
     const approvalTimeoutExplanation = this.progress.approvalTimeoutExplanation(item.id, status);
-    this.recordToolResult({
-      id: item.id,
-      name,
-      text:
-        approvalTimeoutExplanation ??
-        this.rawNativeToolOutputByCallId.get(item.id) ??
-        itemTranscriptResultText(item, this.progress.outputTextByItem),
-      isError: isNonSuccessItemStatus(status),
-      ...(item.type === "commandExecution" &&
-      item.aggregatedOutput == null &&
-      this.progress.isOutputTruncated(item.id)
-        ? { captureTruncated: true }
-        : {}),
-      details,
-      ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
-    });
+    this.recordToolResult(
+      {
+        id: item.id,
+        name,
+        text:
+          approvalTimeoutExplanation ??
+          this.rawNativeToolOutputByCallId.get(item.id) ??
+          itemTranscriptResultText(item, this.progress.outputTextByItem),
+        isError: isNonSuccessItemStatus(status),
+        ...(item.type === "commandExecution" &&
+        item.aggregatedOutput == null &&
+        this.progress.isOutputTruncated(item.id)
+          ? { captureTruncated: true }
+          : {}),
+        details,
+        ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
+      },
+      auditNativeToolTerminalStatus(item) === "unknown",
+    );
     this.progress.approvalTimeoutKinds.delete(item.id);
   }
 
@@ -293,7 +297,12 @@ export class CodexToolTranscriptProjection {
         if (call) {
           this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
         } else {
-          this.recordToolCall({ id: callId, name: "exec", arguments: { input: item.input } });
+          this.recordToolCall({
+            id: callId,
+            name: "exec",
+            arguments: { input: item.input },
+            deferredGroupedCodeMode: codeModeScriptUsesTools(item.input),
+          });
         }
         return;
       } else if (type === "function_call" && typeof item.arguments === "string") {
@@ -339,10 +348,7 @@ export class CodexToolTranscriptProjection {
       typeof item.output === "string"
         ? item.output
         : collectDynamicToolContentText(item.output as CodexThreadItem["contentItems"]);
-    const execution =
-      rawCall?.name === "exec" || rawCall?.name === "wait"
-        ? CODE_MODE_RESULT_RE.exec(responseText)
-        : null;
+    const execution = readCodeModeResult(rawCall?.name, responseText);
     const codeModeCall = this.codeModeNativeCallsByCallId.get(callId);
     this.codeModeNativeCallsByCallId.delete(callId);
     const yieldedCell = CODE_MODE_YIELD_RE.exec(responseText)?.[1];
@@ -351,12 +357,16 @@ export class CodexToolTranscriptProjection {
     } else {
       this.runningCodeModeCellIds.delete(callId);
     }
-    if (rawCall?.name === "wait" && !yieldedCell) {
+    let waitOwnerCellId: string | undefined;
+    if (rawCall?.name === "wait") {
       const waitedCell = readCodeModeWaitCellId(rawCall.arguments);
-      const settled = waitedCell && this.yieldedCodeModeCallIdsByCell.get(waitedCell);
-      if (settled) {
-        this.yieldedCodeModeCallIdsByCell.delete(waitedCell);
-        this.runningCodeModeCellIds.delete(settled);
+      const owner = waitedCell ? this.yieldedCodeModeCallIdsByCell.get(waitedCell) : undefined;
+      if (waitedCell && owner) {
+        waitOwnerCellId = owner;
+        if (!yieldedCell) {
+          this.yieldedCodeModeCallIdsByCell.delete(waitedCell);
+          this.runningCodeModeCellIds.delete(owner);
+        }
       }
     }
     if (codeModeCall && !codeModeCall.nativeItemObserved) {
@@ -409,14 +419,36 @@ export class CodexToolTranscriptProjection {
         if (commandWorkspaceRejected) {
           this.progress.recordToolFailure(callId, name);
         }
-        this.recordToolCall({ ...rawCall, name, arguments: args });
+        const yieldedExecEnvelope = rawCall.name === "exec" && Boolean(yieldedCell);
+        const isError = commandWorkspaceRejected || execution?.[1]?.toLowerCase() === "failed";
+        this.recordToolCall({
+          ...rawCall,
+          name,
+          arguments: args,
+          codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
+          ...(waitOwnerCellId ? { codeModeWrapperOwnerId: waitOwnerCellId } : {}),
+          ...(waitOwnerCellId ? { hideFromChannelProgress: true } : {}),
+        });
         this.recordToolResult({
           id: callId,
           name,
           text,
-          isError: commandWorkspaceRejected || execution?.[1]?.toLowerCase() === "failed",
+          codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
+          ...(waitOwnerCellId ? { codeModeWrapperOwnerId: waitOwnerCellId } : {}),
+          ...(waitOwnerCellId ? { hideFromChannelProgress: true } : {}),
+          ...(yieldedExecEnvelope ? { yieldedWhileRunning: true } : {}),
+          isError,
           ...(!execution && !commandWorkspaceRejected ? { outcomeUnknown: true } : {}),
         });
+        if (waitOwnerCellId && !yieldedCell) {
+          this.progress.recordTranscriptResult({
+            id: waitOwnerCellId,
+            name: this.callsById.get(waitOwnerCellId)?.name ?? "exec",
+            text: undefined,
+            isError,
+            ...(execution ? {} : { outcomeUnknown: true }),
+          });
+        }
       } else if (
         this.callsById.get(callId)?.name === "apply_patch" &&
         NATIVE_PATCH_REJECTION_RE.test(text)
@@ -738,23 +770,25 @@ export class CodexToolTranscriptProjection {
     const parentToolCallId = cellId !== params.id ? cellId : undefined;
     const cell = parentToolCallId ? this.rawCallsById.get(parentToolCallId) : undefined;
     if (cell) {
-      this.recordToolCall(cell);
+      this.recordToolCall({ ...cell, deferredGroupedCodeMode: true });
     }
     const message = attachCodexMirrorIdentity(
       this.createToolCallMessage(params, parentToolCallId),
       `${this.turnId}:tool:${params.id}:call`,
     );
-    this.progress.recordTranscriptCall(params);
+    this.progress.recordTranscriptCall(parentToolCallId ? { ...params, parentToolCallId } : params);
     this.messages.push(message);
     this.options.checkpointMessage?.({ read: () => message });
   }
 
-  recordToolResult(params: ToolTranscriptResultInput): void {
+  recordToolResult(params: ToolTranscriptResultInput, progressOutcomeUnknown = false): void {
     if (!params.id || !params.name || this.resultIds.has(params.id)) {
       return;
     }
     this.resultIds.add(params.id);
-    this.progress.recordTranscriptResult(params);
+    this.progress.recordTranscriptResult(
+      progressOutcomeUnknown ? { ...params, outcomeUnknown: true } : params,
+    );
     const message = withToolResultContentSource(
       attachCodexMirrorIdentity(
         this.createToolResultMessage(params),

@@ -7,6 +7,7 @@ import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime"
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CoreConfig } from "../types.js";
+import { resolveDefaultMatrixAccountId } from "./accounts.js";
 import {
   createMatrixPlannedEvents,
   loadMatrixDeliveryPlan,
@@ -49,6 +50,7 @@ import {
   type MatrixSendResult,
   type MatrixTextMsgType,
 } from "./send/types.js";
+import { noteMatrixMessageBoundary } from "./tool-progress-boundary.js";
 
 export { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 export { resolveMatrixMentionsForBody } from "./send/formatting.js";
@@ -282,6 +284,11 @@ export async function sendMessageMatrix(
         if (!eventId) {
           continue;
         }
+        noteMatrixMessageBoundary(
+          roomId,
+          opts.accountId ?? resolveDefaultMatrixAccountId(cfg),
+          threadId ?? undefined,
+        );
         const eventReplyToId = resolveMatrixReplyToEventId(planned.content);
         const acceptedEvent: MatrixReceiptEvent = {
           messageId: eventId,
@@ -408,6 +415,7 @@ export async function sendSingleTextMessageMatrix(
     accountId?: string;
     msgtype?: MatrixTextMsgType;
     includeMentions?: boolean;
+    groupedToolProgress?: boolean;
     extraContent?: MatrixExtraContentFields;
     live?: boolean;
   },
@@ -454,6 +462,7 @@ export async function sendSingleTextMessageMatrix(
         markdown: convertedText,
         preparedBody,
         includeMentions: opts.includeMentions,
+        groupedToolProgress: opts.groupedToolProgress,
         tableMode,
       });
       if (opts.live) {
@@ -490,6 +499,7 @@ export async function editMessageMatrix(
     timeoutMs?: number;
     msgtype?: MatrixTextMsgType;
     includeMentions?: boolean;
+    groupedToolProgress?: boolean;
     extraContent?: MatrixExtraContentFields;
     live?: boolean;
   },
@@ -520,6 +530,7 @@ export async function editMessageMatrix(
         markdown: convertedText,
         preparedBody,
         includeMentions: opts.includeMentions,
+        groupedToolProgress: opts.groupedToolProgress,
         tableMode,
       });
       const threadId = normalizeThreadId(opts.threadId);
