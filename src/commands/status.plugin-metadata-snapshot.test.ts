@@ -21,7 +21,8 @@ vi.mock("../plugins/plugin-registry-snapshot.js", async (importOriginal) => {
   };
 });
 
-vi.mock("./status.scan.bootstrap-shared.js", () => ({
+vi.mock("./status.scan.bootstrap-shared.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./status.scan.bootstrap-shared.js")>()),
   createStatusScanCoreBootstrap: async () => ({
     tailscaleMode: "off",
     tailscaleDnsPromise: Promise.resolve(null),
