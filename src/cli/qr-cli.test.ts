@@ -21,7 +21,7 @@ import { createCliRuntimeCapture, mockRuntimeModule } from "./test-runtime-captu
 
 const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
-  callGateway: vi.fn(async ({ params }: { params: { publicUrl: string } }) => ({
+  callGateway: vi.fn(async ({ params }: { params: { publicUrl: string } }): Promise<unknown> => ({
     setupCode: encodePairingSetupCode({
       url: params.publicUrl,
       bootstrapToken: "issued-by-target",

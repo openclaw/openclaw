@@ -1,7 +1,13 @@
 import os from "node:os";
-import { hasNonEmptyString, isRecord } from "@openclaw/normalization-core";
+import { hasNonEmptyString } from "@openclaw/normalization-core";
 import type { Command } from "commander";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { requireTlsFingerprint } from "../../packages/gateway-client/src/client-address-utils.js";
+import {
+  DevicePairSetupCodeResultSchema,
+  type DevicePairSetupCodeResult,
+} from "../../packages/gateway-protocol/src/schema/devices.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
@@ -47,26 +53,24 @@ type QrCliOptions = {
 const LIMITED_TRANSPORT_WARNING =
   "This Gateway URL uses plaintext ws://, so the setup code was limited for safety. Use wss:// or Tailscale Serve, then generate a new code for full access.";
 
-type RemoteQrSetupReply = {
-  setupCode: string;
-  auth: "token" | "password" | "trusted-proxy";
-  urlSource: string;
-  access?: "full" | "limited" | "node";
-  accessDowngraded?: boolean;
-};
+type RemoteQrSetupReply = Pick<
+  DevicePairSetupCodeResult,
+  "setupCode" | "auth" | "urlSource" | "access" | "accessDowngraded"
+>;
+
+const RemoteQrSetupReplySchema = Type.Object(
+  Type.Pick(DevicePairSetupCodeResultSchema, [
+    "setupCode",
+    "auth",
+    "urlSource",
+    "access",
+    "accessDowngraded",
+  ]).properties,
+  { additionalProperties: true },
+);
 
 function isRemoteQrSetupReply(reply: unknown): reply is RemoteQrSetupReply {
-  if (!isRecord(reply)) {
-    return false;
-  }
-  const { access, accessDowngraded, auth, urlSource } = reply;
-  return (
-    hasNonEmptyString(reply.setupCode) &&
-    (auth === "token" || auth === "password" || auth === "trusted-proxy") &&
-    hasNonEmptyString(urlSource) &&
-    (access === undefined || access === "full" || access === "limited" || access === "node") &&
-    (accessDowngraded === undefined || typeof accessDowngraded === "boolean")
-  );
+  return Value.Check(RemoteQrSetupReplySchema, reply) && hasNonEmptyString(reply.setupCode);
 }
 
 function decodeRemoteSetupCode(setupCode: string): ReturnType<typeof decodePairingSetupCode> {
