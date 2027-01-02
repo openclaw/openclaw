@@ -189,7 +189,7 @@ describe("embedded lifecycle", () => {
       });
     },
   );
-  it.each(["Request refused", ""])("publishes separate provider labels for %j", async (message) => {
+  it.each(["Request refused", ""])("keeps redacted type; hides opaque code %j", async (message) => {
     const { ctx, onAgentEvent } = errorContext(message, {
       errorCode: "user_budget_exceeded",
       errorType: "x-api-key: private-fixture-value",
@@ -199,7 +199,7 @@ describe("embedded lifecycle", () => {
       stream: "lifecycle",
       data: expect.objectContaining({
         errorObservation: expect.objectContaining({
-          providerErrorCode: "user_budget_exceeded",
+          providerErrorCode: undefined,
           providerErrorType: "x-api-key: ***",
         }),
       }),
