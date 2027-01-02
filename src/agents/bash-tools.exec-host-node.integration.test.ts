@@ -1031,6 +1031,7 @@ it.each([
 
 const companionFormats = { cwdArgvV2: true, reviewedFiles: true, callerAllowlist: true };
 const openCompanion = /open the macOS companion app.*retry/i;
+const unansweredCompanion = /did not answer.*if you updated the node first.*update the app.*retry/i;
 
 it.skipIf(process.platform === "win32").each([
   { timeoutSec: 60, delayMs: 6_000 },
@@ -1125,6 +1126,13 @@ it("requires independent caller allowlist support at the Mac handoff", async () 
     status: "failed",
     aggregated: expect.stringMatching(openCompanion),
   });
+  probe
+    .mockResolvedValueOnce(companionFormats)
+    .mockImplementationOnce(async ({ onResponseLost }) => onResponseLost?.() ?? null);
+  expect((await run()).details).toMatchObject({
+    status: "failed",
+    aggregated: expect.stringMatching(unansweredCompanion),
+  });
   probe.mockResolvedValueOnce(companionFormats);
   expect((await run()).details).toMatchObject({
     status: "failed",
@@ -1189,12 +1197,25 @@ it.each(["timeout", "unreachable", "missing", "supported"])(
   },
 );
 
+const updateCompanion = /Update the macOS companion app/;
+
 it.each([
-  { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
-  { version: "unreachable", prepareMs: 15_000, probeMs: 1_000 },
+  { version: "unsupported format", prepareMs: 15_000, probeMs: 1_000, warning: updateCompanion },
+  {
+    version: "closed without reply",
+    prepareMs: 15_000,
+    probeMs: 1_000,
+    warning: unansweredCompanion,
+  },
+  { version: "unreachable", prepareMs: 15_000, probeMs: 1_000, warning: openCompanion },
   { version: "disconnected after prepare", prepareMs: 15_000, probeMs: 1_000 },
-  { version: "preparation timeout", prepareMs: 15_000, probeMs: 1_000 },
-  { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
+  {
+    version: "preparation timeout",
+    prepareMs: 15_000,
+    probeMs: 1_000,
+    warning: /timed out.*retry/i,
+  },
+  { version: "older node", prepareMs: 15_000, probeMs: 1_000, warning: updateCompanion },
   { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
   { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
   { version: "updated full", prepareMs: 65_000, probeMs: 30_000 },
@@ -1204,13 +1225,13 @@ it.each([
   { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
 ])(
   "checks the permanent approval writer on a delegated node ($version)",
-  async ({ version, prepareMs, probeMs }) => {
+  async ({ version, prepareMs, probeMs, warning }) => {
     if (version === "older node") {
       vi.stubEnv("OPENCLAW_TIMEOUTS", '{"exec.node-prepare":0,"exec.companion-probe":-1}');
       onTestCleanup(() => {
         vi.unstubAllEnvs();
       });
-    } else if (version !== "older app") {
+    } else if (version !== "unsupported format") {
       setRuntimeConfigSnapshot({
         timeouts: { "exec.node-prepare": prepareMs, "exec.companion-probe": probeMs },
       });
@@ -1229,6 +1250,9 @@ it.each([
       );
     if (version === "unreachable") {
       capability.mockResolvedValueOnce(null);
+    }
+    if (version === "closed without reply") {
+      capability.mockImplementationOnce(async ({ onResponseLost }) => onResponseLost?.() ?? null);
     }
     if (version === "disconnected after prepare") {
       capability.mockResolvedValueOnce(companionFormats).mockResolvedValueOnce(null);
@@ -1256,12 +1280,7 @@ it.each([
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
     });
-    const unavailable =
-      version === "older app" ||
-      version === "older node" ||
-      version === "preparation timeout" ||
-      version === "unreachable";
-    const once = unavailable || version === "updated once" || version === "updated full";
+    const once = warning !== undefined || version === "updated once" || version === "updated full";
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
     const { signal } = new AbortController();
@@ -1284,15 +1303,10 @@ it.each([
       expect(checks).toEqual(once ? [probeMs] : [probeMs, probeMs]);
     }
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
-    if (unavailable) {
+    if (warning) {
       expect(approval).toMatchObject({
         unavailableDecisions: ["allow-always"],
-        warningText:
-          version === "preparation timeout"
-            ? expect.stringMatching(/timed out.*retry/i)
-            : version === "unreachable"
-              ? expect.stringMatching(openCompanion)
-              : expect.stringContaining("Update the macOS companion app"),
+        warningText: expect.stringMatching(warning),
       });
     } else if (version === "updated full") {
       expect(approval?.unavailableDecisions).toEqual(["allow-always"]);

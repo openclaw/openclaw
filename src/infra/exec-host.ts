@@ -90,18 +90,21 @@ function reservedExecTimeMs(timeoutMs: number, run: ExecHostTiming): number {
     : runMs;
 }
 
-export async function readExecHostApprovalFormats(
-  { socketPath, token }: { socketPath: string; token: string },
-  signal?: AbortSignal,
-  deadline?: ExecHostDeadline,
-  run?: ExecHostTiming,
-): Promise<{
+type ExecHostApprovalFormats = {
   cwdArgvV2: boolean;
   reviewedFiles: boolean;
   callerAllowlist: boolean;
   lookupName: boolean;
   timedOut?: boolean;
-} | null> {
+  unanswered?: boolean;
+};
+
+export async function readExecHostApprovalFormats(
+  { socketPath, token }: { socketPath: string; token: string },
+  signal?: AbortSignal,
+  deadline?: ExecHostDeadline,
+  run?: ExecHostTiming,
+): Promise<ExecHostApprovalFormats | null> {
   const remainingMs = Math.floor((deadline?.at ?? Infinity) - performance.now());
   const reservedMs = deadline && run ? reservedExecTimeMs(deadline.timeoutMs, run) : 0;
   const timeoutMs = Math.min(
@@ -112,23 +115,25 @@ export async function readExecHostApprovalFormats(
   if (!socketPath || !token) {
     return null;
   }
-  const timedOut = {
-    timedOut: true,
+  const unconfirmed = {
     cwdArgvV2: false,
     reviewedFiles: false,
     callerAllowlist: false,
     lookupName: false,
   };
+  const timedOut = { ...unconfirmed, timedOut: true };
   if (timeoutMs <= 0) {
     return timedOut;
   }
+  const unanswered = { ...unconfirmed, unanswered: true };
   const query = signedExecHostMessage("exec-approval-format", token, JSON.stringify(CWD_ARG_V2));
-  const supported = await requestJsonlSocket({
+  const supported = await requestJsonlSocket<ExecHostApprovalFormats>({
     socketPath,
     requestLine: JSON.stringify(query),
     timeoutMs,
     signal,
     onTimeout: () => timedOut,
+    onResponseLost: () => unanswered,
     accept: (value) =>
       isRecord(value) && value.type === "exec-approval-format-res" && value.id === query.id
         ? {
@@ -137,7 +142,7 @@ export async function readExecHostApprovalFormats(
             callerAllowlist: value.callerAllowlist === true,
             lookupName: value.lookupName === true,
           }
-        : null,
+        : unanswered,
   });
   return !deadline || performance.now() < deadline.at - reservedMs ? supported : timedOut;
 }
