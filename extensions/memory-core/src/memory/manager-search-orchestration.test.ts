@@ -3,7 +3,10 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  DatabaseSearchCapabilityUnavailableError,
+  resolveMemorySearchStaleness,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
 import { cleanupSessionLifecycleArtifacts } from "openclaw/plugin-sdk/session-store-runtime";
@@ -136,6 +139,34 @@ describe("memory index", () => {
     await expect(manager.search("alpha")).rejects.toBe(failure);
     expect(sync).toHaveBeenCalledOnce();
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "publishes and clears unreadable-file warnings after background reconciliation",
+    async () => {
+      const manager = await syncedKeyword();
+      const locked = path.join(fixture.paths.memory, "2026-01-12.md");
+      await fs.chmod(locked, 0o000);
+      try {
+        await writeMemory("sibling.md", "A readable pangolin note.");
+        serving(manager).dirty = true;
+        await searchSync(manager);
+        const status = await manager.statusAsync();
+        expect(resolveMemorySearchStaleness(status)).toMatchObject({
+          stale: true,
+          warning: expect.stringContaining('memory file "memory/2026-01-12.md" (EACCES)'),
+          action: "Make the file readable or remove it from the memory paths.",
+        });
+        expect(await manager.search("pangolin", { minScore: 0 })).toEqual(
+          matchingHit({ path: "memory/sibling.md" }),
+        );
+      } finally {
+        await fs.chmod(locked, 0o600);
+      }
+      serving(manager).dirty = true;
+      await searchSync(manager);
+      expect(resolveMemorySearchStaleness(await manager.statusAsync())).toBeNull();
+    },
+  );
 
   it.each(["bootstrap", "recovery"])("keeps nested %s failure details redacted", async (mode) => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });

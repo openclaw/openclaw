@@ -24,6 +24,7 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
         {
           "chat-group--sent-message": sent() !== undefined,
           "chat-group--with-footer": sent() !== undefined,
+          "chat-group--frame-fragment": props.options.frameFooter === false,
         },
       ]}
       style={
@@ -51,7 +52,6 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
             return (
               <div class="chat-inter-session-message">
                 {entry.content}
-                <Show when={sent()?.reason}>{(reason) => <div class="muted">{reason()}</div>}</Show>
                 <div class="chat-session-activity__meta">
                   <ChatTimestamp
                     timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}
@@ -75,7 +75,7 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
 
 type SessionActivityProps = {
   group: MessageGroup;
-  options: RenderMessageGroupOptions;
+  options: RenderMessageGroupOptions & { frameFooter?: boolean };
   renderEntry: (
     item: Accessor<MessageGroup["messages"][number]>,
     index: Accessor<number>,

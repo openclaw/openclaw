@@ -63,6 +63,7 @@ export class SystemEventQueueFullError extends Error {
 
 type SessionQueue = {
   saturation?: SystemEventCapacity;
+  contributors?: WeakMap<SystemEvent, Set<object>>;
   queue: SystemEvent[];
   lastContextKey: string | null;
 };
@@ -125,6 +126,7 @@ const turnOwners = resolveGlobalSingleton(
     >(),
   (owners) => {
     for (const [key, entry] of queues) {
+      entry.contributors = undefined;
       const removed = entry.queue.filter((event) => owners.has(event));
       entry.queue = entry.queue.filter((event) => !owners.has(event));
       resetQueueState(key, entry);
@@ -194,6 +196,8 @@ type SystemEventOptions = {
   dedupeText?: string;
 };
 
+type EntryOptions = { throwOnFull?: boolean; contributors?: Set<object> };
+
 type ReceiptOptions = { allowDuplicate?: boolean; occurrenceId?: string };
 
 function requireSessionKey(key?: string | null): string {
@@ -244,7 +248,7 @@ export function isSystemEventContextChanged(
 export function enqueueSystemEventEntry(
   text: string,
   options: SystemEventOptions,
-  receiptOptions?: { throwOnFull?: boolean },
+  receiptOptions?: EntryOptions,
 ): SystemEvent | null {
   const event = enqueueOwnedSystemEventEntry(text, options, receiptOptions);
   return event ? cloneSystemEvent(event) : null;
@@ -281,11 +285,11 @@ function rejectDuplicate(trace: SystemEventCapacity["wake"]): null {
 function enqueueOwnedSystemEventEntry(
   text: string,
   options: SystemEventOptions,
-  receiptOptions?: ReceiptOptions & {
-    throwOnFull?: boolean;
-    wake?: boolean;
-    deferWhenFull?: boolean;
-  },
+  receiptOptions?: ReceiptOptions &
+    EntryOptions & {
+      wake?: boolean;
+      deferWhenFull?: boolean;
+    },
 ): SystemEvent | null {
   const key = requireSessionKey(options.sessionKey);
   if (readExecRequestOwners(options)?.some((owner) => owner.signal.aborted)) {
@@ -334,14 +338,23 @@ function enqueueOwnedSystemEventEntry(
       return rejectDuplicate(trace);
     }
   } else if (receiptOptions?.allowDuplicate !== true) {
-    const duplicate = (event: SystemEvent | undefined) =>
-      event !== undefined &&
-      !turnOwners.get(event)?.automation &&
-      sameIdentity(event) &&
-      matches(event);
-    if (
-      normalizedContextKey === null ? duplicate(entry.queue.at(-1)) : entry.queue.some(duplicate)
-    ) {
+    const coalesce = (event: SystemEvent | undefined) => {
+      if (!event || turnOwners.get(event)?.automation || !sameIdentity(event) || !matches(event)) {
+        return false;
+      }
+      const contributors = entry.contributors?.get(event);
+      if (
+        contributors &&
+        receiptOptions?.contributors &&
+        event.sessionStorePath === sessionStorePath
+      ) {
+        for (const contributor of receiptOptions.contributors) {
+          contributors.add(contributor);
+        }
+      }
+      return true;
+    };
+    if (normalizedContextKey === null ? coalesce(entry.queue.at(-1)) : entry.queue.some(coalesce)) {
       return rejectDuplicate(trace);
     }
   }
@@ -391,6 +404,9 @@ function enqueueOwnedSystemEventEntry(
   }
   if (identity !== cleaned) {
     systemEventIdentities.set(event, identity);
+  }
+  if (receiptOptions?.contributors) {
+    (entry.contributors ??= new WeakMap()).set(event, receiptOptions.contributors);
   }
   entry.queue.push(event);
   if (trace) {

@@ -8,6 +8,7 @@ import {
   readOAuthRefreshErrorReason,
 } from "../shared/oauth-refresh-outcome.js";
 import { trackMcpHttpRequest } from "./mcp-http-request-progress.js";
+import { retireUnresolvedMcpOAuthRefresh } from "./mcp-oauth-store.authorization.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
 
 export function createMcpOAuthRefreshBoundary(
@@ -17,6 +18,7 @@ export function createMcpOAuthRefreshBoundary(
   const id = randomUUID();
   let claimed = false;
   let dispatched = false;
+  let pendingAuthorizationId: string | undefined;
   let failure: Error | undefined;
   const unknown = (cause?: unknown) =>
     createOAuthRefreshError(
@@ -32,6 +34,9 @@ export function createMcpOAuthRefreshBoundary(
   return {
     get claim() {
       return claimed ? id : undefined;
+    },
+    tokensSaved() {
+      pendingAuthorizationId = undefined;
     },
     assertTokens(tokens: OAuthTokens) {
       if (!dispatched) {
@@ -78,6 +83,7 @@ export function createMcpOAuthRefreshBoundary(
             if (!claimed) {
               throw unknown();
             }
+            pendingAuthorizationId = result.store.authorizationId;
           } catch (error) {
             await check();
             const current = await readMcpOAuthStore(options.storeKey, options.context);
@@ -137,6 +143,13 @@ export function createMcpOAuthRefreshBoundary(
       };
     },
     async finish({ redirected = false }: { redirected?: boolean } = {}) {
+      if (dispatched && pendingAuthorizationId) {
+        retireUnresolvedMcpOAuthRefresh(
+          options.context.admission,
+          options.storeKey,
+          pendingAuthorizationId,
+        );
+      }
       if (claimed && !dispatched) {
         await mutateMcpOAuthStore(
           options,

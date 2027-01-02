@@ -20,7 +20,7 @@ To start a server only when it is needed, see [Local model services](/gateway/lo
 
 ## Hardware floor
 
-The smallest recommended model needs 8 GiB of memory. Larger ones need more. See [model recommendations](/plugins/llama-cpp#model-recommendations).
+The smallest recommended model needs 8 GiB of memory. Larger ones need more. See [model recommendations](/plugins/llama-cpp#model-recommendations). To check a model's fit before pulling it, run `llmman search qwen3` with [llmman](/providers/llmman) 0.1.509 or newer: `FIT` is the share of GPU memory, or RAM with no GPU, that the weights take.
 
 Leave room for the system prompt, tools, history, and reply. A model that answers a short prompt can still fail an agent turn, so test real tasks before you make it your default.
 

@@ -1,0 +1,55 @@
+.openclaw-native-android {
+  .board-widget__menu-trigger {
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+  }
+
+  .board-widget__menu-panel {
+    --menu-item-gap: 0px;
+
+    width: min(260px, calc(100vw - 68px));
+    max-height: 320px;
+    padding: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 14px;
+    background: var(--popover);
+    box-shadow: 0 4px 18px color-mix(in srgb, var(--text-strong) 15%, transparent);
+    backdrop-filter: none;
+
+    .oc-menu-item {
+      gap: 12px;
+      min-height: 48px;
+      padding: 10px;
+      border-radius: 12px;
+      color: var(--text-strong);
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 21px;
+    }
+
+    .oc-menu-item[aria-expanded="true"]:not(:focus-visible) {
+      background: transparent;
+    }
+
+    .oc-menu-item__icon,
+    .oc-menu-item__details {
+      color: var(--muted);
+    }
+
+    .oc-menu-item__icon {
+      min-width: 24px;
+    }
+
+    .oc-menu-item__icon > svg {
+      width: 22px;
+      height: 22px;
+    }
+
+    .board-widget__menu-danger,
+    .board-widget__menu-danger .oc-menu-item__icon {
+      color: var(--danger);
+    }
+  }
+}

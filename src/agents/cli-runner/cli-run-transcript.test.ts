@@ -703,7 +703,8 @@ it.each([false, true])(
   "keeps every native record of a private exec answer hidden with its own identity (mixed=%s)",
   async (mixed) => {
     const { runParams, target, persist, updates } = await transcriptFixture("private-parts");
-    const collector = collectCliNativeReplies(runParams, "fixture-model");
+    const wakeParams = { ...runParams, privateExecWake: "unmarked" as const };
+    const collector = collectCliNativeReplies(wakeParams, "fixture-model");
     const parser = createClaudeParser(collector.callbacks);
     const part = (uuid: string, text: string) => ({
       type: "assistant",
@@ -733,7 +734,8 @@ it.each([false, true])(
       mixed ? ["answer"] : ["prefix", "answer"],
     );
     await persist({
-      runParams: { ...runParams, privateExecWake: "unmarked" },
+      runParams: wakeParams,
+      turn: collector.turn,
       ...resolveCliAssistantRows({
         output,
         finalMessageText: output.text,
@@ -830,7 +832,8 @@ async function heldResponseFixture(
   boundary?: "empty-first" | "later-error" | "different-id",
 ) {
   const { runParams, target, persist } = await transcriptFixture("derived-held");
-  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const wakeParams = { ...runParams, privateExecWake };
+  const collector = collectCliNativeReplies(wakeParams, "fixture-model");
   const parser = createClaudeParser(collector.callbacks);
   const sessionId = "native-derived";
   const snapshot = (uuid: string, id: string, content: unknown[]) => ({
@@ -902,7 +905,8 @@ async function heldResponseFixture(
     throw new Error("Expected native output");
   }
   await persist({
-    runParams: { ...runParams, privateExecWake },
+    runParams: wakeParams,
+    turn: collector.turn,
     ...resolveCliAssistantRows({
       output,
       cliSessionId: sessionId,

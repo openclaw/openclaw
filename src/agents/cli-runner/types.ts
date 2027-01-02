@@ -93,8 +93,10 @@ export type RunCliAgentParams = Pick<
   sessionTarget?: SessionTranscriptRuntimeTarget;
   publishContext?: (tokens: number) => Promise<void>;
   runtimePolicySessionKey?: string;
+  sessionReadScopeKey?: string;
   sessionEntry?: SessionEntry;
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
+  enforceKnownForkAccount?: true;
   sessionFile: string;
   authProfileIdSource?: "auto" | "user";
   disableCliLiveSession?: boolean;

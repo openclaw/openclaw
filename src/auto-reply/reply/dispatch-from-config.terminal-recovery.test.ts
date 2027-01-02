@@ -294,6 +294,64 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     },
   );
 
+  it.each([
+    { delivered: true, failed: false, partial: false, notices: 0 },
+    { delivered: true, failed: false, partial: true, notices: 0 },
+    { delivered: true, failed: true, partial: false, notices: 1 },
+    { delivered: false, failed: false, partial: false, notices: 1 },
+  ])(
+    "sends $notices failure notices (delivered=$delivered, failed=$failed, partial=$partial)",
+    async ({ delivered, failed, partial, notices }) => {
+      const resolverError = new Error("settlement failed");
+      const replyResolver: ReplyResolver = async (_ctx, options) => {
+        await options?.turnAdoptionLifecycle?.onAdopted();
+        if (partial) {
+          await options?.onPartialReply?.({ text: "partial reply" });
+        }
+        if (delivered) {
+          options?.replyOperation?.markSourceReplyDelivered();
+        }
+        options?.onAgentRunTerminalOutcome?.(failed ? "failed" : "completed");
+        throw resolverError;
+      };
+      const params = createVisibleDispatchParams(replyResolver, {
+        replyOptions: { ...adoptedOptions(), onPartialReply: vi.fn(async () => undefined) },
+      });
+
+      const result = await dispatchReplyFromConfig(params);
+
+      expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+      expect(params.dispatcher.sendFinalReply).toHaveBeenCalledTimes(notices);
+    },
+  );
+
+  it.each([
+    { fault: "the delivery callback fails", notices: 0 },
+    { fault: "the run failure is only on the operation", notices: 1 },
+  ])("sends $notices failure notices after a delivered answer when $fault", async ({ notices }) => {
+    const resolverError = new Error("settlement failed");
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      await options?.turnAdoptionLifecycle?.onAdopted();
+      options?.replyOperation?.markSourceReplyDelivered();
+      if (notices) {
+        options?.replyOperation?.fail("run_failed", resolverError);
+      }
+      throw resolverError;
+    };
+    const onObservedReplyDelivery = vi.fn(async () => {
+      throw new Error("progress card failed");
+    });
+    const params = createVisibleDispatchParams(replyResolver, {
+      replyOptions: { ...adoptedOptions(), onObservedReplyDelivery },
+    });
+
+    const result = await dispatchReplyFromConfig(params);
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+    expect(onObservedReplyDelivery).toHaveBeenCalledTimes(notices ? 0 : 1);
+    expect(params.dispatcher.sendFinalReply).toHaveBeenCalledTimes(notices);
+  });
+
   it("records a terminal agent failure before the first visible reply", async () => {
     const resolverError = new Error("provider failed before output");
     let replyOperation: ReturnType<typeof createReplyOperation> | undefined;
