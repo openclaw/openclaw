@@ -380,7 +380,8 @@ export function projectChatTranscript(
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
-    bubbleActivityActive: bubbleActivityGroupKey !== undefined,
+    bubbleActivityActive:
+      bubbleActivityGroupKey !== undefined && activityRunId === workingIndicator?.runId,
     assistant: assistantIdentity,
     startupLabel,
     retryAt: props.retryAt,

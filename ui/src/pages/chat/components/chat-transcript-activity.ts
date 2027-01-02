@@ -23,7 +23,7 @@ export function projectTranscriptActivity(
   const workingIndicator = workingIndicators(chatItems, [generation], () =>
     chatItems.find((item) => item.kind === "reading-indicator"),
   );
-  const activityRunId = workingIndicator?.runId ?? props.runId;
+  const activityRunId = props.runId ?? workingIndicator?.runId;
   const activityGroup = activityGroups(
     chatItems,
     [generation, activityRunId, props.runActive],
