@@ -21,6 +21,13 @@ import type { BlockReplySource } from "./block-reply-source.types.js";
 import type { BlockStreamingCoalescing } from "./block-streaming.js";
 import { resolveReplyDispatchErrorOutcome } from "./reply-dispatch-outcome.js";
 
+export async function settleBlockReplyPipeline(
+  pipeline: BlockReplyPipeline | null | undefined,
+): Promise<boolean> {
+  await pipeline?.flush({ force: true });
+  return pipeline?.didStream() === true;
+}
+
 export type BlockReplyPipeline = {
   enqueue: (payload: ReplyPayload) => void;
   flush: (options?: { force?: boolean }) => Promise<void>;

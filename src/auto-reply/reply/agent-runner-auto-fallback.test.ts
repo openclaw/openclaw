@@ -15,6 +15,11 @@ const autoEntry: SessionEntry = {
   providerOverride: probe.fallbackProvider,
   modelOverride: probe.fallbackModel,
   modelOverrideSource: "auto",
+  fallbackNotice: {
+    kind: "active",
+    selectedModel: "anthropic/claude-sonnet-4-6",
+    activeModel: "openai/gpt-5.4",
+  },
   modelOverrideFallbackOriginProvider: primary.provider,
   modelOverrideFallbackOriginModel: primary.model,
 };
@@ -62,6 +67,7 @@ it.each(["newer user selection", "auto auth pin", "user auth pin"] as const)(
       expect(activeSessionStore.main).toBe(persisted);
       expect(persisted).toEqual(snapshot);
     } else {
+      expect(activeSessionStore.main.fallbackNotice).toEqual(snapshot.fallbackNotice);
       expect(activeSessionStore.main).toMatchObject({
         modelOverride: undefined,
         providerOverride: undefined,

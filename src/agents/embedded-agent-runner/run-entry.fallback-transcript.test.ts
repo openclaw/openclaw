@@ -1,5 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setBlockReplyDelivery } from "../../auto-reply/reply/block-reply-delivery.js";
+import {
+  createBlockReplyPipeline,
+  settleBlockReplyPipeline,
+  type BlockReplyPipeline,
+} from "../../auto-reply/reply/block-reply-pipeline.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -12,12 +18,14 @@ import {
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
+import { observeReplyDelivery } from "../reply-completion.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 
@@ -37,6 +45,7 @@ vi.mock("../harness/selection.js", () => ({
 describe("run entry durable fallback notices", () => {
   const primary = "openai/gpt-4.1-mini";
   const backup = "anthropic/claude-haiku-3-5";
+  const last = "google/gemini-2.5-flash";
   const files = useTempSessionsFixture("fallback-transcript-");
   afterEach(() => {
     resetStickySessionFallbacksForTest();
@@ -53,9 +62,20 @@ describe("run entry durable fallback notices", () => {
       abortSignal?: AbortSignal;
       unadmittedPrimary?: boolean;
       entry?: Partial<InternalSessionEntry>;
+      primaryReply?: boolean;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
       cyberReturn?: boolean;
+      thirdCandidate?: boolean;
+      final?:
+        | "silent"
+        | "message"
+        | "pending"
+        | "no_change"
+        | "block"
+        | "background"
+        | "observer-error";
+      pipeline?: BlockReplyPipeline;
       elevatedAccess?: "daybreak_blue" | "daybreak_red";
       ultrafastFallback?: { current?: "fast" | "standard" };
       sessionKey?: string;
@@ -103,7 +123,7 @@ describe("run entry durable fallback notices", () => {
           model: "gpt-4.1-mini",
           sessionEntry: loadSessionEntry(scope) ?? entry,
           userLockedAuthProfileId: entry.authProfileOverride,
-          fallbacksOverride: ["anthropic/claude-haiku-3-5"],
+          fallbacksOverride: options.thirdCandidate ? [backup, last] : [backup],
         },
         identity: {
           ...identity,
@@ -118,8 +138,28 @@ describe("run entry durable fallback notices", () => {
         },
         behavior: options.maintenance
           ? { kind: "maintenance" as const }
-          : { kind: "command-rpc" as const, hasCommittedSideEffect: () => false },
-        sessionOverride: { kind: "preserve" },
+          : options.final === "block" || options.pipeline
+            ? {
+                kind: "channel-delivery",
+                settleBlockReplies: () => settleBlockReplyPipeline(options.pipeline),
+                readDeliveryEvidence: () => ({
+                  hasDirectlySentBlockReply: options.final === "block" && candidates.length > 1,
+                  hasBlockReplyPipelineOutput: Boolean(
+                    options.pipeline?.hasBuffered() || options.pipeline?.didStream(),
+                  ),
+                  hasRetryBlockedDelivery: options.pipeline?.hasRetryBlockedDelivery() === true,
+                }),
+              }
+            : { kind: "command-rpc" as const, hasCommittedSideEffect: () => false },
+        sessionOverride:
+          options.primaryReply && entry.fallbackNotice
+            ? {
+                kind: "reconcile-completed",
+                reconcile: async (_, restore) => {
+                  await restore(entry.fallbackNotice!);
+                },
+              }
+            : { kind: "preserve" },
         abortSignal: options.abortSignal,
         privateCompletion: options.privateCompletion,
         onFallbackStep: async (step) => {
@@ -139,6 +179,56 @@ describe("run entry durable fallback notices", () => {
               status: 404,
               reason: "model_not_found",
             });
+          }
+          if (options.thirdCandidate && provider === "anthropic") {
+            throw new FailoverError("unavailable", {
+              provider,
+              model,
+              reason: "overloaded",
+              status: 503,
+            });
+          }
+          if (
+            options.final &&
+            (options.cyberReturn
+              ? candidateOptions?.cyberAccessProgram === "daybreak_blue"
+              : provider !== "openai")
+          ) {
+            const result = makeResult({ provider, model });
+            if (options.final === "no_change") {
+              const context = getAgentRunContext(identity.runId)!;
+              context.cronRunsByJobId = new Map([
+                ["job", { nextCheckEnabled: false, result: { outcome: "no_change" } }],
+              ]);
+            } else {
+              result.payloads = [];
+              result.meta.terminalReply = { disposition: "silent" };
+              if (options.final === "message") {
+                result.messagingToolSentTexts = ["Delivered answer"];
+              }
+              if (options.final === "pending") {
+                result.meta.continuationPending = true;
+              }
+              if (options.final === "observer-error") {
+                result.sourceReplyDeliveryState = await observeReplyDelivery(
+                  async () => {
+                    throw new Error("unconfirmed send");
+                  },
+                  0,
+                  vi.fn(),
+                );
+              }
+              if (options.final === "background") {
+                result.acceptedSessionSpawns = [
+                  {
+                    runId: "child",
+                    childSessionKey: "agent:main:subagent:child",
+                    expectsCompletionMessage: false,
+                  },
+                ];
+              }
+            }
+            return result;
           }
           if (options.cyberReturn) {
             const result = makeResult({ provider, model });
@@ -194,7 +284,7 @@ describe("run entry durable fallback notices", () => {
               },
             });
           }
-          if (provider === "openai") {
+          if (provider === "openai" && !options.primaryReply) {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
               model,
@@ -308,15 +398,102 @@ describe("run entry durable fallback notices", () => {
     },
   );
 
+  async function fallbackNotices(scope: Awaited<ReturnType<typeof fixture>>["scope"]) {
+    return (await loadTranscriptEvents(scope))
+      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
+      .filter(Boolean);
+  }
+
+  it.each([
+    { final: "silent", expected: [primary, backup] },
+    { final: "silent", thirdCandidate: true, expected: [primary, backup, last] },
+    { final: "silent", cyberReturn: true, expected: [primary, backup, primary] },
+    { final: "no_change", expected: [primary, backup] },
+    { final: "background", expected: [primary, backup] },
+    { final: "observer-error", expected: [primary, backup] },
+  ] as const)("writes no fallback history for $final after $expected", async (options) => {
+    using f = await fixture(options);
+    const result = await f.run();
+    expect(f.candidates).toEqual(options.expected);
+    expect(result.outcome).toBe("completed");
+    if (options.final === "observer-error") {
+      expect(result.result.sourceReplyDeliveryState).toBe("pending");
+    }
+    expect(result.result.meta.modelFallbackTranscriptToModel).toBeUndefined();
+    expect(await fallbackNotices(f.scope)).toEqual([]);
+  });
+
+  it("writes the saved command restoration once on a visible primary reply", async () => {
+    using f = await fixture({
+      primaryReply: true,
+      entry: { fallbackNotice: { kind: "active", selectedModel: primary, activeModel: backup } },
+    });
+    const result = await f.run();
+    await result.settleSessionOverride();
+    await result.settleSessionOverride();
+    expect(result.result.meta.modelFallbackTranscriptToModel).toBe(primary);
+    expect(await fallbackNotices(f.scope)).toMatchObject([
+      { phase: "restored", fromModel: backup, toModel: primary },
+    ]);
+  });
+
+  it("persists the ordered chain when the third candidate answers", async () => {
+    using f = await fixture({ thirdCandidate: true });
+    await f.run();
+    expect(await fallbackNotices(f.scope)).toMatchObject([
+      { fromModel: primary, toModel: backup },
+      { fromModel: backup, toModel: last },
+    ]);
+  });
+
+  it.each(["delivered", "failed-before-deliver"] as const)(
+    "settles buffered fallback history after a %s send",
+    async (outcome) => {
+      const onBlockReply = vi.fn(() => setBlockReplyDelivery(Promise.resolve({ outcome })));
+      const pipeline = createBlockReplyPipeline({
+        onBlockReply,
+        timeoutMs: 5000,
+        coalescing: { minChars: 100, maxChars: 200, idleMs: 0, joiner: " " },
+      });
+      using f = await fixture({
+        final: "silent",
+        pipeline,
+        onCandidate: (provider) => {
+          if (provider === "anthropic") {
+            pipeline.enqueue({ text: "buffered answer" });
+            expect(pipeline.hasBuffered()).toBe(true);
+          }
+        },
+      });
+      const result = await f.run();
+      pipeline.stop();
+      expect(onBlockReply).toHaveBeenCalledOnce();
+      expect(result.result.meta.modelFallbackTranscriptToModel).toBe(
+        outcome === "delivered" ? backup : undefined,
+      );
+      expect(await fallbackNotices(f.scope)).toMatchObject(
+        outcome === "delivered" ? [{ fromModel: primary, toModel: backup }] : [],
+      );
+    },
+  );
+
+  it.each(["message", "pending", "block"] as const)(
+    "keeps the switch for a silent final with %s",
+    async (final) => {
+      using f = await fixture({ final });
+      await f.run();
+      expect(await fallbackNotices(f.scope)).toMatchObject([
+        { fromModel: primary, toModel: backup },
+      ]);
+    },
+  );
+
   it("records the Access retry's return to the selected model as one restoration", async () => {
     using f = await fixture({ cyberReturn: true });
     const result = await f.run();
     expect(result.provider).toBe("openai");
     expect(f.candidates).toEqual([primary, backup, primary]);
-    const notices = (await loadTranscriptEvents(f.scope))
-      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
-      .filter(Boolean);
-    expect(notices).toEqual([
+    expect(await fallbackNotices(f.scope)).toEqual([
       expect.objectContaining({ fromModel: primary, toModel: backup }),
       {
         kind: "model-fallback",
@@ -391,9 +568,7 @@ describe("run entry durable fallback notices", () => {
     });
     const result = await f.run();
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe("anthropic/claude-haiku-3-5");
-    const notices = (await loadTranscriptEvents(f.scope))
-      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
-      .filter(Boolean);
+    const notices = await fallbackNotices(f.scope);
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({
       fromModel: "openai/gpt-4.1-mini",

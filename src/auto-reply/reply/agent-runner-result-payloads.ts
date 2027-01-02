@@ -470,7 +470,7 @@ export async function prepareReplyAgentPayloads(state: {
       ? runResult.meta.agentMeta?.ultrafastFallback
       : undefined;
   const fallbackNoticePayloads: ReplyPayload[] = [
-    ...(fallbackNoticeText && fallbackNoticeText !== context.execution.fallback.liveNotice
+    ...(fallbackNoticeText && fallbackNoticeText !== context.execution.fallback.suppressedNoticeText
       ? [
           {
             text: fallbackNoticeText,

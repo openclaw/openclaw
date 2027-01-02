@@ -19,6 +19,7 @@ import type {
   AgentTurnParams,
   CompletedAgentAuthSelection,
   EmbeddedAgentRunResult,
+  LiveFallbackNotice,
   RuntimeFallbackAttempt,
 } from "./agent-runner-execution.types.js";
 import type { createAgentTurnPresentation } from "./agent-runner-presentation.js";
@@ -69,7 +70,8 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
   };
 
 export type AgentFallbackCycleState = {
-  liveFallbackNotice?: string;
+  liveFallbackNotice?: LiveFallbackNotice;
+  suppressedNoticeText?: string;
   goalUsage: RunEntryGoalUsage;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];

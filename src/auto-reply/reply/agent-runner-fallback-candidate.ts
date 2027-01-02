@@ -53,6 +53,7 @@ import {
   resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
 import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
+import { settleBlockReplyPipeline } from "./block-reply-pipeline.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
@@ -217,6 +218,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       },
       behavior: {
         kind: "channel-delivery",
+        settleBlockReplies: () => settleBlockReplyPipeline(turn.blockReplyPipeline),
         readDeliveryEvidence: () => ({
           hasRetryBlockedDelivery:
             turn.blockReplyPipeline?.hasRetryBlockedDelivery() === true ||
@@ -345,7 +347,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             });
             const text =
               transition.fallbackActive && transition.stateChanged && buildFallbackNotice(notice);
-            if (text && text !== params.state.liveFallbackNotice) {
+            if (text && text !== params.state.suppressedNoticeText) {
               try {
                 const payload = markReplyPayloadForSourceSuppressionDelivery({
                   text,
@@ -353,7 +355,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
                 });
                 const delivery = await deliverBlockReply(() => onBlockReply(payload));
                 if (delivery.outcome === "delivered" || hasBlockReplyDeliveryCustody(delivery)) {
-                  params.state.liveFallbackNotice = text;
+                  params.state.suppressedNoticeText = text;
+                }
+                if (
+                  delivery.outcome === "delivered" &&
+                  !delivery.pending &&
+                  delivery.source?.complete !== false
+                ) {
+                  params.state.liveFallbackNotice = {
+                    provider,
+                    model,
+                    selectedModelRef: transition.selectedModelRef,
+                    attempts: notice.attempts,
+                  };
                 }
               } catch {
                 params.runAbortSignal?.throwIfAborted();

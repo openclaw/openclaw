@@ -61,6 +61,52 @@ it.each(["ordinary", "followup"] as const)(
   },
 );
 
+it.each(["silent", "no_change", "background", "pending delivery"] as const)(
+  "defers restoration through a %s turn",
+  async (final) => {
+    const f = await fixture();
+    const execution = f.context.execution;
+    const visible = structuredClone(execution);
+    await f.patch({ modelProvider: fallback.provider, model: fallback.model });
+    if (final !== "no_change") {
+      execution.result.payloads = [];
+      execution.result.meta.terminalReply = { disposition: "silent" };
+      if (final === "pending delivery") {
+        execution.result.sourceReplyDeliveryState = "pending";
+      }
+      if (final === "background") {
+        execution.result.acceptedSessionSpawns = [
+          {
+            runId: "child",
+            childSessionKey: "agent:main:subagent:child",
+            expectsCompletionMessage: false,
+          },
+        ];
+      }
+    } else {
+      execution.automation = { result: { outcome: "no_change" }, includeReasoning: false };
+    }
+    await f.account("ordinary", primary);
+    expect(await f.notices()).toEqual([]);
+    expect(f.read()).toMatchObject({
+      fallbackNotice: f.activeNotice,
+      modelProvider: fallback.provider,
+      model: fallback.model,
+    });
+    f.context.execution = visible;
+    await f.account("ordinary", primary);
+    await f.account("ordinary", primary);
+    expect(await f.notices()).toMatchObject([
+      {
+        phase: "restored",
+        fromModel: "fallback-fixture/available",
+        toModel: f.activeNotice.selectedModel,
+      },
+    ]);
+    expect(f.read()?.fallbackNotice).toBeUndefined();
+  },
+);
+
 it.each(["failed", "aborted", "error", "error payload", "exhausted", "synthetic"] as const)(
   "does not announce restoration for a %s result and retains state for the next success",
   async (outcome) => {

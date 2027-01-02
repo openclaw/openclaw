@@ -3,6 +3,7 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
+import { isUndeliveredQuietFinal } from "../../agents/embedded-agent-runner/run-entry-terminal.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
@@ -280,12 +281,25 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   const selectedProvider = configuredFallbackModel.provider;
   const selectedModel = configuredFallbackModel.model;
   const chatType = normalizeChatType(sessionCtx.ChatType);
+  const quietFinal =
+    execution.status === "ok" &&
+    !fallbackExhausted &&
+    !hasDirectlySentBlockReply &&
+    !blockReplyPipeline?.didStream() &&
+    isUndeliveredQuietFinal(runResult, execution.automation?.result?.outcome === "no_change");
+  const liveNotice =
+    quietFinal &&
+    execution.fallback.liveNotice?.selectedModelRef ===
+      buildModelCatalogRef(selectedProvider, selectedModel)
+      ? execution.fallback.liveNotice
+      : undefined;
+  const noticeModel = liveNotice ?? sessionModel;
   const fallbackTransition = resolveFallbackTransition({
     selectedProvider,
     selectedModel,
-    activeProvider: sessionModel.provider,
-    activeModel: sessionModel.model,
-    attempts: fallbackAttempts,
+    activeProvider: noticeModel.provider,
+    activeModel: noticeModel.model,
+    attempts: liveNotice?.attempts ?? fallbackAttempts,
     state: fallbackStateEntry,
     cfg,
     includeErrorDetails: isProviderErrorDetailsEnabled(
@@ -293,6 +307,14 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       chatType === "group" || chatType === "channel" ? "group" : "direct",
     ),
   });
+  const deferFallbackNotice =
+    quietFinal &&
+    (fallbackTransition.fallbackActive ||
+      fallbackTransition.previousState.selectedModel === fallbackTransition.selectedModelRef);
+  if (deferFallbackNotice && !liveNotice) {
+    fallbackTransition.fallbackCleared = false;
+    fallbackTransition.stateChanged = false;
+  }
   if (fallbackTransition.fallbackCleared) {
     const agentMeta = runResult.meta?.agentMeta;
     const selectedRunSucceeded =
@@ -460,6 +482,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     currentContextSnapshot,
     promptTokens,
     preserveRuntimeModel:
+      deferFallbackNotice ||
       fallbackExhausted ||
       (fallbackTransition.stateChanged
         ? fallbackTransition.nextState
@@ -561,7 +584,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     contextTokensUsed,
     hasDirectlySentBlockReply,
     directBlockDeliveries,
-    fallbackAttempts,
+    fallbackAttempts: liveNotice?.attempts ?? fallbackAttempts,
     fallbackExhausted,
     fallbackTransition,
     modelUsed,
@@ -575,7 +598,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     runResult,
     selectedModel,
     selectedProvider,
-    sessionModel,
+    sessionModel: noticeModel,
     terminalFailurePayload,
     usage,
     verboseEnabled,

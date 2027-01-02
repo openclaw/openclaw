@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -301,6 +301,50 @@ describe("executeAgentTurn: primary probe routing", () => {
     expect(rechecked.hasSessionModelOverride).toBeUndefined();
     expect(rechecked.modelOverrideSource).toBeUndefined();
     expect(rechecked.hasAutoFallbackProvenance).toBeUndefined();
+  });
+
+  it("clears automatic routing but keeps the recovery notice after a quiet primary probe", async () => {
+    const probe = createProbe({
+      fallbackAuthProfileId: "google:fallback",
+      fallbackAuthProfileIdSource: "auto",
+    });
+    const fallbackNotice = {
+      kind: "active" as const,
+      selectedModel: "anthropic/claude-sonnet-4-6",
+      activeModel: "google/gemini-3-pro",
+    };
+    const fixture = storedProbe(
+      {
+        ...createFallbackSelection(probe),
+        authProfileOverride: probe.fallbackAuthProfileId,
+        authProfileOverrideSource: "auto",
+        fallbackNotice,
+      },
+      createProbeRun({ autoFallbackPrimaryProbe: probe }),
+      "quiet-primary-probe",
+    );
+    state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => ({
+      ...(await runFallbackCandidate(params)),
+      outcome: "completed",
+    }));
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [],
+      meta: {
+        ...routeResult("", probe.provider, probe.model).meta,
+        terminalReply: { disposition: "silent" },
+      },
+    });
+    await fixture.execute();
+    const entry = fixture.store["quiet-primary-probe"];
+    assert.isDefined(entry);
+    expect(entry.modelOverride).toBeUndefined();
+    expect(entry.providerOverride).toBeUndefined();
+    expect(entry.authProfileOverride).toBeUndefined();
+    expect(entry.fallbackNotice).toEqual(fallbackNotice);
+    expect(recheck(fixture.followupRun.run, entry)).toMatchObject({
+      provider: probe.provider,
+      model: probe.model,
+    });
   });
 
   it("does not clear an auto-fallback pin for an exhausted preserved result", async () => {

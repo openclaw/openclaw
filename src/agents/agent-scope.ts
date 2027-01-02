@@ -252,6 +252,11 @@ export function entryMatchesAutoFallbackPrimaryProbe(
 }
 
 export function clearAutoFallbackPrimaryProbeSelection(entry: SessionEntry): void {
+  clearAutoFallbackPrimaryProbeOverrides(entry);
+  delete entry.fallbackNotice;
+}
+
+export function clearAutoFallbackPrimaryProbeOverrides(entry: SessionEntry): void {
   delete entry.providerOverride;
   delete entry.modelOverride;
   delete entry.modelOverrideSource;
@@ -263,7 +268,6 @@ export function clearAutoFallbackPrimaryProbeSelection(entry: SessionEntry): voi
     delete entry.authProfileOverrideSource;
     delete entry.authProfileOverrideCompactionCount;
   }
-  delete entry.fallbackNotice;
   entry.updatedAt = Date.now();
 }
 

@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
@@ -9,6 +10,7 @@ import {
   emitAgentEvent,
   emitAgentEventForRunContext,
 } from "../../infra/agent-events.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
@@ -51,6 +53,11 @@ import {
 } from "../session-placement-admission.js";
 import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
 import {
+  hasVisibleAgentPayload,
+  hasVisibleMessagingToolDelivery,
+  resolveSourceReplyDelivery,
+} from "./delivery-evidence.js";
+import {
   didEmbeddedCyberFailoverTargetCommitWork,
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isEmbeddedCyberFailoverTargetUsable,
@@ -77,6 +84,7 @@ import {
 import {
   buildRunEntryTerminal,
   canAdvanceContextEngineTurn,
+  isUndeliveredQuietFinal,
   mergeRunEntryExecutionTrace,
   preserveFollowupResultForDelivery,
   resolveRunEntryTerminalOutcome,
@@ -315,7 +323,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : prepare());
     preparedHarnessRuntimes.add(key);
   };
-  const hasDeliveredOutput = () => {
+  const hasRetryBlockingOutput = () => {
     const evidence = readChannelDeliveryEvidence?.();
     return (
       evidence !== undefined &&
@@ -342,11 +350,23 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           if (runContext?.transcriptContinuation) {
             return true;
           }
-          return !hasDeliveredOutput();
+          return !hasRetryBlockingOutput();
         }
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
-  let recordedFallbackTarget: string | undefined;
+  const pendingNotices: Parameters<typeof persistModelFallbackTranscriptNotice>[1][] = [];
+  const persistFallbackNotices = async () => {
+    let recorded: string | undefined;
+    for (const notice of pendingNotices.splice(0)) {
+      if (
+        (await persistModelFallbackTranscriptNotice(params, notice, assertCurrent)) &&
+        !notice.backup
+      ) {
+        recorded = notice.to;
+      }
+    }
+    return recorded;
+  };
   const candidateErrorTranscripts = new WeakMap<
     EmbeddedAgentRunResult,
     ReturnType<typeof assistantErrorTranscript.snapshot>
@@ -704,7 +724,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               runContext?.transcriptContinuation &&
               result.meta.providerRefusalHandoff &&
               isReplaySafeEmbeddedProviderRefusal(result) &&
-              !hasDeliveredOutput()
+              !hasRetryBlockingOutput()
             ) {
               runContext.transcriptContinuation = undefined;
             }
@@ -755,27 +775,18 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                     : undefined);
                 const planned = modelKey(provider, model);
                 const backup = previousModel === actual && planned !== actual ? planned : undefined;
-                if (
-                  from &&
-                  (from !== actual || backup) &&
-                  (await persistModelFallbackTranscriptNotice(
-                    params,
-                    {
-                      from,
-                      to: actual,
-                      backup,
-                      reason: route.fallbackReason,
-                      ...(route.fallbackAfterRefusal
-                        ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
-                        : {}),
-                      position: ++transition,
-                      requestedFastMode: attempted.requestedFastMode,
-                    },
-                    assertCurrent,
-                  )) &&
-                  !backup
-                ) {
-                  recordedFallbackTarget = actual;
+                if (from && (from !== actual || backup)) {
+                  pendingNotices.push({
+                    from,
+                    to: actual,
+                    backup,
+                    reason: route.fallbackReason,
+                    ...(route.fallbackAfterRefusal
+                      ? { reasonLabel: PROVIDER_REFUSAL_FAILOVER_LABEL }
+                      : {}),
+                    position: ++transition,
+                    requestedFastMode: attempted.requestedFastMode,
+                  });
                 }
               }
               previousModel = actual;
@@ -863,25 +874,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           hasCommittedSideEffect?.() === true
         ) {
           policyEscalated = usable;
-          const selectedModel = modelKey(target.provider, target.model);
-          if (
-            usable &&
-            recordedFallbackTarget &&
-            recordedFallbackTarget !== selectedModel &&
-            (await persistModelFallbackTranscriptNotice(
-              params,
-              {
-                from: recordedFallbackTarget,
-                to: selectedModel,
-                restored: true,
-                position: 0,
-                requestedFastMode: targetResult.meta.agentMeta?.requestedFastMode,
-              },
-              assertCurrent,
-            ))
-          ) {
-            recordedFallbackTarget = selectedModel;
-          }
           fallbackResult = {
             ...targetFallbackResult,
             attempts: [
@@ -928,6 +920,45 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         restoreOriginalRefusal();
       }
     }
+    const outcome = fallbackResult.outcome;
+    const finalResult = fallbackResult.result.result;
+    let quietFinal =
+      outcome === "completed" &&
+      !params.abortSignal?.aborted &&
+      isUndeliveredQuietFinal(
+        finalResult,
+        readAutomationDisplayState(params.identity.runId) === "quiet",
+      ) &&
+      resolveRunEntryTerminalOutcome({ result: finalResult, fallbackExhausted: false }).status ===
+        "ok" &&
+      !committedSideEffect?.();
+    if (quietFinal && pendingNotices.length && params.behavior.kind === "channel-delivery") {
+      const delivery = params.behavior.readDeliveryEvidence();
+      quietFinal =
+        !delivery.hasDirectlySentBlockReply &&
+        !((await params.behavior.settleBlockReplies?.()) ?? delivery.hasBlockReplyPipelineOutput);
+    }
+    let recordedFallbackTarget =
+      !quietFinal && pendingNotices.length ? await persistFallbackNotices() : undefined;
+    if (policyEscalated && recordedFallbackTarget) {
+      const selectedModel = modelKey(fallbackResult.provider, fallbackResult.model);
+      if (
+        recordedFallbackTarget !== selectedModel &&
+        (await persistModelFallbackTranscriptNotice(
+          params,
+          {
+            from: recordedFallbackTarget,
+            to: selectedModel,
+            restored: true,
+            position: 0,
+            requestedFastMode: finalResult.meta.agentMeta?.requestedFastMode,
+          },
+          assertCurrent,
+        ))
+      ) {
+        recordedFallbackTarget = selectedModel;
+      }
+    }
     const abortFields =
       params.behavior.kind === "command-rpc"
         ? resolveAgentRunAbortLifecycleFields(params.abortSignal)
@@ -935,13 +966,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     let candidateResult =
       abortFields.aborted === true
         ? ({
-            ...fallbackResult.result.result,
+            ...finalResult,
             meta: {
-              ...fallbackResult.result.result.meta,
+              ...finalResult.meta,
               ...abortFields,
             },
           } as T)
-        : fallbackResult.result.result;
+        : finalResult;
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTarget;
     if (
       stickySessionFallback &&
@@ -990,7 +1021,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         },
       };
     }
-    const outcome = fallbackResult.outcome;
     const terminalOutcome = resolveRunEntryTerminalOutcome({
       result: candidateResult,
       fallbackExhausted: outcome === "exhausted",
@@ -1057,13 +1087,59 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         outcome === "completed" &&
         params.sessionOverride.kind === "reconcile-completed"
       ) {
-        await params.sessionOverride.reconcile({
-          provider: fallbackResult.provider,
-          model: fallbackResult.model,
-        });
+        await params.sessionOverride.reconcile(
+          { provider: fallbackResult.provider, model: fallbackResult.model },
+          async ({ activeModel: from, selectedModel: to }) => {
+            const served = servedMeta?.runtimeModelSelection ?? servedMeta;
+            if (
+              params.behavior.kind !== "command-rpc" ||
+              !acceptedTerminal ||
+              quietFinal ||
+              params.privateCompletion ||
+              !served ||
+              from === to ||
+              to !== buildModelCatalogRef(served.provider, served.model) ||
+              to !== buildModelCatalogRef(fallbackResult.provider, fallbackResult.model) ||
+              result.meta.failureSignal ||
+              result.meta.replayInvalid ||
+              result.payloads?.some((payload) => payload.isError) ||
+              !(
+                hasVisibleAgentPayload(result, {
+                  requireTerminalContent: true,
+                  includeReasoningPayloads: false,
+                }) ||
+                hasVisibleMessagingToolDelivery(result) ||
+                resolveSourceReplyDelivery(result) === "delivered"
+              )
+            ) {
+              return false;
+            }
+            if (result.meta.modelFallbackTranscriptToModel === to) {
+              return true;
+            }
+            const recorded = await persistModelFallbackTranscriptNotice(
+              params,
+              {
+                from,
+                to,
+                restored: true,
+                position: 0,
+                requestedFastMode: servedMeta?.requestedFastMode,
+              },
+              assertCurrent,
+            );
+            if (recorded) {
+              result.meta.modelFallbackTranscriptToModel = to;
+            }
+            return recorded;
+          },
+        );
       }
     };
-    return { ...fallbackResult, ...goalUsage, result, terminal, settleSessionOverride };
+    return { ...fallbackResult, ...goalUsage, result, terminal, quietFinal, settleSessionOverride };
+  } catch (error) {
+    await persistFallbackNotices();
+    throw error;
   } finally {
     releaseRunEntryTurnState(params.identity.runId);
     try {

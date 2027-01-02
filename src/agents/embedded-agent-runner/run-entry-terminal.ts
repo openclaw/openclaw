@@ -1,4 +1,7 @@
+import { selectAutomationReplyPayloads } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { hasOwedSessionSpawn } from "../accepted-session-spawn.js";
 import type { AgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import {
@@ -13,12 +16,17 @@ import type {
   ModelFallbackResultClassification,
 } from "../model-fallback.types.js";
 import { isProviderModelRerouted } from "../provider-model-route.js";
-import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
+import {
+  hasCommittedSourceReplyDeliveryEvidence,
+  hasVisibleMessagingToolDelivery,
+  resolveSourceReplyDelivery,
+} from "./delivery-evidence.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "./types.js";
 
 export type RunEntryTerminalBehavior =
   | {
       kind: "channel-delivery";
+      settleBlockReplies?: () => Promise<boolean>;
       readDeliveryEvidence: () => {
         hasRetryBlockedDelivery: boolean;
         hasDirectlySentBlockReply: boolean;
@@ -51,6 +59,27 @@ export function resolveRunEntryTerminalOutcome(params: {
     phase: params.fallbackExhausted || meta.error ? "error" : "end",
     data: { ...meta, error: meta.error?.message },
   });
+}
+
+export function isUndeliveredQuietFinal(
+  result: EmbeddedAgentRunResult,
+  automationNoChange: boolean,
+): boolean {
+  const { meta, payloads = [] } = result;
+  return (
+    (meta.terminalReply?.disposition === "silent" || automationNoChange) &&
+    !meta.aborted &&
+    !meta.error &&
+    !meta.failureSignal &&
+    !meta.replayInvalid &&
+    !hasPendingAutomationContinuation(meta) &&
+    !result.didSendDeterministicApprovalPrompt &&
+    !hasCommittedSourceReplyDeliveryEvidence(result) &&
+    resolveSourceReplyDelivery(result) !== "delivered" &&
+    !hasOwedSessionSpawn(result.acceptedSessionSpawns) &&
+    !hasVisibleMessagingToolDelivery(result) &&
+    selectAutomationReplyPayloads(payloads, automationNoChange, true).length === 0
+  );
 }
 
 export function canAdvanceContextEngineTurn(params: {
