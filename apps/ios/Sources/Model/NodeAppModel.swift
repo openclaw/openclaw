@@ -653,7 +653,9 @@ final class NodeAppModel {
     var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
-    var gatewayAccentColorHex: String?
+    /// The Gateway's own accent (`ui.prefs.accent`, `ui.seamColor`), for people who have not chosen one.
+    private(set) var gatewayAccentHex: String?
+    @ObservationIgnored private(set) var controlUIAppearanceTask: Task<Void, Never>?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
@@ -2373,14 +2375,15 @@ final class NodeAppModel {
             let session = config["session"] as? [String: Any]
             let mainKey = SessionKey.normalizeMainKey(session?["mainKey"] as? String)
             let scope = (session?["scope"] as? String) ?? "per-sender"
-            let accentHex = ColorHexSupport.gatewayUserAccentHex(configUI: config["ui"] as? [String: Any])
-            let profileAccentHex = await self.fetchProfileAccentHex(ifCurrentRoute: sourceRoute)
+            let ui = config["ui"] as? [String: Any]
             guard shouldApply(),
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
             else { return }
             self.mainSessionBaseKey = mainKey
             self.gatewaySessionScope = scope
-            self.gatewayAccentColorHex = profileAccentHex ?? accentHex
+            self.gatewayAccentHex = GatewayUserPreferences.gatewayAccentHex(
+                preference: (ui?["prefs"] as? [String: Any])?["accent"] as? String,
+                seamColor: ui?["seamColor"] as? String)
             if !self.isBackgrounded { self.isBrandingStale = false }
             self.synchronizeTalkSessionKey()
         } catch {
@@ -2388,21 +2391,44 @@ final class NodeAppModel {
         }
     }
 
-    /// Caller's per-profile accent (users.prefs.get). nil covers every
-    /// non-authoritative outcome — profile-less connections
-    /// (no_durable_identity), older gateways without the method, and malformed
-    /// stored values — so the gateway accent stays the fallback.
-    private func fetchProfileAccentHex(ifCurrentRoute sourceRoute: GatewayNodeSessionRoute) async -> String? {
-        do {
-            let res = try await operatorGateway.request(
-                method: "users.prefs.get",
-                paramsJSON: #"{"keys":["ui.accent"]}"#,
-                timeoutSeconds: 8,
-                ifCurrentRoute: sourceRoute)
-            return try GatewayUserPreferences.decodeProfileAccentHex(res)
-        } catch {
-            return nil
-        }
+    /// The Control UI theme with the caller's accent and typeface overrides (themes.get, users.prefs.get). Gateways
+    /// without themes.get leave the current theme in place; a profile-less connection gets the Gateway's theme.
+    /// Call it after `refreshBrandingFromGateway` when the Gateway's own accent may have changed.
+    func refreshControlUIAppearance() async {
+        guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
+              let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
+        else { return }
+        async let themeRead = self.operatorGateway.request(
+            method: "themes.get",
+            paramsJSON: "{}",
+            timeoutSeconds: 8,
+            ifCurrentRoute: sourceRoute)
+        async let preferencesRead = self.operatorGateway.request(
+            method: "users.prefs.get",
+            paramsJSON: #"{"keys":["ui.accent","ui.fontUi","ui.fontChat"]}"#,
+            timeoutSeconds: 8,
+            ifCurrentRoute: sourceRoute)
+        let theme = try? await themeRead
+        let preferences = try? await preferencesRead
+        // A failed read is not a cleared choice; only a Gateway without the method has no preferences to read.
+        if preferences == nil,
+           await self.operatorGateway.supportsServerMethod("users.prefs.get", ifCurrentRoute: sourceRoute) != false
+        { return }
+        guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute, !Task.isCancelled,
+              GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
+              let selection = ControlUIAppearanceSelection.decode(
+                  theme: theme,
+                  preferences: preferences,
+                  gatewayAccent: self.gatewayAccentHex,
+                  current: ControlUIAppearance.shared.selection)
+        else { return }
+        ControlUIAppearance.shared.apply(selection, from: sourceGatewayID)
+    }
+
+    /// Reads the appearance on its own, so connecting and approval events never wait for it. The latest read wins.
+    private func scheduleControlUIAppearanceRefresh() {
+        self.controlUIAppearanceTask?.cancel()
+        self.controlUIAppearanceTask = Task { [weak self] in await self?.refreshControlUIAppearance() }
     }
 
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
@@ -2461,6 +2487,7 @@ final class NodeAppModel {
         }
         await self.refreshBrandingFromGateway(shouldApply: isCurrent)
         guard isCurrent() else { return }
+        self.scheduleControlUIAppearanceRefresh()
         await self.refreshAgentsFromGateway(shouldApply: isCurrent)
     }
 
@@ -2536,7 +2563,7 @@ final class NodeAppModel {
         // Keep chat/agent bursts off its MainActor loop and out of its buffer.
         await gateway.makeServerEventSubscription(bufferingNewest: 200, matching: { frame in
             switch frame.event {
-            case "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed",
+            case "ui.command", "config.changed", "users.prefs.changed", "plugins.changed", "voicewake.changed",
                  "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                  "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved": true
             default: false
@@ -2611,6 +2638,9 @@ final class NodeAppModel {
             }
             self.isAgentListStale = true
             await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            self.scheduleControlUIAppearanceRefresh()
+        case "plugins.changed":
+            self.scheduleControlUIAppearanceRefresh()
         case "users.prefs.changed":
             struct Changed: Decodable { let keys: [String] }
             let keys = (try? GatewayPayloadDecoding.decode(payload, as: Changed.self))?.keys
@@ -2618,8 +2648,8 @@ final class NodeAppModel {
                 await self.refreshPersonalSidebarPins()
             }
             // An event without readable keys does not tell us which preference changed.
-            if keys?.contains("ui.accent") != false {
-                await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
+            if keys?.contains(where: ControlUIAppearanceSelection.affects(preferenceKey:)) != false {
+                self.scheduleControlUIAppearanceRefresh()
             }
         case "voicewake.changed":
             struct Payload: Decodable { var triggers: [String] }
@@ -4483,7 +4513,8 @@ extension NodeAppModel {
             self.gatewayDefaultAgentId = nil
             self.chatSessionRoutingGatewayKey = nil
         }
-        self.gatewayAccentColorHex = nil
+        self.gatewayAccentHex = nil
+        ControlUIAppearance.shared.prepare(for: stableID)
         self.gatewayAgents = []
         self.isGatewayOverviewStale = true
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
@@ -5105,6 +5136,7 @@ extension NodeAppModel {
         self.isGatewayOverviewStale = true
         await self.refreshBrandingFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
+        self.scheduleControlUIAppearanceRefresh()
         await self.refreshAgentsFromGateway(shouldApply: shouldContinue)
         guard shouldContinue() else { return }
         await self.talkMode.reloadConfig(shouldApply: shouldContinue)
@@ -5951,7 +5983,7 @@ extension NodeAppModel {
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = "per-sender"
         self.chatSessionRoutingGatewayKey = nil
-        self.gatewayAccentColorHex = nil
+        self.gatewayAccentHex = nil
         self.selectedAgentId = nil
         self.gatewayDefaultAgentId = fixture.defaultAgentID
         self.gatewayAgents = fixture.agents

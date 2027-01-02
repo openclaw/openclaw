@@ -17,6 +17,7 @@ data class GatewayErrorDetails(
   val expectedProtocol: Int? = null,
   val minimumProbeProtocol: Int? = null,
   val clawhubWarning: String? = null,
+  val clawhubTrustCode: String? = null,
   val missingScope: String? = null,
   val requiredScopes: List<String> = emptyList(),
   val retryAfterMs: Int? = null,

@@ -1337,8 +1337,8 @@ class NodeRuntime internal constructor(
   private val sessionCatalogContinueSeq = AtomicLong(0)
   private val sessionCatalogContinueMutex = Mutex()
   private val sessionCatalogProgressOwner = AtomicReference<SessionCatalogProgressOwner?>(null)
-  private val _clawHubSkillMethodsAvailable = MutableStateFlow(false)
-  val clawHubSkillMethodsAvailable: StateFlow<Boolean> = _clawHubSkillMethodsAvailable.asStateFlow()
+  private val _clawHubSkillMethods = MutableStateFlow<Set<String>>(emptySet())
+  val clawHubSkillMethods: StateFlow<Set<String>> = _clawHubSkillMethods.asStateFlow()
   private val systemAgentChatSupported = MutableStateFlow<Boolean?>(null)
   private val _skillMutationKeys = MutableStateFlow<Set<String>>(emptySet())
   val skillMutationKeys: StateFlow<Set<String>> = _skillMutationKeys.asStateFlow()
@@ -1346,8 +1346,6 @@ class NodeRuntime internal constructor(
   val clawHubSkillSearchState: StateFlow<GatewayClawHubSkillSearchState> =
     _clawHubSkillSearchState.asStateFlow()
   private val clawHubSkillSearchSeq = AtomicLong(0)
-  private val clawHubSkillReviewSeq = AtomicLong(0)
-  private val clawHubSkillInstallMutex = Mutex()
   private val emptyNodesDevicesSummary =
     GatewayNodesDevicesSummary(nodes = emptyList(), pendingDevices = emptyList(), pairedDevices = emptyList())
   private val _nodesDevicesSummary = MutableStateFlow(emptyNodesDevicesSummary)
@@ -1938,8 +1936,12 @@ class NodeRuntime internal constructor(
     }
     _skillMutationKeys.value = emptySet()
     clawHubSkillSearchSeq.incrementAndGet()
-    clawHubSkillReviewSeq.incrementAndGet()
-    _clawHubSkillSearchState.value = GatewayClawHubSkillSearchState()
+    synchronized(gatewayDataScopeLock) {
+      // A dropped socket leaves an install's outcome open; only leaving the Gateway retires it.
+      _clawHubSkillSearchState.update {
+        if (retirePendingCronRuns) GatewayClawHubSkillSearchState() else GatewayClawHubSkillSearchState(releases = it.releases, openReference = it.openReference)
+      }
+    }
     _nodesDevicesSummary.value = emptyNodesDevicesSummary
     _nodesDevicesRefreshing.value = false
     _nodesDevicesErrorText.value = null
@@ -2847,49 +2849,66 @@ class NodeRuntime internal constructor(
     scope.launch { searchClawHubSkillsFromGateway(query) }
   }
 
-  /**
-   * Routes a row to the only action its source supports. Install-only results skip review and
-   * install the exact reference search returned, so the picked source is the installed source.
-   */
-  fun reviewClawHubSkillInstall(skill: GatewayClawHubSkillSummary) {
-    if (skill.slug.isBlank()) return
-    val normalized = skill.copy(slug = skill.slug.trim())
-    if (!normalized.canReadDetails) {
-      installClawHubSkill(normalized.reference)
+  fun openClawHubRelease(skill: GatewayClawHubSkillSummary) {
+    val installed =
+      skillsState.value.summary
+        .orEmpty()
+        .clawHubInstall(skill.reference, skill.version)
+    if (installed != null) {
+      val gatewayScope = captureGatewayDataScope() ?: return
+      val release = skill.toRelease(agentId = currentSkillsAgentId(), stage = GatewayClawHubReleaseStage.Installed(auditDetails = null)).copy(version = installed.clawHubInstalledVersion ?: skill.version)
+      updateClawHubSkills(gatewayScope) { it.copy(releases = it.releases + (skill.reference to release), openReference = skill.reference) }
       return
     }
-    scope.launch { reviewClawHubSkillInstallFromGateway(normalized) }
-  }
-
-  fun dismissClawHubSkillInstallReview() {
-    clawHubSkillReviewSeq.incrementAndGet()
-    _clawHubSkillSearchState.value =
-      _clawHubSkillSearchState.value.copy(reviewingSlug = null, installReview = null)
-  }
-
-  internal fun installClawHubSkill(
-    slug: String,
-    version: String? = null,
-  ): Job? {
-    val normalized = slug.trim()
-    if (normalized.isEmpty()) return null
-    return scope.launch {
-      installClawHubSkillFromGateway(
-        slug = normalized,
-        version = version,
-      )
+    val current = _clawHubSkillSearchState.value.releases[skill.reference]
+    val keepsOutcome =
+      when (current?.stage) {
+        GatewayClawHubReleaseStage.Installing, GatewayClawHubReleaseStage.Unknown -> true
+        is GatewayClawHubReleaseStage.Blocked -> skill.version == null || current.version == skill.version
+        else -> false
+      }
+    if (keepsOutcome) {
+      showClawHubRelease(skill.reference)
+      return
     }
+    loadClawHubRelease(skill.toRelease(agentId = currentSkillsAgentId(), stage = GatewayClawHubReleaseStage.Loading))
   }
 
-  fun clearClawHubSkillMessage() {
-    clawHubSkillReviewSeq.incrementAndGet()
-    _clawHubSkillSearchState.value =
-      _clawHubSkillSearchState.value.copy(
-        reviewingSlug = null,
-        installReview = null,
-        errorText = null,
-        messageText = null,
-      )
+  fun reloadClawHubRelease() {
+    _clawHubSkillSearchState.value.openRelease?.let(::loadClawHubRelease)
+  }
+
+  fun closeClawHubRelease() = showClawHubRelease(null)
+
+  private fun showClawHubRelease(reference: String?) {
+    synchronized(gatewayDataScopeLock) { _clawHubSkillSearchState.update { it.copy(openReference = reference) } }
+  }
+
+  private fun loadClawHubRelease(release: GatewayClawHubRelease) {
+    val reviewable = !release.installOnly && "skills.detail" in clawHubSkillMethods.value
+    val opened = release.copy(stage = if (reviewable) GatewayClawHubReleaseStage.Loading else GatewayClawHubReleaseStage.Ready)
+    val gatewayScope = captureGatewayDataScope() ?: return
+    updateClawHubSkills(gatewayScope) { it.copy(releases = it.releases + (release.reference to opened), openReference = release.reference) }
+    if (reviewable) scope.launch { reviewClawHubRelease(gatewayScope, opened) }
+  }
+
+  internal fun installClawHubRelease(reference: String): Job? {
+    val gatewayScope = captureGatewayDataScope() ?: return null
+    var claimed: GatewayClawHubRelease? = null
+    updateClawHubSkills(gatewayScope) { state ->
+      state.update(reference) { release ->
+        when (release.stage) {
+          GatewayClawHubReleaseStage.Ready, is GatewayClawHubReleaseStage.Failed, is GatewayClawHubReleaseStage.Unverified -> {
+            release.copy(stage = GatewayClawHubReleaseStage.Installing).also { claimed = it }
+          }
+
+          else -> {
+            release
+          }
+        }
+      }
+    }
+    return claimed?.let { release -> scope.launch { installClawHubReleaseOnGateway(gatewayScope, release) } }
   }
 
   fun refreshNodesDevices() = launchGatewayRefresh { refreshNodesDevicesFromGateway() }
@@ -8200,7 +8219,11 @@ class NodeRuntime internal constructor(
   }
 
   private suspend fun refreshSkillsFromGateway(): List<GatewaySkillSummary>? {
-    val agentId = resolveAgentIdFromMainSessionKey(chat.sessionKey.value) ?: chat.sessionOwnerAgentId.value ?: gatewayDefaultAgentId.value
+    val agentId = currentSkillsAgentId()
+    val unconfirmed =
+      clawHubSkillSearchState.value.releases
+        .filterValues { it.stage == GatewayClawHubReleaseStage.Unknown && it.agentId == agentId }
+        .keys
     synchronized(gatewayDataScopeLock) {
       if (_skillsAgentId.value != agentId) skillsSummary.reset()
       _skillsAgentId.value = agentId
@@ -8211,7 +8234,30 @@ class NodeRuntime internal constructor(
     ) { gatewayScope ->
       val root = requestGatewayObject(gatewayScope, "skills.status", skillsStatusParams(agentId))
       parseSkillSummaries(root?.get("skills") as? JsonArray).also { skills ->
+        settleClawHubInstalls(gatewayScope, unconfirmed, skills)
         if (skills.any { it.availability == GatewaySkillAvailability.WrongPlatform }) scope.launch { refreshGatewayHostPlatform(gatewayScope) }
+      }
+    }
+  }
+
+  private fun currentSkillsAgentId(): String? = resolveAgentIdFromMainSessionKey(chat.sessionKey.value) ?: chat.sessionOwnerAgentId.value ?: gatewayDefaultAgentId.value
+
+  /** A list read after the outcome was lost is the evidence that confirms the install or allows another try. */
+  private fun settleClawHubInstalls(
+    gatewayScope: GatewayDataScope,
+    references: Set<String>,
+    skills: List<GatewaySkillSummary>,
+  ) {
+    if (references.isEmpty()) return
+    updateClawHubSkills(gatewayScope) { state ->
+      references.fold(state) { next, reference ->
+        next.update(reference) { release ->
+          when {
+            release.stage != GatewayClawHubReleaseStage.Unknown -> release
+            skills.clawHubInstall(release.installReference, release.version) != null -> release.copy(stage = GatewayClawHubReleaseStage.Installed(auditDetails = null))
+            else -> release.copy(stage = GatewayClawHubReleaseStage.Ready)
+          }
+        }
       }
     }
   }
@@ -8270,235 +8316,96 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private fun checkClawHubSkillMethods(gatewayScope: GatewayDataScope): Boolean {
-    if (clawHubSkillMethodsAvailable.value) return true
-    updateClawHubSkillSearch(gatewayScope) {
-      it.copy(errorText = CLAWHUB_SKILL_GATEWAY_UNAVAILABLE)
-    }
-    return false
-  }
-
-  private inline fun updateClawHubSkillSearch(
+  private inline fun updateClawHubSkills(
     gatewayScope: GatewayDataScope,
-    isCurrent: () -> Boolean = { true },
     update: (GatewayClawHubSkillSearchState) -> GatewayClawHubSkillSearchState,
   ) {
-    publishGatewayData(gatewayScope) {
-      if (isCurrent()) _clawHubSkillSearchState.value = update(_clawHubSkillSearchState.value)
-    }
+    publishGatewayData(gatewayScope) { _clawHubSkillSearchState.value = update(_clawHubSkillSearchState.value) }
   }
 
   private suspend fun searchClawHubSkillsFromGateway(query: String) {
     val normalized = query.trim()
     val searchSeq = clawHubSkillSearchSeq.incrementAndGet()
-    clawHubSkillReviewSeq.incrementAndGet()
-    val gatewayScope = captureGatewayDataScope()
-    if (gatewayScope == null || !operatorConnected) {
-      _clawHubSkillSearchState.value =
-        GatewayClawHubSkillSearchState(
-          query = normalized,
-          errorText = nativeString("Connect the gateway to search ClawHub skills."),
-        )
-      return
-    }
-    if (!checkClawHubSkillMethods(gatewayScope)) return
-    updateClawHubSkillSearch(gatewayScope) {
-      it.copy(
-        query = normalized,
-        searching = true,
-        results = emptyList(),
-        reviewingSlug = null,
-        installReview = null,
-        errorText = null,
-        messageText = null,
-      )
-    }
-    try {
-      val response = requestGatewayData(gatewayScope, "skills.search", clawHubSearchParams(normalized))
-      val results = parseClawHubSearchResults(response, json)
-      updateClawHubSkillSearch(gatewayScope, { clawHubSkillSearchSeq.get() == searchSeq }) {
-        it.copy(
-          searching = false,
-          results = results,
-          messageText = if (results.isEmpty()) "No ClawHub skills matched." else null,
-        )
+    val gatewayScope = captureGatewayDataScope() ?: return
+    if ("skills.search" !in clawHubSkillMethods.value) return
+    updateClawHubSkills(gatewayScope) { it.copy(query = normalized, searching = true, searchFailed = false) }
+    val results =
+      try {
+        parseClawHubSearchResults(requestGatewayData(gatewayScope, "skills.search", clawHubSearchParams(normalized)), json)
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        null
       }
-    } catch (err: CancellationException) {
-      throw err
-    } catch (_: Throwable) {
-      updateClawHubSkillSearch(gatewayScope, { clawHubSkillSearchSeq.get() == searchSeq }) {
-        it.copy(
-          searching = false,
-          errorText = nativeString("Could not search ClawHub skills."),
-        )
-      }
+    updateClawHubSkills(gatewayScope) {
+      if (clawHubSkillSearchSeq.get() == searchSeq) it.copy(searching = false, results = results, searchFailed = results == null) else it
     }
   }
 
-  private suspend fun reviewClawHubSkillInstallFromGateway(skill: GatewayClawHubSkillSummary) {
-    val reviewSeq = clawHubSkillReviewSeq.incrementAndGet()
-    val gatewayScope = captureGatewayDataScope()
-    if (gatewayScope == null || !operatorConnected) {
-      _clawHubSkillSearchState.value =
-        _clawHubSkillSearchState.value.copy(
-          errorText = nativeString("Connect the gateway to inspect ClawHub skills."),
-        )
-      return
-    }
-    if (!checkClawHubSkillMethods(gatewayScope)) return
-    updateClawHubSkillSearch(gatewayScope) {
-      it.copy(
-        reviewingSlug = skill.reference,
-        installReview = null,
-        errorText = null,
-        messageText = null,
-      )
-    }
-    try {
-      val response = requestGatewayData(gatewayScope, "skills.detail", clawHubDetailParams(skill.reference))
-      val review = parseClawHubInstallReview(response, skill, json)
-      updateClawHubSkillSearch(gatewayScope, { clawHubSkillReviewSeq.get() == reviewSeq }) {
-        it.copy(
-          reviewingSlug = null,
-          installReview = review,
-          errorText =
-            if (review == null) {
-              "ClawHub did not return an installable version for ${skill.reference}."
-            } else {
-              null
-            },
-        )
-      }
-    } catch (err: CancellationException) {
-      throw err
-    } catch (_: Throwable) {
-      updateClawHubSkillSearch(gatewayScope, { clawHubSkillReviewSeq.get() == reviewSeq }) {
-        it.copy(
-          reviewingSlug = null,
-          errorText =
-            nativeString("Could not load ClawHub details for \${skill.reference}.", skill.reference),
-        )
-      }
-    }
-  }
-
-  private suspend fun installClawHubSkillFromGateway(
-    slug: String,
-    version: String?,
-  ) {
-    val gatewayScope = captureGatewayDataScope()
-    if (gatewayScope == null || !operatorConnected) {
-      _clawHubSkillSearchState.value =
-        _clawHubSkillSearchState.value.copy(
-          errorText = nativeString("Connect the gateway to install ClawHub skills."),
-        )
-      return
-    }
-    if (!checkClawHubSkillMethods(gatewayScope)) return
-    if (!operatorAdminScopeAvailable.value) {
-      updateClawHubSkillSearch(gatewayScope) {
-        it.copy(
-          errorText =
-            nativeString(
-              "This gateway connection needs operator.admin to install ClawHub skills.",
-            ),
-        )
-      }
-      return
-    }
-    val claimed =
-      clawHubSkillInstallMutex.withLock {
-        // Gateway switches reset this shared UI state while installs can wait
-        // on the mutex. Claim under the scope lock so stale work cannot leak in.
-        withCurrentGatewayData(gatewayScope) {
-          val current = _clawHubSkillSearchState.value
-          if (slug in current.installingSlugs) return@withCurrentGatewayData false
-          _clawHubSkillSearchState.value =
-            current.copy(installingSlugs = current.installingSlugs + slug)
-          true
-        }
-      }
-    if (!claimed) return
-    val attemptedVersion = version?.trim()?.takeIf(String::isNotEmpty)
-    updateClawHubSkillSearch(gatewayScope) {
-      it.copy(
-        installReview = null,
-        errorText = null,
-        messageText = null,
-      )
-    }
-    try {
-      val root =
-        requestGatewayObject(
-          gatewayScope,
-          "skills.install",
-          clawHubInstallParams(slug, attemptedVersion),
-          timeoutMs = CLAWHUB_INSTALL_REQUEST_TIMEOUT_MS,
-        )
-      val message =
-        root.nonBlankString("message")
-      val warning =
-        root.nonBlankString("warning")
-      val refreshed = refreshSkillsFromGateway()
-      updateClawHubSkillSearch(gatewayScope) {
-        it.copy(
-          messageText =
-            formatClawHubInstallMessage(
-              message ?: "Installed $slug.",
-              listOfNotNull(
-                warning,
-                if (refreshed != null) null else "Installed, but the skills list could not be refreshed.",
-              ).joinToString("\n").ifBlank { null },
-            ),
-        )
-      }
-    } catch (err: CancellationException) {
-      throw err
-    } catch (_: GatewayRequestOutcomeUnknown) {
-      val confirmed = refreshAndConfirmClawHubInstall(gatewayScope, slug, attemptedVersion)
-      updateClawHubSkillSearch(gatewayScope) {
-        it.copy(
-          errorText = if (confirmed) null else clawHubInstallOutcomeUnknownMessage(slug),
-          messageText = if (confirmed) "Installed $slug." else null,
-        )
-      }
-    } catch (err: GatewayRequestRejected) {
-      val confirmed = refreshAndConfirmClawHubInstall(gatewayScope, slug, attemptedVersion)
-      val rejection = if (confirmed) null else clawHubInstallRejection(err.gatewayError)
-      updateClawHubSkillSearch(gatewayScope) {
-        it.copy(
-          errorText = rejection?.let { formatClawHubInstallMessage(it.message, it.warning) },
-          messageText = if (confirmed) "Installed $slug." else null,
-        )
-      }
-    } catch (_: Throwable) {
-      updateClawHubSkillSearch(gatewayScope) {
-        it.copy(
-          errorText = nativeString("Could not install \${slug} from ClawHub.", slug),
-        )
-      }
-    } finally {
-      clawHubSkillInstallMutex.withLock {
-        updateClawHubSkillSearch(gatewayScope) {
-          it.copy(
-            installingSlugs = _clawHubSkillSearchState.value.installingSlugs - slug,
-          )
-        }
-      }
-    }
-  }
-
-  private suspend fun refreshAndConfirmClawHubInstall(
+  private suspend fun reviewClawHubRelease(
     gatewayScope: GatewayDataScope,
-    slug: String,
-    version: String?,
+    release: GatewayClawHubRelease,
+  ) {
+    val reviewed =
+      try {
+        release.withDetail(requestGatewayData(gatewayScope, "skills.detail", clawHubDetailParams(release.installReference)), json)
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        release.copy(stage = GatewayClawHubReleaseStage.LoadFailed)
+      }
+    updateClawHubSkills(gatewayScope) { state ->
+      state.update(release.reference) { if (it.stage == GatewayClawHubReleaseStage.Loading) reviewed else it }
+    }
+  }
+
+  private suspend fun installClawHubReleaseOnGateway(
+    gatewayScope: GatewayDataScope,
+    release: GatewayClawHubRelease,
+  ) {
+    val settled =
+      try {
+        val receipt =
+          requestGatewayObject(
+            gatewayScope,
+            "skills.install",
+            clawHubInstallParams(release.installReference, release.version, release.agentId),
+            timeoutMs = CLAWHUB_INSTALL_REQUEST_TIMEOUT_MS,
+          )
+        // The receipt settles the install. A failed list refresh must not reopen it.
+        readClawHubInstall(gatewayScope, release)
+        release.copy(version = receipt.nonBlankString("version") ?: release.version, stage = GatewayClawHubReleaseStage.Installed(receipt.nonBlankString("warning")))
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: GatewayRequestOutcomeUnknown) {
+        release.copy(stage = if (readClawHubInstall(gatewayScope, release)) GatewayClawHubReleaseStage.Installed(null) else GatewayClawHubReleaseStage.Unknown)
+      } catch (err: GatewayRequestRejected) {
+        release.copy(stage = if (readClawHubInstall(gatewayScope, release)) GatewayClawHubReleaseStage.Installed(null) else clawHubRejectionStage(err.gatewayError))
+      } catch (_: Throwable) {
+        release.copy(stage = GatewayClawHubReleaseStage.Failed(""))
+      }
+    updateClawHubSkills(gatewayScope) { state ->
+      state.update(release.reference) { if (it.stage == GatewayClawHubReleaseStage.Installing) settled else it }
+    }
+  }
+
+  private suspend fun readClawHubInstall(
+    gatewayScope: GatewayDataScope,
+    release: GatewayClawHubRelease,
   ): Boolean {
-    val skills = refreshSkillsFromGateway() ?: return false
-    if (!isGatewayDataScopeCurrent(gatewayScope)) return false
-    // Only an install-only source installs without a version. Its reference is not a `@owner/slug`
-    // spelling, so the slug comparison never matches it; the Gateway records the exact reference.
-    return version?.let { isClawHubSkillInstalled(skills, slug, it) }
-      ?: isClawHubSkillInstalledByReference(skills, slug)
+    val skills =
+      if (release.agentId == currentSkillsAgentId()) {
+        refreshSkillsFromGateway()
+      } else {
+        try {
+          parseSkillSummaries(requestGatewayObject(gatewayScope, "skills.status", skillsStatusParams(release.agentId))?.get("skills") as? JsonArray)
+        } catch (err: CancellationException) {
+          throw err
+        } catch (_: Throwable) {
+          null
+        }
+      }
+    return isGatewayDataScopeCurrent(gatewayScope) && skills?.clawHubInstall(release.installReference, release.version) != null
   }
 
   private suspend fun mutateDevicePairingOnGateway(
@@ -9250,7 +9157,7 @@ class NodeRuntime internal constructor(
       _gatewayMethods.value = methods
       chatPermissionSettingsAvailableState.value = chat.canSetSessionPermissionMode()
       gatewayApprovalRpcFamily = selectGatewayApprovalRpcFamily(advertisedMethods)
-      _clawHubSkillMethodsAvailable.value = supportsClawHubSkillManagement(advertisedMethods)
+      _clawHubSkillMethods.value = advertisedMethods intersect CLAWHUB_SKILL_GATEWAY_METHODS
       _sessionCatalogAvailable.value = sessionCatalogAvailableFor(advertisedMethods, _operatorScopes.value)
       _sessionDiffAvailable.value = GatewayMethod.SessionsDiff.rawValue in advertisedMethods
       _desktopObserveAvailable.value = GatewayMethod.DesktopObserve.rawValue in advertisedMethods

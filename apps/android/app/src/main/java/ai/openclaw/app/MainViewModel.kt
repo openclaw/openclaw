@@ -650,8 +650,7 @@ class MainViewModel internal constructor(
   internal val skillsState = runtimeState(initial = GatewaySummaryState<List<GatewaySkillSummary>>()) { it.skillsState }
   val skillsAgentId: StateFlow<String?> = runtimeState(initial = null) { it.skillsAgentId }
   val gatewayHostPlatform: StateFlow<String?> = runtimeState(initial = null) { it.gatewayHostPlatform }
-  val clawHubSkillMethodsAvailable: StateFlow<Boolean> =
-    runtimeState(initial = false) { it.clawHubSkillMethodsAvailable }
+  val clawHubSkillMethods: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.clawHubSkillMethods }
   val skillMutationKeys: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.skillMutationKeys }
   val clawHubSkillSearchState: StateFlow<GatewayClawHubSkillSearchState> =
     runtimeState(initial = GatewayClawHubSkillSearchState()) { it.clawHubSkillSearchState }
@@ -1878,18 +1877,15 @@ class MainViewModel internal constructor(
 
   fun searchClawHubSkills(query: String): Unit = ensureRuntime().searchClawHubSkills(query)
 
-  fun reviewClawHubSkillInstall(skill: GatewayClawHubSkillSummary): Unit = ensureRuntime().reviewClawHubSkillInstall(skill)
+  fun openClawHubRelease(skill: GatewayClawHubSkillSummary): Unit = ensureRuntime().openClawHubRelease(skill)
 
-  fun dismissClawHubSkillInstallReview(): Unit = ensureRuntime().dismissClawHubSkillInstallReview()
+  fun reloadClawHubRelease(): Unit = ensureRuntime().reloadClawHubRelease()
 
-  fun installClawHubSkill(
-    slug: String,
-    version: String? = null,
-  ) {
-    ensureRuntime().installClawHubSkill(slug, version)
+  fun closeClawHubRelease(): Unit = ensureRuntime().closeClawHubRelease()
+
+  fun installClawHubRelease(reference: String) {
+    ensureRuntime().installClawHubRelease(reference)
   }
-
-  fun clearClawHubSkillMessage(): Unit = ensureRuntime().clearClawHubSkillMessage()
 
   fun refreshNodesDevices(): Unit = ensureRuntime().refreshNodesDevices()
 

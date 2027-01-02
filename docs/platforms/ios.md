@@ -181,7 +181,7 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
 
-- **Appearance**: **System** (default), **Light**, or **Dark**.
+- **Appearance**: **System** (default), **Light**, or **Dark**. Theme and accent follow [Control UI](/web/control-ui/settings#accent-and-typography).
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
 - **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
@@ -189,7 +189,7 @@ Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permission
 
 Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
 
-The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
+With a connected `operator.admin` session, the sidebar opens these embedded Dashboard pages:
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |
@@ -203,7 +203,7 @@ If Desktop, Terminal, or a Dashboard page stalls, wait or tap **Reload**. Plain-
 
 ## Share extension
 
-The share extension shows **Sent** once the Gateway accepts the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 characters. After an app upgrade, reconnect the app once so sharing keeps working.
+**Sent** means the Gateway accepted the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 characters. After an app upgrade, reconnect the app once so sharing keeps working.
 
 A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to `agent.request`; sessions bound to a device folder accept images only. `agents.defaults.mediaMaxMb` and `gateway.http.endpoints.responses.files` set the limits. Errors are `unsupported_attachment_type` and `attachment_too_large`. The share extension does not offer documents yet.
 
