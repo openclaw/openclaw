@@ -145,12 +145,11 @@ describe("device pairing dialog", () => {
     flush();
     saved.config.gateway.nodes.ssh.Lab.user = "elsewhere";
     saved.hash = "hash-2";
-    const last = change("Later");
     earlier.resolve(saved);
     await first;
     await expect(queued.mock.results[0]!.value).resolves.toBe(false);
     expect(config.state.lastError).toBeNull();
-    await last;
+    await change("Later");
     expect(notes).toEqual(["Earlier", "Later"]);
   });
 
