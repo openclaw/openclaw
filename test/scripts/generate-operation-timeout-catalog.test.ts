@@ -198,6 +198,30 @@ describe("operation timeout catalog", () => {
     ]);
   });
 
+  it.each([
+    ["a computed call", 'const min = "max"; Math[min](budget("rpc.reply", 1000), 5000);'],
+    [
+      "a mutable property",
+      'const limits = { waitMs: 5000 }; limits.waitMs = 10000; Math.min(budget("rpc.reply", 1000), limits.waitMs);',
+    ],
+    ["a non-finite literal", 'Math.min(1e400, budget("rpc.reply", 1000));'],
+  ])("keeps the fallback without reporting a maximum for %s", (_, statement) => {
+    const file = "src/rpc/requests.ts";
+    const text = [
+      'import { resolveTimeoutMs as budget } from "../config/timeout-defaults.js";',
+      statement,
+    ].join("\n");
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "ms",
+        fallback: 1000,
+        locations: [file + ":2"],
+      },
+    ]);
+  });
+
   it("resolves numeric imports and re-exports from the selected sources without running them", () => {
     const files = [
       { file: "src/rpc/constants.ts", text: "export const WAIT_MS = 3 * 1000;" },

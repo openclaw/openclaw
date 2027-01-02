@@ -408,15 +408,15 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
         const parent = path.parent;
         const bound =
           t.isCallExpression(parent) &&
-          t.matchesPattern(parent.callee, "Math.min") &&
-          !scope.getBinding("Math") &&
-          parent.arguments.length === 2
-            ? readFallback(
-                parent.arguments.find((arg) => arg !== node),
-                scope,
-              )
+          parent.arguments.length === 2 &&
+          t.isMemberExpression(parent.callee, { computed: false }) &&
+          t.isIdentifier(parent.callee.object, { name: "Math" }) &&
+          t.isIdentifier(parent.callee.property, { name: "min" }) &&
+          !scope.getBinding("Math")
+            ? parent.arguments.find((arg) => arg !== node)
             : undefined;
-        const maximum = typeof bound === "number" ? bound : undefined;
+        const maximum =
+          t.isNumericLiteral(bound) && Number.isFinite(bound.value) ? bound.value : undefined;
         const record = (
           keyExpr: t.Node | undefined,
           val: t.Node | undefined,
