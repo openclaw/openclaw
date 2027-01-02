@@ -21,10 +21,13 @@ export function formatDurationSeconds(
   if (!Number.isFinite(ms)) {
     return "unknown";
   }
-  const decimals = options.decimals ?? 1;
+  const decimals = Math.max(0, Math.trunc(options.decimals ?? 1));
   const unit = options.unit ?? "s";
-  const seconds = Math.max(0, ms) / 1000;
-  const fixed = seconds.toFixed(Math.max(0, decimals));
+  const elapsedMs = Math.max(0, ms);
+  // Round before converting to seconds so halfway values like 1150 ms stay exact.
+  const seconds =
+    decimals < 3 ? Math.round(elapsedMs / 10 ** (3 - decimals)) / 10 ** decimals : elapsedMs / 1000;
+  const fixed = seconds.toFixed(decimals);
   const trimmed = fixed.replace(/\.0+$/, "").replace(/(\.\d*[1-9])0+$/, "$1");
   return unit === "seconds" ? `${trimmed} seconds` : `${trimmed}s`;
 }

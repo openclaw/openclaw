@@ -59,11 +59,15 @@ it.each([
 it.each([
   [999, "999ms"],
   [999.6, "1s"],
+  [1005, "1.01s"],
   [Infinity, "unknown"],
 ] as const)("formats precise duration for %j", (input, expected) => {
   expect(formatDurationPrecise(input)).toBe(expected);
 });
 it.each([
+  [1149, undefined, "1.1s"],
+  [1150, undefined, "1.2s"],
+  [1151, undefined, "1.2s"],
   [1500, { decimals: 1 }, "1.5s"],
   [2000, { unit: "seconds" }, "2 seconds"],
   [Infinity, undefined, "unknown"],
