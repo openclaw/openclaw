@@ -31,7 +31,10 @@ import {
   SESSION_TOTAL_TOKENS_VERSION,
 } from "../config/sessions.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
-import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
+import {
+  readHandoverSupervisor,
+  sessionEntryForkedFromParent,
+} from "../config/sessions/session-entry-lineage.js";
 import { projectPublicForkSource } from "../config/sessions/session-entry-projection.js";
 import {
   isSideChatEntry,
@@ -449,6 +452,7 @@ export function materializeSessionRow(
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
     ...definedSessionRowField("sidebarParentKey", entry?.$sidebarParentKey),
+    ...(readHandoverSupervisor(entry) ? { reportsToParent: true as const } : {}),
     ...definedSessionRowField("pinnedAt", pinnedAt),
     ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
     ...definedSessionRowField(

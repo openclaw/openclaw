@@ -82,7 +82,11 @@ export function ChatContextReport(
       {(identity) => {
         const owner = {};
         const reports = sessionContextReportsForGateway(identity.gateway);
-        const target = () => ({ ...identity, used: props.used });
+        const target = () => ({
+          ...identity,
+          used: props.used,
+          updatedAt: props.session.updatedAt,
+        });
         const view = projectOwner(reports, (store) => store.get(target()));
         const result = view.read;
         let retained = true;
@@ -107,7 +111,7 @@ export function ChatContextReport(
         return (
           <>
             {}
-            <Show when={`${props.used} ${presented()}`} keyed>
+            <Show when={`${props.used} ${props.session.updatedAt ?? ""} ${presented()}`} keyed>
               {(_key) => {
                 onSettled(() => reports.watch(owner, target(), presented()));
                 return null;

@@ -821,6 +821,12 @@ failure scenario must run before packaging replaces those runtime resources with
 the real core package. Bundles, packaged first-run choices, and AppImage runtime
 checks remain manual dispatch checks.
 
+Run `node --test apps/linux/tests/test-packaged-runtime-smoke.mjs` to check
+ABI limits and runtime manifests without building an AppImage. The packaged
+smoke uses Node for extraction, ABI checks, playback and launch probes. Its
+first-run UI check also needs the system Python AT-SPI bindings. Use `--skip-ui`
+only for a local run that deliberately omits that check.
+
 Manually dispatch `Linux App` on the branch to validate packaging before a
 release. It retains all pull-request checks, builds the `.deb` and AppImage,
 runs packaged first-run choices and the packaged AppImage runtime smoke, and

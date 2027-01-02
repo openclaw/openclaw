@@ -227,7 +227,12 @@ struct ChatSessionInspectorSheet: View {
 
                 Section("Run") {
                     self.optionalRow("Status", self.details.runState)
-                    self.optionalRow("Model", self.details.model)
+                    self.optionalRow("Model", self.details.model.map {
+                        ChatModelDisplayName.name(
+                            $0,
+                            provider: self.details.provider,
+                            choices: self.viewModel.modelChoices)
+                    })
                     self.optionalRow("Provider", self.details.provider)
                     self.optionalRow("Runtime", self.details.runtime)
                     if let duration = self.details.runDurationMs {

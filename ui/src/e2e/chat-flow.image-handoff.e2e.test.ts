@@ -181,7 +181,7 @@ suite.define(() => {
       const histories = (await gateway.getRequests("chat.history")).length;
       await gateway.emitGatewayEvent("sessions.changed", {
         ...sessionEvent,
-        reason: "send",
+        reason: "agent.input.queued",
       });
       await gateway.waitForRequest("chat.history", { after: histories });
       await expect.poll(() => requested.has("metadata")).toBe(true);
@@ -203,7 +203,7 @@ suite.define(() => {
         ...sessionEvent,
         agentId: "main",
         runId,
-        reason: "send",
+        reason: "agent.input.settled",
       });
       await gateway.waitForRequest("chat.history", { after: refreshes });
 

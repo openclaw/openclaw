@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -13,7 +14,10 @@ import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqli
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { loadSessionEntryForAdmission as admit } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { persistSessionTranscriptTurn } from "../../config/sessions/session-accessor.transcript-turn.js";
@@ -25,7 +29,9 @@ import { createUserPendingInput as userInput } from "../../config/sessions/sessi
 import { setSessionReactionAsync } from "../../config/sessions/session-reaction-store.js";
 import { initializeSessionTranscriptInWorker } from "../../config/sessions/session-transcript-initialization.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
+import { createSessionTranscriptHistoryPool } from "../../config/sessions/session-transcript-read-pools.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
 import {
   flushAgentToolUsage,
@@ -53,6 +59,18 @@ import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as cpu from "../../infra/worker-cpu.js";
+import {
+  getWorkerMemoryBudgetSnapshot,
+  initializeWorkerMemoryBudget,
+} from "../../infra/worker-memory-budget.js";
+import {
+  captureSessionEntryCurrentCheckAsync,
+  composeSessionEntryCommitGuards,
+} from "../../plugin-sdk/session-binding-runtime.js";
+import {
+  applySessionEntryPatch,
+  getSessionEntryAsync,
+} from "../../plugin-sdk/session-store-runtime.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -68,6 +86,7 @@ import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-suppo
 import { handleGatewayRequest } from "../server-methods.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import * as backfill from "../session-row-transcript-backfill.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
@@ -677,6 +696,335 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
+  async function captureSource({ scope }: Chat, kind?: string) {
+    const { agentId, sessionKey, storePath } = scope;
+    const check = await captureSessionEntryCurrentCheckAsync({
+      agentId,
+      sessionKey,
+      storePath,
+      fields: ["archivedAt"],
+      isActive: kind === "guarded" ? () => true : undefined,
+      alternatives:
+        kind === "conversation"
+          ? [
+              {
+                conversations: [
+                  {
+                    channel: "slack",
+                    accountId: "default",
+                    kind: "channel",
+                    peerId: "channel:C_SYNTHETIC",
+                    sessionKey: null,
+                  },
+                ],
+              },
+            ]
+          : undefined,
+      errorMessage: "Source changed during the patch",
+    });
+    onTestFinished(check.release);
+    return kind === "opaque"
+      ? composeSessionEntryCommitGuards([check.source], (assertSource) => assertSource())
+      : check.source;
+  }
+  it("saves a plugin title with two source checks while another chat is blocked", async () => {
+    const [a, b] = pair();
+    const [c, d] = pair();
+    const source = composeSessionEntryCommitGuards([
+      await captureSource(c),
+      await captureSource(d),
+    ]);
+    const blocked = await block(a);
+    await gate!.query("SAVEPOINT target");
+    await gate!.query(
+      `select session_key from ${b.schema}.session_nodes where current_session_id=$1 for update`,
+      [b.scope.sessionId],
+    );
+    const queued = pending(b.scope.storePath);
+    const patch = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        expected: { sessionId: b.scope.sessionId },
+        patch: { label: "Trip notes" },
+        authority: { kind: "source", source },
+        preserveActivity: true,
+        skipMaintenance: true,
+      }),
+    );
+    await poll(blocked).toBe(2);
+    for (const { key, scope } of [b, c, d]) {
+      const hash = createHash("sha256").update(`${key}:${scope.sessionKey}`).digest();
+      const probe = await client.query("select pg_try_advisory_xact_lock($1,$2) as free", [
+        hash.readInt32BE(0),
+        hash.readInt32BE(4),
+      ]);
+      expect(probe.rows).toEqual([{ free: false }]);
+    }
+    const later = track(
+      applySessionEntryPatch({
+        ...c.scope,
+        patch: { label: "Later" },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(queued).toBe(1);
+    await gate!.query("ROLLBACK TO target");
+    expect(await inTime(patch)).toMatchObject({ label: "Trip notes" });
+    expect(await inTime(later)).toMatchObject({ label: "Later" });
+    expect(await inTime(getSessionEntryAsync(b.scope))).toMatchObject({
+      label: "Trip notes",
+    });
+    expect(await blocked()).toBe(1);
+  });
+  it.each(["rename", "revision"])(
+    "applies a checked plugin title after a held same-chat %s",
+    async (kind) => {
+      const { a: target, to } = sharedConversation("Old label");
+      const { scope, schema } = target;
+      const source = await captureSource(chat());
+      const revision = kind === "revision" ? { lifecycleRevision: randomUUID() } : {};
+      const blocked = await hold();
+      await gate!.query(
+        `select session_key from ${schema}.session_nodes where current_session_id=$1 for update`,
+        [scope.sessionId],
+      );
+      const earlier = track(
+        applySessionEntryPatch({
+          ...scope,
+          patch: { label: "New label", ...revision },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(blocked).toBe(1);
+      const later = track(
+        applySessionEntryPatch({
+          ...scope,
+          expected: { sessionId: scope.sessionId, ...revision },
+          patch: { label: "Old label" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(() => {
+        const queued = state.queues.get(scope.storePath)?.pending[0];
+        return queued && !queued.resolveKeys;
+      }).toBe(true);
+      await gate!.query("ROLLBACK");
+      expect(await earlier).toMatchObject({ label: "New label", ...revision });
+      expect(await later).toMatchObject({ label: "Old label", ...revision });
+      expect(await getSessionEntryAsync(scope)).toMatchObject({ label: "Old label", ...revision });
+      const sql = `select label from ${schema}.conversations where delivery_target=$1`;
+      expect((await client.query(sql, [to])).rows).toEqual([{ label: "Old label" }]);
+    },
+  );
+  it("waits for an unrelated blocked chat when a checked source is contended", async () => {
+    const [a, b] = pair();
+    const d = chat();
+    const source = await captureSource(d);
+    const blocked = await block(a);
+    using earlier = await reserve(d);
+    const patch = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        patch: { label: "Ordered" },
+        authority: { kind: "source", source },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(() => {
+      const queued = state.queues.get(b.scope.storePath)?.pending[0];
+      return queued && !queued.resolveKeys;
+    }).toBe(true);
+    earlier.release();
+    await earlier.done;
+    expect(await blocked()).toBe(1);
+    expect(storeWriteQueued(b)).toBe(true);
+    await gate!.query("ROLLBACK");
+    expect(await patch).toMatchObject({ label: "Ordered" });
+    expect(await getSessionEntryAsync(b.scope)).toMatchObject({ label: "Ordered" });
+  });
+  it("saves a checked title and the next chat write when lean memory denies reader growth", async () => {
+    const [target, other] = pair();
+    const source = await captureSource(chat());
+    using blocker = await reserve(chat());
+    const original = sessionStoreLane.pool;
+    const pool = createSessionTranscriptHistoryPool(2);
+    const memoryProfile = (profile: "lean" | "standard") => ({
+      profile,
+      configured: profile,
+      reason: "explicit" as const,
+      memoryLimitSource: "host" as const,
+      memoryLimitBytes: 1024 ** 3,
+      cpus: 4,
+    });
+    const held = Promise.withResolvers<never>();
+    expect(getWorkerMemoryBudgetSnapshot()).toBeUndefined();
+    initializeWorkerMemoryBudget(memoryProfile("lean"), { memoryBudgetMiB: 1 });
+    sessionStoreLane.pool = pool;
+    const reader = pool.run(() => held.promise, { inputBytes: 1 });
+    const cleanup = Promise.allSettled([reader]);
+    try {
+      expect(pool.getSnapshot()).toMatchObject({ maxWorkers: 2, activeTasks: 1 });
+      const patch = track(
+        applySessionEntryPatch({
+          ...target.scope,
+          patch: { label: "Budgeted" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(() => getWorkerMemoryBudgetSnapshot()?.refusals).toBeGreaterThan(0);
+      const later = track(
+        applySessionEntryPatch({
+          ...other.scope,
+          patch: { label: "Independent" },
+          skipMaintenance: true,
+        }),
+      );
+      await poll(pending(target.scope.storePath)).toBe(2);
+      await poll(() => storeWriteQueued(target)).toBe(true);
+      blocker.release();
+      expect(await inTime(Promise.all([patch, later]))).toMatchObject([
+        { label: "Budgeted" },
+        { label: "Independent" },
+      ]);
+    } finally {
+      held.reject(new Error("release reader"));
+      await cleanup;
+      sessionStoreLane.pool = original;
+      initializeWorkerMemoryBudget(memoryProfile("standard"), undefined);
+      await pool.close();
+    }
+    expect(await getSessionEntryAsync(target.scope)).toMatchObject({ label: "Budgeted" });
+    expect(await getSessionEntryAsync(other.scope)).toMatchObject({ label: "Independent" });
+  });
+  it.each(["workers", "bytes"])(
+    "saves a checked plugin title with a saturated store reader (%s)",
+    async (limit) => {
+      const [target, other] = pair();
+      const source = await captureSource(other);
+      const { pool } = sessionStoreLane;
+      const count = limit === "workers" ? pool.getSnapshot().maxWorkers : 1;
+      const inputBytes = limit === "bytes" ? DEFAULT_WORKER_PENDING_BYTES : 1;
+      const held = Promise.withResolvers<never>();
+      const readers = Array.from({ length: count }, () =>
+        pool.run(() => held.promise, { inputBytes }),
+      );
+      const cleanup = Promise.allSettled(readers);
+      try {
+        if (limit === "bytes") {
+          await expect(pool.run(() => held.promise, { inputBytes: 1 })).rejects.toMatchObject({
+            code: "overloaded",
+          });
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        } else {
+          await poll(() => pool.getSnapshot().activeTasks).toBe(count);
+        }
+        const patch = applySessionEntryPatch({
+          ...target.scope,
+          patch: { label: "Still saved" },
+          authority: { kind: "source", source },
+          skipMaintenance: true,
+        });
+        expect(await inTime(patch)).toMatchObject({ label: "Still saved" });
+      } finally {
+        if (limit === "bytes") {
+          vi.useRealTimers();
+        }
+        held.reject(new Error("release readers"));
+        await cleanup;
+      }
+      expect(await getSessionEntryAsync(target.scope)).toMatchObject({ label: "Still saved" });
+    },
+  );
+  it("honors abort during an advisory binding read", async () => {
+    const [target, other] = pair();
+    const source = await captureSource(other);
+    const { pool } = sessionStoreLane;
+    const abort = new AbortController();
+    const reason = new Error("patch canceled");
+    const read = pool.runDatabaseRead.bind(pool);
+    using attempt = vi.spyOn(pool, "runDatabaseRead").mockImplementationOnce(async (...args) => {
+      try {
+        return await read(...args);
+      } finally {
+        abort.abort(reason);
+      }
+    });
+    await expect(
+      applySessionEntryOperation(
+        target.scope,
+        { kind: "public-fields", patch: { label: "Canceled" } },
+        { workerGuard: { source }, signal: abort.signal, skipMaintenance: true },
+      ),
+    ).rejects.toBe(reason);
+    expect(attempt).toHaveBeenCalledOnce();
+    expect((await getSessionEntryAsync(target.scope))?.label).toBeUndefined();
+  });
+  it("refuses an entry patch if the source changed after preparation", async () => {
+    const [target, source] = pair();
+    const blocked = await hold();
+    await gate!.query("select pg_advisory_xact_lock($1)", [target.key]);
+    const patch = applySessionEntryPatch({
+      ...target.scope,
+      patch: { label: "stale" },
+      authority: { kind: "source", source: await captureSource(source) },
+      skipMaintenance: true,
+    });
+    const refused = track(expect(patch).rejects.toThrow("Source changed during the patch"));
+    await poll(blocked).toBe(1);
+    const sql = `update ${source.schema}.session_nodes set archived_at=123, entry_json=(entry_json::jsonb || '{"archivedAt":123}')::text where current_session_id=$1`;
+    expect((await gate!.query(sql, [source.scope.sessionId])).rowCount).toBe(1);
+    await gate!.query("COMMIT");
+    await refused;
+    expect((await getSessionEntryAsync(target.scope))?.label).toBeUndefined();
+  });
+  it.each(["opaque", "guarded", "conversation", "cross-store", "lifecycle"])(
+    "keeps %s entry predicates exclusive",
+    async (kind) => {
+      const [a, b] = pair();
+      const c = chat(undefined, kind === "cross-store" ? "secondary" : "main");
+      const source = await captureSource(c, kind);
+      const runId = randomUUID();
+      const ts = Date.now();
+      const blocked = await hold();
+      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+      const patch = track(
+        applySessionEntryOperation(
+          b.scope,
+          kind === "lifecycle"
+            ? {
+                kind: "lifecycle",
+                lifecycle: {
+                  canonicalKey: b.scope.sessionKey,
+                  exactCronRun: false,
+                  currentLifecycleGeneration: "current",
+                  event: {
+                    runId,
+                    ts,
+                    sessionId: b.scope.sessionId,
+                    lifecycleGeneration: "current",
+                    data: { phase: "start", startedAt: ts },
+                  },
+                },
+              }
+            : { kind: "fields", patch: { label: "checked" } },
+          {
+            workerGuard: { source },
+            skipMaintenance: true,
+          },
+        ),
+      );
+      await poll(blocked).toBe(1);
+      const later = send(a, "later");
+      await poll(pending(a.scope.storePath)).toBe(1);
+      await gate!.query("ROLLBACK");
+      expect(await patch).toMatchObject(
+        kind === "lifecycle" ? { lifecycleRunId: runId } : { label: "checked" },
+      );
+      await later;
+    },
+  );
   async function goalSource({ scope }: Chat, field: "goal" | "pluginOwnerId") {
     const { agentId, sessionKey, storePath } = scope;
     const source = await captureSessionEntryCurrentCheckAsyncInternal({
@@ -872,7 +1220,12 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       abort.abort();
     }
   });
-  it("saves a goal without replaying a shared conversation label", async () => {
+  function storeWriteQueued({ scope }: Chat) {
+    return state.queues
+      .get(scope.storePath)
+      ?.pending.some((task) => !task.keys && !task.sharedKeys);
+  }
+  function sharedConversation(label?: string) {
     const a = chat({ fresh: true }),
       b = chat({ fresh: true });
     const provider = "reef",
@@ -883,6 +1236,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         replaceSessionEntrySync(scope, {
           sessionId: scope.sessionId,
           updatedAt: Date.now(),
+          label,
           chatType: "direct",
           delivery: {
             kind: "external",
@@ -893,6 +1247,38 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         }),
       );
     }
+    return { a, b, to };
+  }
+  it("preserves another session's conversation rename when a plugin clears its own title", async () => {
+    const { a, b, to } = sharedConversation("Old label");
+    const source = await captureSource(chat());
+    const blocked = await hold();
+    await gate!.query(
+      `select session_key from ${a.schema}.session_nodes where current_session_id=$1 for update`,
+      [a.scope.sessionId],
+    );
+    const rename = track(
+      applySessionEntryPatch({ ...a.scope, patch: { label: "New label" }, skipMaintenance: true }),
+    );
+    await poll(blocked).toBe(1);
+    const clear = track(
+      applySessionEntryPatch({
+        ...b.scope,
+        patch: { label: undefined },
+        authority: { kind: "source", source },
+        skipMaintenance: true,
+      }),
+    );
+    await poll(() => storeWriteQueued(b)).toBe(true);
+    await gate!.query("ROLLBACK");
+    expect(await rename).toMatchObject({ label: "New label" });
+    expect(await clear).toMatchObject({ sessionId: b.scope.sessionId });
+    expect((await getSessionEntryAsync(b.scope))?.label).toBeUndefined();
+    const sql = `select label from ${a.schema}.conversations where delivery_target=$1`;
+    expect((await client.query(sql, [to])).rows).toEqual([{ label: "New label" }]);
+  });
+  it("saves a goal without replaying a shared conversation label", async () => {
+    const { a, b, to } = sharedConversation();
     await hold();
     const table = `${a.schema}.conversations`;
     const update = `update ${table} set label='new label' where delivery_target=$1`;
@@ -1384,11 +1770,13 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       });
     },
   );
-  it.each([2, 3])(
+  it.each([1, 2, 3])(
     "replies to Stop and saves the run as killed with %i writers blocked",
     async (count) => {
       const runId = randomUUID();
       const [a, b] = pair();
+      const catalog = count === 1 ? sharedConversation("Old label") : undefined;
+      const source = catalog && (await captureSource(b));
       const d = chat({ runId });
       const { sessionId, sessionKey, agentId } = d.scope;
       const activity = Date.now();
@@ -1413,8 +1801,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       if (c) {
         await send(c, "seed");
       }
-      const blocked = await block(a, b, ...queued);
-      void send(b, "blocked B");
+      const blocked = catalog ? await block(a) : await block(a, b, ...queued);
+      if (!catalog) {
+        void send(b, "blocked B");
+      }
       if (c) {
         await gate!.query("SAVEPOINT release_c");
         await lockWindow(gate!, c);
@@ -1426,6 +1816,17 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const params = createSubscriptionTestFixture().createParams();
       const { toolEventRecipients } = chatRunState;
       const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
+      const reading = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const read = backfill.readVisibleSessionActivityAt;
+      using activityRead =
+        catalog &&
+        vi.spyOn(backfill, "readVisibleSessionActivityAt").mockImplementationOnce(async (input) => {
+          reading.resolve();
+          await resume.promise;
+          return read(input);
+        });
+      let rename: ReturnType<typeof applySessionEntryPatch> | undefined;
       try {
         await poll(blocked).toBe(count);
         for (const target of queued) {
@@ -1446,6 +1847,26 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
           replied = mock.calls.some(([ok, r]) => ok && isRecord(r) && Boolean(r.aborted));
         });
         void track(reply);
+        if (catalog && source) {
+          await reading.promise;
+          expect(activityRead).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionKey, sessionId }),
+          );
+          const { rows } = await gate!.query<{ pid: number }>("select pg_backend_pid() as pid");
+          const writer = await client.query<{ pid: number }>(blockerSql, [rows[0]!.pid]);
+          rename = track(
+            applySessionEntryPatch({
+              ...catalog.b.scope,
+              patch: { label: "New label" },
+              authority: { kind: "source", source },
+              skipMaintenance: true,
+            }),
+          );
+          await poll(
+            async () => storeWriteQueued(d) || (await blockedBy(writer.rows[0]!.pid)) === 1,
+          ).toBe(true);
+          resume.resolve();
+        }
         if (c) {
           await poll(waiting).toBe(queued.length + 1);
           await gate!.query("ROLLBACK TO SAVEPOINT release_c");
@@ -1453,11 +1874,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         await poll(async () => {
           return { blockedAtStop, replied, row: await saved(), blocked: await blocked() };
         }).toEqual({ blockedAtStop: count, replied: true, row, blocked: count });
+        if (rename) {
+          expect(storeWriteQueued(d)).toBe(true);
+        }
       } finally {
+        resume.resolve();
         await gate?.query("ROLLBACK");
         await subs.agentUnsub();
         subs.transcriptUnsub();
         subs.lifecycleUnsub();
+      }
+      if (rename) {
+        expect(await rename).toMatchObject({ label: "New label" });
       }
     },
   );

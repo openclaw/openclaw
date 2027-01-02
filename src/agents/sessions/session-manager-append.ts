@@ -172,6 +172,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           assertNavigation,
           undefined,
           modelPromptProjection?.intent,
+          options?.idleSummary,
         );
         const assertCurrent = () => {
           this.assertTranscriptWriteActive();

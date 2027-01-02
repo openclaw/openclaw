@@ -903,7 +903,7 @@ it.each([
       expect(options).toMatchObject({
         deliver: false,
         recoverQueuedInput: { input_id: inputId },
-        recoveredInputProvenance: provenance,
+        recoveredInputProvenance: { ...provenance, runId: fixture.params.idempotencyKey },
       });
       expect(readSessionEventTargetPermissionCeiling(options.expectedTarget!)).toBe("read-only");
       expect(readSessionEventTargetTurnSender(options.expectedTarget!)).toMatchObject({

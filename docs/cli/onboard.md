@@ -108,7 +108,8 @@ Plain `openclaw onboard` does this:
 7. Opens the Control UI and gives that browser lasting administrator access. Over SSH or without a display it prints a dashboard URL, with an SSH port-forward command for a loopback Gateway. If the browser does not connect, it continues in the terminal.
 
 **Skip for now** prepares the workspace and Gateway config, then exits without starting the Gateway.
-Run `openclaw onboard` again when you are ready to connect a model.
+If a model is already configured, its settings are kept. If you still need to connect a model, run
+`openclaw onboard` again when you are ready.
 
 A provider marked **Setup and utility**, such as Apple Foundation Models, is saved as `utilityModel`.
 It can run the setup assistant, but choose a primary model before you chat with an agent.

@@ -264,7 +264,7 @@ it("saves an expired announce without exposing the task or implying an AI servic
   }));
 
 it.each(["delete", "private completion", "private input", "incognito"] as const)(
-  "saves a %s result without exposing its session link",
+  "saves a %s result without a row that exposes or omits its helper",
   (kind) =>
     withOpenClawTestState({ label: "child-status-unlinked" }, async (state) => {
       const scope = await seedRequester(state);
@@ -288,23 +288,66 @@ it.each(["delete", "private completion", "private input", "incognito"] as const)
         entries: [child],
         outcome: { delivered: false, path: "direct", error: refusal },
       });
-      const [notice] = await customRows(scope, "subagent-completion-notice");
-      expect(notice?.content).toBe("Task update saved.");
-      expect(notice?.details).toEqual({
-        runId: "announce:subagent-status:child-run:1",
-        waiting: false,
-        ...(kind === "delete"
-          ? {
-              completions: [
-                { runId: child.runId, sessionKey: child.childSessionKey, label: "Fix the parser" },
-              ],
-            }
-          : {}),
-      });
+      const notices = await customRows(scope, "subagent-completion-notice");
+      expect(notices.map((notice) => notice.details)).toEqual(
+        kind === "delete"
+          ? [
+              {
+                runId: "announce:subagent-status:child-run:1",
+                waiting: false,
+                completions: [
+                  {
+                    runId: child.runId,
+                    sessionKey: child.childSessionKey,
+                    label: "Fix the parser",
+                  },
+                ],
+              },
+            ]
+          : [],
+      );
       const [saved] = await customRows(scope, "subagent-completion");
       expect(saved?.content).toContain("PARSER FIXED");
     }),
 );
+
+it("shows nothing for nine private failures and only the named helper of a mixed batch", () =>
+  withOpenClawTestState({ label: "child-status-private-batch" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const settle = async (cohort: ReturnType<typeof failedChild>[]) => {
+      for (const subagent of cohort) {
+        seedSubagentCompletionOwner(
+          armRequesterWake(
+            { subagent },
+            cohort.map((child) => child.runId),
+          ),
+        );
+      }
+      await settleRequesterCompletionBatch({
+        entries: cohort,
+        outcome: { delivered: false, path: "direct", error: refusal },
+      });
+    };
+    const privateChild = (runId: string) => ({
+      ...failedChild(scope),
+      runId,
+      label: "Private helper",
+      completionTarget: "parent" as const,
+    });
+    for (let attempt = 1; attempt <= 9; attempt++) {
+      await settle([privateChild(`attempt-${attempt}`)]);
+    }
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(9);
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+
+    await settle([privateChild("mixed-private"), failedChild(scope)]);
+    const notices = await customRows(scope, "subagent-completion-notice");
+    expect(notices.map((notice) => notice.details)).toMatchObject([
+      { waiting: false, completions: [{ runId: "child-run", label: "Fix the parser" }] },
+    ]);
+    expect(JSON.stringify(notices)).not.toContain("Private helper");
+  }));
 
 it("force-kill lets a recovered chat start helpers while an old result is still saving", () =>
   withOpenClawTestState({ label: "child-status-force-kill" }, async (state) => {
