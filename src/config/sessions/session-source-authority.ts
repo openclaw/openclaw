@@ -158,6 +158,26 @@ const sessionSourceScopes = new AsyncLocalStorage<
   ReadonlyMap<SessionSourceAssertion, Pick<PreparedSessionSourceAuthority, "assertCurrent">>
 >();
 
+const exactEntryChecks = new WeakMap<
+  SessionSourceAssertion,
+  { path: string; sessionKey: string }
+>();
+
+export function isExactSessionEntryCheck(
+  source: SessionSourceAssertion,
+  target: { path: string; sessionKey: string },
+) {
+  const entry = exactEntryChecks.get(source);
+  return entry?.path === target.path && entry.sessionKey === target.sessionKey;
+}
+
+export function bindExactSessionEntryCheck(
+  source: SessionSourceAssertion,
+  target: { path: string; sessionKey: string },
+) {
+  exactEntryChecks.set(source, { path: target.path, sessionKey: target.sessionKey });
+}
+
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
 const composedSources = new WeakMap<
   SessionSourceAssertion,

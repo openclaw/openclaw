@@ -39,6 +39,8 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { captureSqliteDatabaseAdmissions } from "../../infra/sqlite-database-admission.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
+import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as cpu from "../../infra/worker-cpu.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runOutsideStoreWriterContext } from "../../shared/store-writer-queue.js";
@@ -57,10 +59,12 @@ import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
+import { sessionGoalHandlers } from "./sessions-goal.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
 } from "./sessions-mutations.native-consent.test-support.js";
+import { createSessionMutationTestClient } from "./sessions-mutations.owner.test-support.js";
 const { connection, client } = usePostgresTestHarness("chat_writers");
 describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   const fixture = useMixedAgentPair("postgres", "postgres");
@@ -535,6 +539,56 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     ]);
     expect(await blocked()).toBe(1);
   });
+  it("saves a Gateway goal edit while another chat is blocked", async () => {
+    const [a, b] = pair();
+    await startGoal(b);
+    const { sessionKey, sessionId } = b.scope;
+    const context = createSessionMutationContext(await captureRuntimeConfigAsyncReader()());
+    const params = {
+      sessionKey,
+      sessionId,
+      action: "edit",
+      goalId: "goal",
+      objective: "Edited",
+      operationId: "edit",
+      issuedAtMs: Date.now(),
+    };
+    const method = "sessions.goal.update";
+    const respond = vi.fn();
+    const blocked = await block(a);
+    const edit = sessionGoalHandlers[method]!({
+      req: { type: "req", id: "edit", method, params },
+      params,
+      respond,
+      context,
+      client: createSessionMutationTestClient(),
+      isWebchatConnect: () => true,
+    });
+    expect(await inTime(Promise.resolve(edit))).not.toBe("blocked");
+    expect(respond.mock.calls[0]).toMatchObject([
+      true,
+      { goal: { objective: "Edited" } },
+      undefined,
+    ]);
+    expect((await exact(b))?.goal?.objective).toBe("Edited");
+    expect(await blocked()).toBe(1);
+  });
+  it("queues a reaction behind a keyed goal but admits another chat", async () => {
+    const [a, b] = pair();
+    const messageId = await send(b, "react here");
+    const blocked = await hold();
+    const sql = `select session_key from ${b.schema}.session_nodes where session_key=$1 for update`;
+    expect((await gate!.query(sql, [b.scope.sessionKey])).rowCount).toBe(1);
+    const goal = track(startGoal(b));
+    await poll(blocked).toBe(1);
+    const reaction = track(react(b, messageId));
+    await poll(pending(b.scope.storePath)).toBe(1);
+    expect(await inTime(startGoal(a))).toMatchObject({ result: { goalId: "goal" } });
+    expect(await blocked()).toBe(1);
+    await gate!.query("ROLLBACK");
+    expect((await goal).result.goal?.status).toBe("active");
+    expect((await reaction).changed).toBe(true);
+  });
   it("orders reactions and goal edits behind a goal that checks another chat", async () => {
     const [a, b] = pair();
     const messageId = await send(b, "react here");
@@ -640,10 +694,22 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect((await client.query(change, [sessionId])).rowCount).toBe(1);
     const blocked = await hold();
     await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+    let admissions = 0;
+    using _ = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, callback) => {
+      if (
+        request.stage === "transaction" &&
+        isRecord(request.facts) &&
+        request.facts.publication === undefined
+      ) {
+        admissions++;
+      }
+      callback(request, grant);
+    });
     const goal = track(startGoal(b));
     await poll(blocked).toBe(1);
     await gate!.query("ROLLBACK");
     expect((await goal).result.goal?.objective).toBe("Review");
+    expect(admissions).toBe(1);
     const sql = `select session_scope from ${table} where session_id=$1`;
     expect((await client.query(sql, [sessionId])).rows).toEqual([
       { session_scope: "conversation" },

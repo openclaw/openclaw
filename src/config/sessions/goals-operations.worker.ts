@@ -1,3 +1,4 @@
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -17,8 +18,10 @@ import {
   writeSessionEntry,
   type ResolvedSessionEntryRow,
 } from "./session-accessor.sqlite-entry-store.js";
+import { normalizeSessionRowChatType } from "./session-accessor.sqlite-normalize.js";
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
-import { bindSessionWindowEntryProjection } from "./session-accessor.sqlite-session-row.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { resolveSqliteSessionScope } from "./session-accessor.sqlite-session-row.js";
 import {
   bindSessionWorkerBackend,
   transferSessionEntryWorkerCandidate,
@@ -102,33 +105,49 @@ export function bindSqliteWorkerBackend(
         };
         const { sessionKey } = request;
         const postgres = isPostgresSqlConnection(database.db);
-        const read = (current: OpenClawAgentDatabase) =>
-          readSessionEntryRow(current, sessionKey, "full", postgres ? true : undefined);
-        if (postgres && request.keyed) {
-          const receipt = writeTransaction(
-            "session.goal.mutate",
-            "Goal transaction",
-            (current) => {
-              const fresh = read(current);
-              if (
-                fresh &&
-                fresh.row.window?.session_scope !==
-                  bindSessionWindowEntryProjection({ entry: fresh.entry, sessionKey }).session_scope
-              ) {
-                return undefined;
-              }
-              return commit(current, fresh);
-            },
-            undefined,
-            false,
-            sessionKey,
-          );
-          if (receipt) {
-            return receipt;
-          }
-        }
-        return writeTransaction("session.goal.mutate", "Goal transaction", (current) =>
-          commit(current, read(current)),
+        const window =
+          postgres && request.keyed
+            ? executeSqliteQueryTakeFirstSync(
+                database.db,
+                getSessionKysely(database.db)
+                  .selectFrom("session_windows")
+                  .select(["session_scope", "chat_type"])
+                  .where("session_id", "=", request.expectedSessionId)
+                  .where("session_key", "=", sessionKey),
+              )
+            : undefined;
+        const keyed =
+          window &&
+          window.session_scope ===
+            resolveSqliteSessionScope(
+              { chatType: normalizeSessionRowChatType(window.chat_type) ?? undefined },
+              sessionKey,
+            );
+        return writeTransaction(
+          "session.goal.mutate",
+          "Goal transaction",
+          (current) => {
+            const fresh = readSessionEntryRow(
+              current,
+              sessionKey,
+              "full",
+              postgres ? true : undefined,
+            );
+            if (
+              keyed &&
+              fresh &&
+              fresh.row.window?.session_scope !== resolveSqliteSessionScope(fresh.entry, sessionKey)
+            ) {
+              throw new SessionGoalOperationError(
+                "session-rebound",
+                "Session changed; refresh before changing its Goal.",
+              );
+            }
+            return commit(current, fresh);
+          },
+          undefined,
+          false,
+          keyed ? sessionKey : undefined,
         );
       };
     },

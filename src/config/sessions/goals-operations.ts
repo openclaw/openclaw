@@ -14,8 +14,10 @@ import {
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
-import { isExactSessionEntryCheck } from "./session-entry-current-check.js";
-import type { SessionSourceAssertion } from "./session-source-authority.js";
+import {
+  isExactSessionEntryCheck,
+  type SessionSourceAssertion,
+} from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SessionGoalOperation, SessionGoalOperationResult } from "./goals-operations.types.js";

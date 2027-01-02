@@ -15,8 +15,10 @@ import {
 } from "../../config/sessions/goals-operations.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../../config/sessions/session-entry-current-check.js";
 import {
+  bindExactSessionEntryCheck,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
+  isExactSessionEntryCheck,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -182,6 +184,17 @@ async function handleSessionGoalMutation(
             return { assertCurrent, checks: [] };
           },
         });
+    const entry = targetRead?.entryCurrent?.source;
+    const sharing = authorization.authorization?.assertCurrent;
+    if (
+      entry &&
+      targetRead &&
+      !options.sessionMutationCommitGuard &&
+      isExactSessionEntryCheck(targetRead.source, entry) &&
+      (!sharing || isExactSessionEntryCheck(sharing, entry))
+    ) {
+      bindExactSessionEntryCheck(source, entry);
+    }
     const identity = { operationId: request.operationId, goalId: request.goalId };
     const resumeAuthorization: SessionMutationAuthorization = {
       retainForRun: authorization.authorization?.retainForRun,

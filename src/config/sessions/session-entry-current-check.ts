@@ -30,9 +30,11 @@ import { captureSessionEntrySourceAssertion } from "./session-entry-source-autho
 import type {
   PreparedSessionSourceAssertion,
   AsyncSessionSourceCheck,
-  SessionSourceAssertion,
 } from "./session-source-authority.js";
-import { composeSessionSourceAssertion } from "./session-source-authority.js";
+import {
+  bindExactSessionEntryCheck,
+  composeSessionSourceAssertion,
+} from "./session-source-authority.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import {
@@ -42,19 +44,6 @@ import {
 } from "./session-store-read-candidates.js";
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
-
-const exactEntryChecks = new WeakMap<
-  SessionSourceAssertion,
-  { path: string; sessionKey: string }
->();
-
-export function isExactSessionEntryCheck(
-  source: SessionSourceAssertion,
-  target: { path: string; sessionKey: string },
-) {
-  const entry = exactEntryChecks.get(source);
-  return entry?.path === target.path && entry.sessionKey === target.sessionKey;
-}
 
 type ConversationCondition = {
   agentId?: string;
@@ -376,7 +365,7 @@ async function prepareSessionEntryCurrentCheck(
             }
           : undefined;
       if (entryCurrent && !nativeSource && !params.isActive && !params.alternatives) {
-        exactEntryChecks.set(preparedSource, {
+        bindExactSessionEntryCheck(preparedSource, {
           path: entryCurrent.source.path,
           sessionKey: target.sessionKey,
         });
