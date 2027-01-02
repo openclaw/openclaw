@@ -41,8 +41,9 @@ class TestModelUsage(TestCase):
                 self.assertEqual(usd(value), expected)
 
     def test_load_payload_rejects_mismatched_provider_object(self):
-        with io.TextIOWrapper(io.BytesIO(b'{"provider":"claude","daily":[]}')) as stdin, patch(
-            "sys.stdin", stdin
+        with (
+            io.TextIOWrapper(io.BytesIO(b'{"provider":"claude","daily":[]}')) as stdin,
+            patch("sys.stdin", stdin),
         ):
             with self.assertRaisesRegex(
                 RuntimeError, "^Provider 'codex' not found in codexbar payload\\.$"
