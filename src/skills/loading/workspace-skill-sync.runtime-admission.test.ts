@@ -1640,6 +1640,58 @@ describe("registered guests upgrading a released workspace", () => {
     },
   );
 
+  it("recovers an unacknowledged guest publication on the next sync", async () => {
+    const f = await createFixture();
+    const receipt = "e".repeat(64) + "-" + "f".repeat(64);
+    const publish = vi
+      .fn<PublishSkill>()
+      .mockResolvedValue("verified")
+      .mockImplementationOnce(async (request) => {
+        await request.checkpoint!(receipt);
+        throw new Error("lost after guest activation");
+      });
+    const retire = vi.fn();
+    const managedRemote = {
+      ...guest("guest-activation"),
+      skillRuntimeTransport: {
+        publicationScope: "gateway",
+        prepare: async () => {},
+        runCommand: vi.fn(),
+        publish,
+        retire,
+      },
+    };
+    f.selection.backend = managedRemote;
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      container: managedRemote.runtimeId,
+      family: "node",
+      executable: "/bin/node",
+    });
+    expect(await f.sync()).toEqual([]);
+    const { destination } = publish.mock.calls[0]![0];
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime?.guestCopies).toEqual([
+      expect.objectContaining({ destination, receipt }),
+    ]);
+    expect(await f.sync()).toHaveLength(1);
+    expect(publish.mock.calls.at(-1)![0]).toMatchObject({ destination, knownReceipt: receipt });
+    f.config.skills!.entries = { demo: { enabled: false } };
+    expect(await f.sync()).toEqual([]);
+    await retireWorkspaceSkillGenerations({
+      qualified: [],
+      targetWorkspaceDir: f.target,
+      managedRemote,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    expect(retire).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ destination, receipt }),
+    );
+  });
+
   it("refuses unscoped publication and checkpoints created receipts before selection", async () => {
     const f = await createFixture();
     const publish = vi

@@ -62,7 +62,7 @@ import {
   replaceDirectoryContents,
   stageDirectoryContents,
 } from "./mirror.js";
-import { prepareOpenShellSkillRetirement } from "./skill-retirement.js";
+import { prepareOpenShellSkillPublication } from "./skill-retirement.js";
 import {
   isOpenShellRemotePathInside,
   openShellPublicationPlan,
@@ -883,6 +883,8 @@ class OpenShellSandboxBackendImpl {
     signal,
     receipt,
     verifyOnly,
+    checkpoint,
+    knownReceipt,
   }: Parameters<
     NonNullable<NonNullable<OpenShellSandboxBackend["skillRuntimeTransport"]>["publish"]>
   >[0] & { receipt?: string; verifyOnly?: boolean }): Promise<
@@ -982,7 +984,9 @@ class OpenShellSandboxBackendImpl {
       if (verifyOnly && (existing === "missing" || existing === "")) {
         return "occupied";
       }
-      if (existing !== "missing" && existing !== "compare") {
+      if (existing === "compare") {
+        verifyOnly = true;
+      } else if (existing !== "missing") {
         throw new Error("OpenShell did not confirm the remote skill state");
       }
     }
@@ -1025,7 +1029,7 @@ class OpenShellSandboxBackendImpl {
       const status = await run([...compare(), ...verifyDestination, 'printf %s "$status"']);
       return status === "verified" ? "verified" : "occupied";
     }
-    const retirement = prepareOpenShellSkillRetirement({
+    const publication = prepareOpenShellSkillPublication({
       runtime: openShellRuntimeIdentityKey(this.params.execContext),
       target,
       files,
@@ -1034,40 +1038,23 @@ class OpenShellSandboxBackendImpl {
       run,
     });
     if (receipt !== undefined) {
-      return retirement.retire(receipt);
+      return publication.retire(receipt);
     }
-    const published = await run([
-      ...compare(),
-      ...retirement.stamp,
-      "owner=",
-      "umask 077",
-      'if mkdir "$1" 2>/dev/null; then',
-      'owner=$(stat -c %d:%i "$1" 2>/dev/null) || owner=',
-      "(",
-      'test ! -L "$1"',
-      'cd "$1"',
-      "set -C",
-      ...Array.from(directories, (dir) => "mkdir " + shellEscape("./" + dir)),
-      ...entrypointLast.flatMap((file) => {
-        const name = shellEscape("./" + file.path);
-        const write = `${file.emit} > ${name}`;
-        return file.executable ? [write, `chmod 700 ${name}`] : [write];
-      }),
-      ")",
-      'elif ! test -e "$1" && ! test -L "$1"; then exit 1; fi',
-      ...verifyDestination,
-      'if [ "$status" = verified ] && [ -n "$owner" ]; then',
-      "  printf created:",
-      '  stamp "$@" "$owner"',
-      'else printf %s "$status"; fi',
-    ]);
-    if (published.startsWith("created:") && published.length > "created:".length) {
-      return { created: retirement.receipt(published.slice("created:".length)) };
+    if (!checkpoint) {
+      throw new Error("OpenShell requires a durable checkpoint before creating a skill");
     }
-    if (published !== "verified" && published !== "occupied") {
-      throw new Error("OpenShell did not confirm remote skill publication");
-    }
-    return published;
+    return publication.publish(
+      [
+        ...Array.from(directories, (dir) => "mkdir " + shellEscape("./" + dir)),
+        ...entrypointLast.flatMap((file) => {
+          const name = shellEscape("./" + file.path);
+          const write = `${file.emit} > ${name}`;
+          return file.executable ? [write, `chmod 700 ${name}`] : [write];
+        }),
+      ],
+      checkpoint,
+      knownReceipt,
+    );
   }
 
   private async prepareRuntimeProbe(lookupPaths: readonly string[], signal?: AbortSignal) {

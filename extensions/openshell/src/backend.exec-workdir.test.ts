@@ -1048,7 +1048,7 @@ async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
     remoteSkillFile("scripts/demo's command", "#!/bin/sh\nprintf working", true),
   ];
   const publish = async (destination: string) => {
-    const request = { destination, signal, files };
+    const request = { destination, signal, files, checkpoint: async () => {} };
     const result = await first.transport.publish!(request);
     if (typeof result !== "object") {
       throw new Error("Expected an owned helper");
@@ -1061,6 +1061,83 @@ async function remoteRetirementFixture(workspaceAccess: "ro" | "none") {
   };
   return { open, first, second, files, guest, publish, root: path.join(guest, "skills") };
 }
+
+it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
+  "recovers an unacknowledged %s publication without claiming a replacement",
+  async (access) => {
+    const signal = new AbortController().signal;
+    const { first, second, files, root } = await remoteRetirementFixture(access);
+    const ssh = expectDefined(sdkMocks.runSshSandboxCommand.getMockImplementation(), "guest SSH");
+    const noCheckpoint = { destination: "unsaved", files, signal };
+    await expect(first.transport.publish!(noCheckpoint)).rejects.toThrow(/checkpoint/);
+    await expect(
+      first.transport.publish!({
+        ...noCheckpoint,
+        checkpoint: async () => {
+          throw new Error("host checkpoint failed");
+        },
+      }),
+    ).rejects.toThrow("host checkpoint failed");
+    expect(await fs.readdir(root)).toEqual(["ordinary"]);
+    for (const destination of ["lost", "before", "replaced", "occupied", "retry"]) {
+      const target = path.join(root, destination);
+      const request = { destination, files, signal };
+      let pending = "";
+      const checkpoint = async (receipt: string) => {
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+        pending = receipt;
+        if (destination === "occupied") {
+          await fs.mkdir(target);
+          return;
+        }
+        sdkMocks.runSshSandboxCommand.mockImplementationOnce(async (params) => {
+          if (destination !== "before" && destination !== "retry") {
+            await ssh(params);
+          }
+          throw new Error("SSH disconnected");
+        });
+      };
+      const publication = first.transport.publish!({ ...request, checkpoint });
+      if (destination === "occupied") {
+        await expect(publication).resolves.toBe("occupied");
+        expect(await fs.readdir(target)).toEqual([]);
+        continue;
+      }
+      await expect(publication).rejects.toThrow("SSH disconnected");
+      expect(pending).not.toBe("");
+      const again = { ...request, knownReceipt: pending, checkpoint: async () => {} };
+      if (destination === "retry") {
+        const retried = await second.transport.publish!(again);
+        expect(retried).toHaveProperty("created");
+        if (typeof retried === "object") {
+          await second.transport.retire!({ ...request, receipt: retried.created });
+        }
+        continue;
+      }
+      if (destination === "before") {
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        await expect(second.transport.publish!(again)).resolves.toBe("verified");
+        if (destination === "replaced") {
+          await fs.rename(target, target + "-saved");
+          await fs.cp(target + "-saved", target, { recursive: true });
+        }
+      }
+      await second.transport.retire!({ ...request, receipt: pending });
+      if (destination === "replaced") {
+        expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("approved");
+      } else {
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+    expect((await fs.readdir(root)).toSorted()).toEqual([
+      "occupied",
+      "ordinary",
+      "replaced",
+      "replaced-saved",
+    ]);
+  },
+);
 
 it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
   "resumes an interrupted %s retirement without touching a new occupant",
@@ -1312,6 +1389,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     await writeFiles(workspaceDir, { "unrelated.txt": "not part of selection" });
     const request = {
       destination: "demo-v1",
+      checkpoint: async () => {},
       signal,
       files: [
         remoteSkillFile("SKILL.md", "approved"),
@@ -1381,14 +1459,21 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       code: "ENOENT",
     });
     await expect(g.verify!(interrupted)).resolves.toBe(false);
-    await expect(g.publish!(interrupted)).resolves.toBe("occupied");
+    const unpublished = (await fs.readdir(path.join(guest, "skills"))).filter((name) =>
+      name.startsWith(".publishing-"),
+    );
+    expect(unpublished).toHaveLength(1);
+    const partial = path.join(guest, "skills", unpublished[0]!);
+    expect(await fs.readdir(partial)).toEqual([]);
+    await fs.rmdir(partial);
+    await expect(g.publish!(interrupted)).resolves.toHaveProperty("created");
     const replaced = { ...request, destination: "replaced" };
     const replaceAfterEntering = (name: string) =>
       [
         "cd() {",
         '  command cd "$@" || return 1',
         `  if test -d ../detached-${name}; then return 0; fi`,
-        `  mv ../${name} ../detached-${name}`,
+        `  mv "../$1" ../detached-${name}`,
         `  mkdir ../${name}`,
         "}",
         "",
@@ -1399,11 +1484,9 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         stdin: replaceAfterEntering(replaced.destination) + String(params.stdin),
       }),
     );
-    await expect(g.publish!(replaced)).resolves.toBe("occupied");
+    await expect(g.publish!(replaced)).rejects.toThrow(/could not stage/);
     expect(await fs.readdir(path.join(guest, "skills", "replaced"))).toEqual([]);
-    expect(
-      await fs.readFile(path.join(guest, "skills", "detached-replaced", "SKILL.md"), "utf8"),
-    ).toBe("approved");
+    expect(await fs.readdir(path.join(guest, "skills", "detached-replaced"))).toEqual([]);
     const verifying = { ...request, destination: "verifying" };
     await fs.cp(dir, path.join(guest, "skills/verifying"), { recursive: true });
     sdkMocks.runSshSandboxCommand.mockImplementationOnce((params) =>
@@ -1466,12 +1549,16 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       );
     await expect(g.publish!({ ...request, destination: "renamed-root" })).rejects.toThrow();
     expect(await fs.readdir(path.join(guest, "skills"))).toEqual([]);
-    expect(await fs.readFile(path.join(guest, "saved", "renamed-root", "SKILL.md"), "utf8")).toBe(
-      "approved",
-    );
+    const saved = path.join(guest, "saved");
+    const abandoned = (await fs.readdir(saved)).filter((name) => name.startsWith(".publishing-"));
+    expect(abandoned).toHaveLength(1);
+    expect(await fs.readdir(path.join(saved, abandoned[0]!))).toEqual([]);
+    await expect(fs.lstat(path.join(saved, "renamed-root"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
 
     const tools = await createWorkspace("minimal-image");
-    for (const utility of ["mkdir", "find", "stat", "chmod", "wc"]) {
+    for (const utility of ["mkdir", "find", "stat", "chmod", "wc", "mv", "rm", "rmdir"]) {
       const command = execFileSync("sh", ["-c", 'command -v "$1"', "lookup", utility], {
         encoding: "utf8",
       }).trim();
@@ -1501,9 +1588,12 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     await fs.unlink(path.join(tools, "stat"));
     await fs.writeFile(path.join(tools, "stat"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const unowned = { ...minimal, destination: "no-formatted-stat" };
-    await expect(g.publish!(unowned)).resolves.toBe("verified");
-    await expect(g.publish!(unowned)).resolves.toBe("verified");
     const published = path.join(guest, "skills", unowned.destination);
+    await expect(g.publish!(unowned)).rejects.toThrow();
+    await expect(fs.lstat(published)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.writeFile(sample, "one\\two\n\nthree's $PATH\n\n");
+    await fs.cp(path.dirname(sample), published, { recursive: true });
+    await expect(g.publish!(unowned)).resolves.toBe("verified");
     expect(await fs.readFile(path.join(published, "SKILL.md"), "utf8")).toBe("approved");
     await fs.appendFile(path.join(published, "SKILL.md"), "\0");
     await expect(g.publish!(unowned)).resolves.toBe("occupied");

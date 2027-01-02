@@ -1133,21 +1133,16 @@ export async function syncWorkspaceSkills(params: {
           signal.throwIfAborted();
           const destination = path.basename(folder);
           const request = { destination, files: bundle.files, signal };
-          const result =
-            verifyOnly || (transport?.retire && !owner)
-              ? (await transport?.verify?.(request)) === true
-                ? "verified"
-                : "failed"
-              : await publishSelection(request);
-          assertCurrent?.();
-          if (typeof result === "object" && result && isSkillRuntimeReceipt(result.created)) {
-            if (!owner) {
+          const matches = (row: SyncedGuestCopy) =>
+            row.owner === owner && row.destination === destination;
+          const known = guestCopies.find(matches);
+          const recordCopy = async (receipt: string) => {
+            assertCurrent?.();
+            if (!owner || !isSkillRuntimeReceipt(receipt)) {
               throw new Error("Skill publication requires a scoped guest receipt.");
             }
-            const copy = { owner, destination, revision: bundle.revision, receipt: result.created };
-            const previous = guestCopies.findIndex(
-              (row) => row.owner === owner && row.destination === destination,
-            );
+            const copy = { owner, destination, revision: bundle.revision, receipt };
+            const previous = guestCopies.findIndex(matches);
             if (previous < 0) {
               guestCopies.push(copy);
             } else {
@@ -1157,6 +1152,20 @@ export async function syncWorkspaceSkills(params: {
               ...checkpoint,
               runtime: { generations: [], ...checkpoint.runtime, guestCopies: [...guestCopies] },
             });
+          };
+          const result =
+            verifyOnly || (transport?.retire && !owner)
+              ? (await transport?.verify?.(request)) === true
+                ? "verified"
+                : "failed"
+              : await publishSelection({
+                  ...request,
+                  knownReceipt: known?.revision === bundle.revision ? known.receipt : undefined,
+                  checkpoint: owner ? recordCopy : undefined,
+                });
+          assertCurrent?.();
+          if (typeof result === "object" && result) {
+            await recordCopy(result.created);
             signal.throwIfAborted();
             return "verified" as const;
           }

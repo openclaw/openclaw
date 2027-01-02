@@ -58,7 +58,7 @@ export function isSkillRuntimeDestination(value: unknown): value is string {
 export function isSkillRuntimeReceipt(value: unknown): value is string {
   return (
     typeof value === "string" &&
-    value.length <= (SKILL_LIBRARY_MAX_TREE_ENTRIES + 3) * 65 - 1 &&
+    value.length <= (SKILL_LIBRARY_MAX_TREE_ENTRIES + 4) * 65 - 1 &&
     /^[a-f0-9]{64}(?:-[a-f0-9]{64})+$/u.test(value)
   );
 }

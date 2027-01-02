@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { shellEscape } from "openclaw/plugin-sdk/sandbox";
 
@@ -6,7 +6,7 @@ function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-export function prepareOpenShellSkillRetirement({
+export function prepareOpenShellSkillPublication({
   runtime,
   target,
   files,
@@ -98,8 +98,16 @@ export function prepareOpenShellSkillRetirement({
       "-",
     );
   };
-  const retire = async (receipt: string): Promise<"verified" | "occupied"> => {
-    const held = `.retiring-${fingerprint(receipt)}`;
+  const pendingId = (value: string) => {
+    const parts = value.split("-");
+    return parts.length === paths.length + 4 && /^[a-f0-9]{64}$/u.test(parts[0]!)
+      ? parts[0]
+      : undefined;
+  };
+  const retire = async (supplied: string, stagedOnly = false): Promise<"verified" | "occupied"> => {
+    const id = pendingId(supplied);
+    const receipt = id ? supplied.slice(id.length + 1) : supplied;
+    const held = id ? `.publishing-${id}` : `.retiring-${fingerprint(receipt)}`;
     const deleting = held + "-d";
     const snapshot = await run([
       ...verify(0),
@@ -116,6 +124,7 @@ export function prepareOpenShellSkillRetirement({
       "  exit 0",
       "fi",
       'if test -e "$held" || test -L "$held"; then set -- "$held" "$2" "$3"; printf moved:; fi',
+      ...(stagedOnly ? ['if [ "$1" != "$held" ]; then printf occupied; exit 0; fi'] : []),
       'if ! verify "$@"; then printf occupied; exit 0; fi',
       'stamp "$@"',
     ]);
@@ -144,7 +153,12 @@ export function prepareOpenShellSkillRetirement({
       ) {
         throw retained();
       }
-    } else if (state === "occupied" || retirementReceipt(state) !== receipt) {
+    } else if (
+      state === "occupied" ||
+      (id
+        ? fingerprint(movedState) !== receipt.split("-")[1]
+        : retirementReceipt(state) !== receipt)
+    ) {
       return "occupied";
     }
     const changed = moved ? "retained" : "occupied";
@@ -200,5 +214,81 @@ export function prepareOpenShellSkillRetirement({
     }
     return retired;
   };
-  return { stamp, receipt: retirementReceipt, retire };
+  const publish = async (
+    write: string[],
+    checkpoint: (receipt: string) => Promise<void>,
+    knownReceipt?: string,
+  ): Promise<"verified" | "occupied" | { created: string }> => {
+    if (knownReceipt && pendingId(knownReceipt)) {
+      await retire(knownReceipt, true);
+    }
+    const id = randomBytes(32).toString("hex");
+    const stage = `.publishing-${id}`;
+    const destinationStatus = [
+      'if verify "$@"; then printf verified; else printf occupied; fi',
+      'check_root "$@" || exit 1',
+      "exit 0",
+    ];
+    const staged = await run([
+      ...verify(0),
+      ...stamp,
+      'if test -e "$1" || test -L "$1"; then',
+      ...destinationStatus,
+      "fi",
+      "stat -c %d:%i . >/dev/null",
+      'for tool in mv rm rmdir; do command -v "$tool" >/dev/null || exit 1; done',
+      "umask 077",
+      `set -- ${stage} "$2" "$3"`,
+      'mkdir "$1"',
+      'owner=$(stat -c %d:%i "$1")',
+      "(",
+      'test ! -L "$1"',
+      'cd "$1"',
+      'at_target "$@" && test "$owner" = "$(stat -c %d:%i .)" || exit 1',
+      "set -C",
+      ...write,
+      ")",
+      'verify "$@" || exit 1',
+      'stamp "$@" "$owner"',
+    ]).catch((cause: unknown) => {
+      throw new Error(
+        `OpenShell could not stage the skill. Check ${path.posix.join(path.posix.dirname(target), stage)} for incomplete files.`,
+        { cause },
+      );
+    });
+    if (staged === "verified" || staged === "occupied") {
+      return staged;
+    }
+    const pending = id + "-" + retirementReceipt(staged);
+    try {
+      await checkpoint(pending);
+    } catch (error) {
+      await retire(pending, true);
+      throw error;
+    }
+    const published = await run([
+      ...verify(0),
+      ...stamp,
+      `stage=${stage}`,
+      'verify "$stage" "$2" "$3" || exit 1',
+      'actual=$(stamp "$stage" "$2" "$3") || exit 1',
+      `test "$actual" = ${shellEscape(staged.trimEnd())} || exit 1`,
+      'check_root "$@" || exit 1',
+      'mv -nT "$stage" "$1" || test -e "$1" || test -L "$1" || exit 1',
+      'if test -e "$stage" || test -L "$stage"; then',
+      ...destinationStatus,
+      "fi",
+      'verify "$@" || exit 1',
+      'stamp "$@"',
+    ]);
+    if (published === "verified" || published === "occupied") {
+      await retire(pending, true);
+      return published;
+    }
+    if (withoutDirectoryCtime(published) !== withoutDirectoryCtime(staged)) {
+      throw new Error("OpenShell skill changed during publication");
+    }
+    return { created: retirementReceipt(published) };
+  };
+  return { publish, retire };
 }
