@@ -592,12 +592,14 @@ export function createEmbeddedRunFailoverRetryController(input: {
         const mailbox =
           params.replyOperation &&
           getSessionControllerEntryForOperation(params.replyOperation).mailbox;
+        const current = mailbox?.claim?.inputs.at(-1)?.sequence ?? 0;
         const mustEnd = () => {
           const laterTurnWaits =
             retries.idleRetryCount >= MAX_SILENT_MODEL_RETRIES &&
             mailbox?.entries.some(
               (entry) =>
                 entry.writtenByPerson &&
+                entry.sequence > current &&
                 entry.custody.enqueued &&
                 entry.phase === "waiting" &&
                 !entry.abortSignal.aborted &&

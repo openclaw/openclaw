@@ -395,7 +395,11 @@ struct RootSearchScreen: View {
         query: String) -> some View
     {
         let session = liveSessions[match.id] ?? match.session
-        return self.resultButton(target: .session(session), title: SessionPresentation.title(session)) {
+        return self.resultButton(
+            target: .session(
+                session, messageID: session.sessionId == match.session.sessionId ? match.messageID : nil),
+            title: SessionPresentation.title(session))
+        {
             self.messageLabel(RootSearchMessage(session: session, snippet: match.snippet), query: query)
         }
     }

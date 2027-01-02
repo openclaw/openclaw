@@ -326,8 +326,19 @@ extension ChatToolActivityItem {
     }
 
     private static func plain(_ value: AnyCodable?) -> Any? {
-        guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+        guard let value else { return nil }
+        return Self.plainValue(value.value)
+    }
+
+    private static func plainValue(_ raw: Any) -> Any {
+        switch raw {
+        case let codable as AnyCodable: Self.plainValue(codable.value)
+        case let dict as [String: AnyCodable]: dict.mapValues { Self.plainValue($0.value) }
+        case let dict as [String: Any]: dict.mapValues(Self.plainValue)
+        case let array as [AnyCodable]: array.map { Self.plainValue($0.value) }
+        case let array as [Any]: array.map(Self.plainValue)
+        default: raw
+        }
     }
 
     private func operationCall(addressedName: String?) -> ChatToolOperationCopy.Call {
