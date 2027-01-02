@@ -365,7 +365,9 @@ export function finalizeOpenAICompletionsToolCalls(
     return;
   }
   try {
-    finalizeTerminalToolCallArguments(toolCalls, (call) => call.partialJson);
+    finalizeTerminalToolCallArguments(toolCalls, (call) => call.partialJson, undefined, {
+      rejectFramingFragments: true,
+    });
   } catch (error) {
     rejectToolCalls();
     // Preserve the coded diagnostics the shared rejection carries so the

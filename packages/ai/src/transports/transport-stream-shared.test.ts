@@ -165,7 +165,9 @@ it.each([
   '{"path":"notes\u003c/arg_value>"}',
   '{"nested":{"list":["prefix \u003c/arg_value>"]}}',
 ])("rejects parsed arguments embedding leaked framing markup %#", (value) => {
-  const thrown = captureError(() => parseArguments(value));
+  const thrown = captureError(() =>
+    parseArguments(value, undefined, { rejectFramingFragments: true }),
+  );
   expect(thrown).toMatchObject({
     message: "Provider completed tool call with leaked tool-call framing markup in arguments",
     errorCode: "malformed_tool_call_arguments",
@@ -187,19 +189,34 @@ it.each([
 });
 
 it("admits a CDATA opener, which only the broader delimiter form would reject", () => {
-  expect(parseArguments('{"content":"<root><![CDATA[hello]]></root>"}')).toEqual({
-    content: "<root><![CDATA[hello]]></root>",
-  });
+  const value = '{"content":"<root><![CDATA[hello]]></root>"}';
+  expect(parseArguments(value)).toEqual(JSON.parse(value));
+  expect(parseArguments(value, undefined, { rejectFramingFragments: true })).toEqual(
+    JSON.parse(value),
+  );
+});
+
+it("admits paired literal markup under the framing guard (write payload quoting tags)", () => {
+  const value = '{"content":"\u003carg_value>hello\u003c/arg_value>"}';
+  expect(parseArguments(value, undefined, { rejectFramingFragments: true })).toEqual(
+    JSON.parse(value),
+  );
 });
 
 it("leaves the recoverable trailing close-tag suffix to param-layer repair", () => {
-  expect(parseArguments('{"path":"notes.txt\u003c/arg_value>>"}')).toEqual({
-    path: "notes.txt\u003c/arg_value>>",
-  });
+  const value = '{"path":"notes.txt\u003c/arg_value>>"}';
+  expect(parseArguments(value)).toEqual(JSON.parse(value));
+  expect(parseArguments(value, undefined, { rejectFramingFragments: true })).toEqual(
+    JSON.parse(value),
+  );
 });
 
 it("rejects the third close-tag alternative too", () => {
-  const thrown = captureError(() => parseArguments('{"text":"done \u003c/tool_call>"}'));
+  const thrown = captureError(() =>
+    parseArguments('{"text":"done \u003c/tool_call>"}', undefined, {
+      rejectFramingFragments: true,
+    }),
+  );
   expect(thrown).toMatchObject({ errorCode: "malformed_tool_call_arguments" });
 });
 

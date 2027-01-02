@@ -231,16 +231,47 @@ const MALFORMED_TOOL_CALL_TERMINAL_ERROR_CODE = "malformed_tool_call_arguments";
  * double-equals delimiter seen in the leak is matched exactly.
  */
 const TOOL_CALL_FRAMING_FRAGMENT_RE = /<\s*\/\s*(?:arg_key|arg_value|tool_call)\s*\/?>|<!==/;
+const TOOL_CALL_FRAMING_FRAGMENT_GLOBAL_RE = new RegExp(TOOL_CALL_FRAMING_FRAGMENT_RE.source, "g");
 
 const TRAILING_ARG_VALUE_SUFFIX_RE = /<\/arg_value>>+$/;
 
+const FRAMING_OPEN_TAG_RE = /<\s*(?:arg_key|arg_value|tool_call)(?:\s|>)/g;
+
+function stringContainsFramingFragment(value: string): boolean {
+  // A lone trailing close-tag suffix is the known recoverable corruption
+  // shape (stripMalformedXmlArgValueSuffix repairs it at param validation,
+  // PR #88347); leave it so a previously self-healing invocation stays
+  // self-healing instead of becoming a rejected turn.
+  const candidate = value.replace(TRAILING_ARG_VALUE_SUFFIX_RE, "");
+  if (!TOOL_CALL_FRAMING_FRAGMENT_RE.test(candidate)) {
+    return false;
+  }
+  // A close tag preceded by a matching open tag is paired literal markup
+  // (e.g. a write payload quoting <arg_value>hello</arg_value>),
+  // not leakage; only unpaired close tags or bare delimiters reject.
+  const opens = new Map<string, number>();
+  for (const open of candidate.matchAll(FRAMING_OPEN_TAG_RE)) {
+    const name = open[0].slice(1).trimEnd().replace(/>$/, "");
+    opens.set(name, (opens.get(name) ?? 0) + 1);
+  }
+  for (const match of candidate.matchAll(TOOL_CALL_FRAMING_FRAGMENT_GLOBAL_RE)) {
+    const fragment = match[0];
+    if (!fragment.startsWith("</")) {
+      return true; // bare delimiter form (e.g. the observed double-equals)
+    }
+    const name = fragment.slice(2).replace(/\s|>/g, "");
+    const remaining = opens.get(name) ?? 0;
+    if (remaining <= 0) {
+      return true; // unpaired close tag: leaked framing
+    }
+    opens.set(name, remaining - 1);
+  }
+  return false;
+}
+
 function argumentValueContainsFramingFragment(value: unknown): boolean {
   if (typeof value === "string") {
-    // A lone trailing close-tag suffix is the known recoverable corruption
-    // shape (stripMalformedXmlArgValueSuffix repairs it at param validation,
-    // PR #88347); leave it so a previously self-healing invocation stays
-    // self-healing instead of becoming a rejected turn.
-    return TOOL_CALL_FRAMING_FRAGMENT_RE.test(value.replace(TRAILING_ARG_VALUE_SUFFIX_RE, ""));
+    return stringContainsFramingFragment(value);
   }
   if (Array.isArray(value)) {
     return value.some((entry) => argumentValueContainsFramingFragment(entry));
@@ -308,18 +339,22 @@ function repairTerminalToolCallArguments(value: string): Record<string, unknown>
 export function parseTerminalToolCallArguments(
   value: unknown,
   errorMessage = MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE,
-  options?: { repairStringLiterals?: boolean },
+  options?: { repairStringLiterals?: boolean; rejectFramingFragments?: boolean },
 ): Record<string, unknown> {
   const parsed = parseJsonObjectPreservingUnsafeIntegers(value);
   if (parsed) {
-    assertNoLeakedFramingFragments(parsed, typeof value === "string" ? value : undefined, false);
+    if (options?.rejectFramingFragments === true) {
+      assertNoLeakedFramingFragments(parsed, typeof value === "string" ? value : undefined, false);
+    }
     return parsed;
   }
   const repairStringLiterals = options?.repairStringLiterals === true && typeof value === "string";
   if (repairStringLiterals) {
     const repaired = repairTerminalToolCallArguments(value);
     if (repaired) {
-      assertNoLeakedFramingFragments(repaired, value, true);
+      if (options?.rejectFramingFragments === true) {
+        assertNoLeakedFramingFragments(repaired, value, true);
+      }
       return repaired;
     }
   }
@@ -331,7 +366,7 @@ export function finalizeTerminalToolCallArguments<T extends { arguments: Record<
   calls: readonly T[],
   readArguments: (call: T) => unknown,
   errorMessage?: string,
-  options?: { repairStringLiterals?: boolean },
+  options?: { repairStringLiterals?: boolean; rejectFramingFragments?: boolean },
 ): void {
   const validated = calls.map(
     (call) =>
