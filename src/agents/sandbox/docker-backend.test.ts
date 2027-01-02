@@ -915,6 +915,8 @@ it.each([
   ["docker", 1, "Error response from daemon: No such container: sandbox-1", undefined],
   ["podman", 0, "", undefined],
 ] as const)("removes %s runtime (exit %s, %s)", async (backend, code, stderr, error) => {
+  // The name-holder lookup runs before rm and sees the container as absent.
+  mocks.execContainer.mockResolvedValueOnce({ code: 1, stdout: "", stderr: "No such container" });
   mocks.execContainer.mockResolvedValueOnce({ code, stdout: "", stderr });
   const manager = backend === "podman" ? podmanSandboxBackendManager : dockerSandboxBackendManager;
   const entry = runtimeEntry(backend);

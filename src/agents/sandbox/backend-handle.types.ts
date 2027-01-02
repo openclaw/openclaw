@@ -74,6 +74,8 @@ export type SandboxBackendHandle = {
     env: Record<string, string>;
     usePty: boolean;
     stdin?: boolean;
+    /** The caller's abort; an exec still queued behind a container lifecycle rejects when it aborts. */
+    signal?: AbortSignal;
   }): Promise<SandboxBackendExecSpec>;
   finalizeExec?: (params: {
     status: "completed" | "failed";
