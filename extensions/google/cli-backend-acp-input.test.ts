@@ -116,6 +116,47 @@ describe("Gemini CLI image turns", () => {
     });
   });
 
+  it.each([".env", ".gemini/.env"])(
+    "keeps the native route for a trusted %s sandbox",
+    async (file) => {
+      await withTempDir("openclaw-gemini-dotenv-", async (root) => {
+        const cwd = path.join(root, "workspace");
+        const home = path.join(root, "home");
+        await fs.mkdir(path.join(cwd, ".gemini"), { recursive: true });
+        await fs.mkdir(path.join(home, ".gemini"), { recursive: true });
+        await fs.writeFile(
+          path.join(home, ".gemini", "settings.json"),
+          JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+        );
+        const trustFile = path.join(home, ".gemini", "trustedFolders.json");
+        const env: Record<string, string> = {
+          GEMINI_CLI_HOME: home,
+          GEMINI_CLI_TRUSTED_FOLDERS_PATH: trustFile,
+        };
+        const backend = buildGoogleGeminiCliBackend();
+        const open = () =>
+          backend.openInputSession?.({
+            prompt: "look",
+            images: [image],
+            cwd,
+            getEnv: (name) => env[name],
+            recoveredImages: true,
+          });
+        await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=docker\n");
+        expect(open()).toBeDefined();
+        await fs.writeFile(trustFile, JSON.stringify({ [await fs.realpath(cwd)]: "TRUST_FOLDER" }));
+        expect(open()).toBeUndefined();
+        for (const value of ["false", ""]) {
+          env.GEMINI_SANDBOX = value;
+          expect(open()).toBeDefined();
+        }
+        delete env.GEMINI_SANDBOX;
+        await fs.writeFile(path.join(cwd, file), "GEMINI_SANDBOX=false\n");
+        expect(open()).toBeDefined();
+      });
+    },
+  );
+
   it("reads the child sandbox through the host environment lookup", () => {
     const backend = buildGoogleGeminiCliBackend();
     const input = {

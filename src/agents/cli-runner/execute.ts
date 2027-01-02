@@ -359,72 +359,83 @@ export async function executePreparedCliRun(
   if (!liveSessionStart && encodeInput && params.beforePrompt) {
     await params.beforePrompt();
   }
-  const imagePrompt = imageNotice
-    ? composeCliPromptContext(prompt, { appendContext: imageNotice() })
-    : prompt;
-  const inputSession =
-    localProcess && !manualCompaction
-      ? backendResolved.openInputSession?.({
-          prompt: imagePrompt,
-          images: inputImages,
-          cwd,
-          getEnv: resolveEnvironmentValue.bind(
-            undefined,
-            resolveCliChildEnv(context.preparedBackend, localProcessEnv).env,
-          ),
-        })
-      : undefined;
-  const encodedInput =
-    !liveSessionStart && !inputSession
-      ? encodeInput?.({ prompt: imagePrompt, images: inputImages })
-      : undefined;
-  if (
-    localProcess &&
-    backendResolved.openInputSession &&
-    !inputSession &&
-    !encodedInput &&
-    inputImages.length > 0
-  ) {
-    try {
-      imagePayload = await prepareCliPromptImagePayload({
-        ...imagePayloadInput,
-        prompt: imageNotice
-          ? composeCliPromptContext(prompt, {
-              appendContext: `${imageNotice(true)} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
-            })
-          : prompt,
-        preparedImages: inputImages.map((image) => ({
-          type: "image" as const,
-          data: image.data,
-          mimeType: image.mimeType,
-        })),
-        structuredImages: false,
-      });
-    } catch (error) {
-      if (!historyImages?.length || sessionEntryForkedFromParent(params.sessionEntry)) {
-        throw error;
+  const prepareInput = async () => {
+    const imagePrompt = imageNotice
+      ? composeCliPromptContext(prompt, { appendContext: imageNotice() })
+      : prompt;
+    const inputSession =
+      localProcess && !manualCompaction
+        ? backendResolved.openInputSession?.({
+            prompt: imagePrompt,
+            images: inputImages,
+            cwd,
+            ...(historyImages?.length &&
+            !imagePayload.images?.length &&
+            params.controlOperation !== "fork" &&
+            !sessionEntryForkedFromParent(params.sessionEntry)
+              ? { recoveredImages: true }
+              : {}),
+            getEnv: resolveEnvironmentValue.bind(
+              undefined,
+              resolveCliChildEnv(context.preparedBackend, localProcessEnv).env,
+            ),
+          })
+        : undefined;
+    const encodedInput =
+      !liveSessionStart && !inputSession
+        ? encodeInput?.({ prompt: imagePrompt, images: inputImages })
+        : undefined;
+    if (
+      localProcess &&
+      backendResolved.openInputSession &&
+      !inputSession &&
+      !encodedInput &&
+      inputImages.length > 0
+    ) {
+      try {
+        imagePayload = await prepareCliPromptImagePayload({
+          ...imagePayloadInput,
+          prompt: imageNotice
+            ? composeCliPromptContext(prompt, {
+                appendContext: `${imageNotice(true)} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
+              })
+            : prompt,
+          preparedImages: inputImages.map((image) => ({
+            type: "image" as const,
+            data: image.data,
+            mimeType: image.mimeType,
+          })),
+          structuredImages: false,
+        });
+      } catch (error) {
+        if (!historyImages?.length || sessionEntryForkedFromParent(params.sessionEntry)) {
+          throw error;
+        }
+        imagePayload = await prepareCliPromptImagePayload({
+          ...imagePayloadInput,
+          prompt: composeCliPromptContext(prompt, {
+            appendContext:
+              "Earlier screenshots are unavailable. Any newly attached images are listed below.",
+          }),
+          preparedImages: imagePayload.images ?? options?.promptImages ?? [],
+          structuredImages: false,
+        });
       }
-      imagePayload = await prepareCliPromptImagePayload({
-        ...imagePayloadInput,
-        prompt: composeCliPromptContext(prompt, {
-          appendContext:
-            "Earlier screenshots are unavailable. Any newly attached images are listed below.",
-        }),
-        preparedImages: imagePayload.images ?? options?.promptImages ?? [],
-        structuredImages: false,
-      });
+      prompt = imagePayload.prompt;
+    } else {
+      prompt = imagePrompt;
     }
-    prompt = imagePayload.prompt;
-  } else {
-    prompt = imagePrompt;
-  }
-  // The node accepts only flags in argv. Even native commands like /compact
-  // travel through its stdin field, regardless of the local backend's input mode.
-  const { argsPrompt, stdin } = nodePlacement
-    ? { argsPrompt: undefined, stdin: prompt }
-    : encodedInput || inputSession
-      ? { argsPrompt: undefined, stdin: encodedInput?.stdin }
-      : resolvePromptInput({ backend: invocationBackend, prompt });
+    // The node accepts only flags in argv. Even native commands like /compact
+    // travel through its stdin field, regardless of the local backend's input mode.
+    const { argsPrompt, stdin } = nodePlacement
+      ? { argsPrompt: undefined, stdin: prompt }
+      : encodedInput || inputSession
+        ? { argsPrompt: undefined, stdin: encodedInput?.stdin }
+        : resolvePromptInput({ backend: invocationBackend, prompt });
+    const sentPrompt = composeCliPromptContext(prompt, promptContext);
+    options?.onPromptPrepared?.(sentPrompt);
+    return { argsPrompt, stdin, inputSession, encodedInput, sentPrompt };
+  };
   const resolvedArgs = resumeArgs ?? backend.args ?? [];
   const baseArgsWithSkills =
     !nodePlacement && context.claudeSkillsPlugin.args.length > 0
@@ -441,8 +452,6 @@ export async function executePreparedCliRun(
     cliSessionId: useResume ? resolvedSessionId : undefined,
     ownerKey: cliLiveOwnerKey,
   });
-  const sentPrompt = composeCliPromptContext(prompt, promptContext);
-  options?.onPromptPrepared?.(sentPrompt);
   let diagnostics: ReturnType<typeof createClaudeCliModelCallDiagnostics>;
   const assertAdmitted = () => {
     const assertActive = resolveAdmittedRunActiveAssertion(
@@ -488,6 +497,14 @@ export async function executePreparedCliRun(
         ? systemPromptArg
         : null;
     await context.preparedBackend.beforeExecution?.();
+    const { argsPrompt, stdin, inputSession, encodedInput, sentPrompt } = await prepareInput();
+    diagnostics = createClaudeCliModelCallDiagnostics({
+      context,
+      prompt: sentPrompt,
+      systemPrompt: systemPromptArg ?? undefined,
+      transport: nodePlacement ? "paired-node-cli" : liveSessionStart ? "stdio-live" : "stdio",
+    });
+    diagnostics?.emitStarted();
     if (localProcess && sendSystemPrompt) {
       systemPromptFile = await writeCliSystemPromptFile({
         backend,
@@ -891,17 +908,6 @@ export async function executePreparedCliRun(
                 recallNativeSessionSystemPrompt(backendResolved.id, resolvedSessionId)) ||
               context.systemPrompt,
           });
-          diagnostics = createClaudeCliModelCallDiagnostics({
-            context,
-            prompt: sentPrompt,
-            systemPrompt: systemPromptArg ?? undefined,
-            transport: nodePlacement
-              ? "paired-node-cli"
-              : liveSessionStart
-                ? "stdio-live"
-                : "stdio",
-          });
-          diagnostics?.emitStarted();
           if (params.controlOperation === "compact") {
             await restartCliLiveSession(context);
           }

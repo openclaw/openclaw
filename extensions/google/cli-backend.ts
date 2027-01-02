@@ -122,8 +122,8 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
     toolAvailabilityEnforcement: "prepare-execution",
     authEpochMode: "profile-only",
     normalizeConfig: normalizeGeminiCliBackendConfig,
-    openInputSession: ({ prompt, images, cwd, getEnv }) =>
-      images.length > 0 && canUseGeminiCliAcp(cwd, getEnv)
+    openInputSession: ({ prompt, images, cwd, getEnv, recoveredImages }) =>
+      images.length > 0 && canUseGeminiCliAcp(cwd, getEnv, recoveredImages)
         ? createGeminiAcpInputSession({ prompt, images })
         : undefined,
     resolveExecutionArgs: resolveGeminiCliExecutionArgs,

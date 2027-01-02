@@ -7,6 +7,7 @@ import type {
   CliBackendInputSessionStdin,
 } from "openclaw/plugin-sdk/cli-backend";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { readGeminiCliSandboxEnv } from "./cli-backend-dotenv.js";
 
 const ACP_PROTOCOL_VERSION = 1;
 const DROPPED_FLAGS = new Set(["--prompt", "-p", "--output-format", "-o"]);
@@ -66,8 +67,15 @@ const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+"|\{[^}]*"enabl
 export function canUseGeminiCliAcp(
   cwd: string,
   getEnv?: (name: string) => string | undefined,
+  recoveredImages = false,
 ): boolean {
-  const sandbox = (getEnv?.("GEMINI_SANDBOX") ?? process.env.GEMINI_SANDBOX)?.trim().toLowerCase();
+  const sandbox = (
+    recoveredImages
+      ? readGeminiCliSandboxEnv(cwd, getEnv)
+      : (getEnv?.("GEMINI_SANDBOX") ?? process.env.GEMINI_SANDBOX)
+  )
+    ?.trim()
+    .toLowerCase();
   if (sandbox && sandbox !== "false" && sandbox !== "0") {
     return false;
   }
