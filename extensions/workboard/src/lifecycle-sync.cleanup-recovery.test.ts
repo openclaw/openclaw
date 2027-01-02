@@ -146,6 +146,34 @@ describe("Workboard managed-worktree cleanup recovery", () => {
     await expectCleaned(card.id, 2);
   });
 
+  it("finishes an admitted cleanup but starts no further worktree removals after stop", async () => {
+    const cards = await Promise.all([
+      createManagedCard({ managedPath: path.join(dir, "first"), status: "blocked" }),
+      createManagedCard({ managedPath: path.join(dir, "second"), status: "blocked" }),
+    ]);
+    const entered = Promise.withResolvers<void>();
+    const removed = Promise.withResolvers<boolean>();
+    removeIfLossless.mockImplementationOnce(async () => {
+      entered.resolve();
+      return await removed.promise;
+    });
+    using operations = vi.spyOn(store, "runOperation");
+    try {
+      await start(vi.fn());
+      await entered.promise;
+      await stop();
+    } finally {
+      removed.resolve(true);
+      await Promise.all(operations.mock.results.map((result) => result.value));
+    }
+    expect(removeIfLossless).toHaveBeenCalledOnce();
+    const workspaces = await Promise.all(
+      cards.map(async ({ id }) => (await store.get(id))?.metadata?.automation?.workspace),
+    );
+    expect(workspaces.filter((workspace) => workspace?.path === SOURCE_PATH)).toHaveLength(1);
+    expect(workspaces.filter((workspace) => workspace?.sourcePath === SOURCE_PATH)).toHaveLength(1);
+  });
+
   it("does not clean a matched card after a newer running attempt wins the race", async () => {
     const card = await createManagedCard();
     const newerSessionKey = "agent:newer:subagent:workboard-cleanup-recovery";

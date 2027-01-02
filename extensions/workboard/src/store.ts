@@ -258,11 +258,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
   async failPreparedLaunch(
     id: string,
     input: { expectedLaunch: WorkboardPreparedLaunch; reason: string; failedAt: number },
+    isCurrent?: () => boolean,
   ): Promise<boolean> {
     const failedAt = Math.max(input.failedAt, input.expectedLaunch.preparedAt);
     const reason = capText(input.reason, 2000) ?? "Dispatcher could not start worker.";
     const launchReason = capText(reason, 800) ?? "Prepared launch failed.";
-    return await this.enqueueMutation(async () => {
+    return await this.enqueueLifecycleMutation(isCurrent, async () => {
       const result = await this.updateLatestCard(id, (card) => {
         if (!preparedLaunchMatchesCard(card, input.expectedLaunch)) {
           return undefined;
@@ -284,8 +285,15 @@ export class WorkboardStore extends WorkboardNotificationStore {
     });
   }
 
-  async syncLifecycle(id: string, input: WorkboardLifecycleSync): Promise<boolean> {
-    return await this.enqueueMutation(async () => (await this.applyLifecycle(id, input)).updated);
+  async syncLifecycle(
+    id: string,
+    input: WorkboardLifecycleSync,
+    isCurrent?: () => boolean,
+  ): Promise<boolean> {
+    return await this.enqueueLifecycleMutation(
+      isCurrent,
+      async () => (await this.applyLifecycle(id, input)).updated,
+    );
   }
 
   private async applyLifecycle(
