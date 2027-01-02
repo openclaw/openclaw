@@ -9,6 +9,7 @@ import {
   unregisterInternalHook,
   type InternalHookHandler,
 } from "../../../hooks/internal-hooks.js";
+import { FIRST_RUN_WELCOME_SOURCE_TOOL } from "../../../sessions/input-provenance.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
@@ -241,6 +242,38 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
         expect(result.contextFiles).toEqual([]);
         expect(result.bootstrapInjectionStats).toEqual([]);
       }
+    },
+  );
+
+  it.each([true, false])(
+    "leaves a seeded BOOTSTRAP.md out of the first-run welcome only (read tool: %s)",
+    async (hasReadTool) => {
+      const workspace = await makeWorkspace("welcome-workspace", {
+        "AGENTS.md": "Workspace instructions",
+        "BOOTSTRAP.md": "Ask what to call the agent.",
+      });
+      const welcome = await prepare(workspace, workspace, {
+        hasReadTool,
+        attempt: {
+          inputProvenance: { kind: "internal_system", sourceTool: FIRST_RUN_WELCOME_SOURCE_TOOL },
+        },
+      });
+
+      expect(welcome).toMatchObject({
+        bootstrapMode: "none",
+        bootstrapCompleted: false,
+        shouldRecordCompletedBootstrapTurn: false,
+      });
+      expect(welcome.contextFiles).toContainEqual(
+        instructions(workspace, "Workspace instructions"),
+      );
+      expect(JSON.stringify(welcome.contextFiles)).not.toContain("BOOTSTRAP.md");
+
+      const firstUserTurn = await prepare(workspace, workspace, { hasReadTool });
+      expect(firstUserTurn.bootstrapMode).toBe("full");
+      expect(firstUserTurn.contextFiles).toContainEqual(
+        contextFile(path.join(workspace, "BOOTSTRAP.md"), "Ask what to call the agent."),
+      );
     },
   );
 

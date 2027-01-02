@@ -1340,19 +1340,20 @@ describe("prepareCliRunContext", () => {
       })),
     });
 
-    const context = await fixture.prepare({
+    const turn = {
       sessionKey: "agent:main:main",
       config,
       prompt: "Hello",
       runId: `run-bootstrap-${nativeToolMode ?? "limited"}`,
-      trigger: "user",
+      trigger: "user" as const,
       extraSystemPrompt: "stable prompt",
       cliSessionBinding: {
         sessionId: "cli-session",
         extraSystemPromptHash: hashCliSessionText("stable prompt"),
         cwdHash: hashCliSessionText(dir),
       },
-    });
+    };
+    const context = await fixture.prepare(turn);
 
     expect(context.systemPrompt).toContain("## Bootstrap Pending");
     expect(context.systemPrompt).toContain(expectedText);
@@ -1380,6 +1381,13 @@ describe("prepareCliRunContext", () => {
       sessionId: "cli-session",
       drift: { reasons: ["system-prompt"] },
     });
+
+    const welcome = await fixture.prepare({
+      ...turn,
+      inputProvenance: { kind: "internal_system", sourceTool: "first_run_welcome" },
+    });
+    expect(welcome.systemPrompt).not.toContain("## Bootstrap Pending");
+    expect(welcome.systemPrompt).not.toContain("Complete the first-run ritual");
   });
 
   it("drifts a resumed first-only session when truncation starts mid-session", async () => {

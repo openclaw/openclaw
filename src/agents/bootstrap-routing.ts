@@ -1,4 +1,8 @@
 import { isAcpSessionKey, isSubagentSessionKey } from "../routing/session-key.js";
+import {
+  isFirstRunWelcomeInputProvenance,
+  type InputProvenance,
+} from "../sessions/input-provenance.js";
 import type { BootstrapContextRunKind, BootstrapMode } from "./bootstrap-mode.js";
 import { resolveBootstrapMode } from "./bootstrap-mode.js";
 import {
@@ -17,6 +21,7 @@ export async function resolveWorkspaceBootstrapRouting(params: {
   bootstrapFilesProvideAccess?: boolean;
   bootstrapContextRunKind?: BootstrapContextRunKind;
   trigger?: string;
+  inputProvenance?: InputProvenance;
   sessionKey?: string;
   isPrimaryRun: boolean;
   isCanonicalWorkspace?: boolean;
@@ -43,7 +48,9 @@ export async function resolveWorkspaceBootstrapRouting(params: {
   const bootstrapMode = resolveBootstrapMode({
     bootstrapPending: workspaceBootstrapPending,
     runKind: params.bootstrapContextRunKind ?? "default",
-    isInteractiveUserFacing: params.trigger === "user" || params.trigger === "manual",
+    isInteractiveUserFacing:
+      (params.trigger === "user" || params.trigger === "manual") &&
+      !isFirstRunWelcomeInputProvenance(params.inputProvenance),
     isPrimaryRun: params.isPrimaryRun,
     isCanonicalWorkspace:
       (params.isCanonicalWorkspace ?? true) &&

@@ -50,6 +50,15 @@ export function isCronExecutionInputProvenance(provenance: InputProvenance | und
   );
 }
 
+export const FIRST_RUN_WELCOME_SOURCE_TOOL = "first_run_welcome" as const;
+
+export function isFirstRunWelcomeInputProvenance(provenance: InputProvenance | undefined): boolean {
+  return (
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === FIRST_RUN_WELCOME_SOURCE_TOOL
+  );
+}
+
 export function isExecCompletionInputProvenance(provenance: InputProvenance | undefined): boolean {
   return provenance?.kind === "internal_system" && provenance.sourceTool === "exec";
 }
