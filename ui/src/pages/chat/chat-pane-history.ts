@@ -732,6 +732,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         message: t("chat.rewindDraftTooLarge"),
         anchor: this.composerShell ?? this.element,
         severity: "error",
+        signal: this.headerSessionDraftAbortController.signal,
       });
       return false;
     }

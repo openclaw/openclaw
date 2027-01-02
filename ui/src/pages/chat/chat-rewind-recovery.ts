@@ -27,6 +27,7 @@ const attachmentChars = (result: SessionsRewindResult | undefined) =>
 
 export type ChatRewindNotice =
   | { status: "pending" }
+  | { status: "released"; onDismiss: () => void }
   | { status: "kept"; onAddToDraft: () => void; onDismiss: () => void };
 
 class ChatRewindRecoveries {
@@ -96,6 +97,9 @@ class ChatRewindRecoveries {
         this.publish();
       }
     };
+    if (!result.editorText && !result.editorAttachments?.length) {
+      return { status: "released", onDismiss: retire };
+    }
     return {
       status: "kept",
       onAddToDraft: () => {

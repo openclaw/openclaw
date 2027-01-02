@@ -255,6 +255,8 @@ const catalog = {
     rewindDraftTooLarge:
       "Together, these attachments are over the size limit. Remove one from your draft, then try again.",
     rewindAddToDraft: "Add to draft",
+    rewindFilesReleased:
+      "The rewound message’s files can’t be added to your draft anymore. Open Versions to find it.",
     rewindMessageMoved:
       "This message isn’t in the current version of the conversation. Open Versions to find it.",
     attachments: {

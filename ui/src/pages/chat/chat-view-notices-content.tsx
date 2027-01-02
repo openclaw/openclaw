@@ -325,18 +325,22 @@ function ChatErrorNotice(props: {
 function RewindNotice(props: { notice: ChatRewindNotice }) {
   const toast = createMemo((): ToastOptions => {
     const notice = props.notice;
-    return notice.status === "pending"
-      ? { message: t("chat.rewindInProgress"), severity: "progress" }
-      : {
-          message: t("chat.rewindDraftKept"),
-          severity: "info",
-          actionLabel: t("chat.rewindAddToDraft"),
-          onAction: notice.onAddToDraft,
-        };
+    if (notice.status === "pending") {
+      return { message: t("chat.rewindInProgress"), severity: "progress" };
+    }
+    if (notice.status === "released") {
+      return { message: t("chat.rewindFilesReleased"), severity: "info" };
+    }
+    return {
+      message: t("chat.rewindDraftKept"),
+      severity: "info",
+      actionLabel: t("chat.rewindAddToDraft"),
+      onAction: notice.onAddToDraft,
+    };
   });
   const onDismiss = () => {
     const notice = props.notice;
-    return notice.status === "kept"
+    return notice.status !== "pending"
       ? (reason: "action" | "dismiss") => {
           if (reason === "dismiss") {
             notice.onDismiss();

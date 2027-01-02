@@ -524,54 +524,70 @@ suite.define(() => {
       await installTalkBrowserFixtures(page, "dictation");
       const chat = await openChatWithHeldRewind(page, { methodResponses: dictationResponses });
       await chat.composer.fill("N");
+      const refreshes = (await chat.gateway.getRequests("chat.history")).length;
       await chat.finish();
       await chat.offer.waitFor();
-      await page.waitForTimeout(2500);
+      await expect
+        .poll(async () => (await chat.gateway.getRequests("chat.history")).length)
+        .toBeGreaterThan(refreshes);
       await page.getByRole("button", { name: "Dictation", exact: true }).click();
-      await chat.gateway.waitForRequest("talk.session.create");
+      await page.getByRole("button", { name: "Stop and keep text", exact: true }).waitFor();
       await expect.poll(() => chat.offer.count()).toBe(0);
-      await page.waitForTimeout(2500);
+      await chat.gateway.waitForRequest("talk.session.appendAudio");
+      await page.waitForTimeout(500);
       await page.keyboard.press("Escape");
+      await chat.offer.waitFor({ timeout: 1_000 });
       await chat.offer.click();
       await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
     });
   });
 
-  it("keeps an older offer’s text when newer offers need the attachment space", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const chat = await openChatWithHeldRewind(page);
-      const image = Buffer.concat([Buffer.from(ONE_PIXEL_PNG_B64, "base64"), Buffer.alloc(3e6)]);
-      const editorAttachments = ["a", "b", "c", "d", "e"].map((name) => ({
-        type: "image",
-        mimeType: "image/png",
-        fileName: `${name}.png`,
-        data: image.toString("base64"),
-      }));
-      await chat.composer.fill("N");
-      await chat.gateway.resolveDeferred("sessions.rewind", {
-        editorText: earlierText,
-        editorAttachments,
+  it.each([earlierText, undefined])(
+    "releases an older offer’s files when a newer offer needs the space: %s",
+    async (editorText) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const chat = await openChatWithHeldRewind(page);
+        const image = Buffer.concat([Buffer.from(ONE_PIXEL_PNG_B64, "base64"), Buffer.alloc(3e6)]);
+        const editorAttachments = ["a", "b", "c", "d", "e"].map((name) => ({
+          type: "image",
+          mimeType: "image/png",
+          fileName: `${name}.png`,
+          data: image.toString("base64"),
+        }));
+        await chat.composer.fill("N");
+        await chat.gateway.resolveDeferred("sessions.rewind", { editorText, editorAttachments });
+        await chat.offer.waitFor();
+        await navigateToControlUiSession(page, otherSession);
+        await expect.poll(() => chat.offer.count()).toBe(0);
+        await chat.gateway.deferNext("sessions.rewind");
+        await chat.rewind(chat.firstMessage);
+        await chat.composer.fill("M");
+        await chat.gateway.resolveDeferred("sessions.rewind", {
+          editorText: firstText,
+          editorAttachments,
+        });
+        await chat.offer.click();
+        await expect.poll(() => chat.composer.inputValue()).toBe(`M\n\n${firstText}`);
+        await expect.poll(() => chat.images.count()).toBe(5);
+        await navigateToControlUiSession(page, rewoundSession);
+        if (editorText) {
+          await chat.offer.click();
+          await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${editorText}`);
+          await page.getByText("An attachment could not be loaded.", { exact: false }).waitFor();
+        } else {
+          const guidance = page
+            .locator(".app-toast")
+            .filter({ hasText: "Open Versions to find it." });
+          await guidance.waitFor();
+          expect(await chat.offer.count()).toBe(0);
+          await guidance.getByRole("button", { name: "Dismiss", exact: true }).click();
+          await expect.poll(() => guidance.count()).toBe(0);
+          expect(await chat.composer.inputValue()).toBe("N");
+        }
+        expect(await chat.images.count()).toBe(0);
       });
-      await chat.offer.waitFor();
-      await navigateToControlUiSession(page, otherSession);
-      await expect.poll(() => chat.offer.count()).toBe(0);
-      await chat.gateway.deferNext("sessions.rewind");
-      await chat.rewind(chat.firstMessage);
-      await chat.composer.fill("M");
-      await chat.gateway.resolveDeferred("sessions.rewind", {
-        editorText: firstText,
-        editorAttachments,
-      });
-      await chat.offer.click();
-      await expect.poll(() => chat.composer.inputValue()).toBe(`M\n\n${firstText}`);
-      await expect.poll(() => chat.images.count()).toBe(5);
-      await navigateToControlUiSession(page, rewoundSession);
-      await chat.offer.click();
-      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
-      await page.getByText("An attachment could not be loaded.", { exact: false }).waitFor();
-      expect(await chat.images.count()).toBe(0);
-    });
-  });
+    },
+  );
 
   it("keeps the offer when its images don’t fit beside the draft’s attachments", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
@@ -589,7 +605,13 @@ suite.define(() => {
       await attached.waitFor();
       await chat.finish();
       await chat.offer.click();
-      await page.getByText("these attachments are over the size limit").waitFor();
+      const tooLarge = page.getByText("these attachments are over the size limit");
+      await tooLarge.waitFor();
+      await navigateToControlUiSession(page, otherSession);
+      await expect.poll(() => tooLarge.count()).toBe(0);
+      await navigateToControlUiSession(page, rewoundSession);
+      await chat.offer.waitFor();
+      await attached.waitFor();
       expect(await chat.composer.inputValue()).toBe("N");
       expect(await chat.images.count()).toBe(0);
       await page
