@@ -1,4 +1,11 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import {
+  COMPACT_HEIGHT,
+  COMPACT_WIDTH,
+  KEYBOARD_MIN_SHRINK,
+  MOBILE_NAV_MAX_WIDTH,
+  shellViewport,
+} from "../../../app/shell-viewport.ts";
 import { containsComposed, registryFor } from "../../../components/overlay-registry.ts";
 import { isAndroidBrowserPlatform } from "../../../lib/browser-platform.ts";
 import {
@@ -12,8 +19,111 @@ import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
-const PHONE_COMPOSER_QUERY =
-  "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
+const PHONE_COMPOSER_QUERY = shellViewport.compactHeaderQuery;
+
+const KEYBOARD_DISMISS_MS = 500;
+
+shellViewport.registerChatDrawerKeyboard((viewport, isChatRoute, visibleHeight, schedule) => {
+  let portrait: { width: number; height: number } | undefined;
+  let chatWidth = 0;
+  let chatHeight = 0;
+  let dismissal: number | undefined;
+  let drawerHold = false;
+  const drawerLayout = (layoutWidth: number, height: number) =>
+    (layoutWidth <= MOBILE_NAV_MAX_WIDTH && height >= layoutWidth) ||
+    (layoutWidth <= COMPACT_WIDTH && height <= COMPACT_HEIGHT);
+  const holdingDrawer = () => drawerHold || dismissal !== undefined;
+  const drawerRecovered = (layoutHeight: number) => {
+    const { height, scale } = viewport;
+    const unscaledHeight = height * scale;
+    return (
+      height > 0 &&
+      scale > 0 &&
+      Number.isFinite(unscaledHeight) &&
+      Math.round(unscaledHeight) >= Math.max(chatHeight, layoutHeight)
+    );
+  };
+  const matches = () => {
+    const height = visibleHeight();
+    return (
+      chatWidth === window.innerWidth &&
+      drawerLayout(chatWidth, chatHeight) &&
+      (holdingDrawer() ||
+        chatHeight - window.innerHeight >= KEYBOARD_MIN_SHRINK ||
+        (viewport.scale === 1 &&
+          (chatHeight - height >= KEYBOARD_MIN_SHRINK ||
+            (Math.round(height) <= chatHeight && window.innerHeight > chatHeight)))) &&
+      isChatRoute()
+    );
+  };
+  const inChatComposer = (target: EventTarget | null) =>
+    target instanceof Element &&
+    target.closest("openclaw-chat-pane .agent-chat__composer-combobox");
+  const trackChatInput = (focused: boolean, keyboard: boolean) => {
+    const { innerWidth, innerHeight } = window;
+    if ((!focused || drawerHold) && holdingDrawer() && !drawerRecovered(innerHeight) && matches()) {
+      return;
+    }
+    window.clearTimeout(dismissal);
+    dismissal = undefined;
+    drawerHold = false;
+    if (!focused || !inChatComposer(document.activeElement) || !isChatRoute()) {
+      chatWidth = 0;
+      portrait = undefined;
+      return;
+    }
+    if (
+      innerHeight >= innerWidth &&
+      (portrait?.width !== innerWidth || innerHeight > portrait.height)
+    ) {
+      portrait = { width: innerWidth, height: innerHeight };
+    }
+    if (portrait?.width === innerWidth) {
+      chatHeight = portrait.height;
+    } else if (
+      innerWidth !== chatWidth ||
+      (!keyboard && Math.round(viewport.height) === innerHeight)
+    ) {
+      chatHeight = innerHeight;
+    }
+    chatWidth = innerWidth;
+  };
+  const releaseDrawer = () => {
+    if (!holdingDrawer()) {
+      chatWidth = 0;
+      schedule();
+    }
+  };
+  return {
+    matches,
+    track: trackChatInput,
+    setOpen(open) {
+      if (open) {
+        drawerHold = matches();
+      } else if (drawerHold) {
+        drawerHold = false;
+        releaseDrawer();
+      }
+    },
+    blur(target) {
+      if (dismissal === undefined && matches() && inChatComposer(target)) {
+        dismissal = window.setTimeout(() => {
+          dismissal = undefined;
+          releaseDrawer();
+        }, KEYBOARD_DISMISS_MS);
+      }
+      schedule();
+    },
+    rotate() {
+      if (holdingDrawer()) {
+        chatWidth = 0;
+      }
+    },
+    dispose() {
+      window.clearTimeout(dismissal);
+    },
+  };
+});
 
 export function createComposerMobileInteraction(
   context: () => ReturnType<typeof createChatComposerContext>,

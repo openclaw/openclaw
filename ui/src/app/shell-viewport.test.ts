@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import "../pages/chat/components/chat-composer-mobile-interaction.tsx";
 import { isMobileNavLayout } from "./mobile-nav-layout.ts";
 import { connectShellViewport, shellViewport } from "./shell-viewport.ts";
 
@@ -69,6 +70,19 @@ afterEach(() => {
 });
 
 describe("shell visual viewport", () => {
+  it("captures the first chat focus before a viewport frame runs", () => {
+    vi.stubGlobal("innerWidth", 932);
+    vi.stubGlobal("innerHeight", 500);
+    viewport.height = 500;
+    disconnect = connectShellViewport(() => true);
+    focusChat();
+    vi.stubGlobal("innerHeight", 501);
+    viewport.height = 368;
+    expect(shellViewport.drawerKeyboard).toBe(true);
+    flush();
+    expect(shellViewport.drawerKeyboard).toBe(true);
+  });
+
   it.each([
     { focus: "none", heights: [900, 1440, 844], layoutResize: true },
     { focus: "none", heights: [782], layoutResize: false },
@@ -353,6 +367,43 @@ describe("shell visual viewport", () => {
     }
   });
 
+  it.each([
+    { sample: "display handoff", interrupted: [{ height: 0 }, { height: 470 }], scale: 1 },
+    { sample: "pinch zoom", interrupted: [{ height: 235, scale: 2 }, { height: 250 }], scale: 2 },
+    {
+      sample: "changing zoom",
+      interrupted: [
+        { height: 235, scale: 2 },
+        { height: 313, scale: 1.5 },
+      ],
+      scale: 1.5,
+    },
+    {
+      sample: "unusable measurements",
+      interrupted: [
+        { height: Number.POSITIVE_INFINITY },
+        { height: 501, scale: 0 },
+        { height: 501, scale: Number.NaN },
+        { height: 501, scale: Number.POSITIVE_INFINITY },
+      ],
+      scale: 1,
+    },
+  ])("waits for full drawer recovery through $sample", ({ interrupted, scale }) => {
+    const input = compactChat();
+    vi.stubGlobal("innerHeight", 501);
+    resize({ height: 368 });
+    shellViewport.setNavDrawerOpen(true);
+    input.blur();
+    flush();
+    expect(isMobileNavLayout()).toBe(true);
+    for (const sample of interrupted) {
+      resize(sample);
+      expect(isMobileNavLayout()).toBe(true);
+    }
+    resize({ height: 501 / scale, scale });
+    expect(isMobileNavLayout()).toBe(false);
+  });
+
   it("retains an intentionally opened drawer during a partial compact rebound", () => {
     const input = compactChat();
     resize({ height: 368 });
@@ -500,7 +551,7 @@ describe("shell visual viewport", () => {
       } else {
         window.dispatchEvent(new Event("orientationchange"));
       }
-      resize({ height: 501 });
+      resize({ height: 368 });
       expect(isMobileNavLayout()).toBe(false);
     },
   );

@@ -5,7 +5,7 @@ import { isNativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts
 import { COMPACT_LANDSCAPE, MOBILE_NAV_MAX_WIDTH, shellViewport } from "./shell-viewport.ts";
 
 const NATIVE_WEB_CHROME_MOBILE_NAV_MAX_WIDTH = 600;
-const FLOATING_HEADER_MEDIA_QUERY = `(max-width: 640px), ${COMPACT_LANDSCAPE}`;
+const FLOATING_HEADER_MEDIA_QUERY = shellViewport.compactHeaderQuery;
 const hasNativeShellClass = (...classNames: string[]) =>
   [
     "openclaw-native-macos",
