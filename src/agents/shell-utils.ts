@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { AnsiSequenceStripper } from "../../packages/terminal-core/src/ansi-sequences.js";
 import { stripAnsiForStreamChunk } from "../../packages/terminal-core/src/ansi.js";
 import type { ExecTarget } from "../infra/exec-approvals-core.js";
@@ -11,6 +13,11 @@ import {
 } from "../infra/executable-path.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { getBinDir } from "./config.js";
+import {
+  assertGatewayShellPin,
+  resolveShellReceiver,
+  GatewayShellError,
+} from "./workspace-write-scope.js";
 
 type ShellConfig = {
   shell: string;
@@ -195,6 +202,66 @@ export async function getShellConfig(): Promise<ShellConfig> {
     (envShellName === "fish" ? envShell : undefined) ??
     "sh";
   return createArgvShellConfig(shell, getPosixShellArgs(shell));
+}
+
+export async function bindGatewayShell(cwd: string, env: NodeJS.ProcessEnv, defaultCwd = cwd) {
+  const selected = await getShellConfig();
+  const initial = await resolveShellReceiver(selected.shell, defaultCwd, env, cwd);
+  const config = { ...selected, shell: initial.file };
+  Object.freeze(config.args);
+  Object.freeze(config);
+  const { pathLooksMutableForShellPayload } =
+    await import("../infra/system-run-mutable-file-policy.js");
+  const readDigest = async () => {
+    try {
+      return sha256Hex(await fsp.readFile(initial.realPath));
+    } catch (error) {
+      if (hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM")) {
+        return undefined;
+      }
+      throw new GatewayShellError(
+        "Cannot verify the Gateway shell contents. Check the installation and retry.",
+      );
+    }
+  };
+  const digest = (await pathLooksMutableForShellPayload(initial.realPath))
+    ? await readDigest()
+    : undefined;
+  let verified = initial.stat;
+  const assertCurrent = async (launchEnv: NodeJS.ProcessEnv = env) => {
+    const { shell } = await getShellConfig();
+    if (shell !== selected.shell) {
+      throw GatewayShellError.changed();
+    }
+    const current = await resolveShellReceiver(shell, defaultCwd, launchEnv);
+    if (
+      current.file !== initial.file ||
+      current.realPath !== initial.realPath ||
+      current.stat.dev !== initial.stat.dev ||
+      current.stat.ino !== initial.stat.ino ||
+      (current.stat.ctimeNs !== verified.ctimeNs && (!digest || (await readDigest()) !== digest))
+    ) {
+      throw GatewayShellError.changed();
+    }
+    verified = current.stat;
+  };
+  const assertPinned = () => {
+    if (
+      !selected.shell.includes("/") &&
+      resolveExecutableFromPathEnv(selected.shell, env.PATH ?? "/usr/bin:/bin", env, {
+        cwd: defaultCwd,
+        useCache: false,
+      }) !== initial.file
+    ) {
+      throw GatewayShellError.changed();
+    }
+    assertGatewayShellPin(initial.file, verified);
+    return verified;
+  };
+  assertPinned();
+  const { dev, ino, ctimeNs } = initial.stat;
+  const revision = [dev, ino, ctimeNs, initial.realPath].join(":");
+  return { config, revision, assertCurrent, assertPinned };
 }
 
 export function getBashShellConfig(): ShellConfig {

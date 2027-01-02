@@ -70,6 +70,7 @@ import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-pa
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
+import { createRuntimeToolMatcher } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import {
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
@@ -86,6 +87,7 @@ import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { replaceWithEffectiveCronCreatorToolAllowlist } from "./tools/cron-tool-creator-cap.js";
 import { prepareSessionPortalToolAccess } from "./tools/session-portal-target.js";
+import { observeWorkspaceWriter } from "./workspace-write-scope.js";
 
 export function* assembleOpenClawCodingTools(
   options?: InternalCodingToolsOptions,
@@ -791,6 +793,35 @@ export function* assembleOpenClawCodingTools(
       sessionEventSourcePolicy,
     }),
   );
+  if (!coreToolPolicy.readOnly && allowWorkspaceWrites && !isMemoryFlushRun) {
+    const granted = createRuntimeToolMatcher(runGrant ?? options?.runtimeToolAllowlist);
+    for (const tool of boundTools) {
+      if (tool.name !== "write" && tool.name !== "edit" && tool.name !== "apply_patch") {
+        continue;
+      }
+      const workspaceOnly =
+        tool.name === "apply_patch"
+          ? coreToolPolicy.applyPatchWorkspaceOnly
+          : coreToolPolicy.workspaceOnly;
+      if (
+        (workspaceOnly || sandboxFsBridge) &&
+        granted(tool.name) &&
+        !getPluginToolMeta(tool) &&
+        callableTools.some((entry) => entry.name === tool.name)
+      ) {
+        observeWorkspaceWriter(
+          {
+            root: containmentRoot,
+            strict: coreToolPolicy.strictWorkspaceRoot,
+            bridge: sandboxFsBridge,
+            workspaceOnly,
+            signal: options?.abortSignal,
+          },
+          tool.execute,
+        );
+      }
+    }
+  }
   if (
     pluginToolOptions.resolveSessionExec &&
     (!runGrant || createExactToolMatcher(runGrant)("exec"))

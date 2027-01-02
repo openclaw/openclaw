@@ -1,7 +1,10 @@
 import { ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeCronStreamSandboxTarget } from "../../cron/stream-sandbox.test-support.js";
 import type { CronStreamOwnerParams } from "../../gateway/cron-stream-owner-types.js";
 import {
@@ -14,6 +17,7 @@ import { createSpawnBrokerHost, type SpawnBrokerHost } from "../../process/spawn
 import { supportsSpawnBrokerCommandTransport } from "../../process/spawn-broker/pipe.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { resolvePinnedDockerBinds, type PinnedDockerBind } from "./docker-mount-source.js";
 import {
   createDockerPersistentExecCapability,
   listDockerPersistentExecContainers,
@@ -89,7 +93,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function runtime(assertCurrent = () => {}) {
+function runtime(assertCurrent = () => {}, pinnedBinds?: PinnedDockerBind[]) {
   let current = true;
   const assertActive = () => {
     if (!current) {
@@ -108,6 +112,12 @@ function runtime(assertCurrent = () => {}) {
   const removalAttempted = createDeferredCore();
   const state = {
     exists: true,
+    mounts: pinnedBinds?.map(({ source, destination }) => ({
+      Type: "bind",
+      Source: source,
+      Destination: destination,
+      RW: true,
+    })),
     status: "created",
     startedAt: "0001-01-01T00:00:00Z",
     startOnSpawn: true,
@@ -152,6 +162,7 @@ function runtime(assertCurrent = () => {}) {
       return engineReply(
         JSON.stringify({
           Id: childId,
+          Mounts: state.mounts,
           Name: `/${dockerPersistentExecContainerName(attemptId)}`,
           Config: {
             Labels: {
@@ -196,6 +207,7 @@ function runtime(assertCurrent = () => {}) {
     workdir: "/workspace",
     configHash: "configured-sandbox",
     imageReference: "fixture-image",
+    pinnedBinds,
     resolveImage: async () => `sha256:${"d".repeat(64)}`,
     assertCurrent: assertActive,
     allocate: async () => childId,
@@ -350,6 +362,34 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("persistent START broker
     },
   );
 });
+
+const bindDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.each(["mapping", "source"])(
+  "keeps custody without spawning after a file %s change",
+  async (change) => {
+    const file = path.join(fs.realpathSync(bindDirs.make("stream-bind-")), "tool");
+    fs.writeFileSync(file, "original");
+    const files = resolvePinnedDockerBinds(new Map([["/tool", file + ":/tool:rw"]]));
+    const f = runtime(undefined, files);
+    const prepared = await f.prepare();
+    if (change === "mapping") {
+      f.state.mounts = [];
+    }
+    const admit = vi.fn(async () => {});
+    await expect(
+      prepared.start(admit, () => {
+        if (change === "source") {
+          fs.renameSync(file, file + ".old");
+          fs.writeFileSync(file, "original");
+        }
+      }),
+    ).rejects.toThrow(/tool.*recreate/i);
+    expect(admit).toHaveBeenCalledTimes(change === "mapping" ? 0 : 1);
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expectExtinct(f, await prepared.stopped);
+  },
+);
 
 it("accepts Docker's recorded start when a command exits before startup observation", async () => {
   const f = runtime();

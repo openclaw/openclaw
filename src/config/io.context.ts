@@ -1,6 +1,7 @@
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import {
   loadShellEnvFallback,
+  prepareLoginShellCheck,
   resolveShellEnvFallbackTimeoutMs,
   shouldDeferShellEnvFallback,
   shouldEnableShellEnvFallback,
@@ -102,24 +103,33 @@ export function createConfigIoContext(
     metadata: ReturnType<typeof createValidationPluginMetadataSnapshotLoader>,
     assertCurrent?: () => void,
   ): Promise<OpenClawConfig> {
-    if (!metadata.getSnapshot()) {
-      const env = cloneEnvWithPlatformSemantics(deps.env);
-      applyConfigEnvVars(config, env);
-      if (shouldLoadShellEnv(config, env)) {
-        await metadata.loadAsync(config);
-      }
+    const env = cloneEnvWithPlatformSemantics(deps.env);
+    applyConfigEnvVars(config, env);
+    const loadShell = shouldLoadShellEnv(config, env);
+    if (loadShell && !metadata.getSnapshot()) {
+      await metadata.loadAsync(config);
     }
+    const assertShell = loadShell
+      ? await prepareLoginShellCheck(env, "environment-import")
+      : undefined;
     assertCurrent?.();
     const snapshot = metadata.getSnapshot();
     return snapshot
-      ? withPluginMetadataSnapshotScope(snapshot, () => finalizeLoadedRuntimeConfig(config), {
-          config,
-          env: deps.env,
-        })
-      : finalizeLoadedRuntimeConfig(config);
+      ? withPluginMetadataSnapshotScope(
+          snapshot,
+          () => finalizeLoadedRuntimeConfig(config, assertShell),
+          {
+            config,
+            env: deps.env,
+          },
+        )
+      : finalizeLoadedRuntimeConfig(config, assertShell);
   }
 
-  function finalizeLoadedRuntimeConfig(cfg: OpenClawConfig): OpenClawConfig {
+  function finalizeLoadedRuntimeConfig(
+    cfg: OpenClawConfig,
+    assertShell?: (file: string) => void,
+  ): OpenClawConfig {
     const duplicates = findDuplicateAgentDirs(cfg, pathResolution);
     if (duplicates.length > 0) {
       throw new DuplicateAgentDirError(duplicates);
@@ -127,6 +137,7 @@ export function createConfigIoContext(
     applyConfigEnvVars(cfg, deps.env);
     if (shouldLoadShellEnv(cfg, deps.env)) {
       loadShellEnvFallback({
+        assertShell,
         env: deps.env,
         expectedKeys: resolveShellEnvExpectedKeys(deps.env, cfg),
         logger: deps.logger,

@@ -16,6 +16,7 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 import { containerState } from "./container-inspect.js";
+import type { SandboxMountPlan } from "./mount-plan.js";
 import { admitSandboxSkillRuntime, canRunReleasedSkill } from "./skill-runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -59,6 +60,13 @@ const {
 } = await import("./docker-backend.js");
 
 const containerId = "a".repeat(64);
+const mountPlan: SandboxMountPlan = {
+  binds: [],
+  protectedTargets: [],
+  skippedBinds: [],
+  readOnlyWorkspaceSkillMounts: [],
+  tmpfs: [],
+};
 const scopeKey = `agent:coder:workspace:${"a".repeat(32)}`;
 const readOnlyResourceMounts = [
   { hostPath: "/host/attachments", containerPath: "/openclaw/attachments" },
@@ -247,7 +255,7 @@ function assertMasked(bridge: Bridge, paths: string[]) {
 
 function provision(containerName = "sandbox-container", podmanTarget?: typeof localTarget) {
   mocks.ensureSandboxContainer.mockImplementationOnce(async (_params, prepare) =>
-    prepare({ containerName, containerId, podmanTarget }),
+    prepare({ containerName, containerId, podmanTarget, mountPlan }),
   );
 }
 
@@ -367,7 +375,7 @@ it.each(["allocation", "mount inspection", "engine validation"] as const)(
       if (stage === "allocation") {
         current = false;
       }
-      return prepare({ containerName: "sandbox-container", containerId });
+      return prepare({ containerName: "sandbox-container", containerId, mountPlan });
     });
     const operation = createDockerSandboxBackend(
       backendParams({
@@ -935,6 +943,25 @@ it.each([
       localTarget,
     );
   }
+});
+
+it("stops only the refused Docker start, leaving a replacement or later start alone", async () => {
+  const refused = { id: containerId, startedAt: "2026-01-01T01:00:00Z" };
+  const stop = () =>
+    dockerSandboxBackendManager.stopRuntime(runtimeEntry(), () => {}, undefined, refused);
+  for (const state of [
+    { ...refused, id: "b".repeat(64) },
+    { ...refused, startedAt: "2026-01-01T02:00:00Z" },
+  ]) {
+    mocks.containerState.mockResolvedValueOnce({ ...state, exists: true, running: true });
+    await stop();
+    expect(mocks.execContainer).not.toHaveBeenCalled();
+  }
+  mocks.containerState.mockResolvedValueOnce({ ...refused, exists: true, running: true });
+  await stop();
+  expect(mocks.execContainer.mock.calls.map(([, args]) => args)).toEqual([
+    ["stop", "--time", "0", containerId],
+  ]);
 });
 
 it.each([false, true])("stops an idle Podman runtime (paused=%s)", async (paused) => {

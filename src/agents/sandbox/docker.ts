@@ -1,4 +1,5 @@
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { recordWritableShellBind } from "../../state/restricted-shell-write.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
@@ -21,12 +22,19 @@ import {
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
-import type { InspectedSandboxMount } from "./docker-mount-source.js";
+import {
+  assertDockerBindsCurrent,
+  unverifiedDockerBind,
+  type PinnedDockerBind,
+  type InspectedSandboxMount,
+} from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
   dockerPersistentTargetFromEngineTarget,
   dockerPersistentTargetToEngineTarget,
 } from "./docker-persistent-target.js";
+import { hashTextSha256 } from "./hash.js";
+import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import {
   compareSandboxMountPlan,
   prepareSandboxMountPlan,
@@ -46,8 +54,11 @@ import {
   completeSandboxRegistryReservation,
   readRegistryEntry,
   removeRegistryEntry,
+  type SandboxBrowserRegistryEntry,
+  type SandboxRegistryEntry,
   updateRegistry,
 } from "./registry.js";
+import { sameSandboxRegistryGeneration } from "./registry.kernel.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
@@ -157,6 +168,153 @@ export async function ensureSandboxContainer<T>(
   );
 }
 
+const refusedStarts = new Map<
+  string,
+  { entry: SandboxRegistryEntry; id: string; startedAt: string }
+>();
+
+export function pendingDockerIdleStop(entry: SandboxRegistryEntry) {
+  const pending = refusedStarts.get(entry.containerName);
+  if (pending && sameSandboxRegistryGeneration(entry, pending.entry)) {
+    return pending;
+  }
+  return undefined;
+}
+
+export function clearDockerIdleStop(entry: SandboxRegistryEntry) {
+  if (pendingDockerIdleStop(entry)) {
+    refusedStarts.delete(entry.containerName);
+  }
+}
+
+export async function checkDockerBindReceipts(
+  name: string,
+  state: Extract<Awaited<ReturnType<typeof containerState>>, { exists: true }>,
+  files: readonly PinnedDockerBind[] = [],
+  {
+    started,
+    tool,
+    browser,
+    previous = tool?.dockerBindReceipts,
+  }: {
+    started?: boolean;
+    previous?: Record<string, string>;
+    browser?: SandboxBrowserRegistryEntry;
+    tool?: SandboxRegistryEntry;
+  } = {},
+) {
+  const receipts: Record<string, string> = {};
+  assertDockerBindsCurrent(files, state.mounts);
+  for (const mount of state.mounts) {
+    if (mount.type !== "bind" || !mount.writable) {
+      continue;
+    }
+    const entry = hashTextSha256(
+      JSON.stringify([state.id, getSandboxHostPathPolicyKey(mount.source), mount.destination]),
+    );
+    const views = files.filter((file) => file.destination === mount.destination);
+    const bind = views[0];
+    if (bind?.file === undefined) {
+      if (previous?.[entry]) {
+        throw unverifiedDockerBind(mount);
+      }
+      continue;
+    }
+    if (!state.startedAt || !Number.isFinite(Date.parse(state.startedAt))) {
+      throw unverifiedDockerBind(bind);
+    }
+    const identities = [...new Set(views.map((view) => view.identity))].toSorted((a, b) =>
+      (a ?? "").localeCompare(b ?? ""),
+    );
+    const receipt = hashTextSha256(
+      JSON.stringify([state.startedAt, identities.length === 1 ? bind.identity : identities]),
+    );
+    if (!started && previous?.[entry] !== receipt) {
+      const idleEntry =
+        browser ??
+        (tool &&
+        tool.idleStoppedAtLastUsedMs === tool.lastUsedAtMs &&
+        (previous === undefined || previous[entry])
+          ? tool
+          : undefined);
+      if (
+        (bind.ordinaryDirectory && (idleEntry || !previous?.[entry])) ||
+        (idleEntry && !bind.directory && bind.identity)
+      ) {
+        if (idleEntry && state.running) {
+          refusedStarts.set(name, {
+            entry: idleEntry,
+            id: state.id,
+            startedAt: state.startedAt,
+          });
+        }
+        throw new Error(
+          `Cannot verify running writable Docker bind ${bind.source} -> ${bind.destination}. ` +
+            `Let work finish and wait for idle stop, or stop ${name} normally. ` +
+            "After prior exposure, confine writers and verify or restore the shell before reuse. " +
+            "Retry to let OpenClaw start the sandbox and verify the mapping. " +
+            "For a disabled one-time automation, check what already ran before choosing Enable for a fresh attempt.",
+        );
+      }
+      throw unverifiedDockerBind(bind);
+    }
+    receipts[entry] = receipt;
+  }
+  if (started) {
+    for (const bind of files) {
+      if (bind.file !== undefined && !bind.directory && bind.identity) {
+        await recordWritableShellBind(bind.file, bind.identity);
+      }
+    }
+    assertDockerBindsCurrent(files);
+  }
+  refusedStarts.delete(name);
+  return receipts;
+}
+
+export async function startSandboxWithBinds(params: {
+  containerName: string;
+  containerId?: string;
+  files?: readonly PinnedDockerBind[];
+  engine: SandboxContainerEngine;
+  assertCurrent?: () => void;
+  prepareCurrent?: ExecContainerRawOptions["prepareCurrent"];
+}) {
+  const { containerName, engine, files } = params;
+  let id = params.containerId ?? containerName;
+  const tracked = files?.[0];
+  if (tracked) {
+    const created = await containerState(engine, id, { strict: true });
+    if (
+      !created.exists ||
+      (params.containerId && created.id !== params.containerId) ||
+      created.running
+    ) {
+      throw unverifiedDockerBind(tracked);
+    }
+    assertDockerBindsCurrent(files, created.mounts);
+    id = created.id;
+  }
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    assertDockerBindsCurrent(files);
+  };
+  assertCurrent();
+  await execContainer(engine, ["start", id], {
+    assertCurrent,
+    prepareCurrent: params.prepareCurrent,
+  });
+  if (tracked) {
+    const current = await containerState(engine, id, { strict: true });
+    assertCurrent();
+    if (!current.exists || current.id !== id || !current.running) {
+      throw unverifiedDockerBind(tracked);
+    }
+    return checkDockerBindReceipts(containerName, current, files, { started: true });
+  }
+  return undefined;
+}
+
 async function ensureSandboxContainerLifecycle<T>(
   params: EnsureSandboxContainerParams,
   containerName: string,
@@ -262,15 +420,22 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
+  const files = mountPlan.pinnedBinds;
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    assertDockerBindsCurrent(files);
+  };
   const start = async (rootIsReadOnly: boolean) => {
     const unsyncedRootArgs = rootIsReadOnly
       ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo?.volatileStorageConfigFile)
       : [];
-    return execContainer(
-      { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
-      ["start", containerId],
-      { assertCurrent: params.assertCurrent },
-    );
+    readyEntry.dockerBindReceipts = await startSandboxWithBinds({
+      containerName,
+      containerId,
+      files,
+      engine: { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
+      assertCurrent: params.assertCurrent,
+    });
   };
   const now = Date.now();
   const needsSetupReservation =
@@ -361,10 +526,22 @@ async function ensureSandboxContainerLifecycle<T>(
         running = false;
       }
     }
+    if (
+      engine.id === "docker" &&
+      hasContainer &&
+      running &&
+      (files || params.cfg.docker.binds?.length)
+    ) {
+      await checkDockerBindReceipts(containerName, state, files, {
+        tool: registryEntry ?? undefined,
+      });
+      assertCurrent();
+    }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
-  const readyEntry = {
+  const readyEntry: SandboxRegistryEntry = {
     containerName,
+    dockerBindReceipts: hasContainer ? registryEntry?.dockerBindReceipts : undefined,
     backendId: engine.id,
     ...(podmanRuntimeInfo ? { backendTarget: podmanRuntimeInfo.target } : {}),
     ...(params.dockerTarget
@@ -381,6 +558,7 @@ async function ensureSandboxContainerLifecycle<T>(
     configHash: expectedHash,
   };
   const complete = async (configHash: string | null, currentConfig: boolean) => {
+    assertCurrent();
     const allocation = {
       containerName,
       containerId,
@@ -417,7 +595,7 @@ async function ensureSandboxContainerLifecycle<T>(
         configHash: expectedHash,
         mountPlan,
         podmanRuntimeInfo,
-        assertCurrent: params.assertCurrent,
+        assertCurrent,
       });
       allocated = true;
       if (source) {
@@ -428,11 +606,11 @@ async function ensureSandboxContainerLifecycle<T>(
       await start(params.cfg.docker.readOnlyRoot);
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
-        params.assertCurrent?.();
+        assertCurrent();
         phases.mark("attempt.setup.sandbox.backend.setup_command");
         await execContainer(engine, ["exec", "-i", containerId, "/bin/sh", "-lc", setupCommand], {
           signal: params.operatorAuthority?.signal,
-          assertCurrent: params.assertCurrent,
+          assertCurrent,
         });
       }
       params.assertCurrent?.();

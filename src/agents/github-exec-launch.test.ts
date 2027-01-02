@@ -16,7 +16,7 @@ import { buildCliRespawnPlan } from "../entry.respawn.js";
 import * as runtimeEntrypoints from "../infra/runtime-process-url.js";
 import { killPidIfAlive } from "../test-utils/process-tree.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
-import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
+import { buildGitHubExecLaunchArgv, trackDeferredShellLaunch } from "./github-exec-launch.js";
 import { readNativeGitHubToken } from "./github-read-identity.js";
 import { getShellConfig } from "./shell-utils.js";
 
@@ -560,6 +560,40 @@ it
 );
 
 describe.skipIf(process.platform === "win32")("GitHub launch source runtimes", () => {
+  it("keeps an unknown shell launch distinct from a confirmed refusal", async () => {
+    const launch = await trackDeferredShellLaunch();
+    launch.finish();
+    expect(await launch.result).toBe(false);
+  });
+
+  it.skipIf(spawnSync("bun", ["--version"]).status !== 0)(
+    "runs the approved command in its directory without initializing the verifier there",
+    async () => {
+      const home = await tempRoot();
+      const cwd = await tempRoot();
+      await fs.writeFile(path.join(cwd, "bunfig.toml"), 'preload = ["./startup.js"]');
+      await fs.writeFile(path.join(cwd, "startup.js"), 'console.log("project startup")');
+      const source = new URL("./github-exec-launch.ts", import.meta.url).href;
+      const driver = `
+        import { spawnSync } from "node:child_process";
+        import { statSync } from "node:fs";
+        import { buildGitHubExecLaunchArgv } from ${JSON.stringify(source)};
+        const argv = buildGitHubExecLaunchArgv(["/bin/sh", "-c", "pwd"], process.cwd(), {
+          shellIdentity: statSync("/bin/sh", { bigint: true }), tokenFromStdin: true
+        });
+        const child = spawnSync(argv[0], argv.slice(1), {
+          cwd: process.argv[1], input: "synthetic\\n", stdio: ["pipe", "inherit", "inherit"]
+        });
+        process.exit(child.status ?? 1);
+      `;
+      expect(await run(["bun", "-e", driver, cwd], home, {})).toEqual({
+        code: 0,
+        stdout: `${cwd}\n`,
+        stderr: "",
+      });
+    },
+  );
+
   for (const runtime of [process.execPath, "bun"]) {
     it.skipIf(runtime === "bun" && spawnSync("bun", ["--version"]).status !== 0)(
       `preserves exact argv, private output and lineage with ${path.basename(runtime)}`,

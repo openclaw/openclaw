@@ -152,6 +152,13 @@ function buildExecApprovalContinuationGuidance(
     ];
   }
   if (parsed.kind === "not-dispatched") {
+    if (/^gateway\s/i.test(parsed.metadata)) {
+      return [
+        "The approved Gateway command did not start. There is no command output.",
+        "Explain why Gateway verification failed using the diagnostic below.",
+        "Do not retry automatically or continue steps that depend on this command.",
+      ];
+    }
     return [
       "An approved async command was not dispatched and did not run.",
       "There is no new command output.",

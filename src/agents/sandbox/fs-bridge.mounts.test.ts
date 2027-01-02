@@ -141,6 +141,86 @@ describe("sandbox effective filesystem mounts", () => {
     });
   });
 
+  it("copies and renames files in a writable directory visible only to Docker", async () => {
+    await withTempDir("openclaw-mounted-copy-", async (workspace) => {
+      const local = path.join(workspace, "local");
+      const source = path.join(local, "daemon-only");
+      await fs.mkdir(local);
+      await fs.writeFile(path.join(workspace, "report.txt"), "report");
+      const bridge = createSandboxFsBridge({
+        sandbox: mountedSandbox(workspace, { binds: [`${source}:/exports:rw`] }),
+        pinnedBinds: [{ source, destination: "/exports", file: undefined, namespace: [] }],
+      });
+      const { SandboxFsPathGuard: Guard } = await import("./fs-bridge-path-safety.js");
+      let rotations = 0;
+      for (const mutate of [
+        () =>
+          bridge.copyFile!({
+            sourcePath: "report.txt",
+            expectedPolicyPath: "/workspace/report.txt",
+            destinationPath: "/exports/report.txt",
+          }),
+        () => bridge.rename({ from: "/exports/report.txt", to: "/exports/final.txt" }),
+      ]) {
+        using checks = vi.spyOn(Guard.prototype, "assertPathChecks");
+        checks.mockImplementationOnce(async function (this: SandboxFsPathGuard, ...args) {
+          checks.mockRestore();
+          await this.assertPathChecks(...args);
+          await fs.rename(local, local + ++rotations);
+          await fs.mkdir(local);
+        });
+        await mutate();
+      }
+      expect(rotations).toBe(2);
+      const operations = mockedExecDockerRaw.mock.calls.map(([args]) => getDockerArg(args, 1));
+      expect(operations.filter((op) => op === "copy" || op === "rename")).toEqual([
+        "copy",
+        "rename",
+      ]);
+      expect(fsSync.existsSync(source)).toBe(false);
+    });
+  });
+
+  it.skipIf(process.platform === "win32").each(["missing", "text"])(
+    "rechecks a %s destination in each writable view before sending the write",
+    async (initial) => {
+      await withTempDir("openclaw-mounted-write-", async (root) => {
+        const alternate = path.join(root, "alternate");
+        await fs.mkdir(alternate);
+        const target = path.join(alternate, "file");
+        if (initial === "text") {
+          await fs.writeFile(target, "original");
+        }
+        const views = initial === "text" ? [root, alternate] : [alternate, root];
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(root),
+          pinnedBinds: views.map((file) => ({
+            file,
+            source: root,
+            destination: "/workspace",
+            directory: true,
+          })),
+        });
+        const { SandboxFsPathGuard: Guard } = await import("./fs-bridge-path-safety.js");
+        using checks = vi.spyOn(Guard.prototype, "assertPathChecks");
+        checks.mockImplementationOnce(async function (this: SandboxFsPathGuard, ...args) {
+          checks.mockRestore();
+          await this.assertPathChecks(...args);
+          await fs.writeFile(target, "trusted");
+          await fs.chmod(target, 0o710);
+        });
+        const write = () => bridge.writeFile({ filePath: "/workspace/file", data: "updated" });
+        await expect(write()).rejects.toThrow(/changed to an executable/i);
+        expectOnlyCanonicalPathCommands();
+        await fs.chmod(target, 0o600);
+        await write();
+        expect(
+          mockedExecDockerRaw.mock.calls.filter(([args]) => getDockerArg(args, 1) === "write"),
+        ).toHaveLength(1);
+      });
+    },
+  );
+
   it("uses the last global/agent /data bind and its read-only access", async () => {
     await withTempDir("openclaw-effective-mounts-", async (workspaceDir) => {
       for (const name of ["A", "B"]) {

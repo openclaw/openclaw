@@ -36,8 +36,11 @@ import {
 } from "./constants.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
+import { assertDockerBindsCurrent } from "./docker-mount-source.js";
 import {
   buildSandboxCreateArgs,
+  checkDockerBindReceipts,
+  startSandboxWithBinds,
   dockerContainerState,
   execDocker,
   formatDockerDaemonUnavailableError,
@@ -56,7 +59,16 @@ import {
   NOVNC_PASSWORD_ENV_KEY,
   issueNoVncObserverToken,
 } from "./novnc-auth.js";
-import { readBrowserRegistry, updateBrowserRegistry } from "./registry.js";
+import {
+  readBrowserRegistry,
+  removeSandboxRegistryGeneration,
+  updateBrowserRegistry,
+  type SandboxBrowserRegistryEntry,
+} from "./registry.js";
+import {
+  resolveSandboxBrowserRegistryEntry,
+  sameSandboxRegistryGeneration,
+} from "./registry.kernel.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import {
@@ -291,6 +303,25 @@ async function ensureSandboxBrowserContainer(
   let hasContainer = state.exists;
   let running = state.running;
   let currentHash: string | null = null;
+  const files = mountPlan.pinnedBinds;
+  const readEntry = async () => {
+    const registry = await readBrowserRegistry();
+    params.assertCurrent?.();
+    return registry.entries.find((entry) => entry.containerName === containerName);
+  };
+  let retained = hasContainer || files?.length ? await readEntry() : undefined;
+  const publish = async (entry: SandboxBrowserRegistryEntry, expected = retained) => {
+    params.assertCurrent?.();
+    const next = resolveSandboxBrowserRegistryEntry(entry, expected);
+    await updateBrowserRegistry(
+      next,
+      params.assertCurrent,
+      params.guard,
+      files?.length ? (expected ?? null) : undefined,
+    );
+    params.assertCurrent?.();
+    retained = next;
+  };
   const noVncEnabled = isNoVncEnabled(params.cfg.browser);
   let noVncPassword: string | undefined;
   let cdpAuthToken: string | undefined;
@@ -325,16 +356,13 @@ async function ensureSandboxBrowserContainer(
   }
 
   if (hasContainer) {
-    const registry = await readBrowserRegistry();
-    params.assertCurrent?.();
-    const registryEntry = registry.entries.find((entry) => entry.containerName === containerName);
     currentHash = await readDockerContainerLabel(containerName, "openclaw.configHash");
     params.assertCurrent?.();
     if (!currentHash) {
-      currentHash = registryEntry?.configHash ?? null;
+      currentHash = retained?.configHash ?? null;
     }
     if (!currentHash || currentHash !== expectedHash) {
-      const lastUsedAtMs = registryEntry?.lastUsedAtMs;
+      const lastUsedAtMs = retained?.lastUsedAtMs;
       const isHot =
         running && (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_BROWSER_WINDOW_MS);
       if (isHot) {
@@ -357,6 +385,19 @@ async function ensureSandboxBrowserContainer(
     }
   }
 
+  let receipts = hasContainer ? retained?.dockerBindReceipts : undefined;
+  const verifyRunning = async (observed: typeof state) => {
+    if (observed.exists && observed.running && (files || browserDockerCfg.binds?.length)) {
+      await checkDockerBindReceipts(containerName, observed, files, {
+        previous: receipts,
+        browser: retained,
+      });
+      params.assertCurrent?.();
+    }
+  };
+  if (hasContainer) {
+    await verifyRunning(state);
+  }
   const registryEntry = {
     containerName,
     sessionKey: params.scopeKey,
@@ -367,13 +408,11 @@ async function ensureSandboxBrowserContainer(
     configHash: currentHash !== expectedHash && running ? (currentHash ?? undefined) : expectedHash,
   };
   if (params.withWorkspace) {
-    params.assertCurrent?.();
-    await updateBrowserRegistry(
-      { ...registryEntry, cdpPort: 0 },
-      params.assertCurrent,
-      params.guard,
-    );
-    params.assertCurrent?.();
+    await publish({
+      ...registryEntry,
+      cdpPort: 0,
+      ...(receipts && { dockerBindReceipts: receipts }),
+    });
   }
 
   if (!hasContainer) {
@@ -438,12 +477,56 @@ async function ensureSandboxBrowserContainer(
     ...browserDockerCfg,
     allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
   };
-  if (!hasContainer || !running) {
-    if (hasContainer) {
+  const admitBrowser = async (
+    observed: Awaited<ReturnType<typeof dockerContainerState>>,
+    attaching = false,
+  ) => {
+    params.assertCurrent?.();
+    if (observed.exists && observed.running) {
+      await verifyRunning(observed);
+      return;
+    }
+    if (observed.exists) {
       validateSandboxBindsBeforeRestart(containerName, bindCheck);
     }
-    params.assertCurrent?.();
-    await execDocker(["start", containerName], commandGuard);
+    if (files?.length) {
+      let expected = retained;
+      if (attaching) {
+        const current = await readEntry();
+        if (!current || !retained || !sameSandboxRegistryGeneration(current, retained)) {
+          throw new Error(
+            "Sandbox browser registration changed. Reconnect to the sandbox browser to retry.",
+          );
+        }
+        expected = current;
+      }
+      const dockerBindReceipts = await startSandboxWithBinds({
+        containerName,
+        containerId: observed.exists ? observed.id : undefined,
+        engine,
+        files,
+        ...commandGuard,
+      });
+      await publish(
+        {
+          ...(attaching && expected ? expected : { ...registryEntry, cdpPort: 0 }),
+          dockerBindReceipts,
+        },
+        expected,
+      );
+      receipts = dockerBindReceipts;
+    } else {
+      const assertCurrent = () => {
+        params.assertCurrent?.();
+        assertDockerBindsCurrent(files);
+      };
+      assertCurrent();
+      await execDocker(["start", containerName], { ...commandGuard, assertCurrent });
+      receipts = undefined;
+    }
+  };
+  if (!hasContainer || !running) {
+    await admitBrowser(hasContainer ? state : { exists: false, running: false });
   }
 
   const mappedCdp = await readDockerPort(containerName, params.cfg.browser.cdpPort);
@@ -503,11 +586,10 @@ async function ensureSandboxBrowserContainer(
       const startTarget = async () => {
         const currentState = await dockerContainerState(containerName);
         params.assertCurrent?.();
-        if (currentState.exists && !currentState.running) {
-          validateSandboxBindsBeforeRestart(containerName, bindCheck);
-          params.assertCurrent?.();
-          await execDocker(["start", containerName], commandGuard);
+        if (currentState.exists) {
+          await admitBrowser(currentState, true);
         }
+        const selected = retained;
         const ok = await waitForSandboxCdp({
           cdpPort: mappedCdp,
           authToken: cdpAuthToken,
@@ -515,12 +597,31 @@ async function ensureSandboxBrowserContainer(
         });
         params.assertCurrent?.();
         if (!ok) {
-          await execDocker(["rm", "-f", containerName], {
-            allowFailure: true,
-            ...commandGuard,
-          });
+          let cleanup = "Check whether the sandbox browser is still running before retrying.";
+          const current = await readEntry();
+          if (
+            currentState.exists &&
+            selected &&
+            current &&
+            sameSandboxRegistryGeneration(current, selected)
+          ) {
+            const result = await execDocker(["rm", "-f", currentState.id], {
+              allowFailure: true,
+              ...commandGuard,
+            });
+            if (result.code === 0) {
+              await removeSandboxRegistryGeneration(
+                "browser",
+                selected,
+                params.assertCurrent,
+                { allowAbsent: true },
+                params.guard,
+              );
+              cleanup = "The hung container has been forcefully removed.";
+            }
+          }
           throw new Error(
-            `Sandbox browser CDP did not become reachable on 127.0.0.1:${mappedCdp} within ${params.cfg.browser.autoStartTimeoutMs}ms. The hung container has been forcefully removed.`,
+            `Sandbox browser CDP did not become reachable on 127.0.0.1:${mappedCdp} within ${params.cfg.browser.autoStartTimeoutMs}ms. ${cleanup}`,
           );
         }
       };
@@ -591,17 +692,12 @@ async function ensureSandboxBrowserContainer(
       });
     }
 
-    params.assertCurrent?.();
-    await updateBrowserRegistry(
-      {
-        ...registryEntry,
-        cdpPort: mappedCdp,
-        noVncPort: mappedNoVnc ?? undefined,
-      },
-      params.assertCurrent,
-      params.guard,
-    );
-    params.assertCurrent?.();
+    await publish({
+      ...registryEntry,
+      ...(receipts && { dockerBindReceipts: receipts }),
+      cdpPort: mappedCdp,
+      ...(mappedNoVnc ? { noVncPort: mappedNoVnc } : {}),
+    });
 
     const noVncUrl =
       mappedNoVnc && noVncEnabled

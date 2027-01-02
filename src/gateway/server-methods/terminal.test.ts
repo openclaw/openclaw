@@ -1,8 +1,11 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -15,6 +18,8 @@ import { TerminalSessionManager } from "../terminal/session-manager.js";
 import { makeFakePty } from "../terminal/session-manager.test-helpers.js";
 import { openTerminalSession, terminalHandlers, TERMINAL_OPEN_DEADLINE_MS } from "./terminal.js";
 import { makeTerminalSessionMocks } from "./terminal.test-helpers.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function waitForFast<T>(callback: () => T | Promise<T>) {
   return vi.waitFor(callback, { interval: 1 });
@@ -495,6 +500,45 @@ describe("terminal gateway policy", () => {
     created.resolve(openedTerminal("terminal-late"));
     await waitForFast(() => expect(sessions.close).toHaveBeenCalledWith("conn-1", "terminal-late"));
   });
+
+  it.skipIf(process.platform === "win32")(
+    "opens a bare shell supplied by the catalog PATH",
+    async () => {
+      const bin = tempDirs.make("terminal-catalog-bin-");
+      const shell = path.join(bin, "catalog-sh");
+      writeFileSync(shell, "#!/bin/sh\n", { mode: 0o700 });
+      installTerminalCatalog(async () => ({ ...localPlan(), pathEnv: bin }));
+      const { opts, sessions, resolveTerminalLaunchPolicy } = makeOpts(catalogParams());
+      resolveTerminalLaunchPolicy.mockReturnValue({
+        ok: true,
+        plan: { agentId: "main", cwd: process.cwd(), shell: "catalog-sh", args: [] },
+      });
+      await runTerminal("terminal.open", opts);
+      expect(sessions.open).toHaveBeenCalledWith(
+        expect.objectContaining({ shell, env: expect.objectContaining({ PATH: bin }) }),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a catalog directory that selects a different relative shell",
+    async () => {
+      const cwd = tempDirs.make("terminal-default-");
+      const requested = tempDirs.make("terminal-requested-");
+      for (const dir of [cwd, requested]) {
+        writeFileSync(path.join(dir, "sh"), "#!/bin/sh\n", { mode: 0o700 });
+      }
+      installTerminalCatalog(async () => ({ ...localPlan(), cwd: requested }));
+      const fixture = makeOpts(catalogParams());
+      fixture.resolveTerminalLaunchPolicy.mockReturnValue({
+        ok: true,
+        plan: { agentId: "main", cwd, shell: "./sh", args: [] },
+      });
+      await expectOpenFailure(fixture, {
+        message: expect.stringMatching(/relative Gateway shell/i),
+      });
+    },
+  );
 
   it("uses the refreshed launch plan after catalog lookup", async () => {
     const { plan, opening, sessions, resolveTerminalLaunchPolicy } = await startCatalogLookup();

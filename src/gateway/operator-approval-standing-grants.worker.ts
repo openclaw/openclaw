@@ -346,6 +346,7 @@ export function lookupCronStandingGrantInDatabase(
     ]);
     return {
       outcome: "consumed",
+      previousUse: { useCount: grant.use_count, lastUsedAtMs: grant.last_used_at_ms },
       grant: {
         ...projectCronStandingGrant(grant),
         lastUsedAtMs: nowMs,
@@ -365,6 +366,35 @@ export function consumeCronStandingGrantInDatabase(
     ({ db }) => lookupCronStandingGrantInDatabase(db, params, params.recordUse),
     params.databaseOptions,
   );
+}
+
+export function settleRefusedCronShellInDatabase(params: {
+  grant: CronStandingGrantRecord;
+  previousUse: Pick<CronStandingGrantRecord, "useCount" | "lastUsedAtMs">;
+  databaseOptions?: OpenClawStateDatabaseOptions;
+}) {
+  const { grant, previousUse } = params;
+  return runOpenClawStateWriteTransaction(({ db }) => {
+    if (grant.useCount !== previousUse.useCount + 1 || grant.lastUsedAtMs === null) {
+      throw new Error("Invalid standing grant use for refused shell");
+    }
+    const stateDb = getNodeSqliteKysely<StandingGrantDatabase>(db);
+    const restored = executeSqliteQueryTakeFirstSync(
+      db,
+      stateDb
+        .updateTable(STANDING_GRANT_TABLE)
+        .set({ use_count: previousUse.useCount, last_used_at_ms: previousUse.lastUsedAtMs })
+        .where("grant_id", "=", grant.grantId)
+        .where("minted_by_approval_id", "=", grant.mintedByApprovalId)
+        .where("use_count", "=", grant.useCount)
+        .where("last_used_at_ms", "=", grant.lastUsedAtMs)
+        .returningAll(),
+    );
+    if (!restored) {
+      throw new Error("Cannot confirm the standing grant use for the refused shell");
+    }
+    operatorStandingGrantPublication.stagePostimages(db, [restored]);
+  }, params.databaseOptions);
 }
 
 export function listCronStandingGrantsInDatabase(

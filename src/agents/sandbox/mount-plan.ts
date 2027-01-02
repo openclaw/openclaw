@@ -20,7 +20,7 @@ import { normalizeMountContainerPath } from "./workspace-mounts.js";
 export type { SandboxMountPlan } from "./mount-plan.prepare.js";
 
 export async function prepareSandboxMountPlan(
-  params: Omit<SandboxMountPlanInput, "namespace"> & {
+  params: Omit<SandboxMountPlanInput, "namespace" | "docker"> & {
     engine: SandboxContainerEngine;
     assertCurrent?: () => void;
   },
@@ -29,7 +29,7 @@ export async function prepareSandboxMountPlan(
   const namespace = await resolveDockerSourceNamespace(engine);
   const { prepareSandboxMounts } = await import("../../skills/runtime/refresh.js");
   return await prepareSandboxMounts(
-    { ...input, namespace },
+    { ...input, namespace, docker: engine.id === "docker" },
     assertCurrent,
     engine.stateGuard?.stateOwnerPath,
   );

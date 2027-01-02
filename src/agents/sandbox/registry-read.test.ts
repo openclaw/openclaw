@@ -25,6 +25,8 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { registerSandboxBackend } from "./backend.js";
+import { dockerSandboxBackendManager } from "./docker-backend.js";
+import { removeSandboxBrowserContainer, removeSandboxContainer } from "./manage.js";
 import { sandboxRegistryPublication } from "./registry-publication.js";
 import {
   completeSandboxRegistryReservation as completeReservation,
@@ -201,6 +203,54 @@ describe("registry race safety", () => {
       expect(() => assertRetirementCurrent(kind, replacement!)).toThrow("generation changed");
     },
   );
+
+  it.each(["container", "browser"] as const)(
+    "retires only the selected %s bind proof even when a restart keeps the name and creation time",
+    async (kind) => {
+      const read = kind === "container" ? readRegistry : readBrowserRegistry;
+      const start = (receipt: string) => {
+        const dockerBindReceipts = { mount: receipt };
+        return kind === "container"
+          ? updateRegistry(containerEntry({ dockerBindReceipts }))
+          : updateBrowserRegistry(browserEntry({ dockerBindReceipts }));
+      };
+      await start("first");
+      const [old] = (await read()).entries;
+      await start("restarted");
+      await expect(removeSandboxRegistryGeneration(kind, old!)).rejects.toThrow(
+        "generation changed",
+      );
+      await closeOpenClawStateDatabaseAsync();
+      const [current] = (await read()).entries;
+      expect(current?.dockerBindReceipts).toEqual({ mount: "restarted" });
+      await removeSandboxRegistryGeneration(kind, current!);
+      expect((await read()).entries).toEqual([]);
+    },
+  );
+
+  it("does not replace newer browser proof at delayed publication or removal", async () => {
+    setRuntimeConfigSnapshot({});
+    const old = browserEntry({ dockerBindReceipts: { mount: "first" } });
+    const current = browserEntry({ dockerBindReceipts: { mount: "restarted" } });
+    const remove = () => removeSandboxBrowserContainer(old.containerName);
+    await updateBrowserRegistry(old);
+    const provider = vi.spyOn(dockerSandboxBackendManager, "removeRuntime");
+    provider.mockImplementationOnce(() => updateBrowserRegistry(current));
+    await expect(remove()).rejects.toThrow("generation changed");
+    await expect(updateBrowserRegistry(old, undefined, undefined, old)).rejects.toThrow(
+      "generation changed",
+    );
+    expect((await readBrowserRegistry()).entries).toEqual([current]);
+    await updateBrowserRegistry({ ...current, lastUsedAtMs: 5 });
+    await updateBrowserRegistry(old, undefined, undefined, current);
+    expect((await readBrowserRegistry()).entries).toEqual([{ ...old, lastUsedAtMs: 5 }]);
+    provider.mockImplementationOnce(() => removeBrowserRegistryEntry(current.containerName));
+    await remove();
+    expect((await readBrowserRegistry()).entries).toEqual([]);
+    await remove();
+    await removeSandboxContainer(old.containerName);
+    expect(provider).toHaveBeenCalledTimes(2);
+  });
 
   it("publishes every native batch row before observers and discards nested or outer rollback", () => {
     using recording = recordRegistryFacts();
@@ -636,7 +686,9 @@ it("lists persisted sandbox runtime state through the actual CLI without parent 
     backendId: "docker",
     runtimeState: "removing",
   });
-  await updateRegistry(retained);
+  const dockerBindReceipts = { mount: "private" };
+  await updateRegistry({ ...retained, dockerBindReceipts });
+  await updateBrowserRegistry({ ...readerBrowser, dockerBindReceipts });
   vi.stubEnv("PATH", fixture.make("no-docker-"));
   setRuntimeConfigSnapshot({});
   const restore = registerSandboxBackend("fixture", {
@@ -662,6 +714,11 @@ it("lists persisted sandbox runtime state through the actual CLI without parent 
       ],
       browsers: [],
     });
+    await sandboxListCommand({ browser: true, json: true }, runtime);
+    expect(JSON.parse(runtime.log.mock.calls[1]?.[0]).browsers).toHaveLength(1);
+    for (const [json] of runtime.log.mock.calls) {
+      expect(json).not.toContain("dockerBindReceipts");
+    }
     expect(calls.count()).toBe(0);
   } finally {
     restore();

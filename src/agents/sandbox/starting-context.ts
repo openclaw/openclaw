@@ -1,4 +1,5 @@
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { forwardMountedWriter } from "../workspace-write-scope.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import type { SandboxFsBridge } from "./fs-bridge.types.js";
 import { bindSandboxInputStager } from "./input-staging.js";
@@ -86,6 +87,7 @@ export function createStartingSandboxContext(
     },
   });
 
+  forwardMountedWriter(fsBridge, () => started?.fsBridge ?? planned.fsBridge);
   for (const owner of [backend, fsBridge]) {
     sandboxStarts.set(owner, async (signal) => void (await ready(signal)));
   }

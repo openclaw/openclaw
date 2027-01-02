@@ -21,6 +21,7 @@ import {
   SECRET_ENV_PATTERN,
   SHELL_SNAPSHOT_INPUT_ENV_NAMES,
 } from "./shell-snapshot-env.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 const SNAPSHOT_VERSION = 1;
 const SNAPSHOT_REFRESH_MS = 5 * 60 * 1000;
@@ -48,6 +49,11 @@ const SECRET_SHELL_STATE_PATTERNS = [
 ] as const;
 
 type ShellSnapshotWrapOptions = {
+  shellBinding?: {
+    revision: string;
+    assertCurrent: () => Promise<void>;
+    assertPinned: () => void;
+  };
   enabled?: boolean;
   command: string;
   shell: string;
@@ -83,7 +89,10 @@ export async function maybeWrapCommandWithShellSnapshot(
           buildRuntimeEnvRestoreScript(opts.env, opts.shellPathBaseline),
         )
       : opts.command;
-  } catch {
+  } catch (error) {
+    if (error instanceof GatewayShellError) {
+      throw error;
+    }
     return opts.command;
   }
 }
@@ -110,7 +119,14 @@ async function getOrCreateShellSnapshot(opts: ShellSnapshotWrapOptions): Promise
   }
   const created = createShellSnapshot(opts, key, Boolean(cached));
   snapshotCache.set(key, { createdAtMs: now, promise: created });
-  return await created;
+  try {
+    return await created;
+  } catch (error) {
+    if (snapshotCache.peek(key)?.promise === created) {
+      snapshotCache.delete(key);
+    }
+    throw error;
+  }
 }
 
 function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
@@ -119,6 +135,7 @@ function buildSnapshotKey(opts: ShellSnapshotWrapOptions): string {
       JSON.stringify({
         version: SNAPSHOT_VERSION,
         shell: opts.shell,
+        revision: opts.shellBinding?.revision,
         shellArgs: opts.shellArgs,
         cwd: path.resolve(opts.cwd),
         home: getTrustedShellHome(),
@@ -173,13 +190,20 @@ async function createShellSnapshot(
   }
 
   const tmpPath = path.join(snapshotDir, `${key}.${process.pid}.${Date.now()}.tmp`);
-  await fs.writeFile(tmpPath, capture, { encoding: "utf8", mode: 0o600 });
-  await fs.chmod(tmpPath, 0o600);
-  if (!(await validateSnapshot(opts, tmpPath))) {
-    await fs.rm(tmpPath, { force: true });
-    return null;
+  let published = false;
+  try {
+    await fs.writeFile(tmpPath, capture, { encoding: "utf8", mode: 0o600 });
+    await fs.chmod(tmpPath, 0o600);
+    if (!(await validateSnapshot(opts, tmpPath))) {
+      return null;
+    }
+    await fs.rename(tmpPath, snapshotPath);
+    published = true;
+  } finally {
+    if (!published) {
+      await fs.rm(tmpPath, { force: true });
+    }
   }
-  await fs.rename(tmpPath, snapshotPath);
   await fs.chmod(snapshotPath, 0o600);
   return snapshotPath;
 }
@@ -198,6 +222,7 @@ async function validateSnapshot(
   snapshotPath: string,
 ): Promise<boolean> {
   const exitCode = await runShell({
+    shellBinding: opts.shellBinding,
     shell: opts.shell,
     shellArgs: opts.shellArgs,
     cwd: opts.cwd,
@@ -244,6 +269,7 @@ async function captureShellSnapshot(opts: ShellSnapshotWrapOptions): Promise<str
 
     const captureEnv = buildTrustedSnapshotCaptureEnv(opts);
     const exitCode = await runShell({
+      shellBinding: opts.shellBinding,
       shell: opts.shell,
       shellArgs: shellName === "bash" ? ["-i", "-c"] : ["-f", "-i", "-c"],
       cwd: opts.cwd,
@@ -431,6 +457,7 @@ function shQuote(value: string): string {
 }
 
 async function runShell(opts: {
+  shellBinding?: ShellSnapshotWrapOptions["shellBinding"];
   shell: string;
   shellArgs: string[];
   command: string;
@@ -438,7 +465,9 @@ async function runShell(opts: {
   env: Record<string, string | undefined>;
   timeoutMs: number;
 }): Promise<number | null> {
-  return await new Promise((resolve) => {
+  const binding = opts.shellBinding;
+  await binding?.assertCurrent();
+  return await new Promise((resolve, reject) => {
     const child = withChildProcessOperation("shell.snapshot", () =>
       spawnPlacedAgentShell(
         opts.shell,
@@ -450,7 +479,19 @@ async function runShell(opts: {
           stdio: "ignore",
           windowsHide: true,
         },
-        undefined,
+        binding
+          ? (launch) => {
+              try {
+                binding.assertPinned();
+              } catch (error) {
+                if (error instanceof GatewayShellError) {
+                  reject(error);
+                }
+                throw error;
+              }
+              return launch();
+            }
+          : undefined,
       ),
     );
     let settled = false;

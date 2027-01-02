@@ -2,11 +2,52 @@ import { loadOrCreateConfigRevisionKeyInDatabase } from "../gateway/config-revis
 import { sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import { normalizeConfigMachineStateKey } from "./config-machine-state-row.js";
-import { writeConfigMachineStateInDatabase } from "./config-machine-state-write.js";
+import {
+  updateConfigMachineStateInDatabase,
+  writeConfigMachineStateInDatabase,
+} from "./config-machine-state-write.js";
+import {
+  decodeShellWrites,
+  RESTRICTED_SHELL_WRITES,
+  type ShellWriteChange,
+} from "./restricted-shell-write.js";
 import { authProfileCredentialPublication } from "./user-model-account-authority.js";
 import type { WorkerOperations, WorkerWriteOperationContext } from "./worker-operation-registry.js";
 
 export const machineStateOperations = {
+  "machineState.restrictedShellWrite": (
+    input: ShellWriteChange,
+    context: WorkerWriteOperationContext,
+  ) =>
+    context.write(
+      ({ db }) => {
+        updateConfigMachineStateInDatabase<unknown>(
+          db,
+          RESTRICTED_SHELL_WRITES,
+          (value) => {
+            const writes = decodeShellWrites(value);
+            if (
+              input.remove &&
+              !writes.some((write) => write.pending && write.id === input.remove)
+            ) {
+              return value;
+            }
+            const retained = writes.filter((write) =>
+              write.pending
+                ? write.id !== input.remove
+                : write.object !== input.unlinked &&
+                  (input.add?.pending || write.object !== input.add?.object),
+            );
+            if (input.add) {
+              retained.push(input.add);
+            }
+            return retained.length ? retained : undefined;
+          },
+          Date.now(),
+        );
+      },
+      { operationLabel: "config-machine-state.restricted-shell-write" },
+    ),
   "machineState.configRevisionKey": (
     input: { candidateKey: Uint8Array },
     context: WorkerWriteOperationContext,

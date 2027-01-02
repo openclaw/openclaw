@@ -36,6 +36,7 @@ export type ProcessGatewayAllowlistResult = {
   revalidateBeforeExecution?: () => Promise<AgentToolResult<ExecToolDetails> | undefined>;
   assertCurrent?: () => void;
   initiateSpawn?: SpawnInitiation;
+  settleShell?: (refused: boolean | Promise<boolean>) => Promise<void>;
   releaseSpawn?: (reason?: "retry") => void;
   pendingResult?: AgentToolResult<ExecToolDetails>;
   deniedResult?: AgentToolResult<ExecToolDetails>;

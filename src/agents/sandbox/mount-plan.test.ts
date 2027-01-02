@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../infra/runtime-worker-url.js";
 import { DOCKER_SANDBOX_ENGINE as engine, execContainer } from "./container-engine.js";
-import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
+import { assertDockerBindsCurrent, resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
   prepareSandboxMountPlan,
   compareSandboxMountPlan,
@@ -19,8 +19,7 @@ vi.mock("./container-engine.js", () => ({
 vi.mock("./docker-mount-source.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./docker-mount-source.js")>();
   return {
-    parseInspectedSandboxMounts: actual.parseInspectedSandboxMounts,
-    translateSandboxMountSources: actual.translateSandboxMountSources,
+    ...actual,
     resolveDockerSourceNamespace: vi.fn(),
   };
 });
@@ -85,6 +84,237 @@ async function expectMounts(
 }
 
 describe("managed mount plan", () => {
+  it("checks daemon-only writable mappings and detects a newly visible backing", async () => {
+    const link = path.join(root, "agent", "data", "link");
+    fs.symlinkSync("/outside/tool", link);
+    const plan = await prepare("rw", {
+      binds: ["/host/agent/data/link:/tool:rw", "/outside/docs:/docs:ro"],
+    });
+    const mapped = namespaceBind("/host/agent/data/link", "/tool");
+    assertDockerBindsCurrent(plan.pinnedBinds, [mapped]);
+    expect(() =>
+      assertDockerBindsCurrent(plan.pinnedBinds, [{ ...mapped, writable: false }]),
+    ).toThrow(/link.*tool.*recreate/i);
+    fs.unlinkSync(link);
+    fs.writeFileSync(link, "visible");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/link.*tool.*recreate/i);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "checks an inaccessible Docker projection without dropping existing pins or covers",
+    async () => {
+      const parent = path.join(root, "shared");
+      const source = "/host/shared/nested/extra";
+      const mounts = [
+        ...((await resolveDockerSourceNamespace(engine)) ?? []),
+        namespaceBind("/host/shared", parent),
+      ];
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(mounts);
+      const mapped = namespaceBind(source, "/exports");
+      const binds = [source + ":/exports:rw"];
+      fs.mkdirSync(path.join(parent, "nested/extra"), { recursive: true });
+      const visible = await prepare("rw", { binds });
+      fs.chmodSync(parent, 0);
+      try {
+        expect(() => assertDockerBindsCurrent(visible.pinnedBinds, [mapped])).toThrow(/exports/);
+        const plan = await prepare("rw", { binds });
+        assertDockerBindsCurrent(plan.pinnedBinds, [mapped]);
+        for (const wrong of [
+          { source: "/other" },
+          { destination: "/other" },
+          { writable: false },
+        ]) {
+          expect(() =>
+            assertDockerBindsCurrent(plan.pinnedBinds, [{ ...mapped, ...wrong }]),
+          ).toThrow(/exports/);
+        }
+        vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+          ...mounts,
+          namespaceBind("/host/cover", path.join(parent, "nested/extra")),
+        ]);
+        await expect(prepare("rw", { binds })).rejects.toThrow(/exports/);
+        const alias = path.join(root, "empty");
+        vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+          ...mounts,
+          namespaceBind(source, alias),
+        ]);
+        const alternate = await prepare("rw", { binds });
+        fs.renameSync(alias, alias + ".old");
+        expect(() => assertDockerBindsCurrent(alternate.pinnedBinds, [mapped])).toThrow(/exports/);
+      } finally {
+        fs.chmodSync(parent, 0o700);
+      }
+    },
+  );
+
+  it("allows edits but detects replacement or disappearance before a delayed launch", async () => {
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+    const file = path.join(root, "agent/data/runner");
+    fs.writeFileSync(file, "initial");
+    const plan = await prepare("rw", { binds: [file + ":/tools/runner:rw"] });
+    fs.writeFileSync(file, "edited");
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.renameSync(file, file + ".old");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
+    fs.writeFileSync(file, "edited");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "checks the daemon mapping for an inaccessible direct source without adopting a later directory",
+    async () => {
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+      const parent = path.join(root, "shared");
+      const source = path.join(parent, "extra");
+      fs.mkdirSync(source, { recursive: true });
+      const binds = [source + ":/exports:rw"];
+      const mapped = namespaceBind(source, "/exports");
+      const visible = await prepare("rw", { binds });
+      fs.chmodSync(parent, 0);
+      try {
+        expect(() => assertDockerBindsCurrent(visible.pinnedBinds, [mapped])).toThrow(/exports/);
+        const plan = await prepare("rw", { binds });
+        assertDockerBindsCurrent(plan.pinnedBinds, [mapped]);
+        expect(() => assertDockerBindsCurrent(plan.pinnedBinds, [])).toThrow(/exports/);
+        fs.chmodSync(parent, 0o700);
+        fs.renameSync(source, source + ".held");
+        fs.mkdirSync(source);
+        expect(() => assertDockerBindsCurrent(plan.pinnedBinds, [mapped])).toThrow(/exports/);
+      } finally {
+        fs.chmodSync(parent, 0o700);
+      }
+    },
+  );
+
+  it("allows Docker to create a missing directory but rejects a file at start", async () => {
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+    const source = path.join(root, "agent/data/extra");
+    const plan = await prepare("rw", { binds: [source + ":/extra:rw"] });
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.writeFileSync(source, "file");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
+    fs.unlinkSync(source);
+    fs.mkdirSync(source);
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.renameSync(source, source + ".old");
+    fs.mkdirSync(source);
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
+  });
+
+  it("checks a visible directory is still a directory at delayed start", async () => {
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+    const source = path.join(root, "agent/data/extra");
+    fs.mkdirSync(source);
+    const plan = await prepare("rw", { binds: [source + ":/extra:rw"] });
+    fs.writeFileSync(path.join(source, "neighbor"), "ok");
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.renameSync(source, source + ".old");
+    fs.writeFileSync(source, "file");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/extra.*recreate/i);
+  });
+
+  it("retains the managed workspace identity without custom binds", async () => {
+    const agent = path.join(root, "agent");
+    const plan = await prepare("rw");
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.renameSync(agent, agent + ".retained");
+    fs.mkdirSync(agent);
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/workspace.*recreate/i);
+  });
+
+  it("retains the parent view when a second mount pins the same file", async () => {
+    const agent = path.join(root, "agent");
+    const file = path.join(agent, "runner");
+    const held = path.join(root, "held");
+    fs.writeFileSync(file, "first");
+    fs.linkSync(file, held);
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      namespaceBind("/host/state", root),
+      namespaceBind("/host/agent", agent),
+      namespaceBind("/host/agent/runner", held),
+      namespaceBind("/host/materialized skills", path.join(root, "materialized")),
+    ]);
+    const plan = await prepare("rw", { binds: ["/host/agent/runner:/extra:rw"] });
+    assertDockerBindsCurrent(plan.pinnedBinds);
+    fs.unlinkSync(file);
+    fs.writeFileSync(file, "second");
+    expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
+  });
+
+  it.each(["missing", "redirected", "absolute", "parent", "outside"] as const)(
+    "recognizes a cover while resolving a bind (%s)",
+    async (leaf) => {
+      const agent = path.join(root, "agent");
+      const targets = {
+        missing: "data",
+        redirected: "data",
+        absolute: "/host/agent/data",
+        parent: "/host/agent/hop/../bin",
+        outside: "../other/data",
+      };
+      fs.symlinkSync("data/nested", path.join(agent, "hop"), "dir");
+      fs.symlinkSync(targets[leaf], path.join(agent, "link"), "dir");
+      if (leaf === "redirected") {
+        fs.writeFileSync(path.join(agent, "neighbor"), "unrelated");
+        fs.symlinkSync("../neighbor", path.join(agent, "data/runner"));
+      }
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+        namespaceBind("/host/state", root),
+        namespaceBind("/host/agent", agent),
+        namespaceBind("/host/other", agent),
+        namespaceBind("/host/cover", path.join(agent, "data")),
+        namespaceBind("/host/materialized skills", path.join(root, "materialized")),
+      ]);
+      await expect(
+        prepare("rw", { binds: ["/host/agent/link/runner:/tools/runner:rw"] }),
+      ).rejects.toThrow(/runner.*recreate/i);
+    },
+  );
+
+  it.each(["file", "directory", "missing"])(
+    "checks a covered writable source when the covering leaf is %s",
+    async (kind) => {
+      const directory = path.join(root, "agent/data");
+      const leaf = path.join(directory, "runner");
+      if (kind === "file") {
+        fs.writeFileSync(leaf, "cover");
+      } else if (kind === "directory") {
+        fs.mkdirSync(leaf);
+      }
+      const source = "/host/agent/data/runner";
+      const writable = source + ":/tools/runner:rw";
+      const readOnly = source + ":/tools/runner:ro";
+      const mounts = [
+        namespaceBind("/host/state", root),
+        namespaceBind("/host/agent", path.join(root, "agent")),
+        namespaceBind("/host/cover", directory),
+        namespaceBind("/host/materialized skills", path.join(root, "materialized")),
+      ];
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(mounts);
+      await expect(prepare("rw", { binds: [writable] })).rejects.toThrow(
+        /host\/agent\/data\/runner.*tools\/runner.*recreate.*read-only.*restore/i,
+      );
+      expect((await prepare("rw", { binds: [readOnly] })).binds).toContain(readOnly);
+      const direct = path.join(root, "empty");
+      const visible = path.join(direct, "runner");
+      if (kind === "file") {
+        fs.writeFileSync(visible, "independent");
+      } else {
+        fs.mkdirSync(visible);
+      }
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+        ...mounts,
+        namespaceBind("/host/agent/data", direct),
+      ]);
+      const plan = await prepare("rw", { binds: [writable] });
+      expect(plan.binds).toContain(writable);
+      assertDockerBindsCurrent(plan.pinnedBinds);
+      fs.renameSync(visible, visible + ".saved");
+      fs.writeFileSync(visible, "replacement");
+      expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
+    },
+  );
+
   it("prepares managed mounts without synchronous filesystem work after runtime initialization", async () => {
     const { closeSkillsWatchers } = await import("../../skills/runtime/refresh.js");
     resolveRuntimeWorkerThreadExecArgv(

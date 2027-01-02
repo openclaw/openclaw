@@ -23,7 +23,11 @@ export type CronStandingGrantRecord = CronStandingGrantMintSpec & {
 };
 
 export type ConsumeCronStandingGrantResult =
-  | { outcome: "consumed"; grant: CronStandingGrantRecord }
+  | {
+      outcome: "consumed";
+      grant: CronStandingGrantRecord;
+      previousUse?: Pick<CronStandingGrantRecord, "useCount" | "lastUsedAtMs">;
+    }
   | {
       outcome:
         | "no-grant"

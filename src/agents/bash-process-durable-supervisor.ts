@@ -8,6 +8,7 @@ import type {
   SpawnInput,
   TerminationReason,
 } from "../process/supervisor/types.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 export type DurableControlOptions = Pick<SpawnInput, "env" | "assertCurrent" | "initiateSpawn"> & {
   signal?: AbortSignal;
@@ -78,7 +79,10 @@ export async function runDurableControlCommand(
       throw failure();
     }
     return result;
-  } catch {
+  } catch (error) {
+    if (options.initiateSpawn && error instanceof GatewayShellError) {
+      throw error;
+    }
     throw failure();
   }
 }

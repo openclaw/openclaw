@@ -37,6 +37,7 @@ const copyEnvironment = ({ env, requestedEnv }: CapturedEnvironment) => ({
 
 export const shellEnvironmentMock = () => ({
   isShellEnvAppliedKey: vi.fn(() => false),
+  prepareLoginShellCheck: async () => undefined,
   getShellPathFromLoginShell: vi.fn(() => null),
   resolveShellEnvFallbackTimeoutMs: vi.fn(() => 0),
   shouldDeferShellEnvFallback: vi.fn(() => false),

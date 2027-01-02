@@ -85,12 +85,16 @@ import {
   resolveExecHostApprovalContext,
   sendExecApprovalFollowupResult,
 } from "./bash-tools.exec-host-shared.js";
+import {
+  resolveGatewayShellArgv,
+  type GatewayShellSelection,
+} from "./bash-tools.exec-host-spawn.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
-import { getShellConfig } from "./shell-utils.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -98,13 +102,8 @@ const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
 };
 const MAX_GATEWAY_AUTO_REVIEW_CANDIDATES = 64;
 
-export async function resolveGatewayShellArgv(): Promise<[string, ...string[]]> {
-  const { shell, args } = await getShellConfig();
-  return [shell, ...args];
-}
-
 export async function processGatewayAllowlist(
-  params: ProcessGatewayAllowlistParams & { shellArgv?: readonly [string, ...string[]] },
+  params: ProcessGatewayAllowlistParams & GatewayShellSelection,
 ): Promise<ProcessGatewayAllowlistResult> {
   const deny = createGatewayExecDenial(params);
   const { approvals, hostSecurity, hostAsk, askFallback } = await resolveExecHostApprovalContext({
@@ -129,7 +128,7 @@ export async function processGatewayAllowlist(
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
   const shouldPrepareAllowlistExecution =
     hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
-  const shellArgv = params.shellArgv ?? (await resolveGatewayShellArgv());
+  const shellArgv = await resolveGatewayShellArgv(params);
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
     enforcePlannedArgv: shouldPrepareAllowlistExecution,
@@ -304,27 +303,33 @@ export async function processGatewayAllowlist(
     });
     const delayedAuthorization =
       options.source === "explicit-approval" || options.source === "auto-review";
-    assertCommittedAuthorization = await commitExecAuthorizationLocked({
-      agentId: params.agentId,
-      matches: allowlistMatches,
-      command: params.command,
-      resolvedPath: options.resolvedPath,
-      authorization: {
-        source: options.source,
-        security: options.source === "ask-fallback" ? fallbackSecurity : hostSecurity,
-        ask: hostAsk,
-        bypassHostApprovalFloors: params.bypassHostApprovalFloors,
-        allowlistSatisfied: allowlistAuthorizationSatisfied || durableApprovalSatisfied,
-        ...(delayedAuthorization ? { policySnapshot: evaluationPolicySnapshot } : {}),
-        requireAutoAllowSkills:
-          policyAuthorization && allowlistEval.segmentSatisfiedBy.includes("skills"),
-        requireExactCommandApproval:
-          policyAuthorization && durableApprovalRequirement === "exact-command",
-        requireDurableAllowlistApproval:
-          policyAuthorization && durableApprovalRequirement === "segment-allowlist",
+    await params.shellBinding?.assertCurrent();
+    assertCommittedAuthorization = await commitExecAuthorizationLocked(
+      {
+        agentId: params.agentId,
+        matches: allowlistMatches,
+        command: params.command,
+        resolvedPath: options.resolvedPath,
+        authorization: {
+          source: options.source,
+          security: options.source === "ask-fallback" ? fallbackSecurity : hostSecurity,
+          ask: hostAsk,
+          bypassHostApprovalFloors: params.bypassHostApprovalFloors,
+          allowlistSatisfied: allowlistAuthorizationSatisfied || durableApprovalSatisfied,
+          ...(delayedAuthorization ? { policySnapshot: evaluationPolicySnapshot } : {}),
+          requireAutoAllowSkills:
+            policyAuthorization && allowlistEval.segmentSatisfiedBy.includes("skills"),
+          requireExactCommandApproval:
+            policyAuthorization && durableApprovalRequirement === "exact-command",
+          requireDurableAllowlistApproval:
+            policyAuthorization && durableApprovalRequirement === "segment-allowlist",
+        },
+        ...(options.allowAlwaysDecision
+          ? { allowAlwaysDecision: options.allowAlwaysDecision }
+          : {}),
       },
-      ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
-    });
+      params.shellBinding?.assertPinned,
+    );
   };
   const hasHeredocSegment =
     allowlistEval.authorizationPlan?.groups.some((group) =>
@@ -463,12 +468,18 @@ export async function processGatewayAllowlist(
         execCommandOverride: enforcedCommand,
         assertCurrent: consumeGrant.assertCurrent,
         initiateSpawn: consumeGrant.initiateSpawn,
+        settleShell: consumeGrant.settleShell,
         releaseSpawn: consumeGrant.releaseSpawn,
         revalidateBeforeExecution: async () => {
+          await params.shellBinding?.assertCurrent();
           let grantUse: Awaited<ReturnType<typeof consume>> | undefined;
           try {
-            grantUse = await consume(params.signal);
-          } catch {
+            grantUse = await consume(params.signal, params.shellBinding?.assertPinned);
+          } catch (error) {
+            if (error instanceof GatewayShellError) {
+              emitGrantEvent(false, error.message);
+              throw error;
+            }
             grantUse = undefined;
           }
           const grant = grantUse?.outcome === "consumed" ? grantUse.grant : undefined;
@@ -563,7 +574,19 @@ export async function processGatewayAllowlist(
       cwd: params.workdir,
       env: params.env,
     };
-    const resolveApprovalDrift = () => resolveGatewayExecApprovalDrift(approvalContext);
+    const resolveApprovalDrift = async () => {
+      const message = await resolveGatewayExecApprovalDrift(approvalContext);
+      if (!message) {
+        try {
+          await params.shellBinding?.assertCurrent();
+        } catch (error) {
+          return error instanceof Error
+            ? error.message
+            : "Gateway shell changed. Retry the request.";
+        }
+      }
+      return message;
+    };
     const revalidateBeforeExecution =
       approvedCwdSnapshot || mutableFileBinding.operands.length > 0
         ? () => revalidateGatewayExecApprovalBinding(approvalContext)
@@ -654,9 +677,9 @@ export async function processGatewayAllowlist(
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
           }
-          const deniedResult = await revalidateGatewayExecApprovalBinding(approvalContext);
-          if (deniedResult) {
-            return { deniedResult };
+          const drift = await resolveApprovalDrift();
+          if (drift) {
+            return deny(drift);
           }
           params.warnings.push(
             `Exec auto-review allowed once (${formatExecAutoReviewAssessment(decision)}): ${decision.rationale}`,
@@ -872,12 +895,9 @@ export async function processGatewayAllowlist(
         deniedReason = deniedReason ?? "allowlist-miss";
       }
 
-      if (!deniedReason && approvedByAsk) {
-        const bindingDenied = await resolveApprovalDrift();
-        if (bindingDenied) {
-          deniedReason = bindingDenied;
-        }
-      }
+      const approvalDrift =
+        !deniedReason && approvedByAsk ? await resolveApprovalDrift() : undefined;
+      deniedReason = approvalDrift ?? deniedReason;
 
       emitApprovalEvent({
         action: deniedReason ? "exec.approval.denied" : "exec.approval.approved",
@@ -888,6 +908,7 @@ export async function processGatewayAllowlist(
       });
       return {
         deniedReason,
+        approvalDrift,
         requestFailed: false,
         authorizationSource:
           decision === null ? ("ask-fallback" as const) : ("explicit-approval" as const),
@@ -965,9 +986,17 @@ export async function processGatewayAllowlist(
     const lifetime = resolveExecLifetime(params.timeoutSec, params.defaultTimeoutSec, false);
     const followupTarget = buildExecApprovalFollowupTarget(params, approvalId);
     const recordOutcome = await params.admitShellDispatch?.();
-    let gatewayInvocationStarted = false;
+    let dispatchPending = true;
+    const sendNotDispatched = async (diagnostic: string) => {
+      dispatchPending = false;
+      await recordOutcome?.({ kind: "not-dispatched" });
+      await sendExecApprovalFollowupResult(
+        followupTarget,
+        `Exec not dispatched (gateway id=${approvalId}, not-dispatched)\n${diagnostic}`,
+      );
+    };
     const sendDeniedFollowup = async (reason: string) => {
-      if (!gatewayInvocationStarted) {
+      if (dispatchPending) {
         await recordOutcome?.({ kind: "not-dispatched" });
       }
       return sendExecApprovalFollowupResult(
@@ -996,11 +1025,15 @@ export async function processGatewayAllowlist(
         return;
       }
 
+      if (approvalDecision.approvalDrift) {
+        return sendNotDispatched(approvalDecision.approvalDrift);
+      }
       if (approvalDecision.deniedReason) {
         await sendDeniedFollowup(approvalDecision.deniedReason);
         return;
       }
 
+      let shellRefused = false;
       let admitted:
         | { status: "started"; run: Awaited<ReturnType<typeof runExecProcess>> }
         | { status: "approval-state-write-failed" }
@@ -1014,7 +1047,10 @@ export async function processGatewayAllowlist(
           }
           try {
             await commitApprovalDecision(approvalDecision);
-          } catch {
+          } catch (error) {
+            if (error instanceof GatewayShellError) {
+              return { status: "operand-drift" as const, message: error.message };
+            }
             return { status: "approval-state-write-failed" as const };
           }
           if (params.signal?.aborted) {
@@ -1032,14 +1068,18 @@ export async function processGatewayAllowlist(
           let finalBindingDenied: string | undefined;
           const finalBindingDeniedError = new Error("gateway approval changed before spawn");
           try {
-            gatewayInvocationStarted = true;
+            dispatchPending = false;
             run = await runExecProcess({
               approvalTransport: params.approvalTransport,
               spillOwner: params.spillOwner,
               command: params.command,
               title: params.title,
               execCommand: approvalDecision.execCommandOverride,
+              shellBinding: params.shellBinding,
               shellArgv: process.platform === "win32" ? shellArgv : undefined,
+              settleShell: async (refused) => {
+                shellRefused = await refused;
+              },
               workdir: params.workdir,
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,
@@ -1076,6 +1116,9 @@ export async function processGatewayAllowlist(
             if (params.signal?.aborted) {
               return { status: "run-aborted" as const };
             }
+            if (error instanceof GatewayShellError) {
+              return { status: "operand-drift" as const, message: error.message };
+            }
             if (error === finalBindingDeniedError && finalBindingDenied) {
               return { status: "operand-drift" as const, message: finalBindingDenied };
             }
@@ -1101,9 +1144,7 @@ export async function processGatewayAllowlist(
         return;
       }
       if (admitted.status === "operand-drift") {
-        await recordOutcome?.({ kind: "not-dispatched" });
-        await sendExecApprovalFollowupResult(followupTarget, admitted.message);
-        return;
+        return sendNotDispatched(admitted.message);
       }
       if (admitted.status === "spawn-failed") {
         await sendDeniedFollowup("spawn-failed");
@@ -1113,6 +1154,9 @@ export async function processGatewayAllowlist(
       const { run } = admitted;
 
       const outcome = await run.promise;
+      if (shellRefused) {
+        return sendNotDispatched(GatewayShellError.unverified().message);
+      }
       if (!outcome.timedOut && isShellCleanupCertain(run.session) && hasObservedExit(outcome)) {
         await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
       }
@@ -1137,7 +1181,7 @@ export async function processGatewayAllowlist(
       await sendExecApprovalFollowupResult(followupTarget, summary);
     })()
       .catch(async (): Promise<void> => {
-        if (gatewayInvocationStarted || params.signal?.aborted) {
+        if (!dispatchPending || params.signal?.aborted) {
           return;
         }
         await sendApprovalRequestFailedFollowup();

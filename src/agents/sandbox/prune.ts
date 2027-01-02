@@ -1,5 +1,7 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -11,6 +13,13 @@ import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
 import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
+import {
+  clearDockerIdleStop,
+  containerState,
+  DOCKER_SANDBOX_ENGINE,
+  execContainer,
+  pendingDockerIdleStop,
+} from "./docker.js";
 import {
   maybeRunSandboxRegistryHousekeeping,
   startSandboxRegistryHousekeeping,
@@ -41,8 +50,8 @@ function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): bool
       entry.backendId === "docker" ||
       entry.backendId === "podman") &&
     (entry.runtimeState === undefined || entry.runtimeState === "ready") &&
-    entry.idleStoppedAtLastUsedMs !== entry.lastUsedAtMs &&
-    now - entry.lastUsedAtMs > IDLE_STOP_MS
+    now - entry.lastUsedAtMs > IDLE_STOP_MS &&
+    (entry.idleStoppedAtLastUsedMs !== entry.lastUsedAtMs || Boolean(pendingDockerIdleStop(entry)))
   );
 }
 
@@ -51,6 +60,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   assertCurrent?: () => void;
   entries: TEntry[];
   startAfter?: string;
+  canStopIdle?: (entry: TEntry) => boolean;
   remove: (
     entry: TEntry,
     prune: SandboxRegistryPrune,
@@ -83,7 +93,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     };
     const retire = shouldPruneSandboxRegistryEntry(entry, prune)
       ? params.remove
-      : shouldStopIdleContainer(entry, now)
+      : shouldStopIdleContainer(entry, now) && (params.canStopIdle?.(entry) ?? true)
         ? params.stopIdle
         : undefined;
     if (!retire) {
@@ -159,7 +169,12 @@ async function pruneSandboxContainers(
               : dockerSandboxBackendManager;
           idleStops++;
           cursor.afterContainerName = current.containerName;
-          await manager.stopRuntime(current, assertStopCurrent, guard.prepareHost);
+          const pending = pendingDockerIdleStop(current);
+          await manager.stopRuntime(current, assertStopCurrent, guard.prepareHost, pending);
+          if (pending) {
+            clearDockerIdleStop(current);
+            return;
+          }
           await updateRegistry(
             { ...current, idleStoppedAtLastUsedMs: current.lastUsedAtMs },
             {
@@ -199,6 +214,7 @@ async function pruneSandboxContainers(
             agentId: resolveSandboxAgentId(current.sessionKey),
           });
           assertRemovalCurrent();
+          clearDockerIdleStop(current);
         },
         {
           reserveRuntime: usesSandboxRuntimeReservations(entry.backendId ?? "docker"),
@@ -234,6 +250,94 @@ async function pruneSandboxBrowsers(
     config,
     assertCurrent,
     entries: (await readBrowserRegistry()).entries,
+    canStopIdle: (entry) => Boolean(pendingDockerIdleStop(entry)),
+    stopIdle: (entry, prune, assertPruneCurrent) =>
+      withSandboxRegistryEntryLock({ ...entry, backendId: "docker" }, async () => {
+        const { containerName } = entry;
+        const pending = pendingDockerIdleStop(entry);
+        if (!pending || hasActiveContainerUsage(entry)) {
+          return;
+        }
+        const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
+        if (await hasSandboxPersistentExecCustody({ containerName })) {
+          return;
+        }
+        const current = (await readBrowserRegistry()).entries.find(
+          (candidate) => candidate.containerName === containerName,
+        );
+        if (
+          !current ||
+          current.lastUsedAtMs !== entry.lastUsedAtMs ||
+          !shouldStopIdleContainer(current, prune.now)
+        ) {
+          return;
+        }
+        const signal = AbortSignal.timeout(
+          resolveTimeoutMs("sandbox.browser-idle-stop", 30_000, config),
+        );
+        const assertStopCurrent = () => {
+          signal.throwIfAborted();
+          assertCurrent?.();
+          assertPruneCurrent();
+          assertSandboxRegistryRetirementCurrent("browser", entry);
+          if (hasActiveContainerUsage(entry) || pendingDockerIdleStop(current) !== pending) {
+            throw new Error("Sandbox browser is no longer idle");
+          }
+        };
+        assertStopCurrent();
+        const state = await containerState(DOCKER_SANDBOX_ENGINE, containerName, {
+          strict: true,
+          includePaused: true,
+          signal,
+        });
+        if (
+          !state.exists ||
+          !state.running ||
+          state.paused ||
+          state.id !== pending.id ||
+          state.startedAt !== pending.startedAt
+        ) {
+          return;
+        }
+        await guard?.prepareHost?.();
+        assertStopCurrent();
+        const options = {
+          signal,
+          assertCurrent: assertStopCurrent,
+          prepareCurrent: guard?.prepareHost,
+        };
+        const { stdout } = await execContainer(
+          DOCKER_SANDBOX_ENGINE,
+          [
+            "exec",
+            state.id,
+            "/bin/sh",
+            "-ec",
+            'cdp=$(printf "%04X" "${OPENCLAW_BROWSER_CDP_PORT:?}"); ' +
+              "viewer=; " +
+              'if [ "$OPENCLAW_BROWSER_ENABLE_NOVNC" = 1 ] && [ "$OPENCLAW_BROWSER_HEADLESS" != 1 ]; then ' +
+              'viewer=$(printf "%04X" "${OPENCLAW_BROWSER_NOVNC_PORT:?}"); fi; ' +
+              "for table in /proc/net/tcp /proc/net/tcp6; do " +
+              'if [ "$table" = /proc/net/tcp6 ] && [ ! -e "$table" ]; then continue; fi; ' +
+              "while read -r slot addr peer state rest; do " +
+              'case "$state:${addr##*:}" in "01:$cdp"|"01:$viewer") exit 0;; esac; ' +
+              'done < "$table"; done; echo idle',
+          ],
+          options,
+        );
+        assertStopCurrent();
+        if (stdout.trim() !== "idle") {
+          return;
+        }
+        await racePromiseWithAbortSignal(
+          () => stopCachedBrowserBridgesForContainer(containerName, assertStopCurrent),
+          signal,
+        );
+        assertStopCurrent();
+        await execContainer(DOCKER_SANDBOX_ENGINE, ["stop", state.id], options);
+        assertStopCurrent();
+        clearDockerIdleStop(current);
+      }),
     remove: async (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
@@ -277,6 +381,7 @@ async function pruneSandboxBrowsers(
         assertRemovalCurrent();
         phases.mark("attempt.setup.sandbox.prune.browser_registry_remove");
         await removeSandboxRegistryGeneration("browser", current, assertRemovalCurrent, {}, guard);
+        clearDockerIdleStop(current);
         assertRemovalCurrent();
       });
     },

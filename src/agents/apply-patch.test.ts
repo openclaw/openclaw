@@ -11,6 +11,7 @@ import { isHostRootEscapeError } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import { createSandboxFsBridgeFromResolver } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
+import { verifyGatewayShellFile } from "./workspace-write-scope.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function makeDir(workspace = false) {
@@ -35,6 +36,32 @@ function buildUpdatePatch(target: string, hunk: string, moveTo?: string): string
   const move = moveTo === undefined ? "" : `*** Move to: ${moveTo}\n`;
   return `*** Begin Patch\n*** Update File: ${target}\n${move}@@\n${hunk}\n*** End Patch`;
 }
+
+it.skipIf(process.platform === "win32")(
+  "preserves an executable installed in place of a text file before patch publication",
+  async () => {
+    const dir = makeDir();
+    const { file } = await makeFile("before\n", "target", dir);
+    const other = path.join(dir, "next");
+    await fs.writeFile(other, "keep\n", { mode: 0o700 });
+    let changed = false;
+    await expect(
+      applyPatch(buildUpdatePatch("target", "-before\n+after"), {
+        cwd: dir,
+        workspaceOnly: true,
+        prepareHostFileMutation: async () => ({
+          assertCurrent() {
+            if (!changed) {
+              syncFs.renameSync(other, file);
+              changed = true;
+            }
+          },
+        }),
+      }),
+    ).rejects.toThrow(/destination changed to an executable/i);
+    expect(await fs.readFile(file, "utf8")).toBe("keep\n");
+  },
+);
 
 it("fences apply_patch after a file read when permissions change", async () => {
   const { dir, file: target } = await makeFile("original\n", "permission.txt");
@@ -254,6 +281,41 @@ describe("applyPatch", () => {
     expect(memory.files.has("/sandbox/source.txt")).toBe(false);
     expect(result.details.summary.modified).toEqual(["dest.txt"]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "tracks only the executable published by a restricted move after its directory moves",
+    async () => {
+      const { dir, file } = await makeFile("before\n", "source");
+      await fs.chmod(file, 0o700);
+      const move = () => buildUpdatePatch("source", "-before\n+after", "bin/sh");
+      await applyPatch(move(), { cwd: dir, workspaceOnly: true });
+      await fs.rename(path.join(dir, "bin"), path.join(dir, "held"));
+      const changed = path.join(dir, "held", "sh");
+      await expect(verifyGatewayShellFile(changed)).rejects.toThrow(/restore/i);
+
+      await makeFile("before\n", "source", dir);
+      await fs.chmod(file, 0o700);
+      const target = path.join(dir, "bin", "sh");
+      await fs.mkdir(path.dirname(target));
+      let installed = false;
+      await expect(
+        applyPatch(move(), {
+          cwd: dir,
+          workspaceOnly: true,
+          prepareHostFileMutation: async () => ({
+            assertCurrent() {
+              if (!installed) {
+                syncFs.writeFileSync(target, "after\n", { flag: "wx", mode: 0o700 });
+                installed = true;
+              }
+            },
+          }),
+        }),
+      ).rejects.toThrow(/already exists/i);
+      expect(await fs.readFile(file, "utf8")).toBe("before\n");
+      await expect(verifyGatewayShellFile(target)).resolves.toBeDefined();
+    },
+  );
 
   it.runIf(process.platform !== "win32").each([false, true])(
     "keeps moved scripts executable and writable within destination defaults (workspaceOnly=%s)",
@@ -575,6 +637,36 @@ describe("applyPatch", () => {
 });
 
 describe("applyPatch through directory aliases", () => {
+  it("refuses an alias moved to a different workspace directory during write admission", async () => {
+    const cwd = makeDir();
+    const alias = path.join(cwd, "alias");
+    const first = path.join(cwd, "first");
+    const second = path.join(cwd, "second");
+    await fs.mkdir(first);
+    await fs.mkdir(second);
+    await makeFile("before\n", "note", first);
+    await makeFile("other\n", "note", second);
+    await fs.symlink(first, alias, "junction");
+    let moved = false;
+    await expect(
+      applyPatch(buildUpdatePatch("alias/note", "-before\n+after"), {
+        cwd,
+        workspaceOnly: true,
+        prepareHostFileMutation: async () => ({
+          assertCurrent() {
+            if (!moved) {
+              syncFs.unlinkSync(alias);
+              syncFs.symlinkSync(second, alias, "junction");
+              moved = true;
+            }
+          },
+        }),
+      }),
+    ).rejects.toThrow(/destination changed/i);
+    expect(await fs.readFile(path.join(first, "note"), "utf8")).toBe("before\n");
+    expect(await fs.readFile(path.join(alias, "note"), "utf8")).toBe("other\n");
+  });
+
   it.runIf(process.platform !== "win32").each([
     { name: "direct root", aliasedRoot: false, selfMove: false },
     { name: "canonical input under an aliased root", aliasedRoot: true, selfMove: false },

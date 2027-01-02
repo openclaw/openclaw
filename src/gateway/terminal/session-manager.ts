@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
 import {
+  assertGatewayShellPin,
+  resolveShellReceiver,
+  verifyGatewayShellFile,
+} from "../../agents/workspace-write-scope.js";
+import {
   ensureTerminalUploadCleanup,
   stageTerminalUpload,
   type TerminalUploadFile,
   type TerminalUploadResult,
 } from "../../infra/terminal-file-upload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { spawnTerminalPty } from "../../process/terminal-pty.js";
+import { spawnTerminalPty, type TerminalPtySpawnParams } from "../../process/terminal-pty.js";
 import {
   agentTerminalOwnerMatches,
   AgentTerminalSessionDrainTracker,
@@ -61,6 +66,26 @@ function gatewayLocalTerminalBlockReason(options: TerminalSessionManagerOptions)
     : undefined;
 }
 
+async function spawnLocalTerminal(params: TerminalPtySpawnParams) {
+  if (process.platform === "win32") {
+    return spawnTerminalPty(params);
+  }
+  const { file, stat } = await resolveShellReceiver(
+    params.file,
+    params.cwd ?? process.cwd(),
+    params.env ?? process.env,
+  );
+  return spawnTerminalPty(
+    { ...params, file },
+    {
+      prepareCurrent: async () => {
+        await verifyGatewayShellFile(file);
+      },
+      assertCurrent: () => assertGatewayShellPin(file, stat),
+    },
+  );
+}
+
 export class TerminalSessionManager {
   private readonly sessions = new Map<string, TerminalSession>();
   private readonly pendingOpens = new Map<TerminalPendingOpen, TerminalOwner>();
@@ -82,7 +107,7 @@ export class TerminalSessionManager {
   constructor(options: TerminalSessionManagerOptions) {
     this.emit = options.emit;
     this.getBufferedAmount = options.getBufferedAmount ?? (() => undefined);
-    this.spawn = options.spawn ?? spawnTerminalPty;
+    this.spawn = options.spawn ?? spawnLocalTerminal;
     this.gatewayLocalTerminalBlockReason = gatewayLocalTerminalBlockReason(options);
     this.withOpenAdmission = options.withOpenAdmission;
     this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;

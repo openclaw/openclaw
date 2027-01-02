@@ -38,10 +38,15 @@ export type SandboxRegistryOperations = {
 };
 export type SandboxRegistryWrite =
   | { operation: "update"; entry: SandboxRegistryEntry }
-  | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
+  | {
+      operation: "updateBrowser";
+      entry: SandboxBrowserRegistryEntry;
+      expected?: SandboxBrowserRegistryEntry | null;
+    }
   | { operation: "removeBrowser"; containerName: string }
   | {
       operation: "removeGeneration";
+      allowAbsent?: boolean;
       kind: "container" | "browser";
       entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry;
     }
@@ -234,6 +239,9 @@ export function writeSandboxRegistryInDatabase(
   if (write.operation === "removeGeneration") {
     const { kind, entry } = write;
     const row = readSandboxRegistryRowInDatabase(db, kind, entry.containerName);
+    if (!row && write.allowAbsent) {
+      return;
+    }
     const current = row && (kind === "browser" ? rowToBrowserEntry(row) : rowToContainerEntry(row));
     if (!current || !sameSandboxRegistryGeneration(current, entry)) {
       throw new Error("Sandbox runtime generation changed during retirement");
@@ -244,10 +252,19 @@ export function writeSandboxRegistryInDatabase(
   if (write.operation === "updateBrowser") {
     const { entry } = write;
     const row = readSandboxRegistryRowInDatabase(db, "browser", entry.containerName);
-    insertSandboxRegistryRowInDatabase(
-      db,
-      browserEntryToRow(entry, row ? rowToBrowserEntry(row) : null),
-    );
+    const current = row ? rowToBrowserEntry(row) : null;
+    const { expected } = write;
+    if (
+      expected !== undefined &&
+      (expected ? !current || !sameSandboxRegistryGeneration(current, expected) : row)
+    ) {
+      throw new Error("Sandbox browser generation changed during publication");
+    }
+    const next = resolveSandboxBrowserRegistryEntry(entry, current);
+    if (expected && current && entry.lastUsedAtMs === expected.lastUsedAtMs) {
+      next.lastUsedAtMs = current.lastUsedAtMs;
+    }
+    insertSandboxRegistryRowInDatabase(db, registryEntryToRow({ kind: "browser", next }));
     return;
   }
   if (write.operation === "removeBrowser") {
@@ -318,18 +335,18 @@ function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegi
   return registryEntryToRow({ kind: "container", next });
 }
 
-function browserEntryToRow(
+export function resolveSandboxBrowserRegistryEntry(
   entry: SandboxBrowserRegistryEntry,
   existing?: SandboxBrowserRegistryEntry | null,
-) {
-  const next: SandboxBrowserRegistryEntry = {
-    ...entry,
+): SandboxBrowserRegistryEntry {
+  const { configHash = existing?.configHash, ...values } = entry;
+  return {
+    ...values,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
     image: existing?.image ?? entry.image,
-    configHash: entry.configHash ?? existing?.configHash,
+    ...(configHash !== undefined && { configHash }),
     workspaceDir: entry.workspaceDir ?? existing?.workspaceDir,
   };
-  return registryEntryToRow({ kind: "browser", next });
 }
 
 function registryEntryToRow({

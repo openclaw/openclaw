@@ -1,3 +1,4 @@
+import path from "node:path";
 import { safeParseJson } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -15,11 +16,13 @@ import {
   validateTerminalResizeParams,
   validateTerminalUploadResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GatewayShellError, resolveShellReceiver } from "../../agents/workspace-write-scope.js";
 import { allowsProcessHomeSessionScan } from "../../config/paths.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import { NODE_TERMINAL_UPLOAD_COMMAND } from "../../infra/node-commands.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
+import { withLoginShellPathCheck } from "../../infra/shell-env.js";
 import type { TerminalUploadFile } from "../../infra/terminal-file-upload.js";
 import type { SessionCatalogTerminalPlan } from "../../plugins/session-catalog.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
@@ -241,9 +244,10 @@ async function openTerminalSessionWithSource(
   let stageUpload: ((file: TerminalUploadFile) => Promise<TerminalUploadResult>) | undefined;
   if (request.resolveCatalogPlan) {
     const resolveCatalogPlan = request.resolveCatalogPlan;
+    const resolve = () => resolveCatalogPlan(launch.plan.agentId);
     try {
       catalogPlan = await waitForTerminalOpenDeadline(
-        () => resolveCatalogPlan(launch.plan.agentId),
+        request.catalogNodeId ? resolve : () => withLoginShellPathCheck(resolve),
         deadline,
       );
     } catch (error) {
@@ -436,19 +440,28 @@ async function openTerminalSessionWithSource(
     invalidPlan("cwd is no longer available; recreate or choose the worktree and retry");
     return;
   }
+  const defaultEnv = buildTerminalEnv(process.env);
   const terminalEnv =
     catalogPlan?.kind === "local"
       ? mergeProcessEnv([
-          buildTerminalEnv(process.env),
+          defaultEnv,
           catalogPlan.env,
           catalogPlan.pathEnv ? { PATH: catalogPlan.pathEnv } : undefined,
         ])
-      : buildTerminalEnv(process.env);
+      : defaultEnv;
   const closeOpenedSession = (sessionId: string) =>
     agentOwner ? manager.closeAgent(agentOwner, sessionId) : manager.close(connId, sessionId);
   let openingTerminal: ReturnType<typeof manager.open> | undefined;
   let outcome: Awaited<ReturnType<typeof manager.open>>;
   try {
+    let shell = spawnPlan.shell;
+    if (catalogPlan?.kind === "local" && process.platform !== "win32" && !path.isAbsolute(shell)) {
+      const selected = await waitForTerminalOpenDeadline(
+        () => resolveShellReceiver(shell, refreshedLaunch.plan.cwd, terminalEnv, spawnPlan.cwd),
+        deadline,
+      );
+      shell = selected.file;
+    }
     outcome = await waitForTerminalOpenDeadline(() => {
       source?.assertCurrent();
       openingTerminal = manager.open({
@@ -456,7 +469,7 @@ async function openTerminalSessionWithSource(
         ...(agentOwner ? { viewerConnId: connId } : {}),
         agentId: spawnPlan.agentId,
         cwd: spawnPlan.cwd,
-        shell: spawnPlan.shell,
+        shell,
         ...(title ? { title } : {}),
         args: spawnPlan.args,
         cols: request.cols,
@@ -469,6 +482,10 @@ async function openTerminalSessionWithSource(
       return openingTerminal;
     }, deadline);
   } catch (error) {
+    if (error instanceof GatewayShellError) {
+      unavailable(error.message);
+      return;
+    }
     if (error instanceof TerminalOpenDeadlineError) {
       if (openingTerminal) {
         void openingTerminal.then(

@@ -1,6 +1,7 @@
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 
 export type SandboxRegistryEntry = {
+  dockerBindReceipts?: Record<string, string>;
   containerName: string;
   backendId?: string;
   backendTarget?: SandboxContainerEngineTarget;
@@ -22,6 +23,7 @@ export type SandboxRegistry = {
 };
 
 export type SandboxBrowserRegistryEntry = {
+  dockerBindReceipts?: Record<string, string>;
   workspaceDir?: string;
   containerName: string;
   sessionKey: string;

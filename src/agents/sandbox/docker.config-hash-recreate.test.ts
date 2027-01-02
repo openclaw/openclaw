@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { createSandboxContainerTestHarness } from "./docker.create.test-helpers.js";
@@ -134,16 +133,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     cfg.docker.network = "pasta:--map-gw";
     cfg.dangerous_network_mode = true;
     prepareCreation(true);
-    const created = await createPodman();
-    spawnState.mounts = JSON.stringify(
-      collectDockerFlagValues(created.args, "-v").map((bind) => {
-        const parsed = splitSandboxBindSpec(bind);
-        if (!parsed) {
-          throw new Error(`Invalid created bind: ${bind}`);
-        }
-        return mount(parsed.host, parsed.container, !parsed.options.split(",").includes("ro"));
-      }),
-    );
+    await createPodman();
     const published = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
     registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
     const originalHash = spawnState.labelHash;
@@ -210,10 +200,25 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(calls("create")).toHaveLength(1);
   });
 
-  it("serializes provisioning and inspects each admitted container once", async () => {
+  function expectVerifiedDockerStart() {
+    const id = allocatedContainer().containerId;
+    const ops = spawnState.calls.filter(({ args }) => args[0] === "inspect" || args[0] === "start");
+    const start = ops.findLastIndex(({ args }) => args[0] === "start");
+    const inspect = ["inspect", "-f", expect.stringContaining("{{json .State}}"), id];
+    expect(ops.slice(start - 1, start + 2)).toMatchObject([
+      { args: inspect, inspectedRunning: false },
+      { args: ["start", id] },
+      { args: inspect, inspectedRunning: true },
+    ]);
+  }
+
+  it("serializes provisioning and verifies the workspace around the single start", async () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
     prepareCreation(true);
 
+    registryMocks.updateRegistry.mockImplementationOnce(async (entry) => {
+      registryMocks.readRegistryEntry.mockResolvedValue(entry);
+    });
     const params = containerParams();
     const [first, second] = await Promise.all([ensure(params), ensure(params)]);
 
@@ -221,7 +226,8 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(second).toMatchObject(allocatedContainer());
     expect(calls("create")).toHaveLength(1);
     expect(calls("start")).toHaveLength(1);
-    expect(calls("inspect")).toHaveLength(2);
+    expect(calls("inspect")).toHaveLength(4);
+    expectVerifiedDockerStart();
     expect(calls("image")).toHaveLength(0);
     expect(calls("create")[0]?.args).toContain("--pull=never");
   });
@@ -250,8 +256,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         image: cfg.docker.image,
       });
       registryMocks.readRegistryEntry.mockResolvedValue(published);
+      const identityInspections = backendId === "docker" ? 2 : 0;
+      if (backendId === "docker") {
+        expectVerifiedDockerStart();
+      }
+      const coldInspections = calls("inspect").length;
       const second = await createSandboxBackend(params);
-      expect(calls("inspect")).toHaveLength(3);
+      expect(calls("inspect")).toHaveLength(3 + identityInspections);
+      expect(calls("inspect").length - coldInspections).toBe(1);
       expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
       expect(second.runtimeId).toBe(first.runtimeId);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(2);
@@ -265,6 +277,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       spawnState.inspectRunning = false;
       const resumed = await createSandboxBackend(params);
       expect(resumed.runtimeId).toBe(first.runtimeId);
+      if (backendId === "docker") {
+        expectVerifiedDockerStart();
+      }
       expect(calls("create")).toHaveLength(1);
       expect(calls("start")).toHaveLength(2);
       const resumedEntry = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
@@ -277,7 +292,10 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const replaced = await createSandboxBackend(params);
       expect(replaced.configLabel).toBe("fixture:replacement");
       expect(calls("create")).toHaveLength(2);
-      expect(calls("inspect")).toHaveLength(inspections + 2);
+      expect(calls("inspect")).toHaveLength(inspections + 2 + identityInspections);
+      if (backendId === "docker") {
+        expectVerifiedDockerStart();
+      }
 
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));
@@ -721,22 +739,102 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       "/tmp/podman-machine-default",
     ]);
   });
+
+  const workspaceNamespace = (source: string) =>
+    resolveDockerSourceNamespace.mockResolvedValue([
+      { type: "bind", source, destination: workspaceDir, writable: true },
+    ]);
+
+  const restartIdleWorkspace = async (withReceipt: boolean) => {
+    prepareCreation(true);
+    await ensure();
+    const saved = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    const idle = {
+      ...saved,
+      idleStoppedAtLastUsedMs: saved.lastUsedAtMs,
+      dockerBindReceipts: withReceipt ? saved.dockerBindReceipts : undefined,
+    };
+    registryMocks.readRegistryEntry.mockResolvedValue(idle);
+    registryMocks.updateRegistry.mockClear();
+    spawnState.calls.length = 0;
+    spawnState.startedAt = "2026-01-02T00:00:00Z";
+    return idle;
+  };
+
+  it("refuses a replacement without scheduling it for the previous container's idle stop", async () => {
+    const idle = await restartIdleWorkspace(true);
+    spawnState.containerId = "d".repeat(64);
+    const { pendingDockerIdleStop } = await import("./docker.js");
+    await expect(ensure()).rejects.toThrow(/Cannot verify/);
+    expect(pendingDockerIdleStop(idle)).toBeUndefined();
+    expectNoMutation();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { target: "workspace", withReceipt: true },
+    { target: "workspace", withReceipt: false },
+    { target: "settings", withReceipt: true },
+    { target: "settings", withReceipt: false },
+  ])(
+    "defers an external start after idle stop for /$target (prior receipt=$withReceipt)",
+    async ({ target, withReceipt }) => {
+      if (target === "settings") {
+        const file = path.join(workspaceDir, target);
+        fs.writeFileSync(file, "initial");
+        cfg = createSandboxConfig([], [file + ":/settings:rw"], "ro");
+      }
+      const idle = await restartIdleWorkspace(withReceipt);
+      const { pendingDockerIdleStop } = await import("./docker.js");
+      await expect(ensure()).rejects.toThrow(new RegExp("/" + target + ".*idle stop"));
+      expect(pendingDockerIdleStop(idle)).toMatchObject({
+        id: spawnState.containerId,
+        startedAt: spawnState.startedAt,
+      });
+      expectNoMutation();
+      expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+      spawnState.inspectRunning = false;
+      spawnState.startedAt = "2026-01-03T00:00:00Z";
+      await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+      expect(pendingDockerIdleStop(idle)).toBeUndefined();
+      const receipts = registryMocks.updateRegistry.mock.calls.at(-1)?.[0].dockerBindReceipts;
+      expect(Object.keys(receipts)).toHaveLength(1);
+      expect(receipts).not.toEqual(idle.dockerBindReceipts);
+    },
+  );
+
+  it("starts and reuses a writable Docker bind when Windows source casing changes", async () => {
+    workspaceNamespace("C:/Users/Example/project");
+    prepareCreation(true);
+    await ensure();
+
+    spawnState.inspectRunning = false;
+    spawnState.mounts = JSON.stringify([mount("C:/users/example/project", "/workspace")]);
+    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+    spawnState.mounts = JSON.stringify([mount("C:/Users/EXAMPLE/project", "/workspace")]);
+    const resumed = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    await expect(ensure()).rejects.toThrow(/Cannot verify/);
+    registryMocks.readRegistryEntry.mockResolvedValueOnce({
+      ...resumed,
+      dockerBindReceipts: "invalid",
+    });
+    await expect(ensure()).rejects.toThrow(/Cannot verify/);
+    registryMocks.readRegistryEntry.mockResolvedValue(resumed);
+    await expect(ensure()).resolves.toMatchObject(allocatedContainer());
+    expect(calls("create")).toHaveLength(1);
+    expect(calls("start")).toHaveLength(2);
+  });
+
   it.each(["Docker source change", "Podman tmpfs removal"])(
     "preserves hot %s and replaces it only after stopping",
     async (change) => {
       const podman = change === "Podman tmpfs removal";
       const source = podman ? workspaceDir : "/host/first";
-      const namespace = (mountSource: string) =>
-        vi
-          .mocked(resolveDockerSourceNamespace)
-          .mockResolvedValue([
-            { type: "bind", source: mountSource, destination: workspaceDir, writable: true },
-          ]);
       if (podman) {
         cfg.backend = "podman";
         cfg.docker.tmpfs = ["/workspace/cache:rw"];
       } else {
-        namespace(source);
+        workspaceNamespace(source);
       }
       const params = podman ? podmanParams() : containerParams();
       prepareCreation(true);
@@ -750,7 +848,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         cfg.docker.tmpfs = [];
       } else {
         recordContainer(cfg, { lastUsedAtMs: Date.now(), configHash: firstHash });
-        namespace("/host/second");
+        workspaceNamespace("/host/second");
       }
       spawnState.calls.length = 0;
       await expect(ensure(params)).rejects.toThrow(

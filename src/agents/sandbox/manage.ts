@@ -18,8 +18,6 @@ import {
 import {
   readBrowserRegistry,
   readRegistry,
-  removeBrowserRegistryEntry,
-  removeRegistryEntry,
   removeSandboxRegistryRuntime,
   removeSandboxRegistryGeneration,
   type SandboxBrowserRegistryEntry,
@@ -27,7 +25,10 @@ import {
 } from "./registry.js";
 import { resolveSandboxAgentId } from "./shared.js";
 
-type ListedRuntime<T> = T & { running: boolean | null; imageMatch: boolean | null };
+type ListedRuntime<T> = Omit<T, "dockerBindReceipts"> & {
+  running: boolean | null;
+  imageMatch: boolean | null;
+};
 export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
 export type SandboxBrowserInfo = ListedRuntime<SandboxBrowserRegistryEntry>;
 
@@ -80,8 +81,9 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
       }
       runtime = null;
     }
+    const { dockerBindReceipts: _receipts, ...listed } = entry;
     results.push({
-      ...entry,
+      ...listed,
       image: runtime?.actualConfigLabel ?? entry.image,
       running: runtime?.running ?? null,
       imageMatch: runtime?.configLabelMatch ?? null,
@@ -214,9 +216,7 @@ export async function removeSandboxContainer(
       },
       { reserveRuntime: usesSandboxRuntimeReservations(backendId) },
     );
-    return;
   }
-  await removeRegistryEntry(containerName);
 }
 
 export async function removeSandboxBrowserContainer(containerName: string): Promise<void> {
@@ -229,6 +229,6 @@ export async function removeSandboxBrowserContainer(containerName: string): Prom
       entry: toBrowserDockerRuntimeEntry(entry),
       config,
     });
+    await removeSandboxRegistryGeneration("browser", entry, undefined, { allowAbsent: true });
   }
-  await removeBrowserRegistryEntry(containerName);
 }

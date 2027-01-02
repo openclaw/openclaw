@@ -116,6 +116,11 @@ describe("exec approval followup", () => {
       [],
     ],
     [
+      "Exec not dispatched (gateway id=req-1, not-dispatched)\nCannot verify the Gateway shell.",
+      ["did not start", "no command output", "Do not retry automatically", "Gateway shell"],
+      ["connection", "already approved has completed"],
+    ],
+    [
       "Exec not dispatched (node=node-1 id=req-1, not-dispatched)\nNode command was not dispatched to node-1.",
       ["was not dispatched and did not run", "Retry only after resolving the connection failure"],
       ["already approved has completed", "Do not run the command again."],

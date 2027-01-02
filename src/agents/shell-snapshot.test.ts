@@ -11,7 +11,8 @@ import { resolveExecutablePath } from "../infra/executable-path.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
-import { getBashShellConfig, getShellConfig } from "./shell-utils.js";
+import { bindGatewayShell, getBashShellConfig, getShellConfig } from "./shell-utils.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 const isWin = process.platform === "win32";
 function resolveShellSnapshotDirForTest(env: NodeJS.ProcessEnv = process.env): string {
@@ -124,6 +125,102 @@ describe("exec shell snapshots", () => {
     vi.restoreAllMocks();
     envSnapshot.restore();
   });
+
+  it.skipIf(isWin)("keeps a pending capture on the shell that requested it", async () => {
+    const shell = path.join(makeDir(), "bash");
+    const install = () => {
+      fs.writeFileSync(shell + ".new", '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o700 });
+      fs.renameSync(shell + ".new", shell);
+    };
+    install();
+    const { cwd, home } = setup(shell);
+    setTestEnvValue("SHELL", shell);
+    setTestEnvValue("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
+    const env = { ...process.env };
+    const bind = () => bindGatewayShell(cwd, env);
+    const wrap = (shellBinding: Awaited<ReturnType<typeof bind>>) =>
+      maybeWrapCommandWithShellSnapshot({
+        command: "snapshot_version",
+        shell,
+        shellArgs: shellBinding.config.args,
+        cwd,
+        env,
+        shellBinding,
+      });
+    const old = await bind();
+    const resume = Promise.withResolvers<void>();
+    const pending = wrap({
+      ...old,
+      async assertCurrent() {
+        await resume.promise;
+        await old.assertCurrent();
+      },
+    });
+    install();
+    writeRc(home, "snapshot_version() { printf new; }");
+    const fresh = wrap(await bind());
+    resume.resolve();
+    const [, command] = await Promise.all([
+      expect(pending).rejects.toThrow(/shell changed/i),
+      fresh,
+    ]);
+    const result = spawnSync(shell, ["--noprofile", "--norc", "-c", command], {
+      cwd,
+      env,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("new");
+    writeRc(home, "snapshot_version() { printf later; }");
+    expect(await wrap(await bind())).toBe(command);
+  });
+
+  it.skipIf(isWin)(
+    "retries a refused validation immediately without discarding other snapshots",
+    async () => {
+      const shell = "/bin/bash";
+      const { home, cwd } = setup(shell);
+      writeRc(home, "alias oc_retry='printf recovered'");
+      const env = { ...process.env };
+      const wrap = (dir: string, assertCurrent: () => Promise<void>, assertPinned = () => {}) =>
+        maybeWrapCommandWithShellSnapshot({
+          shell,
+          shellArgs: ["--noprofile", "--norc", "-c"],
+          cwd: dir,
+          env,
+          command: "oc_retry",
+          shellBinding: { revision: "unchanged", assertCurrent, assertPinned },
+        });
+      const other = makeDir();
+      const valid = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const cached = await wrap(other, valid);
+      expect(cached).toContain("shell-snapshots/");
+      for (const stage of [1, 2]) {
+        let calls = 0;
+        await expect(
+          wrap(cwd, valid, () => {
+            if (++calls === stage) {
+              throw new GatewayShellError("shell changed");
+            }
+          }),
+        ).rejects.toThrow("shell changed");
+        expect(calls).toBe(stage);
+      }
+      const files = fs.readdirSync(resolveShellSnapshotDirForTest());
+      expect(files.some((entry) => entry.endsWith(".tmp"))).toBe(false);
+      valid.mockClear();
+      expect(await wrap(other, valid)).toBe(cached);
+      expect(valid).not.toHaveBeenCalled();
+      const recovered = await wrap(cwd, valid);
+      const result = spawnSync(shell, ["--noprofile", "--norc", "-c", recovered], {
+        cwd,
+        env,
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe("recovered");
+    },
+  );
 
   it("leaves commands unchanged for unsupported shells", async () => {
     const command = "echo unchanged";

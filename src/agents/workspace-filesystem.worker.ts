@@ -15,6 +15,7 @@ import {
   ensureStagedInputDirectory,
   stagedInputDirectory,
 } from "../media/staged-inputs.js";
+import { publishedShellObject, restrictedShellObjectKey } from "../state/restricted-shell-write.js";
 import { resolveUserPath } from "../utils.js";
 import { toRelativeSandboxPath, toRelativeWorkspacePath } from "./path-policy.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
@@ -155,6 +156,7 @@ export async function executeWorkspaceFilesystemOperation(
   grant: () => void,
   signal?: AbortSignal,
 ): Promise<WorkspaceFilesystemReply> {
+  let published: string | undefined;
   try {
     const { operation, filesystem } = command;
     if (operation.kind === "legacy-reset") {
@@ -225,6 +227,7 @@ export async function executeWorkspaceFilesystemOperation(
             operation.workspace,
             operation.filePath,
             operation.strictWorkspaceRoot,
+            effect.type === "write" ? absolutePath : undefined,
           );
           const toRelative =
             operation.boundary === "workspace" ? toRelativeWorkspacePath : toRelativeSandboxPath;
@@ -242,19 +245,38 @@ export async function executeWorkspaceFilesystemOperation(
         }
         switch (effect.type) {
           case "write":
-            await root.write(absolutePath, effect.content, {
-              mkdir: operation.boundary === "workspace" ? true : undefined,
-              mutationSymlinks: "follow-parents-within-root",
-              assertBeforeMutation,
-            });
+          case "create": {
+            const parent = path.dirname(absolutePath);
+            const before =
+              process.platform !== "win32" && (effect.type === "write" || effect.executableBits)
+                ? lstatSync(parent, { bigint: true, throwIfNoEntry: false })
+                : undefined;
+            if (effect.type === "create") {
+              await root.create(absolutePath, effect.content, {
+                mode:
+                  effect.executableBits === undefined ? undefined : 0o600 | effect.executableBits,
+                mutationSymlinks: "reject",
+                assertBeforeMutation,
+              });
+            } else {
+              await root.write(absolutePath, effect.content, {
+                mkdir: operation.boundary === "workspace" ? true : undefined,
+                mutationSymlinks: "reject",
+                assertBeforeMutation,
+              });
+            }
+            if (before) {
+              const object = publishedShellObject(absolutePath);
+              if (
+                object &&
+                restrictedShellObjectKey(before) ===
+                  restrictedShellObjectKey(lstatSync(parent, { bigint: true }))
+              ) {
+                published = object;
+              }
+            }
             break;
-          case "create":
-            await root.create(absolutePath, effect.content, {
-              mode: effect.executableBits === undefined ? undefined : 0o600 | effect.executableBits,
-              mutationSymlinks: "reject",
-              assertBeforeMutation,
-            });
-            break;
+          }
           case "remove":
             await root.remove(relative, { assertBeforeMutation });
             break;
@@ -490,10 +512,11 @@ export async function executeWorkspaceFilesystemOperation(
     for (const evidence of filesystem) {
       assertWorkspaceFilesystemEvidence(evidence);
     }
-    return { type: "workspace", created, stagedPath, filesystem };
+    return { type: "workspace", created, stagedPath, filesystem, published };
   } catch (error) {
     return {
       type: "workspace-failed",
+      published,
       error: encodeNativeWorkerFailure(error),
       ...(error instanceof FsSafeError ? { fsCode: error.code, details: error.details } : {}),
       ...(error instanceof WorkspaceAliasRepointedError

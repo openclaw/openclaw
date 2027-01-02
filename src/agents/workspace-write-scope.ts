@@ -7,6 +7,7 @@ import {
   resolvePathPrefix,
   resolvePathPrefixSync,
 } from "@openclaw/fs-safe/advanced";
+import { resolveExecutableFromPathEnvAsync } from "../infra/executable-path.js";
 import { readGitMetadataFile } from "../infra/git-root.js";
 import {
   hasNodeErrorCode,
@@ -14,6 +15,11 @@ import {
   isPathInside,
   isPathStrictlyInside,
 } from "../infra/path-guards.js";
+import {
+  matchRestrictedShellWrite,
+  readRestrictedShellWrites,
+  reconcileRestrictedShellWrites,
+} from "../state/restricted-shell-write.js";
 
 type WorkspaceReads<T> = Generator<() => Promise<void>, T>;
 
@@ -365,11 +371,15 @@ function* selectHostWorkspaceRoot(
   absolutePath: string,
   strictWorkspaceRoot: boolean,
   synchronous: boolean,
+  expectedWritePath?: string,
 ): WorkspaceReads<string> {
   const resolvedRoot = path.resolve(root);
   const target = path.resolve(absolutePath);
   const canonicalParent = yield* canonicalPath(path.dirname(target), synchronous);
   const canonicalTarget = path.join(canonicalParent, path.basename(target));
+  if (expectedWritePath && path.relative(expectedWritePath, canonicalTarget) !== "") {
+    throw new Error("Workspace write destination changed. Check the path and retry.");
+  }
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
   const repository = yield* findRepository(canonicalRoot, synchronous);
   const inConfiguredRoot = isPathInside(resolvedRoot, target);
@@ -406,8 +416,15 @@ export function resolveHostWorkspaceRoot(
   root: string,
   absolutePath: string,
   strictWorkspaceRoot = false,
+  expectedWritePath?: string,
 ): string {
-  const result = selectHostWorkspaceRoot(root, absolutePath, strictWorkspaceRoot, true).next();
+  const result = selectHostWorkspaceRoot(
+    root,
+    absolutePath,
+    strictWorkspaceRoot,
+    true,
+    expectedWritePath,
+  ).next();
   if (!result.done) {
     throw new Error("Synchronous workspace root selection yielded filesystem work");
   }
@@ -419,7 +436,10 @@ export async function resolveHostRootAsync(
   absolutePath: string,
   strictWorkspaceRoot = false,
 ): Promise<string> {
-  const reads = selectHostWorkspaceRoot(root, absolutePath, strictWorkspaceRoot, false);
+  return runWorkspaceReads(selectHostWorkspaceRoot(root, absolutePath, strictWorkspaceRoot, false));
+}
+
+async function runWorkspaceReads<T>(reads: WorkspaceReads<T>) {
   let step = reads.next();
   while (!step.done) {
     try {
@@ -431,4 +451,210 @@ export async function resolveHostRootAsync(
     step = reads.next();
   }
   return step.value;
+}
+
+type WorkspaceWriter = {
+  signal?: AbortSignal;
+  root: string;
+  strict?: boolean;
+  bridge?: object;
+  workspaceOnly: boolean;
+};
+
+const mountedWriters = new WeakMap<object, (realPath: string, workspaceOnly: boolean) => boolean>();
+const workspaceWriters = new Set<WeakRef<WorkspaceWriter>>();
+const operationWriters = new WeakMap<object, WorkspaceWriter>();
+const retiredWriters = new FinalizationRegistry<WeakRef<WorkspaceWriter>>((ref) => {
+  workspaceWriters.delete(ref);
+});
+
+export function bindMountedWriter(
+  bridge: object,
+  canReplace: (realPath: string, workspaceOnly: boolean) => boolean,
+) {
+  mountedWriters.set(bridge, canReplace);
+}
+
+export function forwardMountedWriter(bridge: object, owner: () => object) {
+  bindMountedWriter(
+    bridge,
+    (file, workspaceOnly) => mountedWriters.get(owner())?.(file, workspaceOnly) ?? false,
+  );
+}
+
+export function observeWorkspaceWriter(writer: WorkspaceWriter, operation: object) {
+  if (writer.signal?.aborted || process.platform === "win32") {
+    return;
+  }
+  operationWriters.set(operation, writer);
+  const ref = new WeakRef(writer);
+  workspaceWriters.add(ref);
+  retiredWriters.register(writer, ref);
+}
+
+function hasWorkspaceAccess(file: string, mode: number) {
+  try {
+    fs.accessSync(file, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class GatewayShellError extends Error {
+  static unverified() {
+    return new GatewayShellError(
+      "Cannot verify the Gateway shell. Check its path and executable permissions, then retry.",
+    );
+  }
+
+  static changed() {
+    return new GatewayShellError(
+      "The Gateway shell changed. Check the shell installation and retry.",
+    );
+  }
+}
+
+export function assertGatewayShellPin(file: string, stat: fs.BigIntStats) {
+  let current: fs.BigIntStats | undefined;
+  try {
+    current = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  } catch {
+    throw GatewayShellError.unverified();
+  }
+  if (
+    !current ||
+    current.dev !== stat.dev ||
+    current.ino !== stat.ino ||
+    current.ctimeNs !== stat.ctimeNs
+  ) {
+    throw GatewayShellError.changed();
+  }
+}
+
+function* checkWorkspaceWriters(
+  realPath: string,
+  stat: fs.BigIntStats,
+  synchronous: boolean,
+): WorkspaceReads<void> {
+  const denied =
+    "A file tool can replace the Gateway shell. Restrict its access and verify the shell before you retry.";
+  if (
+    !workspaceWriters.size ||
+    stat.nlink !== 1n ||
+    !hasWorkspaceAccess(path.dirname(realPath), fs.constants.W_OK | fs.constants.X_OK)
+  ) {
+    return;
+  }
+  for (const ref of workspaceWriters) {
+    const writer = ref.deref();
+    if (!writer || writer.signal?.aborted) {
+      workspaceWriters.delete(ref);
+      continue;
+    }
+    if (writer.bridge) {
+      if (mountedWriters.get(writer.bridge)?.(realPath, writer.workspaceOnly)) {
+        throw new GatewayShellError(denied);
+      }
+      continue;
+    }
+    let selected: string;
+    try {
+      const root = yield* realpath(writer.root, synchronous);
+      selected = yield* selectHostWorkspaceRoot(
+        root,
+        realPath,
+        writer.strict ?? false,
+        synchronous,
+      );
+    } catch {
+      continue;
+    }
+    if (isPathInside(selected, realPath) && hasWorkspaceAccess(realPath, fs.constants.R_OK)) {
+      throw new GatewayShellError(denied);
+    }
+  }
+}
+
+function checkGatewayShellFile(
+  file: string,
+  writes: Awaited<ReturnType<typeof readRestrictedShellWrites>> = [],
+) {
+  try {
+    const realPath = fs.realpathSync.native(file);
+    const stat = fs.statSync(realPath, { bigint: true });
+    if (!stat.isFile()) {
+      throw GatewayShellError.changed();
+    }
+    fs.accessSync(realPath, fs.constants.X_OK);
+    if (writes.length && matchRestrictedShellWrite(writes, realPath, stat)) {
+      throw new GatewayShellError(
+        "An agent may have changed the Gateway shell. Restrict its access and restore the shell from a trusted copy before you retry.",
+      );
+    }
+    return { realPath, stat };
+  } catch (error) {
+    if (error instanceof GatewayShellError) {
+      throw error;
+    }
+    throw GatewayShellError.unverified();
+  }
+}
+
+export function checkSynchronousLoginShell(
+  file: string,
+  writes: Awaited<ReturnType<typeof readRestrictedShellWrites>>,
+) {
+  const { realPath, stat } = checkGatewayShellFile(file, writes);
+  checkWorkspaceWriters(realPath, stat, true).next();
+}
+
+export async function resolveShellReceiver(
+  shell: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  requestedCwd = cwd,
+) {
+  const file = shell.includes("/")
+    ? path.isAbsolute(shell)
+      ? shell
+      : path.resolve(cwd) + "/" + shell
+    : await resolveExecutableFromPathEnvAsync(shell, env.PATH ?? "/usr/bin:/bin", env, {
+        cwd,
+        useCache: false,
+      });
+  if (!file) {
+    throw new GatewayShellError("Cannot find the Gateway shell. Check the shell path and retry.");
+  }
+  const receiver = { file, ...(await verifyGatewayShellFile(file)) };
+  if (requestedCwd !== cwd && !path.isAbsolute(shell)) {
+    const actual = await resolveShellReceiver(shell, requestedCwd, env);
+    if (actual.realPath !== receiver.realPath) {
+      throw new GatewayShellError(
+        "The relative Gateway shell depends on the command directory or PATH. Use an absolute shell path or the default working directory and retry.",
+      );
+    }
+  }
+  return receiver;
+}
+
+export async function verifyGatewayShellFile(file: string) {
+  let writes: Awaited<ReturnType<typeof readRestrictedShellWrites>>;
+  try {
+    writes = await readRestrictedShellWrites();
+    if (writes.some((write) => write.pending)) {
+      const { realPath } = checkGatewayShellFile(file);
+      writes = await reconcileRestrictedShellWrites(writes, realPath);
+    }
+  } catch (error) {
+    if (error instanceof GatewayShellError) {
+      throw error;
+    }
+    throw new GatewayShellError(
+      "Cannot verify file tool changes to the Gateway shell. Check Gateway storage and retry.",
+    );
+  }
+  const checked = checkGatewayShellFile(file, writes);
+  await runWorkspaceReads(checkWorkspaceWriters(checked.realPath, checked.stat, false));
+  return checked;
 }

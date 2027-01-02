@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -39,6 +39,7 @@ const dockerMocks = vi.hoisted(() => ({
 
 const registryMocks = vi.hoisted(() => ({
   readBrowserRegistry: vi.fn(),
+  removeSandboxRegistryGeneration: vi.fn(),
   updateBrowserRegistry: vi.fn(),
 }));
 
@@ -205,16 +206,27 @@ function envValue(key: string, entries = requireDockerCreateEnvEntries()) {
   ).slice(key.length + 1);
 }
 
+function browserState(running = true) {
+  return {
+    exists: true,
+    running,
+    id: "b".repeat(64),
+    startedAt: "2026-01-01T00:00:00Z",
+    mounts: [{ type: "bind", source: testWorkspaceDir, destination: "/workspace", writable: true }],
+  };
+}
+
 function reuseCreatedBrowser() {
   const entry = expectDefined(
     registryMocks.updateBrowserRegistry.mock.calls.at(-1)?.[0],
     "browser registry entry",
   );
-  dockerMocks.dockerContainerState.mockResolvedValue({ exists: true, running: true });
+  dockerMocks.dockerContainerState.mockResolvedValue(browserState());
   const token = envValue("OPENCLAW_BROWSER_CDP_AUTH_TOKEN");
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(entry.configHash);
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [entry] });
+  return entry;
 }
 
 const browserName = "openclaw-sbx-browser-session-test-0661d10a";
@@ -223,7 +235,7 @@ function seedExistingBrowser(
   token: string | null = null,
   cached = true,
 ) {
-  dockerMocks.dockerContainerState.mockResolvedValue({ exists: true, running: true });
+  dockerMocks.dockerContainerState.mockResolvedValue(browserState());
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(hash);
   const bridge = { scopeKey, containerName: browserName, bridge: { server: { listening: true } } };
@@ -234,13 +246,24 @@ function seedExistingBrowser(
 }
 
 function inspectWorkspace(tmpfs: Record<string, string> | null = null) {
-  namespaceMocks.execContainer.mockResolvedValue({
-    stdout: JSON.stringify({
-      Mounts: [{ Type: "bind", Source: testWorkspaceDir, Destination: "/workspace", RW: true }],
-      Tmpfs: tmpfs,
-    }),
-    stderr: "",
-    code: 0,
+  let started = false;
+  namespaceMocks.execContainer.mockImplementation(async (_engine, args, opts) => {
+    if (args[0] === "start") {
+      started = true;
+      return await dockerMocks.execDocker(args, opts);
+    }
+    const state = browserState(started);
+    started = false;
+    return {
+      stdout: JSON.stringify({
+        Id: state.id,
+        State: { Running: state.running, Paused: false, StartedAt: state.startedAt },
+        Mounts: [{ Type: "bind", Source: testWorkspaceDir, Destination: "/workspace", RW: true }],
+        Tmpfs: tmpfs,
+      }),
+      stderr: "",
+      code: 0,
+    };
   });
 }
 
@@ -289,7 +312,9 @@ beforeEach(() => {
     port === 9222 ? 49100 : port === 6080 ? 49101 : null,
   );
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [] });
-  registryMocks.updateBrowserRegistry.mockResolvedValue(undefined);
+  registryMocks.updateBrowserRegistry.mockImplementation(async (entry) => {
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [entry] });
+  });
   bridgeMocks.startBrowserBridgeServer.mockImplementation(async ({ resolved }) =>
     bridgeFixture(resolved),
   );
@@ -404,8 +429,8 @@ describe("sandbox browser lifecycle", () => {
     let cdpAuthToken: string | undefined;
     let configHash: string | undefined;
     dockerMocks.dockerContainerState.mockImplementation(async () => ({
+      ...browserState(created),
       exists: created,
-      running: created,
     }));
     dockerMocks.readDockerContainerEnvVar.mockImplementation(async (_containerName, key) =>
       key === "OPENCLAW_BROWSER_CDP_AUTH_TOKEN" ? (cdpAuthToken ?? null) : null,
@@ -441,6 +466,10 @@ describe("sandbox browser lifecycle", () => {
   it.each([false, true])("handles a pre-init browser epoch (hot=%s)", async (hot) => {
     const cfg = buildConfig(false);
     const oldHash = await computeTestBrowserHash({ cfg, createArgsEpoch: "pre-init" });
+    if (hot) {
+      await ensureTestSandboxBrowser({ cfg });
+      dockerMocks.execDocker.mockClear();
+    }
     seedExistingBrowser(oldHash, "existing-cdp-token", !hot);
     registryMocks.readBrowserRegistry.mockResolvedValue({
       entries: [
@@ -449,6 +478,7 @@ describe("sandbox browser lifecycle", () => {
           sessionKey: scopeKey,
           createdAtMs: 1,
           lastUsedAtMs: hot ? Date.now() : 0,
+          dockerBindReceipts: updateBrowserRegistry.mock.calls.at(-1)?.[0]?.dockerBindReceipts,
           image: cfg.browser.image,
           configHash: oldHash,
           cdpPort: 49100,
@@ -529,9 +559,9 @@ describe("sandbox browser lifecycle", () => {
       await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
         status === 200
           ? "probe completed before bridge creation"
-          : "hung container has been forcefully removed",
+          : "Check whether the sandbox browser is still running",
       );
-
+      expect(dockerArgs("rm")).toBeUndefined();
       expect(cancels).not.toHaveLength(0);
       cancels.forEach((cancel) => expect(cancel).toHaveBeenCalledOnce());
     },
@@ -556,6 +586,7 @@ describe("sandbox browser lifecycle", () => {
             port === 9222 ? cdpPort : port === 6080 ? 49101 : null,
         );
         bridgeMocks.startBrowserBridgeServer.mockImplementationOnce(async (params) => {
+          dockerContainerState.mockResolvedValue(browserState());
           probeAdmitted.resolve();
           await params.onEnsureAttachTarget?.({});
           throw new Error("expected CDP startup to time out before bridge creation");
@@ -568,7 +599,7 @@ describe("sandbox browser lifecycle", () => {
         let startupResult: Promise<unknown> | undefined;
         try {
           vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-          startupResult = ensureTestSandboxBrowser({ cfg })
+          startupResult = ensureTestSandboxBrowser({ cfg, ...custody(true, vi.fn()) })
             .then(
               () => new Error("Sandbox browser startup completed before the stalled request"),
               (error: unknown) => error,
@@ -592,8 +623,8 @@ describe("sandbox browser lifecycle", () => {
             `within ${cfg.browser.autoStartTimeoutMs}ms. The hung container has been forcefully removed.`,
           );
           expect(dockerMocks.execDocker).toHaveBeenCalledWith(
-            ["rm", "-f", "openclaw-sbx-browser-session-test-0661d10a"],
-            { allowFailure: true },
+            ["rm", "-f", browserState().id],
+            expect.objectContaining({ allowFailure: true }),
           );
           await withinTest(responseClosed.promise, signal);
         } catch (error) {
@@ -663,6 +694,109 @@ describe("sandbox browser lifecycle", () => {
     expect(BROWSER_BRIDGES.get("session:test")).toBe(bridge);
   });
 
+  it("rejects a replaced browser-only writable source before starting the browser", async () => {
+    const file = path.join(testWorkspaceDir, "runner");
+    writeFileSync(file, "initial");
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    cfg.browser.binds = [file + ":/tools/runner:rw"];
+    const inspect = vi.fn(() => {
+      renameSync(file, file + ".old");
+      writeFileSync(file, "replacement");
+      return {
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          Id: "a".repeat(64),
+          State: { Running: false, Paused: false },
+          Mounts: [{ Type: "bind", Source: file, Destination: "/tools/runner", RW: true }],
+        }),
+      };
+    });
+    namespaceMocks.execContainer.mockImplementationOnce(async () => inspect());
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/runner.*recreate/i);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(dockerCalls("start")).toHaveLength(0);
+    expect(bridgeMocks.startBrowserBridgeServer).not.toHaveBeenCalled();
+  });
+
+  it("defers a retained writable browser file to idle recovery without refreshing use", async () => {
+    const source = path.join(testWorkspaceDir, "settings");
+    writeFileSync(source, "saved");
+    const cfg = buildConfig(false);
+    cfg.browser.binds = [source + ":/settings:rw"];
+    const configHash = await computeTestBrowserHash({
+      cfg,
+      createArgsEpoch: SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
+    });
+    seedExistingBrowser(configHash, "existing-cdp-token");
+    const entry = {
+      containerName: browserName,
+      sessionKey: scopeKey,
+      createdAtMs: 1,
+      lastUsedAtMs: 2,
+      image: cfg.browser.image,
+      configHash,
+      cdpPort: 49100,
+    };
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [entry] });
+    const state = browserState();
+    state.mounts = [{ type: "bind", source, destination: "/settings", writable: true }];
+    dockerContainerState.mockResolvedValue(state);
+    const { pendingDockerIdleStop, clearDockerIdleStop } = await import("./docker.js");
+    try {
+      await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/settings.*idle stop/);
+      expect(pendingDockerIdleStop(entry)).toMatchObject({
+        id: state.id,
+        startedAt: state.startedAt,
+      });
+      expect(updateBrowserRegistry).not.toHaveBeenCalled();
+      expect(dockerCalls("stop")).toHaveLength(0);
+    } finally {
+      clearDockerIdleStop(entry);
+    }
+  });
+
+  it("reuses a verified browser after the first port lookup fails", async () => {
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    dockerMocks.readDockerPort.mockResolvedValueOnce(null);
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow("port mapping");
+    expect(startBrowserBridgeServer).not.toHaveBeenCalled();
+    const pending = reuseCreatedBrowser();
+    expect(pending.cdpPort).toBe(0);
+    expect(Object.keys(pending.dockerBindReceipts)).toHaveLength(1);
+    await expect(ensureTestSandboxBrowser({ cfg })).resolves.toMatchObject({
+      containerName: browserName,
+    });
+    expect(dockerCalls("create")).toHaveLength(1);
+    expect(dockerCalls("start")).toHaveLength(1);
+    expect(updateBrowserRegistry.mock.calls.at(-1)?.[3]).toEqual(pending);
+    expect(updateBrowserRegistry.mock.calls.at(-1)?.[0].cdpPort).toBe(49100);
+  });
+
+  it("tracks the latest refused browser start without refreshing its verified workspace", async () => {
+    const cfg = buildConfig(false);
+    cfg.workspaceAccess = "rw";
+    await ensureTestSandboxBrowser({ cfg });
+    const entry = reuseCreatedBrowser();
+    expect(Object.keys(entry.dockerBindReceipts)).toHaveLength(1);
+    updateBrowserRegistry.mockClear();
+    const { pendingDockerIdleStop, clearDockerIdleStop } = await import("./docker.js");
+    try {
+      for (const startedAt of ["2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"]) {
+        const state = { ...browserState(), startedAt };
+        dockerContainerState.mockResolvedValue(state);
+        await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/workspace.*idle stop/);
+        expect(pendingDockerIdleStop(entry)).toMatchObject({ id: state.id, startedAt });
+      }
+      expect(updateBrowserRegistry).not.toHaveBeenCalled();
+      expect(dockerCalls("stop")).toHaveLength(0);
+    } finally {
+      clearDockerIdleStop(entry);
+    }
+  });
+
   it("restarts a stopped browser only while its bind sources pass the creation check", async () => {
     const outside = tempDirs.make("openclaw-browser-outside-");
     const source = path.join(testWorkspaceDir, "cache");
@@ -670,22 +804,57 @@ describe("sandbox browser lifecycle", () => {
     const cfg = buildConfig(false);
     cfg.workspaceAccess = "rw";
     cfg.docker.binds = [`${source}:/cache:rw`];
+    const id = "a".repeat(64);
+    const startedAt = "2026-01-01T00:00:00Z";
+    const mounts = [{ type: "bind", source, destination: "/cache", writable: true }];
+    let running = false;
+    const starts: string[] = [];
+    namespaceMocks.execContainer.mockImplementation(async (_engine, args) => {
+      if (args[0] === "start") {
+        starts.push(args[1] ?? "");
+        running = true;
+      }
+      return {
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          Id: id,
+          State: { Running: running, Paused: false, StartedAt: startedAt },
+          Mounts: [{ Type: "bind", Source: source, Destination: "/cache", RW: true }],
+        }),
+      };
+    });
     await ensureTestSandboxBrowser({ cfg });
     reuseCreatedBrowser();
-    dockerContainerState.mockResolvedValue({ exists: true, running: false });
-    await ensureTestSandboxBrowser({ cfg });
-    expect(dockerCalls("start")).toHaveLength(2);
+    const previous = updateBrowserRegistry.mock.calls.at(-1)?.[0];
+    const observed = { exists: true, id, startedAt, mounts };
+    dockerContainerState.mockResolvedValue({ ...observed, running: true });
+    renameSync(source, source + ".held");
+    mkdirSync(source);
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
+      /cache.*idle stop.*verify or restore/i,
+    );
 
-    renameSync(source, `${source}.orig`);
+    running = false;
+    dockerContainerState.mockResolvedValue({ ...observed, running });
+    await ensureTestSandboxBrowser({ cfg });
+    expect(starts).toEqual([id, id]);
+    dockerContainerState.mockResolvedValue({ ...observed, running: true });
+    registryMocks.readBrowserRegistry.mockResolvedValueOnce({ entries: [previous] });
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/Cannot verify/);
+    await ensureTestSandboxBrowser({ cfg });
+    dockerContainerState.mockResolvedValue({ ...observed, running: false });
+    running = false;
+    renameSync(source, source + ".orig");
     symlinkSync(outside, source);
     await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(
       `Sandbox container "${browserName}" was not restarted.`,
     );
-    expect(dockerCalls("start")).toHaveLength(2);
+    expect(starts).toEqual([id, id]);
   });
 
   it("skips browser user binds that conflict with protected skill overlay container paths", async () => {
-    const workspaceDir = tempDirs.make("openclaw-browser-mounts-");
+    const workspaceDir = testWorkspaceDir;
     const customRoot = tempDirs.make("openclaw-browser-mounts-");
     mkdirSync(path.join(workspaceDir, "skills", "demo"), { recursive: true });
     const cfg = buildConfig(false);
@@ -752,10 +921,7 @@ describe("sandbox browser lifecycle", () => {
           if (phase === "CDP readiness") {
             await ensureTestSandboxBrowser({ assertCurrent });
           }
-          dockerContainerState.mockResolvedValue({
-            exists: true,
-            running: phase === "CDP readiness",
-          });
+          dockerContainerState.mockResolvedValue(browserState(phase === "CDP readiness"));
           vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
             await waitForRelease();
             return new Response("{}");
@@ -765,12 +931,11 @@ describe("sandbox browser lifecycle", () => {
           startBrowserBridgeServer.mockImplementationOnce(async ({ resolved }) => {
             if (phase === "startup") {
               await waitForRelease();
+            } else if (phase.startsWith("publication")) {
+              updateBrowserRegistry.mockImplementationOnce(waitForRelease);
             }
             return { ...bridgeFixture(resolved), server };
           });
-          if (phase.startsWith("publication")) {
-            updateBrowserRegistry.mockImplementationOnce(waitForRelease);
-          }
           preparation = ensureTestSandboxBrowser({ assertCurrent });
         }
         await awaitGateBeforeSettlement(
@@ -788,7 +953,9 @@ describe("sandbox browser lifecycle", () => {
         } else if (phase !== "CDP readiness") {
           expect(stopBrowserBridgeServer).toHaveBeenCalledExactlyOnceWith(server);
           expect(BROWSER_BRIDGES.size).toBe(0);
-          expect(updateBrowserRegistry).toHaveBeenCalledTimes(phase === "startup" ? 0 : 1);
+          expect(updateBrowserRegistry.mock.calls.map(([entry]) => entry.cdpPort)).toEqual(
+            phase === "startup" ? [0] : [0, 49100],
+          );
         }
         if (phase === "publication rejection") {
           expect(error).toBe(publicationError);
@@ -830,17 +997,72 @@ describe("sandbox browser lifecycle", () => {
       expect(owned).toBe(true);
       await Promise.resolve();
       current = !revoked;
-      return { exists: true, running: false };
+      return browserState(false);
     });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     if (revoked) {
       await expect(attach()).rejects.toThrow("browser owner revoked");
       expect(dockerCalls("start")).toHaveLength(starts);
     } else {
+      const entry = updateBrowserRegistry.mock.calls.at(-1)?.[0];
       await attach();
+      expect(dockerCalls("start")).toHaveLength(starts + 1);
+      expect(updateBrowserRegistry.mock.calls.at(-1)?.[3]).toEqual(entry);
+      registryMocks.readBrowserRegistry.mockResolvedValueOnce({
+        entries: [{ ...entry, dockerBindReceipts: {} }],
+      });
+      await expect(attach()).rejects.toThrow("Sandbox browser registration changed. Reconnect");
+      expect(dockerCalls("start")).toHaveLength(starts + 1);
     }
-    expect(entered).toHaveBeenCalledTimes(2);
+    expect(entered).toHaveBeenCalledTimes(revoked ? 2 : 3);
   });
+
+  it.each(["removed", "failed", "replaced"])(
+    "retires only a confirmed browser removal after a late CDP timeout (%s)",
+    async (outcome) => {
+      const cfg = buildConfig(false);
+      cfg.browser.autoStartTimeoutMs = 50;
+      const assertCurrent = vi.fn();
+      await ensureTestSandboxBrowser({ cfg, assertCurrent, ...custody(true, assertCurrent) });
+      const stopped = browserState(false);
+      dockerContainerState.mockResolvedValue(stopped);
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        if (outcome !== "removed") {
+          dockerContainerState.mockResolvedValue({ ...browserState(), id: "c".repeat(64) });
+          execDocker.mockResolvedValue({ code: 1, stdout: "", stderr: "no such container" });
+        }
+        if (outcome === "replaced") {
+          const entry = updateBrowserRegistry.mock.calls.at(-1)?.[0];
+          registryMocks.readBrowserRegistry.mockResolvedValue({
+            entries: [{ ...entry, dockerBindReceipts: {} }],
+          });
+        }
+        return new Response(null, { status: 503 });
+      });
+      await expect(attach()).rejects.toThrow(
+        outcome === "removed"
+          ? "hung container has been forcefully removed"
+          : "Check whether the sandbox browser is still running",
+      );
+      expect(dockerArgs("rm")).toEqual(
+        outcome === "replaced" ? undefined : ["rm", "-f", stopped.id],
+      );
+      const retire = registryMocks.removeSandboxRegistryGeneration;
+      if (outcome === "removed") {
+        const restarted = updateBrowserRegistry.mock.calls.at(-1)?.[0];
+        expect(Object.keys(restarted.dockerBindReceipts)).toHaveLength(1);
+        expect(retire).toHaveBeenCalledExactlyOnceWith(
+          "browser",
+          restarted,
+          assertCurrent,
+          { allowAbsent: true },
+          undefined,
+        );
+      } else {
+        expect(retire).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each([true, false])(
     "retains active bridges and retires finished turns (managed=%s)",
@@ -866,6 +1088,7 @@ describe("sandbox browser lifecycle", () => {
       firstCurrent = false;
       const nextConfig = buildConfig(false);
       nextConfig.browser.containerPrefix = "renamed-";
+      dockerContainerState.mockResolvedValueOnce({ exists: false, running: false });
       const nextBrowser = await ensureTestSandboxBrowser({
         ...custody(managed, () => {}),
         lifetime: third,

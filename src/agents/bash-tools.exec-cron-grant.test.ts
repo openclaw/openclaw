@@ -49,8 +49,10 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import * as cronGrant from "./bash-tools.exec-cron-grant.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
+import { bindHostExecShell, type GatewayShellBinding } from "./bash-tools.exec-host-spawn.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
+import * as githubLaunch from "./github-exec-launch.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
 const commitExecAuthorizationMock = vi.hoisted(() =>
@@ -296,8 +298,13 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron(command = grantCommand) {
+async function runCron(
+  command = grantCommand,
+  shellBinding?: GatewayShellBinding,
+  signal = controller.signal,
+) {
   const result = await processGatewayAllowlist({
+    shellBinding,
     env: process.env as Record<string, string>,
     pty: false,
     defaultTimeoutSec: 30,
@@ -313,7 +320,7 @@ async function runCron(command = grantCommand) {
     agentId: "main",
     runId: "cron-run-1",
     ask: "on-miss",
-    signal: controller.signal,
+    signal,
   });
   if (result.releaseSpawn) {
     releases.push(result.releaseSpawn);
@@ -574,6 +581,370 @@ it.each([
       expect(order).toEqual(["revoked", "launch"]);
     }
     expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+it
+  .skipIf(process.platform === "win32")
+  .each(["before consumption", "after consumption", "on PTY fallback", "to a symlink loop"])(
+  "preserves standing grant usage when the shell changes %s",
+  async (when) => {
+    await prepareCronRun();
+    const fallback = when === "on PTY fallback";
+    const loop = when === "to a symlink loop";
+    if (fallback) {
+      await expect(runNativeCron(await runCron())).resolves.toMatchObject({ status: "completed" });
+      fs.unlinkSync(path.join(workdir, "cron-native-effects.txt"));
+    }
+    const initial = await listCronStandingGrants();
+    const uses = fallback ? 1 : 0;
+    expect(initial).toMatchObject([
+      { useCount: uses, lastUsedAtMs: fallback ? expect.any(Number) : null },
+    ]);
+    const shell = path.join(workdir, "sh");
+    const install = () =>
+      fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { flag: "wx", mode: 0o700 });
+    install();
+    vi.stubEnv("SHELL", shell);
+    const supervisor = getProcessSupervisor();
+    const spawn = supervisor.spawn.bind(supervisor);
+    using launches = vi.spyOn(supervisor, "spawn");
+    if (fallback) {
+      launches.mockRejectedValueOnce(new Error("PTY unavailable"));
+    } else if (loop) {
+      launches.mockImplementationOnce((input) => {
+        fs.renameSync(shell, shell + ".old");
+        fs.symlinkSync(shell, shell);
+        return spawn(input);
+      });
+    }
+    const prepare = cronGrant.prepareCronStandingGrantConsumption;
+    const delayed = vi
+      .spyOn(cronGrant, "prepareCronStandingGrantConsumption")
+      .mockImplementationOnce(async (...args) => {
+        const prepared = await prepare(...args);
+        if (!prepared) {
+          return prepared;
+        }
+        return {
+          ...prepared,
+          async consume(...input: Parameters<typeof prepared.consume>) {
+            if (loop || (fallback && !launches.mock.calls.length)) {
+              return prepared.consume(...input);
+            }
+            const result =
+              when === "after consumption" ? await prepared.consume(...input) : undefined;
+            fs.renameSync(shell, shell + ".old");
+            install();
+            return result ?? prepared.consume(...input);
+          },
+        };
+      });
+    try {
+      const tool = createExecTool({
+        agentId: "main",
+        runId: "cron-run-1",
+        cwd: workdir,
+        host: "gateway",
+        security: "allowlist",
+        ask: "on-miss",
+        notifyOnExit: false,
+      });
+      const result = await tool.execute(
+        "late",
+        { command: grantCommand, awaitResults: true, pty: fallback },
+        controller.signal,
+      );
+      if (fallback) {
+        expect(launches.mock.calls.map(([input]) => input.mode)).toEqual(["pty"]);
+      }
+      expect(fs.existsSync(shell + ".old")).toBe(true);
+      expect(result.details.status).toBe("failed");
+      expect(await listCronStandingGrants()).toEqual(initial);
+      await expectNoNativeEffects(uses);
+      fs.renameSync(shell + ".old", shell);
+      const retry = await tool.execute(
+        "restored",
+        { command: grantCommand, awaitResults: true },
+        controller.signal,
+      );
+      expect(retry.details.status).toBe("completed");
+      expect(readNativeEffects()).toBe("cron-native-launch");
+      expect(await readGrantUseCounts()).toEqual([uses + 1]);
+    } finally {
+      delayed.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "restores the standing grant only for a shell refusal before durable submission",
+  async () => {
+    await prepareCronRun();
+    const shell = path.join(workdir, "sh");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { flag: "wx", mode: 0o700 });
+    vi.stubEnv("SHELL", shell);
+    const { initializeDurableProcesses, disposeDurableProcesses } =
+      await import("./bash-process-durable.js");
+    const { runDurableControlCommand } = await import("./bash-process-durable-supervisor.js");
+    const manager =
+      process.platform === "darwin"
+        ? (await import("./bash-process-launchd.js")).launchdDurableSupervisor
+        : (await import("./bash-process-systemd.js")).systemdDurableSupervisor;
+    using host = vi.spyOn(manager, "requireHost").mockResolvedValue(undefined);
+    using cleanup = vi.spyOn(manager, "cleanup").mockResolvedValue(true);
+    using read = vi.spyOn(manager, "read").mockResolvedValue({ state: "missing" });
+    using launches = vi.spyOn(manager, "launch").mockImplementation(async (input) => {
+      fs.renameSync(shell, shell + ".old");
+      await runDurableControlCommand(
+        [process.execPath, "-e", ""],
+        { assertCurrent: input.assertCurrent, initiateSpawn: input.initiateSpawn },
+        () => new Error("unknown submission"),
+      );
+      throw new Error("unexpected submission");
+    });
+    await initializeDurableProcesses();
+    try {
+      const tool = createExecTool({
+        agentId: "main",
+        sessionKey: "agent:main:cron:job-1",
+        runId: "cron-run-1",
+        cwd: workdir,
+        host: "gateway",
+        security: "allowlist",
+        ask: "on-miss",
+        notifyOnExit: false,
+      });
+      const execute = () =>
+        tool.execute("scheduled", { command: grantCommand, background: true }, controller.signal);
+      const before = await listCronStandingGrants();
+      const refused = await execute();
+      expect(launches).toHaveBeenCalledOnce();
+      expect(await listCronStandingGrants()).toEqual(before);
+      expect(refused.details).toMatchObject({
+        status: "failed",
+        aggregated: expect.stringMatching(/shell.*retry/i),
+      });
+      expect(cleanup).toHaveBeenCalledOnce();
+      fs.renameSync(shell + ".old", shell);
+      const { GatewayShellError } = await import("./workspace-write-scope.js");
+      launches.mockImplementationOnce(async ({ initiateSpawn }) => {
+        if (!initiateSpawn) {
+          throw new Error("Missing scheduled launch");
+        }
+        initiateSpawn(() => undefined);
+        throw GatewayShellError.changed();
+      });
+      const submitted = await execute();
+      if (submitted.details.status !== "running") {
+        throw new Error("expected an unconfirmed background process");
+      }
+      const { getSession, waitForExecSession } = await import("./bash-process-registry.js");
+      const pending = getSession(submitted.details.sessionId);
+      if (pending) {
+        await pending.durable?.observe();
+        await waitForExecSession(pending);
+      }
+      expect(await readGrantUseCounts()).toEqual([1]);
+      expect(read).toHaveBeenCalled();
+      expect(host).toHaveBeenCalledTimes(2);
+    } finally {
+      await disposeDurableProcesses();
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "cancels a queued use while the preceding shell is still being verified",
+  async () => {
+    vi.stubEnv("SHELL", "/bin/sh");
+    await prepareCronRun();
+    const shell = await bindHostExecShell({ command: grantCommand, workdir, env: {} });
+    const first = await runCron(grantCommand, shell);
+    const cancel = new AbortController();
+    const queued = await runCron(grantCommand, shell, cancel.signal);
+    const next = await runCron(grantCommand, shell);
+    await expect(first.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+    const verification = createDeferredCore<boolean>();
+    const settlement = first.initiateSpawn?.(() => first.settleShell?.(verification.promise));
+    const cancelled = vi.fn();
+    const admitted = vi.fn();
+    const pending = queued.revalidateBeforeExecution?.();
+    const following = next.revalidateBeforeExecution?.();
+    void pending?.then(cancelled);
+    void following?.then(admitted);
+    try {
+      await expectNoNativeEffects(1);
+      cancel.abort();
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
+      expect((await pending)?.details.status).toBe("failed");
+      expect(admitted).not.toHaveBeenCalled();
+      await expectNoNativeEffects(1);
+    } finally {
+      verification.resolve(true);
+      await settlement;
+    }
+    await expect(following).resolves.toBeUndefined();
+    await expectNoNativeEffects(1);
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["setup", "delivery"])(
+  "releases the scheduled grant before command exit on watch %s failure",
+  async (failure) => {
+    vi.stubEnv("OPENCLAW_SERVICE_MARKER", "test");
+    vi.stubEnv("SHELL", "/bin/sh");
+    const command = "echo running > started; until test -e release; do sleep 0.1; done";
+    await prepareCronRun(true, null, undefined, command);
+    const request = {
+      command,
+      env: { HOME: workdir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      workdir,
+    };
+    const shellBinding = await bindHostExecShell(request);
+    const first = await runCron(command, shellBinding);
+    const next = await runCron(command, shellBinding);
+    expectApproved(first);
+    expectApproved(next);
+    const watch = fs.watch.bind(fs);
+    using unavailable = vi.spyOn(fs, "watch");
+    unavailable.mockImplementationOnce((dir) => {
+      if (failure === "setup") {
+        throw new Error("watch unavailable");
+      }
+      const watcher = watch(dir);
+      queueMicrotask(() => watcher.emit("error", new Error("watch failed")));
+      return watcher;
+    });
+    const execution = await runExecFixture({
+      ...request,
+      shellBinding,
+      timeoutSec: 15,
+      beforeSpawn: first.revalidateBeforeExecution,
+      assertCurrent: first.assertCurrent,
+      releaseSpawn: first.releaseSpawn,
+      settleShell: first.settleShell,
+      initiateSpawn: first.initiateSpawn,
+    });
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(path.join(workdir, "started"))).toBe(true), {
+        timeout: 5000,
+      });
+      const settled = vi.fn();
+      void next.revalidateBeforeExecution?.().then(settled);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(undefined));
+      expect(await readGrantUseCounts()).toEqual([2]);
+      await next.settleShell?.(true);
+      expect(await readGrantUseCounts()).toEqual([1]);
+    } finally {
+      fs.writeFileSync(path.join(workdir, "release"), "");
+      expect((await execution.promise).exitCode).toBe(0);
+    }
+    expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["service", "GitHub", "GitHub PTY"])(
+  "counts a scheduled %s command only when the final shell is accepted",
+  async (mode) => {
+    const shell = path.join(workdir, "sh");
+    const profile = mode === "service" ? undefined : path.join(workdir, "profile");
+    if (profile) {
+      fs.mkdirSync(profile, { mode: 0o700 });
+      fs.writeFileSync(path.join(profile, "hosts.yml"), "github.com:\n  oauth_token: synthetic\n", {
+        mode: 0o600,
+      });
+    } else {
+      vi.stubEnv("OPENCLAW_SERVICE_MARKER", "test");
+    }
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o700 });
+    vi.stubEnv("SHELL", shell);
+    const command =
+      (profile ? 'test "$GH_TOKEN" = synthetic && ' : "") +
+      'echo ran >> effects; echo "The Gateway shell changed" >&2; exit 1';
+    await prepareCronRun(true, null, undefined, command);
+    const request = {
+      command,
+      env: { HOME: workdir, PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      workdir,
+      githubProfileDir: profile,
+      usePty: mode === "GitHub PTY",
+    };
+    const run = async (change: "metadata" | "replace" | "retry") => {
+      const shellBinding = await bindHostExecShell(request);
+      const approval = await runCron(command, shellBinding);
+      const initiate = approval.initiateSpawn;
+      if (!initiate) {
+        throw new Error("Missing scheduled launch");
+      }
+      const execution = await runExecFixture({
+        ...request,
+        shellBinding,
+        timeoutSec: 15,
+        beforeSpawn: async () => {
+          if (change === "metadata") {
+            fs.chmodSync(shell, 0o750);
+          }
+          return approval.revalidateBeforeExecution?.();
+        },
+        assertCurrent: approval.assertCurrent,
+        releaseSpawn: approval.releaseSpawn,
+        settleShell: approval.settleShell,
+        initiateSpawn: (launch, settlement) =>
+          initiate(() => {
+            if (change !== "replace") {
+              return launch();
+            }
+            const replaceShell = () => {
+              fs.renameSync(shell, shell + ".old");
+              fs.writeFileSync(shell, "#!/bin/sh\necho changed >> effects\n", { mode: 0o700 });
+            };
+            if (!profile) {
+              expect(settlement).toBeDefined();
+              replaceShell();
+              return launch();
+            }
+            const started = launch();
+            replaceShell();
+            return started;
+          }, settlement),
+      });
+      return await execution.promise;
+    };
+    const effects = path.join(workdir, "effects");
+    expect((await run("metadata")).exitCode).toBe(1);
+    expect(fs.readFileSync(effects, "utf8").trim()).toBe("ran");
+    const initial = await listCronStandingGrants();
+    expect(initial).toMatchObject([{ useCount: 1, lastUsedAtMs: expect.any(Number) }]);
+    fs.unlinkSync(effects);
+    if (mode === "GitHub") {
+      const build = githubLaunch.buildGitHubExecLaunchArgv;
+      using verifier = vi.spyOn(githubLaunch, "buildGitHubExecLaunchArgv");
+      verifier.mockImplementation((...args) => {
+        const runtime = process.execPath;
+        try {
+          process.execPath = path.join(workdir, "unavailable");
+          return build(...args);
+        } finally {
+          process.execPath = runtime;
+        }
+      });
+      const unavailable = await run("retry");
+      expect(unavailable.exitCode).toBe(1);
+      expect(unavailable.aggregated).toContain("Gateway shell changed or could not be verified");
+      expect(fs.existsSync(effects)).toBe(false);
+      expect(await listCronStandingGrants()).toEqual(initial);
+    }
+    const refused = await run("replace");
+    expect(refused.exitCode).toBe(1);
+    expect(refused.aggregated).toContain("Gateway shell changed or could not be verified");
+    expect(fs.existsSync(effects)).toBe(false);
+    expect(await listCronStandingGrants()).toEqual(initial);
+    fs.renameSync(shell + ".old", shell);
+    expect((await run("retry")).exitCode).toBe(1);
+    expect(fs.readFileSync(effects, "utf8").trim()).toBe("ran");
+    expect(await readGrantUseCounts()).toEqual([2]);
   },
 );
 

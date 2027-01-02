@@ -100,6 +100,24 @@ describe("async login-shell PATH preparation", () => {
     expect(probe.sync).not.toHaveBeenCalled();
   }
 
+  it("rejects a changed login shell before starting a shared probe and allows a fresh retry", async () => {
+    const probe = await holdProbe();
+    const options = { env: { SHELL: "relative-shell" } };
+    const prepareShell = vi.fn(async () => () => {
+      throw new Error("changed shell");
+    });
+    const pending = api.prepareShellPathFromLoginShell({ ...options, prepareShell });
+    expect(api.prepareShellPathFromLoginShell({ ...options, prepareShell })).toBe(pending);
+    await expect(pending).rejects.toThrow("changed shell");
+    expect(prepareShell).toHaveBeenCalledOnce();
+    expect(probe.exec).not.toHaveBeenCalled();
+    expect(probe.sync).not.toHaveBeenCalled();
+    const retry = api.prepareShellPathFromLoginShell(options);
+    expect(probe.exec).toHaveBeenCalledOnce();
+    probe.finish(null);
+    await expect(retry).resolves.toBe("/shell/bin");
+  });
+
   it("shares an in-flight probe and makes later synchronous resolution immediate", async () => {
     const probe = await holdProbe();
     const options = {
@@ -430,7 +448,10 @@ describe("shell env fallback", () => {
       const trustedShell =
         hostPlatform === "win32"
           ? "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-          : "/usr/bin/zsh-trusted";
+          : path.join(tempDirs.make("openclaw-login-"), "zsh-trusted");
+      if (hostPlatform !== "win32") {
+        fs.writeFileSync(trustedShell, "", { mode: 0o700 });
+      }
       const requested =
         kind === "relative"
           ? "zsh"
@@ -538,6 +559,47 @@ describe("shell env fallback", () => {
       } finally {
         probe.mockRestore();
       }
+    },
+  );
+
+  it("checks the selected login shell before a cold PATH probe and leaves a refusal uncached", () => {
+    const shell = "/bin/bash";
+    const env = { SHELL: shell };
+    const assertShell = vi.fn<(file: string) => void>().mockImplementationOnce(() => {
+      throw new Error("unavailable shell");
+    });
+    syncExec.mockImplementation(() => framedShellEnv("PATH=/usr/bin\0"));
+    withEtcShells([shell], () => {
+      const probe = () => api.getShellPathFromLoginShell({ env, assertShell });
+      expect(() =>
+        api.resolveExecutableFromUserShellPath("sh", { env, strategy: "prefer", assertShell }),
+      ).toThrow("unavailable shell");
+
+      expect(syncExec).not.toHaveBeenCalled();
+      expect(probe()).toBe("/usr/bin");
+      expect(probe()).toBe("/usr/bin");
+    });
+    expect(assertShell.mock.calls).toEqual([[shell], [shell]]);
+    expect(syncExec).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves direct matches and lets callers try other sources after a refused login probe",
+    async () => {
+      const { GatewayShellError } = await import("../agents/workspace-write-scope.js");
+      const env = { SHELL: "/bin/bash", PATH: "/bin" };
+      const assertShell = vi.fn(() => {
+        throw GatewayShellError.changed();
+      });
+      const resolve = (executable: string, strategy: "prefer" | "fallback") =>
+        api.resolveExecutableFromUserShellPath(executable, { env, strategy, assertShell });
+      expect(resolve("sh", "prefer")).toEqual({ executable: "/bin/sh" });
+      expect(resolve("missing-executable", "prefer")).toBeUndefined();
+      expect(resolve("missing-executable", "fallback")).toBeUndefined();
+      expect(api.getShellPathFromLoginShell({ env, assertShell }, "optional")).toBeNull();
+      expect(() => api.getShellPathFromLoginShell({ env, assertShell })).toThrow(GatewayShellError);
+      expect(assertShell).toHaveBeenCalledTimes(5);
+      expect(syncExec).not.toHaveBeenCalled();
     },
   );
 

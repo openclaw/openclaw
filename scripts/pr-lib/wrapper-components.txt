@@ -427,6 +427,7 @@ src/agents/workspace-filesystem.ts
 src/agents/workspace-git.ts
 src/agents/workspace-state-guard.ts
 src/agents/workspace-state-identity.ts
+src/agents/workspace-write-scope.ts
 src/agents/worktrees/allocation.ts
 src/agents/worktrees/branches.runtime.ts
 src/agents/worktrees/capacity-contract.ts
@@ -2570,6 +2571,7 @@ src/state/openclaw-state-lease-worker.ts
 src/state/openclaw-state-lease.ts
 src/state/openclaw-state-maintenance-context.ts
 src/state/openclaw-state-ownership.ts
+src/state/restricted-shell-write.ts
 src/state/schema-migration-backup-scope.ts
 src/state/schema-migration-backup-tables.ts
 src/state/schema-migration-integrity-tables.ts

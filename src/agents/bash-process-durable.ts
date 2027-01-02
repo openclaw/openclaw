@@ -546,10 +546,11 @@ function durableProcessTitle(session: ProcessSession): string {
 export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
-  notification: {
+  options: {
     notifyOnExit?: boolean;
     notifyOnExitEmptySuccess?: boolean;
     operatorSource?: ProcessSession["operatorSource"];
+    isShellRefusal?: (error: unknown) => boolean;
   } = {},
   spillOwner?: SpillOwner,
 ): Promise<ManagedRun> {
@@ -578,14 +579,13 @@ export async function startDurableExecProcess(
     startedByTaskRunId: session.startedByTaskRunId,
     cleanupMs: session.cleanupMs,
     maxOutputChars: session.maxOutputChars,
-    notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
-    notifyOnExitEmptySuccess:
-      notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
+    notifyOnExit: options.notifyOnExit ?? session.notifyOnExit,
+    notifyOnExitEmptySuccess: options.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
     replyOnExit: session.replyOnExit,
     execDelivery: session.execDelivery,
     ...source,
     // A record without this field is from a version that didn't always save who asked.
-    operatorSource: notification.operatorSource ??
+    operatorSource: options.operatorSource ??
       source.operatorSource ?? {
         kind: "unavailable",
         reason: "no-source",
@@ -614,7 +614,11 @@ export async function startDurableExecProcess(
       assertCurrent,
       initiateSpawn: input.initiateSpawn,
     });
-  } catch {
+  } catch (error) {
+    if (options.isShellRefusal?.(error)) {
+      await removeDurableRecord(record, persistence).catch(warn);
+      throw error;
+    }
     appendOutput(
       session,
       "stderr",

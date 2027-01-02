@@ -13,6 +13,8 @@ import {
   GATEWAY_STARTUP_RETRY_AFTER_MS,
   gatewayStartupUnavailableDetails,
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { GatewayShellError } from "../../agents/workspace-write-scope.js";
+import { getShellPathFromLoginShell } from "../../infra/shell-env.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
@@ -82,6 +84,7 @@ describe("session catalog Gateway methods", () => {
 
   it("prepares the login-shell PATH before synchronous catalog availability checks", () =>
     withMockedPlatform("linux", async () => {
+      const started = createDeferredCore();
       let finishProbe: (() => void) | undefined;
       type ShellProcess = childProcess.ChildProcessByStdio<null, PassThrough, PassThrough>;
       type ShellSpawnOptions = childProcess.SpawnOptionsWithStdioTuple<"ignore", "pipe", "pipe">;
@@ -107,6 +110,7 @@ describe("session catalog Gateway methods", () => {
           child.stdout?.emit("data", Buffer.from("\0PATH=/catalog/bin\0"));
           child.emit("close", 0, null);
         };
+        started.resolve();
         return child;
       });
       const syncExec = vi.fn<typeof childProcess.execFileSync>(() => {
@@ -122,8 +126,13 @@ describe("session catalog Gateway methods", () => {
         "../../infra/shell-env.js",
       );
       const options = { env: process.env };
-      hoisted.prepareShellPathFromLoginShell.mockImplementation(() =>
-        shell.prepareShellPathFromLoginShell(options),
+      hoisted.prepareShellPathFromLoginShell.mockImplementation(
+        (params?: Parameters<typeof shell.prepareShellPathFromLoginShell>[0]) => {
+          if (!params?.prepareShell) {
+            throw new Error("Missing Gateway login shell check");
+          }
+          return shell.prepareShellPathFromLoginShell(params);
+        },
       );
       const list = vi.fn(async () => {
         expect(shell.getShellPathFromLoginShell(options)).toBe("/catalog/bin");
@@ -132,6 +141,8 @@ describe("session catalog Gateway methods", () => {
       useCatalogs(provider("local", { list }));
       const pending = listCatalogs();
       try {
+        expect(asyncExec).not.toHaveBeenCalled();
+        await Promise.race([started.promise, pending]);
         expect(list).not.toHaveBeenCalled();
         expect(asyncExec).toHaveBeenCalledOnce();
         finishProbe?.();
@@ -145,6 +156,63 @@ describe("session catalog Gateway methods", () => {
         vi.doUnmock("node:child_process");
       }
     }));
+
+  it.skipIf(process.platform === "win32")(
+    "keeps a failed login probe local to one catalog list and retries on the next list",
+    async () => {
+      hoisted.prepareShellPathFromLoginShell
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce("/recovered/bin");
+      const assertShell = vi.fn(() => {
+        throw new Error("unexpected synchronous login probe");
+      });
+      const paths: (string | null)[] = [];
+      useCatalogs(
+        provider("local", {
+          list: async () => {
+            await Promise.resolve();
+            paths.push(getShellPathFromLoginShell({ env: process.env, assertShell }));
+            return [];
+          },
+        }),
+      );
+      await listCatalogs();
+      await listCatalogs();
+      expect(assertShell).not.toHaveBeenCalled();
+      expect(paths).toEqual([null, "/recovered/bin"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "isolates a denied login probe to providers needing it",
+    async () => {
+      hoisted.prepareShellPathFromLoginShell.mockRejectedValueOnce(
+        new GatewayShellError("shell unavailable"),
+      );
+      const independent = vi.fn(async () => []);
+      useCatalogs(
+        provider("direct", { list: independent }),
+        provider("lookup", {
+          list: async () => {
+            getShellPathFromLoginShell({ env: process.env });
+            return [];
+          },
+        }),
+      );
+      const result = await listCatalogs();
+      expect(independent).toHaveBeenCalledOnce();
+      expectCatalogs(result, [
+        { id: "direct", label: "DIRECT", capabilities: noActions, hosts: [] },
+        {
+          id: "lookup",
+          label: "LOOKUP",
+          capabilities: noActions,
+          hosts: [],
+          error: { code: "catalog_error", message: "shell unavailable" },
+        },
+      ]);
+    },
+  );
 
   it.each(["history unavailable", undefined])(
     "isolates provider error %s and returns metadata without listing or projection",
@@ -329,6 +397,67 @@ describe("session catalog Gateway methods", () => {
       expect.objectContaining({ agentId: "beta", clientScopes: [] }),
     );
     expect(archive).toHaveBeenCalledWith(expect.objectContaining({ agentId: "beta" }));
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "shares one login result across visibility pages and retries on a new read",
+    async () => {
+      const paths: (string | null)[] = [];
+      const assertShell = vi.fn(() => {
+        throw new Error("unexpected synchronous probe");
+      });
+      const catalog = provider("claude", {
+        audience: "gateway-operators",
+        list: async ({ cursors, hostIds }) => {
+          paths.push(getShellPathFromLoginShell({ env: process.env, assertShell }));
+          return [
+            catalogHost({
+              hostId: hostIds?.[0],
+              kind: hostIds?.[0]?.startsWith("node:") ? "node" : "gateway",
+              ...(cursors ? { sessions: [catalogSession("visible")] } : { nextCursor: "next" }),
+            }),
+          ];
+        },
+      });
+      useCatalogs(catalog);
+      const config = {
+        gateway: {
+          roles: {
+            default: "guest",
+            definitions: {
+              guest: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
+            },
+          },
+        },
+      };
+      const read = (threadId: string, hostId = "gateway:local", scope = "operator.read") =>
+        call("sessions.catalog.read", { catalogId: "claude", hostId, threadId }, config, {
+          connect: gatewayConnect([scope]),
+        });
+      await read("visible", "gateway:local", "operator.admin");
+      await read("visible", "node:paired");
+      expectRpcError(await read("hidden", "node:paired"), { code: ErrorCodes.FORBIDDEN });
+      expect(paths).toEqual([null, null, null, null]);
+      paths.length = 0;
+      expect(hoisted.prepareShellPathFromLoginShell).not.toHaveBeenCalled();
+      hoisted.prepareShellPathFromLoginShell
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce("/login");
+      await read("visible");
+      await read("visible");
+      expect(assertShell).not.toHaveBeenCalled();
+      expect(paths).toEqual([null, null, "/login", "/login"]);
+      expectRpcError(await read("hidden"), { code: ErrorCodes.FORBIDDEN });
+      expect(catalog.read).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  it("skips login discovery only for node-only catalog lists", async () => {
+    useCatalogs(provider("opencode"));
+    await listCatalogs({ hostIds: ["node:a", "node:b"] });
+    expect(hoisted.prepareShellPathFromLoginShell).not.toHaveBeenCalled();
+    await listCatalogs({ hostIds: ["node:a", "gateway"] });
+    expect(hoisted.prepareShellPathFromLoginShell).toHaveBeenCalledOnce();
   });
 
   it("keeps differently ordered host filters distinct when sharing lists", async () => {

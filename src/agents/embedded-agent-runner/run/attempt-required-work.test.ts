@@ -38,7 +38,8 @@ vi.mock("../../../process/supervisor/index.js", () => ({
     cancelScope: vi.fn(),
   }),
 }));
-vi.mock("../../../infra/shell-env.js", () => ({
+vi.mock("../../../infra/shell-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../infra/shell-env.js")>()),
   getShellPathFromLoginShell: vi.fn(() => null),
   resolveShellEnvFallbackTimeoutMs: vi.fn(() => 0),
   shouldEnableShellEnvFallback: vi.fn(() => false),

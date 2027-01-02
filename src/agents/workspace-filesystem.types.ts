@@ -71,6 +71,7 @@ export type WorkspaceFilesystemCommand = {
 export type WorkspaceFilesystemReply =
   | {
       type: "workspace";
+      published?: string;
       created: boolean;
       stagedPath?: string;
       filesystem: WorkspaceFilesystemEvidence[];
@@ -87,6 +88,7 @@ export type WorkspaceFilesystemReply =
     }
   | {
       type: "workspace-failed";
+      published?: string;
       error: NativeWorkerFailure;
       fsCode?: FsSafeErrorCode;
       details?: Readonly<Record<string, unknown>>;

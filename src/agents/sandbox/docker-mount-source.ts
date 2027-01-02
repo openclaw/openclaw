@@ -3,9 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveRuntimeScriptEnv } from "../../../cli-invocation.mjs";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { restrictedShellObjectKey } from "../../state/restricted-shell-write.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
-import { isSandboxHostPathAbsolute, normalizeSandboxHostPath } from "./host-paths.js";
+import {
+  getSandboxHostPathPolicyKey,
+  isSandboxHostPathAbsolute,
+  normalizeSandboxHostPath,
+} from "./host-paths.js";
 import {
   normalizeMountContainerPath,
   sandboxMountOptionsReadOnly,
@@ -18,6 +25,214 @@ export type InspectedSandboxMount = {
   destination: string;
   writable: boolean;
 };
+
+type BindMapping = { source: string; destination: string };
+type ProjectedBind = BindMapping & {
+  file: string;
+  identity?: string;
+  directory: boolean;
+  ordinaryDirectory?: boolean;
+  namespace?: readonly InspectedSandboxMount[];
+};
+export type PinnedDockerBind =
+  | ProjectedBind
+  | (BindMapping & {
+      file: undefined;
+      identity?: never;
+      namespace?: readonly InspectedSandboxMount[];
+    });
+
+export function unverifiedDockerBind({ source, destination }: BindMapping): Error {
+  return new Error(
+    `Cannot verify writable Docker bind ${source} -> ${destination}. ` +
+      "Expose the source directory to the Gateway without a covering mount, verify the source and recreate the sandbox, " +
+      "or choose read-only if writes are unnecessary. Confine prior writers and verify or restore " +
+      "the Gateway shell before reuse.",
+  );
+}
+
+function isAccessDenied(error: unknown) {
+  return hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM");
+}
+
+function* projectDockerSource(
+  source: string,
+  namespace?: readonly InspectedSandboxMount[],
+  links = 0,
+): Generator<string | undefined> {
+  if (!namespace) {
+    yield source;
+    return;
+  }
+  views: for (const view of namespace) {
+    const prefix = view.source.endsWith(path.sep) ? view.source : view.source + path.sep;
+    if (view.type !== "bind" || (source !== view.source && !source.startsWith(prefix))) {
+      continue;
+    }
+    const covers = namespace.filter(
+      (other) =>
+        other.destination !== view.destination && isPathInside(view.destination, other.destination),
+    );
+    const covered = (file: string) => covers.some((cover) => isPathInside(cover.destination, file));
+    let current = view.destination;
+    const remaining = source.slice(view.source.length).split(path.sep).filter(Boolean).toReversed();
+    let followed = links;
+    while (remaining.length) {
+      const part = remaining.pop()!;
+      if (part === ".." && current === view.destination) {
+        if (view.source === path.sep) {
+          continue;
+        }
+        yield* projectDockerSource(
+          [path.dirname(view.source), ...remaining.toReversed()]
+            .join(path.sep)
+            .replace(/^\/+/u, "/"),
+          namespace,
+          followed,
+        );
+        continue views;
+      }
+      const next = path.join(current, part);
+      if (covered(next)) {
+        yield undefined;
+        continue views;
+      }
+      let target: string;
+      try {
+        if (!fs.lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          current = next;
+          continue;
+        }
+        if (++followed > 40) {
+          throw new Error("Too many symbolic links in Docker bind source.");
+        }
+        target = fs.readlinkSync(next);
+      } catch (error) {
+        if (!isAccessDenied(error)) {
+          throw error;
+        }
+        if (covered(path.join(next, ...remaining.toReversed()))) {
+          yield undefined;
+        }
+        continue views;
+      }
+      if (path.isAbsolute(target)) {
+        yield* projectDockerSource(
+          [target, ...remaining.toReversed()].join(path.sep),
+          namespace,
+          followed,
+        );
+        continue views;
+      }
+      remaining.push(...target.split(path.sep).toReversed());
+    }
+    yield current;
+  }
+}
+
+function inspectDockerSource(source: string, namespace?: readonly InspectedSandboxMount[]) {
+  const views = new Map<string | undefined, fs.BigIntStats | undefined>();
+  for (const file of projectDockerSource(source, namespace)) {
+    if (views.has(file)) {
+      continue;
+    }
+    try {
+      views.set(
+        file,
+        file ? fs.statSync(file, { bigint: true, throwIfNoEntry: false }) : undefined,
+      );
+    } catch (error) {
+      if (!isAccessDenied(error)) {
+        throw error;
+      }
+    }
+  }
+  return views;
+}
+
+export function resolvePinnedDockerBinds(
+  binds: ReadonlyMap<string, string>,
+  namespace?: readonly InspectedSandboxMount[],
+  customTargets?: ReadonlySet<string>,
+): PinnedDockerBind[] {
+  const pinned: PinnedDockerBind[] = [];
+  for (const [destination, spec] of binds) {
+    const bind = splitSandboxBindSpec(spec);
+    if (!bind || sandboxMountOptionsReadOnly(bind.options)) {
+      continue;
+    }
+    const source = normalizeSandboxHostPath(bind.host);
+    const mapping = { source, destination };
+    const projections = inspectDockerSource(source, namespace);
+    if (projections.size === 0) {
+      pinned.push({ ...mapping, namespace, file: undefined });
+      continue;
+    }
+    const visible: ProjectedBind[] = [];
+    const hidden = projections.has(undefined);
+    const missing: PinnedDockerBind[] = [];
+    for (const [file, stat] of projections) {
+      if (!file) {
+        continue;
+      }
+      const projected = { ...mapping, file, namespace };
+      if (!stat?.isFile() && !stat?.isDirectory()) {
+        if (!stat && customTargets?.has(destination)) {
+          missing.push({ ...projected, directory: true, ordinaryDirectory: true });
+        }
+        continue;
+      }
+      const current = { identity: restrictedShellObjectKey(stat), directory: stat.isDirectory() };
+      const first = visible[0];
+      if (first && first.identity !== current.identity && !(first.directory && current.directory)) {
+        throw unverifiedDockerBind(mapping);
+      }
+      visible.push({ ...projected, ...current });
+    }
+    if (visible.length) {
+      for (const view of visible) {
+        pinned.push(view.directory && !hidden ? { ...view, ordinaryDirectory: true } : view);
+      }
+    } else if (hidden) {
+      throw unverifiedDockerBind(mapping);
+    }
+    pinned.push(...missing);
+  }
+  return pinned;
+}
+
+export function assertDockerBindsCurrent(
+  files: readonly PinnedDockerBind[] | undefined,
+  mounts?: readonly InspectedSandboxMount[],
+) {
+  for (const bind of files ?? []) {
+    const actual = mounts?.find((mount) => mount.destination === bind.destination);
+    if (
+      mounts &&
+      (bind.file === undefined || !bind.ordinaryDirectory || actual) &&
+      (actual?.type !== "bind" ||
+        !actual.writable ||
+        getSandboxHostPathPolicyKey(actual.source) !== getSandboxHostPathPolicyKey(bind.source))
+    ) {
+      throw unverifiedDockerBind(bind);
+    }
+    const projections = inspectDockerSource(bind.source, bind.namespace);
+    if (bind.file === undefined) {
+      if (projections.size) {
+        throw unverifiedDockerBind(bind);
+      }
+      continue;
+    }
+    const current = projections.get(bind.file);
+    const identity = current && restrictedShellObjectKey(current);
+    if (!bind.identity && current?.isDirectory()) {
+      bind.identity = identity;
+    }
+    if (!projections.has(bind.file) || identity !== bind.identity) {
+      throw unverifiedDockerBind(bind);
+    }
+  }
+}
 
 const SELF_INSPECT_TIMEOUT_MS = 5_000;
 const MAX_SELF_CANDIDATES = 8;

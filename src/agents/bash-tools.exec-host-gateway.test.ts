@@ -38,6 +38,7 @@ import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { buildExecApprovalContinuationPrompt } from "./bash-tools.exec-approval-output.js";
 import type { ExecApprovalFollowupOutcome } from "./bash-tools.exec-result.types.js";
 import {
   captureProcessUnhandledRejections,
@@ -46,6 +47,7 @@ import {
 import type { ExecApprovalFollowupFactory } from "./bash-tools.exec-types.js";
 import { extractToolErrorCode } from "./embedded-agent-tool-results.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
+import { GatewayShellError } from "./workspace-write-scope.js";
 
 type SendExecApprovalFollowupResult =
   typeof import("./bash-tools.exec-host-shared.js").sendExecApprovalFollowupResult;
@@ -214,8 +216,15 @@ type GatewayResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 const expectCall = (mock: unknown, fields: object) =>
   expect(mock).toHaveBeenCalledWith(expect.objectContaining(fields));
 
+function expectCommit(fields: object, assertCurrent?: () => void) {
+  expect(commitAuthorizationMock).toHaveBeenCalledWith(
+    expect.objectContaining(fields),
+    assertCurrent,
+  );
+}
+
 function expectAuthorization(fields: object) {
-  expectCall(commitAuthorizationMock, {
+  expectCommit({
     authorization: expect.objectContaining(fields),
   });
 }
@@ -967,7 +976,15 @@ describe("processGatewayAllowlist", () => {
     approvalDecisionMock.mockReturnValue(approval.promise);
     mockCompletedProcess();
 
+    const assertPinned = () => fs.statSync("/bin/sh", { bigint: true });
     const result = await runGatewayAllowlist({
+      shellBinding: {
+        config: { shell: "/bin/sh", args: ["-c"], commandTransport: "argv" },
+        revision: "unchanged",
+        assertCurrent: async () => {},
+        assertRequest: async () => {},
+        assertPinned,
+      },
       approvalFollowupMode: "agent",
       command,
       ask: "on-miss",
@@ -996,14 +1013,17 @@ describe("processGatewayAllowlist", () => {
       ...durable,
       notifyOnExit: false,
     });
-    expectCall(commitAuthorizationMock, {
-      authorization: expect.objectContaining({ source: "explicit-approval" }),
-      allowAlwaysDecision: {
-        kind: "patterns",
-        commandText: "sh -c 'git status'",
-        patterns: [{ pattern: "/usr/bin/git", argPattern: expectedGitArgPattern }],
+    expectCommit(
+      {
+        authorization: expect.objectContaining({ source: "explicit-approval" }),
+        allowAlwaysDecision: {
+          kind: "patterns",
+          commandText: "sh -c 'git status'",
+          patterns: [{ pattern: "/usr/bin/git", argPattern: expectedGitArgPattern }],
+        },
       },
-    });
+      assertPinned,
+    );
   });
 
   it.runIf(process.platform !== "win32")(
@@ -1155,6 +1175,98 @@ describe("processGatewayAllowlist", () => {
     ).rejects.toThrow("exec denied: allowlist miss");
   });
 
+  it
+    .skipIf(process.platform === "win32")
+    .each(["decision", "commit", "preflight", "launch", "verifier", "exit"])(
+    "reports whether a deferred Gateway command started at %s",
+    async (stage) => {
+      const runtime = await vi.importActual<typeof import("./bash-tools.exec-runtime.js")>(
+        "./bash-tools.exec-runtime.js",
+      );
+      runExecProcessMock.mockImplementation(runtime.runExecProcess);
+      const supervisor = createProcessSupervisor();
+      startupCancellationMocks.spawn.mockImplementation(supervisor.spawn.bind(supervisor));
+      approvalDecisionMock.mockResolvedValueOnce("allow-once");
+      if (stage === "commit") {
+        commitAuthorizationMock.mockRejectedValueOnce(GatewayShellError.changed());
+      }
+      let preparing = false;
+      const observe = vi.fn();
+      const approvalFollowup = vi.fn<ExecApprovalFollowupFactory>(() => undefined);
+      try {
+        await runDetached({
+          command:
+            'echo "The Gateway shell changed. Check the shell installation and retry." >&2; exit 1',
+          shellBinding: {
+            config: { shell: "/bin/sh", args: ["-c"], commandTransport: "argv" },
+            revision: "unchanged",
+            assertCurrent: async (env) => {
+              if (stage === "decision" || (stage === "preflight" && preparing && !env)) {
+                throw GatewayShellError.changed();
+              }
+            },
+            assertRequest: async () => {
+              preparing = true;
+              if (stage === "launch") {
+                throw GatewayShellError.changed();
+              }
+            },
+            assertPinned: () =>
+              fs.statSync(stage === "verifier" ? "/bin/echo" : "/bin/sh", { bigint: true }),
+          },
+          admitShellDispatch: async () => observe,
+          approvalFollowup,
+        });
+        await waitForFollowup();
+        const started = stage === "exit";
+        expect(startupCancellationMocks.spawn).toHaveBeenCalledTimes(
+          started || stage === "verifier" ? 1 : 0,
+        );
+        expect(observe).toHaveBeenCalledExactlyOnceWith(
+          started ? { kind: "exited", exitCode: 1 } : { kind: "not-dispatched" },
+        );
+        expect(approvalFollowup).toHaveBeenCalledTimes(started ? 1 : 0);
+        const text = requireSentFollowupText();
+        const { message } = buildExecApprovalContinuationPrompt(text);
+        if (started) {
+          expect(text).toContain("code 1");
+          expect(message).toContain("already approved has completed");
+        } else {
+          expect(text).toContain(
+            `Exec not dispatched (gateway id=${approvalRouteFixture.id}, not-dispatched)\n`,
+          );
+          expect(message).toContain("did not start");
+          expect(message).toContain("Do not retry automatically");
+          expect(message).not.toContain("already approved has completed");
+        }
+        expect(message).toContain(
+          stage === "verifier" ? "Cannot verify the Gateway shell" : "The Gateway shell changed.",
+        );
+      } finally {
+        await supervisor.shutdown();
+      }
+    },
+  );
+
+  it("does not infer an unstarted command from a launch error's text", async () => {
+    const observe = vi.fn();
+    approvalDecisionMock.mockResolvedValueOnce("allow-once");
+    runExecProcessMock.mockRejectedValueOnce(new Error(GatewayShellError.changed().message));
+    await runDetached({ admitShellDispatch: async () => observe });
+    await waitForFollowup();
+    expect(observe).not.toHaveBeenCalled();
+    expect(requireSentFollowupText()).toContain("spawn-failed");
+  });
+
+  it("leaves a timed-out deferred command without a terminal receipt", async () => {
+    const observe = vi.fn();
+    mockApprovedDetachedExec({ ...completedOutcome(), exitCode: 1, timedOut: true });
+    await runDetached({ admitShellDispatch: async () => observe });
+    await waitForFollowup();
+    expect(observe).not.toHaveBeenCalled();
+    expect(requireSentFollowupText()).not.toContain("Exec not dispatched");
+  });
+
   it("keeps a completed detached outcome terminal when agent follow-up registration fails", async () => {
     const unhandledRejections = captureProcessUnhandledRejections();
     const outcome = completedOutcome("completed output");
@@ -1264,7 +1376,7 @@ describe("processGatewayAllowlist", () => {
       expect(requireSentFollowupText()).toContain("approval-state-write-failed");
       expect(runExecProcessMock).not.toHaveBeenCalled();
       expect(commitAuthorizationMock).toHaveBeenCalledOnce();
-      expectCall(commitAuthorizationMock, {
+      expectCommit({
         authorization: expect.objectContaining({ source: "explicit-approval" }),
         allowAlwaysDecision: expect.any(Object),
       });

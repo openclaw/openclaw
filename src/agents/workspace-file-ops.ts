@@ -3,6 +3,11 @@ import { resolvePathPrefix } from "@openclaw/fs-safe/advanced";
 import { resolveRootPath } from "../infra/boundary-path.js";
 import { resolveFilesystemPathPair } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../infra/fs-safe.js";
+import {
+  type ShellWriteGuard,
+  withRestrictedShellRemoval,
+  withRestrictedShellWrite,
+} from "../state/restricted-shell-write.js";
 import { prepareHostFileMutation, type HostFileMutationPreparer } from "./host-file-write.js";
 import { toRelativeWorkspacePath } from "./path-policy.js";
 import { runWorkspaceFilesystemOperation } from "./workspace-filesystem.js";
@@ -33,12 +38,38 @@ export async function mutateWorkspaceToolFile(
   signal?: AbortSignal,
 ): Promise<void> {
   await using effect = await prepareHostFileMutation(prepareMutation, signal);
-  await runWorkspaceFilesystemOperation(
-    { kind: "tool-file", dir: root.workspaceDir, ...input },
-    { filesystem: [root], assertHost: effect.assertCurrent },
-    undefined,
-    signal,
-  );
+  const relativePath =
+    input.effect.type === "write"
+      ? await toCanonicalRelativeWorkspacePath(
+          root.canonical,
+          path.resolve(root.canonical, input.relativePath),
+        )
+      : input.relativePath;
+  const run = (guard?: ShellWriteGuard) =>
+    runWorkspaceFilesystemOperation(
+      { kind: "tool-file", dir: root.workspaceDir, ...input, relativePath },
+      {
+        filesystem: [root],
+        assertHost: () => {
+          effect.assertCurrent();
+          guard?.assertCurrent();
+        },
+        onPublished: guard?.onPublished,
+      },
+      undefined,
+      signal,
+    );
+  const file = path.resolve(root.canonical, relativePath);
+  if (
+    input.effect.type === "write" ||
+    (input.effect.type === "create" && input.effect.executableBits)
+  ) {
+    await withRestrictedShellWrite(file, input.effect.content, run, input.effect.type);
+  } else if (input.effect.type === "remove") {
+    await withRestrictedShellRemoval(file, run);
+  } else {
+    await run();
+  }
 }
 
 export async function writeHostWorkspaceFile(

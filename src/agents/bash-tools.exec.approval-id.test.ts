@@ -67,7 +67,9 @@ vi.mock("../infra/exec-approval-surface.js", () => ({
     !channel || channel === "webchat" || channel === "tui",
 }));
 
-vi.mock("../infra/shell-env.js", () => ({
+vi.mock("../infra/shell-env.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/shell-env.js")>()),
+  prepareLoginShellCheck: async () => undefined,
   getShellPathFromLoginShell: vi.fn(() => null),
   resolveShellEnvFallbackTimeoutMs: vi.fn(() => 0),
 }));

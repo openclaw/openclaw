@@ -19,15 +19,31 @@ vi.mock("./registry.js", () => registryMocks);
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let workspaceDir: string;
+const containerId = "a".repeat(64);
 const effects = () => containerMocks.execContainer.mock.calls.map(([, args]) => args[0]);
 
 function mockEngine(effect: (stage: string) => void | Promise<void>) {
+  let running: boolean | undefined;
   containerMocks.execContainer.mockImplementation(async (_engine, args: string[]) => {
     if (args[0] === "inspect") {
-      return { code: 1, stdout: "", stderr: "No such object" };
+      if (running === undefined || args.at(-1) !== containerId) {
+        return { code: 1, stdout: "", stderr: "No such object" };
+      }
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          Id: containerId,
+          State: { Running: running, Paused: false, StartedAt: "2026-01-01T00:00:00Z" },
+          Mounts: [{ Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true }],
+        }),
+        stderr: "",
+      };
     }
     await effect(args[0]!);
-    return { code: 0, stdout: "a".repeat(64), stderr: "" };
+    if (args[0] === "create" || args[0] === "start") {
+      running = args[0] === "start";
+    }
+    return { code: 0, stdout: containerId, stderr: "" };
   });
 }
 
@@ -144,7 +160,7 @@ describe("fresh sandbox container cleanup", () => {
     await expect(ensure({}, setup ? "exit 1" : undefined)).rejects.toThrow(expectedError);
     expect(containerMocks.execContainer).toHaveBeenCalledWith(
       expect.anything(),
-      ["rm", "-f", "a".repeat(64)],
+      ["rm", "-f", containerId],
       { allowFailure: true },
     );
     expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith("oc-test-shared", {

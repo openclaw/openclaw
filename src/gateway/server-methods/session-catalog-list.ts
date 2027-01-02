@@ -5,7 +5,12 @@ import {
   type SessionCatalog,
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
+import { GatewayShellError } from "../../agents/workspace-write-scope.js";
+import {
+  prepareLoginShellCheck,
+  prepareShellPathFromLoginShell,
+  withLoginShellPathCheck,
+} from "../../infra/shell-env.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { resolveSessionCatalogProfileRelation } from "../session-catalog-identity.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
@@ -50,6 +55,27 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 const SESSION_CATALOG_SEARCH_MAX_UTF16_UNITS = 500;
 
 type CatalogListResult = { catalogs: SessionCatalog[] };
+
+export async function prepareSessionCatalogListing(
+  hostIds: readonly string[] | undefined,
+): Promise<typeof listSessionCatalogProvider> {
+  let loginPath: string | null | GatewayShellError;
+  try {
+    loginPath =
+      hostIds?.length && hostIds.every((id) => id.startsWith("node:"))
+        ? null
+        : await prepareShellPathFromLoginShell({
+            env: process.env,
+            prepareShell: prepareLoginShellCheck,
+          });
+  } catch (error) {
+    if (!(error instanceof GatewayShellError)) {
+      throw error;
+    }
+    loginPath = error;
+  }
+  return (...args) => withLoginShellPathCheck(() => listSessionCatalogProvider(...args), loginPath);
+}
 
 export const listSessionCatalogHandler = defineValidatedGatewayHandler(
   "sessions.catalog.list",
@@ -314,7 +340,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        await prepareShellPathFromLoginShell({ env: process.env });
+        const listProvider = await prepareSessionCatalogListing(request.hostIds);
         progress.assertCurrent();
         catalogList = await Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {
@@ -370,11 +396,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                       listNodes,
                       ...lifetime,
                     };
-                    return listSessionCatalogProvider(
-                      provider,
-                      providerParams,
-                      progress.assertCurrent,
-                    );
+                    return listProvider(provider, providerParams, progress.assertCurrent);
                   });
                   for (const host of hosts) {
                     requestEntries?.captureHostInstances(host, providerInstances);

@@ -12,29 +12,22 @@ title: "Exec approvals"
 sidebarTitle: "Exec approvals"
 ---
 
-Exec approvals control which shell commands an agent may run on a real host: the Gateway or a node. A
-command runs only when your policy, the allowlist, and (if needed) your approval agree. Tool policy and
-[elevated mode](/tools/elevated) apply in addition.
-
-For an overview of the modes, see [Permission modes](/tools/permission-modes).
+Commands on a Gateway or node must satisfy policy, allowlists, approvals, tool policy and [elevated mode](/tools/elevated).
 
 <Note>
-There are two policies: `tools.exec.*` in the OpenClaw config, and the approvals document on the host that
-runs the command. The **stricter** one wins. For example, `ask: "always"` on the host keeps prompting even if
-the config says `ask: "on-miss"`. The one exception is a full-permission Gateway session; see
-[Permission modes](/tools/permission-modes).
+The **stricter** host or `tools.exec.*` policy wins. Host `ask: "always"` overrides `ask: "on-miss"`.
+See [Permission modes](/tools/permission-modes) for the full-permission Gateway exception.
 </Note>
 
 ## Who can review session approvals
 
-Gateway clients need the `operator.approvals` scope to resolve approvals. A collaborator whose role has
-`sessions.others: "invited"` can see and resolve only approvals from their own turns. Session creators,
-administrators, and teammates with role-wide access can review all of them. This access never lets an agent
-approve its own action.
+Resolving approvals requires `operator.approvals`. Collaborators with `sessions.others: "invited"` see
+and resolve only their own turns' approvals. Session creators, administrators and teammates with
+role-wide access can review all turns. Agents cannot approve their own actions.
 
 ## Where it applies
 
-The host running the command checks approvals: the Gateway or a node (the macOS app or a headless node).
+The executing host (Gateway, macOS app or headless node) checks approvals.
 
 ### Trust model
 
@@ -44,6 +37,15 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 - Approval covers the command, working directory and environment. OpenClaw blocks changes to
   the [selected script](/tools/exec-approvals#interpreter%2Fruntime-commands), writable executables
   and launcher paths (including earlier `PATH` matches) before launch.
+- Keep the Gateway shell, hard links and startup files outside agent-writable directories.
+  Unrestricted writes can affect future commands. After exposure, restrict access and verify
+  or restore a trusted installation. Restarting or removing links or containers
+  won't undo edits.
+- After an upgrade, an unverified writable mount can block new work in a running sandbox.
+  Scheduled runs may be missed. Let work finish, wait for idle stop or stop the sandbox
+  normally, then retry for a verified start.
+- If Docker bind verification fails, expose the source directory to the Gateway without covering
+  mounts. Verify it and recreate the sandbox, or use read-only access when possible.
 
 ### macOS split
 
@@ -55,9 +57,8 @@ Older nodes can ignore `nice`, leaving priority unchanged. Older apps can reject
 approved wrappers from updated nodes with `allowlist miss`. Unattended jobs may miss runs.
 Keep grants, update the app and verify the wrapper's effect before resuming.
 
-While an approval is pending, the agent cannot click on the approval panel with native computer use. This does not
-cover browser automation or other automation tools, so do not combine ask mode with unrestricted computer use for a
-model that you do not trust.
+Native computer use blocks approval clicks. Browser and other automation can still click.
+Avoid unrestricted computer use with ask mode for untrusted models.
 
 <a id="macos-ipc-flow" />
 
