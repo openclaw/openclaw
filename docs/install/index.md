@@ -233,6 +233,9 @@ Install OpenClaw on a server you manage or deploy it with the
   <Card title="Cloudflare" href="/install/cloudflare">
     Experimental Worker + Container deployment.
   </Card>
+  <Card title="CoreHost" href="https://corehost.io/p/openclaw?utm_source=github&utm_medium=readme">
+    Managed OpenClaw hosting with automatic updates and nightly backups.
+  </Card>
   <Card title="Docker VM" href="/install/docker-vm-runtime">
     Shared Docker steps.
   </Card>
