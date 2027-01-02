@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { AssistantMessage, Model } from "../../../llm/types.js";
+import type { EmbeddedAgentEvent } from "../../embedded-agent-subscribe.shared-types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveModelExtraParamSources } from "../../model-extra-params.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
@@ -346,10 +347,12 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
   const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const onAgentEvent = vi.fn<(event: EmbeddedAgentEvent) => void>();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {
         runId: "run:transport-drop",
+        onAgentEvent: (event: EmbeddedAgentEvent): void => onAgentEvent(event),
         config: scenario.config,
         timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
@@ -378,7 +381,6 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   failoverRetryController.observeAttempt(attempt);
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
-  const onAgentEvent = vi.fn();
   const runtime = {
     attemptedThinking: new Set(["off"]),
     thinkLevel: "off",

@@ -1,6 +1,14 @@
 #!/bin/bash
 
 
+installer_warn_blank_npm_version() {
+    local LC_ALL=C
+    local js_space=$'[[:space:]]|\xC2\xA0|\xE1\x9A\x80|\xE2\x80[\x80-\x8A\xA8\xA9\xAF]|\xE2\x81\x9F|\xE3\x80\x80|\xEF\xBB\xBF'
+    if [[ "$1" =~ ^($js_space)*$ ]]; then
+        echo "Warning: The OpenClaw version was blank. Using the default release. Pass --version latest or omit --version and unset OPENCLAW_VERSION to choose the default explicitly." >&2
+    fi
+}
+
 can_refresh_stopped_gateway() {
 
     if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then

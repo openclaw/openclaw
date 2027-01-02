@@ -281,6 +281,11 @@ describe("resolveMSTeamsSendContext", () => {
       conversationId: "19:c@thread.tacv2",
       expectedSuffix: ";messageid=root-1",
     },
+    {
+      conversationType: "Channel",
+      conversationId: "19:case@thread.tacv2",
+      expectedSuffix: ";messageid=root-1",
+    },
   ] as const)(
     "sends explicit threaded $conversationType targets to the correct SDK conversation",
     async ({ conversationType, conversationId: targetId, expectedSuffix }) => {
@@ -296,7 +301,7 @@ describe("resolveMSTeamsSendContext", () => {
       });
 
       expect(result.receipt.parts[0]?.raw?.meta).toMatchObject({
-        msteamsPreparedRoute: { threadId: conversationType === "channel" ? "root-1" : undefined },
+        msteamsPreparedRoute: { threadId: expectedSuffix ? "root-1" : undefined },
       });
       expect(store.get).toHaveBeenCalledWith(targetId);
       expect(getActivities).toHaveBeenCalledExactlyOnceWith(`${targetId}${expectedSuffix}`);

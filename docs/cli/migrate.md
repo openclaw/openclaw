@@ -97,6 +97,10 @@ folders, and project history. Claude sign-ins are not imported.
 
 ## Codex provider
 
+The official Codex plugin provides this source. Install it with
+`openclaw plugins install @openclaw/codex`, or enable an existing install with
+`openclaw plugins enable codex`.
+
 Reads `~/.codex`, or `CODEX_HOME` when set. Agents that use the
 [Codex harness](/plugins/codex-harness) have their own Codex home, so they do not see
 your personal Codex skills and credentials until you import them.

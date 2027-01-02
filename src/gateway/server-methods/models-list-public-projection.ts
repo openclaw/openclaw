@@ -164,19 +164,34 @@ export function buildPublicModelProjection(
 
 export function projectModelCatalogRefreshStatus(params: {
   snapshot: ModelCatalogSnapshot;
+  failedListingProviders?: ReadonlySet<string>;
   pendingProviders: readonly string[] | undefined;
   isVisibleProvider: (provider: string) => boolean;
 }): Pick<ModelsListResult, "pendingProviders" | "refreshFailed" | "refreshFailures"> {
   const { snapshot, isVisibleProvider } = params;
   const pendingProviders = params.pendingProviders?.filter(isVisibleProvider);
-  const refreshFailures = snapshot.refreshFailures?.map(({ acquisition, provider }) =>
+  const failures = [...(snapshot.refreshFailures ?? [])];
+  if (!snapshot.refreshFailed || failures.length) {
+    for (const provider of params.failedListingProviders ?? []) {
+      if (
+        !failures.some(
+          (failure) => failure.acquisition === "provider" && failure.provider === provider,
+        )
+      ) {
+        failures.push({ acquisition: "provider", provider });
+      }
+    }
+  }
+  const refreshFailures = failures.map(({ acquisition, provider }) =>
     provider && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(provider) && isVisibleProvider(provider)
       ? { acquisition, provider }
       : { acquisition },
   );
   return {
     ...(pendingProviders?.length ? { pendingProviders } : {}),
-    ...(snapshot.refreshFailed ? { refreshFailed: true } : {}),
+    ...(snapshot.refreshFailed || params.failedListingProviders?.size
+      ? { refreshFailed: true }
+      : {}),
     ...(refreshFailures?.length ? { refreshFailures } : {}),
   };
 }
