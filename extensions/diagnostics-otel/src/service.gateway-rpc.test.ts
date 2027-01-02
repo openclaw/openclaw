@@ -96,7 +96,7 @@ async function queuedCopy(probe: DiagnosticTraceContext) {
   return copiedParent!;
 }
 
-test("marks the local parent of queued messages and exec missing only after eviction", async () => {
+test("marks queued message, usage and exec parents missing only after turn eviction", async () => {
   await startOtelService({ traces: true });
   const dispatch = (scope: DiagnosticTraceContext) => {
     const message = { channel: "web", trace: scope };
@@ -108,6 +108,7 @@ test("marks the local parent of queued messages and exec missing only after evic
   const copy = await queuedCopy(parent);
   const child = async () => {
     const scope = structuredClone(createChildDiagnosticTraceContext(copy));
+    emit({ type: "model.usage", usage: { input: 1 }, trace: scope });
     emitCompletedExec(copy);
     emit({ type: "message.processed", channel: "hook", trace: scope, ...completed });
     await waitForDiagnosticEventsDrained();
@@ -128,19 +129,20 @@ test("marks the local parent of queued messages and exec missing only after evic
   const expired = await child();
   expect(expired.parentSpanContext).toBeUndefined();
   expect(expired.attributes["openclaw.parent_missing"]).toBe(true);
-  const execs = finishedSpansNamed("openclaw.exec");
-  expect(execs.map((span) => span.parentSpanContext?.spanId)).toEqual([
-    original.spanContext().spanId,
-    undefined,
-  ]);
-  expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
-    undefined,
-    true,
-  ]);
-  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([
-    undefined,
-    undefined,
-  ]);
+  for (const name of ["openclaw.exec", "openclaw.model.usage"]) {
+    const children = finishedSpansNamed(name);
+    expect(children.map((span) => span.parentSpanContext?.spanId)).toEqual([
+      original.spanContext().spanId,
+      undefined,
+    ]);
+    expect(children.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+      undefined,
+      true,
+    ]);
+  }
+  expect(
+    finishedSpansNamed("openclaw.exec").map((span) => span.attributes["openclaw.exec.root"]),
+  ).toEqual([undefined, undefined]);
 });
 
 test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
