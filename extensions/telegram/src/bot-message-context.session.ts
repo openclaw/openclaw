@@ -630,6 +630,12 @@ export async function buildTelegramInboundContextPayload(
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey
         ? (options?.messageIdOverride ?? String(msg.message_id))
         : undefined,
+      MessageSidFirst: hasMultiMessageBatch
+        ? String(bufferedMessages[0]?.message_id ?? msg.message_id)
+        : undefined,
+      MessageSidLast: hasMultiMessageBatch
+        ? String(bufferedMessages.at(-1)?.message_id ?? msg.message_id)
+        : undefined,
       AmbientTranscriptTimestampMs: ambientTranscriptWatermarkKey ? messageTimestamp : undefined,
       AmbientTranscriptPreviousMessageId: ambientTranscriptWatermark?.messageId,
       AmbientTranscriptPreviousTimestampMs: ambientTranscriptWatermark?.timestampMs,

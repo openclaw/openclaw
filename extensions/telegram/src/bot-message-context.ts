@@ -73,6 +73,7 @@ export type TelegramMessageContext = {
   turn: TelegramMessageContextPayload["turn"];
   primaryCtx: BuildTelegramMessageContextParams["primaryCtx"];
   msg: BuildTelegramMessageContextParams["primaryCtx"]["message"];
+  replyTargetMsg?: BuildTelegramMessageContextParams["primaryCtx"]["message"];
   chatId: BuildTelegramMessageContextParams["primaryCtx"]["message"]["chat"]["id"];
   isGroup: boolean;
   groupConfig?: ReturnType<
@@ -557,12 +558,18 @@ export const buildTelegramMessageContext = async ({
         )
       : null;
 
+  const replyTargetMsg =
+    options?.bufferedMessages && options.bufferedMessages.length > 1
+      ? options.bufferedMessages.at(-1)
+      : undefined;
+
   return {
     cfg,
     ctxPayload,
     turn,
     primaryCtx,
     msg,
+    ...(replyTargetMsg ? { replyTargetMsg } : {}),
     chatId,
     isGroup,
     groupConfig,

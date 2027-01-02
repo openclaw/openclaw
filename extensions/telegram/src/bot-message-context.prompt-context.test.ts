@@ -748,6 +748,22 @@ describe("Telegram prompt composition", () => {
     expect(context?.ctxPayload.Body?.match(/source 10/g)).toHaveLength(1);
     expect(context?.ctxPayload.Body).not.toContain("old ancestry");
   });
+
+  it("emits physical batch bounds and last raw message as replyTargetMsg for buffered batches", async () => {
+    const first = message(10, "first line");
+    const last = message(13, "last line");
+    const context = await buildTelegramMessageContextForTest({
+      message: message(10, "first line\nlast line"),
+      options: {
+        messageIdOverride: "13",
+        bufferedMessages: [first, last],
+      },
+    });
+    expect(context?.ctxPayload.MessageSid).toBe("13");
+    expect(context?.ctxPayload.MessageSidFirst).toBe("10");
+    expect(context?.ctxPayload.MessageSidLast).toBe("13");
+    expect(context?.replyTargetMsg).toBe(last);
+  });
 });
 
 describe("Telegram registered topic recovery", () => {

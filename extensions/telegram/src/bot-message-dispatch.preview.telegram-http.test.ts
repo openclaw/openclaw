@@ -1258,4 +1258,50 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       expect(http.texts()).toEqual(!denied && ownership === "automatic" ? [finalText] : []);
     },
   );
+
+  it.each([false, true])(
+    "edits the shared partial preview in place when final arrives directly after tool progress (isError=%s)",
+    async (isError) => {
+      const preamble = "Update landed — you're on 2026.12.27, and";
+      const finalText = isError
+        ? "The tool failed. Please try again."
+        : "Update landed — you're on 2026.12.27, and all checks passed cleanly.";
+      const context = groupContext(-1006013065, "Forum topic");
+      context.isForum = true;
+      context.replyThreadId = 3;
+      context.threadSpec = { scope: "forum", id: 3 };
+      context.msg = { ...context.msg, message_thread_id: 3, is_topic_message: true };
+      await runTurn(
+        async (options) => {
+          await options?.onPartialReply?.({ text: preamble, delta: preamble });
+          await http.waitForText(preamble, "sendMessage");
+          await tool(options, "exec", "direct-final-tool");
+        },
+        {
+          context,
+          mode: "partial",
+          toolProgress: true,
+          replyToMode: "first",
+          finalReply: {
+            text: finalText,
+            replyToCurrent: true,
+            ...(isError ? { isError: true } : {}),
+          },
+        },
+      );
+      await expect.poll(http.texts, { timeout: 10_000 }).toEqual([finalText]);
+      if (!isError) {
+        expect(sends()).toHaveLength(1);
+        expect(calls.some((call) => call.method === "deleteMessage")).toBe(false);
+        expect(sends()[0]?.fields.reply_parameters).toMatchObject({
+          message_id: context.msg.message_id,
+        });
+        expect([...visibleMessages.keys()]).toEqual([1]);
+      } else {
+        expect(sends()).toHaveLength(2);
+        expect(calls.some((call) => call.method === "deleteMessage")).toBe(true);
+        expect([...visibleMessages.keys()]).toEqual([2]);
+      }
+    },
+  );
 });

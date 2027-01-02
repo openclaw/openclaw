@@ -28,6 +28,8 @@ import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import {
+  canSharePartialAnswerPreview,
+  prepareAnswerLaneAfterToolProgress,
   resetLaneState,
   rotateAnswerLaneAfterQueuedBlocksSettle,
 } from "./bot-message-dispatch-draft.js";
@@ -560,6 +562,12 @@ export async function deliverFinalAnswerText(
     if (isFollowUp) {
       turn.answerLane.stream?.forceNewMessage();
       resetLaneState(turn, turn.answerLane);
+    } else if (
+      turn.activeAnswerDraftIsToolProgressOnly &&
+      finalPayload.isError !== true &&
+      canSharePartialAnswerPreview(turn)
+    ) {
+      await prepareAnswerLaneAfterToolProgress(turn);
     } else if (!turn.activeAnswerDraftIsToolProgressOnly) {
       await rotateAnswerLaneAfterQueuedBlocksSettle(turn);
     }

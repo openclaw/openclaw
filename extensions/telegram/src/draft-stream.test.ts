@@ -722,6 +722,128 @@ describe("createTelegramDraftStream", () => {
     expect(warn).toHaveBeenCalledWith("telegram stream preview failed: read ECONNRESET");
   });
 
+  it("retries a retryable transient edit failure after throttleMs without a newer update", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      const warn = vi.fn();
+      api.editMessageText
+        .mockRejectedValueOnce(Object.assign(new Error("502: Bad Gateway"), { error_code: 502 }))
+        .mockResolvedValueOnce(true);
+      const stream = createDraftStream(api, { chatId: -100123, warn });
+
+      stream.update("Update landed — you're on 2026.12.27, and");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      stream.update("Update landed — you're on 2026.12.27, and checking gateway status.");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.editMessageText).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        "telegram stream preview edit failed (retrying): 502: Bad Gateway",
+      );
+
+      await vi.advanceTimersByTimeAsync(3_800);
+      expect(api.editMessageText).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(300);
+      expect(api.editMessageText).toHaveBeenCalledTimes(2);
+      expect(api.editMessageText).toHaveBeenLastCalledWith(
+        -100123,
+        17,
+        "Update landed — you're on 2026.12.27, and checking gateway status.",
+      );
+      expect(stream.lastDeliveredText()).toBe(
+        "Update landed — you're on 2026.12.27, and checking gateway status.",
+      );
+    });
+  });
+
+  it("edits the original preview after automatic retries run out and Telegram recovers", async () => {
+    await withFakeTimers(async () => {
+      const api = createMockDraftApi();
+      api.editMessageText.mockRejectedValue(
+        Object.assign(new Error("502: Bad Gateway"), { error_code: 502 }),
+      );
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      await updateAndFlush(stream, "Hello");
+      stream.update("Hello again");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.editMessageText).toHaveBeenCalledTimes(3);
+
+      stream.update("Hello again, every");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.editMessageText).toHaveBeenCalledTimes(4);
+
+      api.editMessageText.mockResolvedValue(true);
+      stream.update("Hello again, everyone");
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(api.editMessageText).toHaveBeenLastCalledWith(-100123, 17, "Hello again, everyone");
+      expect(stream.lastDeliveredText()).toBe("Hello again, everyone");
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("cancels a scheduled transient edit retry when stop finalizes the preview", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      api.editMessageText
+        .mockRejectedValueOnce(Object.assign(new Error("502: Bad Gateway"), { error_code: 502 }))
+        .mockResolvedValueOnce(true);
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      stream.update("Update landed — you're on 2026.12.27, and");
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(4_000);
+      stream.update("Update landed — you're on 2026.12.27, and checking gateway status.");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.editMessageText).toHaveBeenCalledTimes(1);
+
+      stream.update("Update landed — you're on 2026.12.27, and all checks passed.");
+      await stream.stop();
+      expect(api.editMessageText).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.editMessageText).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("cancels a pending transient edit retry when a newer in-flight edit hits real Telegram 429", async () => {
+    await withFakeTimers(async () => {
+      vi.setSystemTime(60_000);
+      const api = createMockDraftApi();
+      let rejectSecondEdit: ((err: Error) => void) | undefined;
+      api.editMessageText
+        .mockRejectedValueOnce(Object.assign(new Error("502: Bad Gateway"), { error_code: 502 }))
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectSecondEdit = reject;
+            }),
+        );
+      const stream = createDraftStream(api, { chatId: -100123 });
+
+      stream.update("Update landed — you're on 2026.12.27, and");
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(4_000);
+      stream.update("Update landed — you're on 2026.12.27, and first retryable edit.");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.editMessageText).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(3_850);
+      stream.update("Update landed — you're on 2026.12.27, and newer edit while timer pending.");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(api.editMessageText).toHaveBeenCalledTimes(2);
+
+      rejectSecondEdit?.(floodError("Too Many Requests: retry after 2"));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.editMessageText).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("falls back to plain preview text when an HTML edit renders empty", async () => {
     const api = createMockDraftApi();
     const warn = vi.fn();

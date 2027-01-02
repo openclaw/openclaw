@@ -205,6 +205,15 @@ export const dispatchTelegramMessage = async (
     ? dispatchContext.ctxPayload.ReplyToQuoteEntities
     : undefined;
   const replyQuoteTargetsBotMessage = dispatchContext.msg.reply_to_message?.from?.is_bot === true;
+  const batchedReplyMessageId = resolveTelegramReplyId(dispatchContext.ctxPayload.MessageSidLast);
+  const inboundReplyMessageId = batchedReplyMessageId ?? dispatchContext.msg.message_id;
+  const nativeQuoteSourceMsg =
+    batchedReplyMessageId != null &&
+    dispatchContext.replyTargetMsg?.message_id === batchedReplyMessageId
+      ? dispatchContext.replyTargetMsg
+      : batchedReplyMessageId == null || batchedReplyMessageId === dispatchContext.msg.message_id
+        ? dispatchContext.msg
+        : undefined;
   const replyQuoteByMessageId: TelegramNativeQuoteCandidateByMessageId = {};
   if (replyToMode !== "off") {
     if (replyQuoteText && replyQuoteMessageId != null) {
@@ -214,13 +223,15 @@ export const dispatchTelegramMessage = async (
         ...(replyQuoteEntities ? { entities: replyQuoteEntities } : {}),
       });
     }
-    addTelegramNativeQuoteCandidate(
-      replyQuoteByMessageId,
-      dispatchContext.ctxPayload.MessageSid ?? dispatchContext.msg.message_id,
-      isTelegramSharedCard(dispatchContext.msg)
-        ? undefined
-        : buildTelegramNativeQuoteCandidate(getTelegramTextParts(dispatchContext.msg)),
-    );
+    if (nativeQuoteSourceMsg) {
+      addTelegramNativeQuoteCandidate(
+        replyQuoteByMessageId,
+        dispatchContext.ctxPayload.MessageSid ?? inboundReplyMessageId,
+        isTelegramSharedCard(nativeQuoteSourceMsg)
+          ? undefined
+          : buildTelegramNativeQuoteCandidate(getTelegramTextParts(nativeQuoteSourceMsg)),
+      );
+    }
     if (
       !dispatchContext.ctxPayload.ReplyToIsExternal &&
       typeof dispatchContext.ctxPayload.ReplyToQuoteSourceText === "string"
@@ -238,10 +249,10 @@ export const dispatchTelegramMessage = async (
     }
   }
   const draftReplyToMessageId =
-    replyToMode !== "off" && typeof dispatchContext.msg.message_id === "number"
+    replyToMode !== "off" && typeof inboundReplyMessageId === "number"
       ? replyQuoteTargetsBotMessage
-        ? dispatchContext.msg.message_id
-        : (replyQuoteMessageId ?? dispatchContext.msg.message_id)
+        ? inboundReplyMessageId
+        : (replyQuoteMessageId ?? inboundReplyMessageId)
       : undefined;
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview =
