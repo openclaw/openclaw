@@ -516,7 +516,7 @@ async function create(
 async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
   const loaded = sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey);
   const client = host.state.client;
-  if (loaded.length || !client) {
+  if (!client || loaded.some((row) => !host.context.sessions.archiveVisibility(row.key))) {
     return loaded;
   }
   const result = await client.request<{ sessions?: GatewaySessionRow[] }>("sessions.list", {
@@ -570,10 +570,11 @@ export async function openSideChat(
     if (host.state.client) {
       rememberSideChats(host.context.gateway, host.state.client, host.parentSessionKey, existing);
     }
-    if (existing[0]) {
-      const opened = host.split(existing[0].key, {
+    const reopenable = existing.filter((row) => !host.context.sessions.archiveVisibility(row.key));
+    if (reopenable[0]) {
+      const opened = host.split(reopenable[0].key, {
         splitRight: reopenSplitPane(
-          existing.map((row) => row.key),
+          reopenable.map((row) => row.key),
           ownsFocus(),
           host.state.chatMessage === chatMessage,
         ),

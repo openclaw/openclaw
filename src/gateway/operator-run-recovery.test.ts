@@ -29,7 +29,6 @@ import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-to
 import { getPairedDevice, updatePairedDeviceMetadata } from "../infra/device-pairing.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import type { InputProvenance } from "../sessions/input-provenance.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -1003,19 +1002,12 @@ describe("scheduled authenticated operator source", () => {
 });
 
 it.each([
-  ["agent:other:task-fix-login-s1a2b3c4d", true],
   ["agent:other:task:fix-login", true],
   ["agent:other:dashboard:fix-login", true],
-  ["", false],
-  ["  ", false],
-  ["main", false],
-  ["agent:other:main", false],
-  ["agent:other:cron:job", false],
-  ["agent:other:acp:job", false],
-  ["agent:other:subagent:job", false],
-  ["agent:other:notes-fix-login", false],
-  ["agent:other:tasks-list", false],
-  ["agent:other:dashboard-fix-login", false],
+  ["agent:other:main", true],
+  ["agent:other:telegram:group:-1001:topic:42", true],
+  ["agent:other:subagent:fix-login", false],
+  ["agent:other:cron:fix-login", false],
 ] as const)("saves the requester at chat start for %s: %s", (sessionKey, saved) =>
   withRecovery(async (fixture) => {
     using source = await restoreFixture(fixture);
@@ -1024,7 +1016,6 @@ it.each([
       sessionKey,
       entry: undefined,
       authority: source.authority,
-      originatingChannel: "webchat",
     });
     if (saved) {
       expect(start?.resumeAfterRestart).toMatchObject({
@@ -1046,14 +1037,25 @@ it("binds a wake start only to the current eligible run and preserves its restri
       entry: undefined,
       runId: "wake",
       authority: source.authority,
-      originatingChannel: "webchat",
+      execWake: true,
       permissionCeiling: "guarded",
-      inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      route: { channel: "webchat" },
       sourcePolicy: { settings: { permissionMode: "read-only" }, toolsAllow: ["read"] },
     } as const;
-    expect(
-      captureChatRunRecoveryStart({ ...request, originatingChannel: "discord" }),
-    ).toBeUndefined();
+    for (const sessionKey of [
+      "",
+      "  ",
+      "main",
+      "agent:other:main",
+      "agent:other:cron:job",
+      "agent:other:acp:job",
+      "agent:other:subagent:job",
+      "agent:other:notes-fix-login",
+      "agent:other:tasks-list",
+      "agent:other:dashboard-fix-login",
+    ]) {
+      expect(captureChatRunRecoveryStart({ ...request, sessionKey })).toBeUndefined();
+    }
     expect(captureChatRunRecoveryStart({ ...request, authority: undefined })).toBeUndefined();
     const execWake = captureChatRunRecoveryStart(request)?.resumeAfterRestart;
     const start: SessionLifecyclePatchInput = {
@@ -1072,6 +1074,7 @@ it("binds a wake start only to the current eligible run and preserves its restri
         sourceRunId: "wake",
         admittedSource: { kind: "unavailable", reason: "no-source" },
         wakeRequester: { kind: "gateway", permissionCeiling: "guarded" },
+        route: request.route,
         sourcePolicy: request.sourcePolicy,
       },
     });
@@ -1079,11 +1082,12 @@ it("binds a wake start only to the current eligible run and preserves its restri
       { lifecycleRunId: "wake", resumeAfterRestart: execWake },
       { sourceRunId: "wake", operatorSource: execWake?.wakeRequester },
     );
+    expect(live.route).toEqual(request.route);
     expect(live.operatorSource).toEqual({ kind: "unavailable", reason: "no-source" });
     const replacement = captureChatRunRecoveryStart({
       ...request,
-      entry: { ...entry, resumeAfterRestart: live },
-      inputProvenance: { kind: "internal_system", sourceTool: "restart" },
+      entry,
+
       runId: "replacement",
     });
     expect(replacement?.resumeAfterRestart).toMatchObject({
@@ -1154,7 +1158,7 @@ it.each([
   ],
   ["local-owner", { localOwner: true }],
   ["unavailable", {}],
-] as const)("saves a %s requester only for work another session handed over", (kind, source) => {
+] as const)("handles a %s requester at chat start", (kind, source) => {
   const authority = createTestOperatorAuthority({
     profileId: "requester",
     scopes: ["operator.write"],
@@ -1162,32 +1166,21 @@ it.each([
   });
   const admittedSource = captureOrdinaryOperatorRecoverySource(authority);
   expect(admittedSource?.kind).toBe(kind);
-  const save = (inputProvenance?: InputProvenance) =>
-    captureChatRunRecoveryStart({
-      runId: "handover",
-      sessionKey: "agent:main:dashboard:handover",
-      entry: {
-        sessionId: "handover",
-        updatedAt: 1,
-        createdVia: "spawn",
-        createdIndependently: true,
-      },
-      authority,
-      permissionCeiling: "guarded",
-      inputProvenance,
-      originatingChannel: "webchat",
-    })?.resumeAfterRestart;
-  const handedOver = save({ kind: "inter_session", sourceTool: "sessions_create" });
+  const saved = captureChatRunRecoveryStart({
+    runId: "chat-start",
+    sessionKey: "agent:main:main",
+    entry: undefined,
+    authority,
+    permissionCeiling: "guarded",
+  })?.resumeAfterRestart;
   if (kind === "unavailable") {
-    expect(handedOver).toBeUndefined();
+    expect(saved).toBeUndefined();
   } else {
-    expect(handedOver).toMatchObject({
-      sourceRunId: "handover",
+    expect(saved).toMatchObject({
+      sourceRunId: "chat-start",
       admittedSource: { ...admittedSource, permissionCeiling: "guarded" },
     });
   }
-  expect(save()).toBeUndefined();
-  expect(save({ kind: "external_user" })).toBeUndefined();
 });
 
 it.each(["connection", "stop", "revocation"] as const)(

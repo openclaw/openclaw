@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
+import type { InternalFollowupRun } from "../auto-reply/reply/queue/types.js";
 import { narrowSessionEventSettings } from "../auto-reply/reply/session-event-policy-inheritance.js";
 import { intersectSessionEventToolsAllow } from "../auto-reply/reply/session-event-target.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import { captureRunSourcePolicy } from "../sessions/source-policy.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import {
   captureChatRunRecoveryStart,
@@ -17,8 +19,9 @@ export function captureExecWakeStart(operation: ReplyOperation, runId: string, s
   if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
     return undefined;
   }
-  const source = claim.sources.length === 1 ? claim.sources[0] : undefined;
-  if (!source) {
+  const source: InternalFollowupRun | undefined =
+    claim.sources.length === 1 ? claim.sources[0] : undefined;
+  if (!source || source.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
     return undefined;
   }
   const run = source.run;
@@ -35,11 +38,11 @@ export function captureExecWakeStart(operation: ReplyOperation, runId: string, s
     sessionKey,
     entry: undefined,
     authority: source.operatorAuthority,
-    originatingChannel: source.originatingChannel,
+    execWake: true,
+    route: source.recoveryRoute,
     permissionCeiling:
       source.controllerInput?.sourceAdapter?.permissionCeiling ?? run.permissionCeiling,
-    inputProvenance: run.inputProvenance,
-    sourcePolicy: captureRunSourcePolicy(source),
+    sourcePolicy: captureSessionRestartSourcePolicy(operation),
   })?.resumeAfterRestart;
 }
 
@@ -84,7 +87,10 @@ function captureSessionRestartOperatorSource(
 export function captureSessionRestartSourcePolicy(operation: ReplyOperation) {
   try {
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    return claim?.operation === operation && claim.sources.length
+    if (claim?.operation !== operation) {
+      return undefined;
+    }
+    const policy = claim.sources.length
       ? claim.sources.map(captureRunSourcePolicy).reduce((left, right) => ({
           toolsAllow: intersectSessionEventToolsAllow(left.toolsAllow, right.toolsAllow),
           settings: narrowSessionEventSettings(left.settings, right.settings),
@@ -95,6 +101,11 @@ export function captureSessionRestartSourcePolicy(operation: ReplyOperation) {
               : undefined,
         }))
       : undefined;
+    const toolsAllow = intersectSessionEventToolsAllow(
+      policy?.toolsAllow,
+      ...claim.inputs.map((input) => input.sourceAdapter?.toolsAllow),
+    );
+    return toolsAllow ? { ...policy, toolsAllow } : policy;
   } catch {
     return { toolsAllow: [] };
   }

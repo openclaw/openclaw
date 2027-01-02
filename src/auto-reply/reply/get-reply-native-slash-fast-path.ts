@@ -20,6 +20,7 @@ import { isAuthorizedTextSlashCommandTurn, isNativeCommandTurn } from "../comman
 import { markCommandReplyForDelivery, type ReplyPayload } from "../reply-payload.js";
 import type { FinalizedRuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
+import { extractBtwQuestion } from "./btw-command.js";
 import { takeCommandSessionMetadataChangesFromTargets } from "./command-session-metadata.js";
 import { buildCommandContext } from "./commands-context.js";
 import { resolveSlashCommandName } from "./commands-slash-parse.js";
@@ -261,13 +262,14 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     return loadedSkillCommands;
   };
 
-  const needsToolsModelSelection =
+  const needsSessionModelSelection =
     command.isAuthorizedSender &&
-    (command.commandBodyNormalized === "/tools" ||
+    (Boolean(extractBtwQuestion(command.commandBodyNormalized)) ||
+      command.commandBodyNormalized === "/tools" ||
       command.commandBodyNormalized === "/tools compact" ||
       command.commandBodyNormalized === "/tools verbose");
   const needsModelSelection =
-    needsToolsModelSelection ||
+    needsSessionModelSelection ||
     (command.isAuthorizedSender &&
       (command.commandBodyNormalized === "/compact" ||
         command.commandBodyNormalized.startsWith("/compact ") ||
@@ -340,7 +342,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     !sessionModelSelectionLocked && Boolean(normalizeOptionalString(params.opts?.modelOverride));
   let selectedChannelModel: ReturnType<typeof resolveModelRefFromString> = null;
   if (
-    needsToolsModelSelection &&
+    needsSessionModelSelection &&
     params.cfg.channels?.modelByChannel &&
     !hasResolvedTurnModelOverride &&
     !sessionModelSelectionLocked
@@ -373,7 +375,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     }),
     triggerBodyNormalized: continuationTriggerBodyNormalized,
     resetTriggered: false,
-    ...(needsToolsModelSelection
+    ...(needsSessionModelSelection
       ? {
           provider:
             selectedChannelModel?.ref.provider ??

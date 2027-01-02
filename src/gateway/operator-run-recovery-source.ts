@@ -9,14 +9,14 @@ import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-pol
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
-import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
 import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
@@ -43,49 +43,43 @@ export function isRecoverableChatInput(
 export function captureChatRunRecoveryStart(params: {
   runId: string;
   sessionKey: string;
-  entry: InternalSessionEntry | undefined;
+  entry: SessionEntry | undefined;
+  execWake?: boolean;
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
-  inputProvenance?: InputProvenance;
-  originatingChannel: string | undefined;
   sourcePolicy?: unknown;
+  route?: DeliveryContext;
   memoryImport?: unknown;
 }) {
-  if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
-    return undefined;
-  }
   const memoryImport = isMemoryScribeSelection(params.memoryImport)
     ? params.memoryImport
     : undefined;
-  const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
-  if (
-    !memoryImport &&
-    ((sessionKind !== "task" && !sessionKind?.startsWith("task-") && sessionKind !== "dashboard") ||
-      restartResumeSkipReason(params.sessionKey, params.entry, false))
-  ) {
+  if (!memoryImport && restartResumeSkipReason(params.sessionKey, params.entry, false)) {
     return undefined;
   }
   const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
-  const recoverable =
-    admittedSource?.kind === "gateway" ||
-    (params.inputProvenance?.kind === "inter_session" && admittedSource?.kind !== "unavailable");
-  if (!admittedSource || !recoverable) {
+  if (!admittedSource || admittedSource.kind === "unavailable") {
     return undefined;
+  }
+  if (params.execWake) {
+    const kind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
+    if (
+      admittedSource.kind !== "gateway" ||
+      (kind !== "task" && !kind?.startsWith("task-") && kind !== "dashboard")
+    ) {
+      return undefined;
+    }
   }
   const requester = params.permissionCeiling
     ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
     : admittedSource;
-  const wake =
-    params.inputProvenance?.kind === "internal_system" &&
-    (params.inputProvenance.sourceTool === "exec" ||
-      (params.inputProvenance.sourceTool === "restart" &&
-        params.entry?.resumeAfterRestart?.wakeRequester));
   return {
     resumeAfterRestart: createRestartResumeMarker({
       sourceRunId: params.runId,
-      admittedSource: wake ? { kind: "unavailable", reason: "no-source" } : requester,
-      ...(wake && { wakeRequester: requester }),
+      admittedSource: params.execWake ? { kind: "unavailable", reason: "no-source" } : requester,
+      ...(params.execWake && { wakeRequester: requester }),
       sourcePolicy: params.sourcePolicy,
+      route: params.route,
       ...(memoryImport && { memoryImport }),
     }),
   };

@@ -171,6 +171,7 @@ export function createLiveRestartResumeMarker(
       ...(exact?.wakeRequester && { wakeRequester: exact.wakeRequester }),
       ...(traceparent && { traceparent }),
       ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
+      ...(exact?.route && { route: exact.route }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??

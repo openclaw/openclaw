@@ -30,6 +30,8 @@ type SandboxSkillRuntimeContext = Pick<SandboxContext, "enabled"> &
       | "containerWorkdir"
       | "workspaceAccess"
       | "skillUsagePaths"
+      | "skillsSelectionBound"
+      | "skillsPending"
       | "readOnlyResourceMounts"
     >
   >;
@@ -110,6 +112,9 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   skillsSnapshot?: SkillSnapshot;
   skillsWorkspaceDir: string;
   workspaceOnly: boolean;
+  selectedSkills?: Pick<SkillEntry["skill"], "name" | "filePath">[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
+  skillsPending?: string;
 } {
   if (params.sandbox?.enabled === true) {
     const skillsWorkspaceDir = params.sandbox.skillsWorkspaceDir ?? params.skillsAnchorWorkspace;
@@ -146,11 +151,16 @@ export function resolveSandboxSkillRuntimeInputs(params: {
     const skillUsagePaths = params.sandbox.skillUsagePaths?.map((entry) => {
       const sourceSkill = sourceReadPathBySkillName.get(entry.skillName);
       const catalogSkill = snapshot?.skills.find((skill) => skill.name === entry.skillName);
-      const sourceReadPath = sourceSkill
-        ? resolveSkillReadPath(sourceSkill)
-        : catalogSkill && catalogSkill.gatewayFilePath === undefined
-          ? resolveSkillReadPath({ name: entry.skillName, filePath: entry.skillFile }, "workspace")
-          : undefined;
+      const sourceReadPath = entry.sourceRevision
+        ? undefined
+        : sourceSkill
+          ? resolveSkillReadPath(sourceSkill)
+          : catalogSkill && catalogSkill.gatewayFilePath === undefined
+            ? resolveSkillReadPath(
+                { name: entry.skillName, filePath: entry.skillFile },
+                "workspace",
+              )
+            : undefined;
       return {
         ...entry,
         readPath:
@@ -171,6 +181,7 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ? params.skillsSnapshot
         : undefined;
     if (
+      !params.sandbox.skillsSelectionBound &&
       snapshot &&
       (snapshot.librarySelections?.length || (snapshot.discoverySkills && skillUsagePaths?.length))
     ) {
@@ -204,8 +215,19 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ? { skillsEligibility: params.sandbox.skillsEligibility }
         : {}),
       ...(skillUsagePaths ? { skillUsagePaths } : {}),
+      ...(params.sandbox.skillsPending ? { skillsPending: params.sandbox.skillsPending } : {}),
       skillsPromptWorkspaceDir,
       skillsSnapshot: selectedSnapshot,
+      ...(params.sandbox.skillsSelectionBound
+        ? {
+            skillsSnapshot: undefined,
+            skillOverrides: snapshot?.skillOverrides,
+            selectedSkills: (params.sandbox.skillUsagePaths ?? []).map((usage) => ({
+              name: usage.skillName,
+              filePath: usage.readPath,
+            })),
+          }
+        : {}),
       skillsWorkspaceDir,
       workspaceOnly: true,
     };
