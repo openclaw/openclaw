@@ -6,7 +6,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
-import { GatewayClientRequestTimeoutError } from "../../packages/gateway-client/src/request-error.js";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../packages/gateway-client/src/request-error.js";
 import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   addSafeTimeoutDelayGraceMs,
@@ -61,7 +64,7 @@ function loginApprovalReference(
 
 type PendingApprovalEntry = {
   approval: PendingApproval;
-  review?: ExecApprovalLookup;
+  review?: ExecApprovalLookup | "submitted";
   trackedAtMs: number;
 };
 
@@ -74,6 +77,7 @@ type NotificationDeliveryOutcome = "delivered" | "unavailable" | "failed";
 
 const CLAUDE_PERMISSION_REPLY_RE = /^(yes|no)\s+([a-km-z]{5})$/i;
 const QUEUE_LIMIT = 1_000;
+const LOGIN_DECISION_SUBMITTED = "Decision already submitted. Check its status in OpenClaw.";
 const PENDING_CLAUDE_PERMISSION_TTL_MS = 60 * 60 * 1_000;
 const PENDING_APPROVAL_DEFAULT_TTL_MS = 30 * 60 * 1_000;
 const PENDING_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
@@ -201,7 +205,7 @@ export class OpenClawChannelBridge {
       },
       onClose: (code, reason) => {
         for (const [id, entry] of this.pendingApprovals) {
-          if (entry.approval.request?.loginOperation) {
+          if (entry.approval.request?.loginOperation && entry.review !== "submitted") {
             this.pendingApprovals.set(id, { ...entry, review: undefined });
           }
         }
@@ -385,6 +389,12 @@ export class OpenClawChannelBridge {
     if (approval.kind !== "exec" || !request?.loginOperation) {
       return approval;
     }
+    if (entry.review === "submitted") {
+      return {
+        ...approval,
+        request: { allowedDecisions: ["deny"], warningText: LOGIN_DECISION_SUBMITTED },
+      };
+    }
     let timedOut = false;
     const details = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", {
       id,
@@ -441,6 +451,9 @@ export class OpenClawChannelBridge {
         decision !== "deny")
     ) {
       const review = entry?.review;
+      if (review === "submitted") {
+        throw new Error(LOGIN_DECISION_SUBMITTED);
+      }
       if (
         kind !== "exec" ||
         entry?.approval.kind !== kind ||
@@ -473,13 +486,29 @@ export class OpenClawChannelBridge {
           "Login approval changed or expired. Review the current request in OpenClaw.",
         );
       }
+      const submitted: PendingApprovalEntry = { ...pending, review: "submitted" };
+      this.pendingApprovals.set(id, submitted);
+      try {
+        return await this.requestGateway("exec.approval.resolve", {
+          id,
+          decision,
+          reviewedOperation,
+        });
+      } catch (error) {
+        if (
+          error instanceof GatewayClientRequestError ||
+          (error instanceof GatewayClientRequestTimeoutError && !error.requestSent)
+        ) {
+          submitted.review = undefined;
+        }
+        throw error;
+      }
     }
     return await this.requestGateway(
-      params.kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
+      kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
       {
         id,
         decision,
-        ...(reviewedOperation ? { reviewedOperation } : {}),
       },
     );
   }

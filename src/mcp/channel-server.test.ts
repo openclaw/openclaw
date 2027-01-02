@@ -564,10 +564,22 @@ describe("openclaw channel mcp server", () => {
 
     await receive();
     await mcp.call("permissions_list_open");
-    gatewayRequest
-      .mockResolvedValueOnce({ ...details })
-      .mockRejectedValueOnce(timeout("exec.approval.resolve"));
-    expect((await respond()).isError).toBe(true);
+    const resolving = createDeferredCore();
+    const response = createDeferredCore<never>();
+    gatewayRequest.mockResolvedValueOnce({ ...details }).mockImplementationOnce(() => {
+      resolving.resolve();
+      return response.promise;
+    });
+    const submitted = respond();
+    await resolving.promise;
+    const during = await mcp.call("permissions_list_open");
+    response.reject(timeout("exec.approval.resolve"));
+    expect((await submitted).isError).toBe(true);
+    for (const list of [during, await mcp.call("permissions_list_open")]) {
+      expect(list.structuredContent).toMatchObject({
+        approvals: [{ id, request: { allowedDecisions: ["deny"] } }],
+      });
+    }
     expect((await respond()).isError).toBe(true);
     const resolution = [
       "exec.approval.resolve",
