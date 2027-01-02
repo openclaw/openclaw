@@ -4,6 +4,7 @@ import type { WorktreeCapacityRefusal } from "../agents/worktrees/errors.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
+import { SWITCHED_WORKSPACE_GENERATION } from "../config/sessions/session-prior-workspace-boundary.js";
 import {
   isSwitchableProjectSession,
   isUnboundProjectSession,
@@ -24,9 +25,13 @@ import { assertRequiredWorkerSessionCreateCurrent } from "./server-methods/sessi
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { prepareSessionFileWorkspace } from "./session-file-workspace.js";
 import { commitPreparedSessionWorkspace } from "./session-lifecycle-preparation.js";
-import { describeSessionProjectSandboxBlocker } from "./session-project-move-policy.js";
+import {
+  describeProjectSwitchRequesterBlocker,
+  describeSessionProjectSandboxBlocker,
+} from "./session-project-move-policy.js";
 import { resolveSessionProjectRootForRecord } from "./session-project-source.js";
 import {
+  listUnsavedIgnoredFiles,
   SessionCheckoutNotSavedError,
   withParkedSessionCheckout,
 } from "./session-project-switch.js";
@@ -66,6 +71,105 @@ export class ProjectMoveDeclinedError extends Error {
   }
 }
 
+/**
+ * Moves the workspace boundary into the checkout history and closes `priorWorkspace`, so a
+ * version that predates switching refuses old file links instead of opening another project's.
+ */
+function recordProjectSwitch(params: {
+  entry: InternalSessionEntry;
+  from: { worktreeId: string; projectId: string };
+  worktreeId: string;
+  workspaceDir: string;
+  through: { generation: string | null; maxSeq: number | null };
+}): Pick<InternalSessionEntry, "priorWorkspace" | "pastCheckouts"> {
+  const { entry, from, worktreeId, workspaceDir, through } = params;
+  const { sessionId, priorWorkspace: prior } = entry;
+  const recorded = entry.pastCheckouts ?? [];
+  const firstMove =
+    recorded.length === 0 && prior?.sessionId === sessionId && prior.worktreeId === from.worktreeId
+      ? [{ sessionId, through: prior.through }]
+      : [];
+  const githubPullRequest = entry.worktree?.githubPullRequest;
+  return {
+    priorWorkspace: {
+      sessionId,
+      worktreeId,
+      workspaceDir: prior?.workspaceDir ?? workspaceDir,
+      fileRoot: prior?.fileRoot ?? workspaceDir,
+      through: { generation: SWITCHED_WORKSPACE_GENERATION, maxSeq: 0 },
+    },
+    pastCheckouts: [
+      ...recorded,
+      ...firstMove,
+      { ...from, sessionId, through, ...(githubPullRequest ? { githubPullRequest } : {}) },
+    ],
+  };
+}
+
+export class ProjectSwitchIgnoredFilesError extends ProjectMoveDeclinedError {
+  constructor(readonly files: string[]) {
+    const shown = files.slice(0, 10).join(", ");
+    const more = files.length > 10 ? ` and ${files.length - 10} more` : "";
+    super(
+      `Switching would delete ignored files that are not saved: ${shown}${more}. Nothing was moved; confirm to switch anyway.`,
+    );
+  }
+}
+
+async function describeSwitchBlocker(params: {
+  context: GatewayRequestContext;
+  target: { agentId: string; sessionKey: string };
+  entry: InternalSessionEntry;
+  requester: ProjectRequester;
+}): Promise<string | undefined> {
+  const { context, target, entry } = params;
+  const requesterBlocker = describeProjectSwitchRequesterBlocker(params.requester);
+  if (requesterBlocker) {
+    return requesterBlocker;
+  }
+  const sandboxed =
+    entry.sandbox === "required" ||
+    resolveSandboxRuntimeStatus({
+      cfg: context.getRuntimeConfig(),
+      ...target,
+      preparedSessionEntry: entry,
+    }).sandboxed;
+  if (sandboxed) {
+    return "A sandboxed conversation cannot switch projects yet; nothing was moved.";
+  }
+  await readSessionWorkerPlacementAsync({ context, sessionId: entry.sessionId });
+  return resolveSessionWorkerPlacementMutationError({
+    action: "switch",
+    context,
+    key: target.sessionKey,
+    sessionId: entry.sessionId,
+  })?.message;
+}
+
+/** What a switch would refuse on, so the options list and the tool can say so up front. */
+export async function previewProjectSwitch(params: {
+  context: GatewayRequestContext;
+  session: { agentId: string; sessionKey: string };
+  requester: ProjectRequester;
+}): Promise<{ projectId: string; blocker?: string; ignoredFiles: string[] } | undefined> {
+  const { context, session: target } = params;
+  const { entry } = await loadGatewaySessionEntryReadOnlyInWorker({
+    cfg: context.getRuntimeConfig(),
+    agentId: target.agentId,
+    key: target.sessionKey,
+    projection: "full",
+  });
+  if (!entry || !isSwitchableProjectSession(entry)) {
+    return undefined;
+  }
+  const blocker = await describeSwitchBlocker({ ...params, target, entry });
+  return {
+    projectId: entry.projectId,
+    ...(blocker ? { blocker } : {}),
+    ignoredFiles: blocker ? [] : await listUnsavedIgnoredFiles(entry.worktree.id),
+  };
+}
+
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
@@ -77,6 +181,7 @@ export async function moveSessionIntoProject(params: {
       }) => Promise<Disposable & { source: CarrySource }>);
   projectId: string;
   checkout?: string;
+  discardIgnoredFiles?: boolean;
   requester: ProjectRequester;
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -125,28 +230,9 @@ export async function moveSessionIntoProject(params: {
     );
   }
   if (from) {
-    const sandboxed =
-      entry.sandbox === "required" ||
-      resolveSandboxRuntimeStatus({
-        cfg,
-        agentId: target.agentId,
-        sessionKey: target.sessionKey,
-        preparedSessionEntry: entry,
-      }).sandboxed;
-    if (sandboxed) {
-      throw new ProjectMoveDeclinedError(
-        "A sandboxed conversation cannot switch projects yet; nothing was moved.",
-      );
-    }
-    await readSessionWorkerPlacementAsync({ context, sessionId: entry.sessionId });
-    const placementError = resolveSessionWorkerPlacementMutationError({
-      action: "switch",
-      context,
-      key: target.sessionKey,
-      sessionId: entry.sessionId,
-    });
-    if (placementError) {
-      throw new ProjectMoveDeclinedError(placementError.message);
+    const blocker = await describeSwitchBlocker({ context, target, entry, requester });
+    if (blocker) {
+      throw new ProjectMoveDeclinedError(blocker);
     }
   }
   const sandboxBlocker = describeSessionProjectSandboxBlocker(cfg, target, entry);
@@ -254,6 +340,7 @@ export async function moveSessionIntoProject(params: {
             throw error;
           })
         : undefined;
+      const returningPast = entry.pastCheckouts?.findLast((past) => past.projectId === project.id);
       const bind = async (returning: "restored" | "expired" | undefined) => {
         const prepared = await prepareSessionWorktree({
           cfg,
@@ -283,32 +370,35 @@ export async function moveSessionIntoProject(params: {
           await prepared.value.rollback?.();
           throw new ProjectMoveDeclinedError("The project checkout was not allocated.");
         }
+        if (returningPast?.githubPullRequest && returningPast.worktreeId === worktree.id) {
+          prepared.value.worktree = {
+            ...worktree,
+            githubPullRequest: returningPast.githubPullRequest,
+          };
+        }
         // The same guard can run through the binding and its source callbacks.
         // Once binding starts, a thrown error alone no longer proves that no move occurred.
         bindingStarted = true;
-        const priorWorkspace = from
-          ? entry.priorWorkspace?.worktreeId === from.worktreeId
-            ? { ...entry.priorWorkspace, worktreeId: worktree.id }
-            : undefined
-          : {
-              sessionId: entry.sessionId,
-              worktreeId: worktree.id,
-              workspaceDir,
-              fileRoot,
-              through: watermark,
-            };
         await commitPreparedSessionWorkspace({
           prepared: prepared.value,
           projectId: project.id,
-          priorWorkspace,
           ...(from
-            ? {
-                pastCheckouts: [
-                  ...(entry.pastCheckouts ?? []),
-                  { ...from, sessionId: entry.sessionId, through: watermark },
-                ],
-              }
-            : {}),
+            ? recordProjectSwitch({
+                entry,
+                from,
+                worktreeId: worktree.id,
+                workspaceDir,
+                through: watermark,
+              })
+            : {
+                priorWorkspace: {
+                  sessionId: entry.sessionId,
+                  worktreeId: worktree.id,
+                  workspaceDir,
+                  fileRoot,
+                  through: watermark,
+                },
+              }),
           target,
           signal,
           assertCurrent: composeSessionSourceAssertion([assertCurrent, selected.source]),
@@ -334,11 +424,16 @@ export async function moveSessionIntoProject(params: {
         if (!from) {
           return await bind(undefined);
         }
+        if (!params.discardIgnoredFiles) {
+          const ignored = await listUnsavedIgnoredFiles(from.worktreeId);
+          if (ignored.length > 0) {
+            throw new ProjectSwitchIgnoredFilesError(ignored);
+          }
+        }
         return await withParkedSessionCheckout({
           sessionKey: target.sessionKey,
           currentId: from.worktreeId,
-          returningId: entry.pastCheckouts?.findLast((past) => past.projectId === project.id)
-            ?.worktreeId,
+          returningId: returningPast?.worktreeId,
           assertCurrent,
           isStillBound: async () => {
             const current = await loadGatewaySessionEntryReadOnlyInWorker({

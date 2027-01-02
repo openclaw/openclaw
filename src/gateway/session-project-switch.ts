@@ -1,7 +1,35 @@
-import { readRegistryWorktree } from "../agents/worktrees/registry-read.js";
+import { requireGitBuffer, worktreePathExists } from "../agents/worktrees/git.js";
+import {
+  getRegistryWorktreeProvisionedPaths,
+  readRegistryWorktree,
+} from "../agents/worktrees/registry-read.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { removeSessionWorktree } from "../sessions/session-worktree-lifecycle.js";
+
+/** Ignored files that leaving this checkout would delete: snapshots do not keep them. */
+export async function listUnsavedIgnoredFiles(id: string): Promise<string[]> {
+  const record = await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id);
+  if (!record || record.removedAt !== undefined || !(await worktreePathExists(record.path))) {
+    return [];
+  }
+  const provisioned = new Set(await getRegistryWorktreeProvisionedPaths(process.env, id));
+  const output = await requireGitBuffer(record.path, [
+    "-c",
+    "core.fsmonitor=false",
+    "ls-files",
+    "-z",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--directory",
+    "--no-empty-directory",
+  ]);
+  return output
+    .toString("utf8")
+    .split("\0")
+    .filter((file) => file && !provisioned.has(file));
+}
 
 async function parkCheckout(id: string, sessionKey: string, assertCurrent: () => void) {
   return await removeSessionWorktree({

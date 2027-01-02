@@ -78,10 +78,12 @@ export async function prepareSessionFileWorkspace(
         "This message is no longer in the conversation; reload the conversation to open its files.",
       );
     }
-    const boundaries = [
-      ...(prior?.sessionId === entry.sessionId ? [prior.through] : []),
-      ...past.map((item) => item.through),
-    ];
+    const boundaries =
+      past.length > 0
+        ? past.map((item) => item.through)
+        : prior?.sessionId === entry.sessionId
+          ? [prior.through]
+          : [];
     if (
       boundaries.some(
         (through) => through.maxSeq !== null && anchor.generation !== through.generation,
@@ -91,16 +93,17 @@ export async function prepareSessionFileWorkspace(
         "This message's file links are no longer available; open the file from this conversation's file list.",
       );
     }
-    historical =
-      prior?.sessionId === entry.sessionId &&
-      anchor.generation === prior.through.generation &&
-      prior.through.maxSeq !== null &&
-      anchor.rawSeq <= prior.through.maxSeq;
+    const reaches = ({ maxSeq }: { maxSeq: number | null }) =>
+      maxSeq !== null && anchor.rawSeq <= maxSeq;
     // Boundaries are cumulative, so the first one that reaches this message owns it.
-    const writtenIn = historical
-      ? undefined
-      : past.find(({ through }) => through.maxSeq !== null && anchor.rawSeq <= through.maxSeq);
-    if (writtenIn && writtenIn.worktreeId !== entry.worktree?.id) {
+    const writtenIn = past.find(({ through }) => reaches(through));
+    historical =
+      past.length > 0
+        ? Boolean(prior && writtenIn && !writtenIn.worktreeId)
+        : prior?.sessionId === entry.sessionId &&
+          anchor.generation === prior.through.generation &&
+          reaches(prior.through);
+    if (writtenIn?.worktreeId && writtenIn.worktreeId !== entry.worktree?.id) {
       throw sessionMutationForbiddenError(
         writtenIn.projectId === entry.projectId
           ? "This message's files were in a checkout that is no longer saved; open the file from this conversation's file list."

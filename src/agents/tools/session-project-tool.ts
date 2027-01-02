@@ -37,6 +37,7 @@ const DESCRIPTION =
   "Use list to see available registered projects. Use move with a listed projectId to resume this conversation in the project's managed checkout on a new turn. " +
   "Pass checkout to copy the current commit and unsaved changes from a project clone in the workspace. Otherwise start from the project's default branch. " +
   "Original files and links stay in place. A conversation already in a project can move to another listed project when the user asks to switch: its current checkout is saved and restored on moving back, and checkout does not apply. " +
+  "A switch that would delete ignored files is refused and lists them; set discardIgnoredFiles only after the user agrees to lose them. " +
   "Finish or stop background exec, unfinished children, open terminals, and other runs before moving.";
 
 function currentOperator() {
@@ -55,6 +56,7 @@ export function createSessionProjectTool(
   options: {
     sandbox?: SandboxContext | null;
     sessionId?: string;
+    senderIsOwner?: boolean;
     runId?: string;
     onYield?: SessionsYieldCallback;
   },
@@ -83,12 +85,18 @@ export function createSessionProjectTool(
             action: stringEnum(["list", "move"]),
             projectId: Type.Optional(Type.String({ minLength: 1 })),
             checkout: Type.Optional(Type.String({ minLength: 1 })),
+            discardIgnoredFiles: Type.Optional(Type.Boolean()),
           },
           { additionalProperties: false },
         ),
     execute: async (toolCallId, rawArgs, signal) => {
       // SAFETY: the tool runtime validates rawArgs against the closed schema above.
-      const input = rawArgs as { action: "list" | "move"; projectId?: string; checkout?: string };
+      const input = rawArgs as {
+        action: "list" | "move";
+        projectId?: string;
+        checkout?: string;
+        discardIgnoredFiles?: boolean;
+      };
       const caller = getGatewayToolCallerIdentity();
       const context = getInProcessGatewayToolContext();
       if (!caller?.agentId || !caller.sessionKey || !context) {
@@ -136,8 +144,30 @@ export function createSessionProjectTool(
         agentId: caller.agentId,
         sessionKey: caller.sessionKey,
       };
-      const { moveSessionIntoProject, ProjectMoveDeclinedError } =
-        await import("../../gateway/session-project-move.js");
+      const {
+        moveSessionIntoProject,
+        previewProjectSwitch,
+        ProjectMoveDeclinedError,
+        ProjectSwitchIgnoredFilesError,
+      } = await import("../../gateway/session-project-move.js");
+      const preview = await previewProjectSwitch({
+        context,
+        session,
+        requester: await currentProjectRequester(context.getRuntimeConfig()),
+      });
+      if (preview) {
+        const blocker = options.senderIsOwner
+          ? preview.blocker
+          : "Only an admin can switch a conversation between projects.";
+        if (blocker) {
+          throw new ToolInputError(blocker);
+        }
+        if (preview.ignoredFiles.length > 0 && !input.discardIgnoredFiles) {
+          throw new ToolInputError(
+            `${new ProjectSwitchIgnoredFilesError(preview.ignoredFiles).message} Ask the user, then call again with discardIgnoredFiles if they agree.`,
+          );
+        }
+      }
       const { handoffSessionTool } = await import("./session-tool-handoff.js");
       return handoffSessionTool({
         name: PROJECT_MOVE_HANDOFF_NAME,
@@ -193,6 +223,7 @@ export function createSessionProjectTool(
                 },
             projectId,
             ...(input.checkout ? { checkout: input.checkout } : {}),
+            ...(input.discardIgnoredFiles ? { discardIgnoredFiles: true } : {}),
             requester,
             assertCurrent,
             signal: handoffSignal,

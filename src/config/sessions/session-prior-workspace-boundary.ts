@@ -8,6 +8,16 @@ export type PriorWorkspaceRewriteRows = {
 
 type WorkspaceBoundary = NonNullable<InternalSessionEntry["priorWorkspace"]>["through"];
 
+/** Never a real transcript generation, so readers of `priorWorkspace` refuse old file links. */
+export const SWITCHED_WORKSPACE_GENERATION = "switched-projects";
+
+/** True when earlier messages of this conversation were written in the general workspace. */
+export function hasSessionWorkspaceOrigin(entry: InternalSessionEntry): boolean {
+  return entry.pastCheckouts?.length
+    ? entry.pastCheckouts.some((past) => !past.worktreeId)
+    : Boolean(entry.priorWorkspace);
+}
+
 export function hasSessionWorkspaceBoundaries(entry: InternalSessionEntry): boolean {
   return Boolean(entry.priorWorkspace || entry.pastCheckouts?.length);
 }

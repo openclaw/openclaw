@@ -13,14 +13,18 @@ import {
 } from "../../config/sessions/session-project-eligibility.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { parseProjectGitUrl } from "../../projects/project-git-url.js";
-import { projectRequesterForClient } from "../project-access.js";
+import { projectRequesterForClient, type ProjectRequester } from "../project-access.js";
 import type { GatewaySessionAccessAuthority } from "../session-access-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import {
   describeSessionProjectSandboxBlocker,
   listSessionProjects,
 } from "../session-project-move-policy.js";
-import { moveSessionIntoProject } from "../session-project-move.js";
+import {
+  moveSessionIntoProject,
+  previewProjectSwitch,
+  ProjectSwitchIgnoredFilesError,
+} from "../session-project-move.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { listCarryCheckouts, type CarrySource } from "../session-workspace-carry.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -32,6 +36,7 @@ type MoveTarget = { access: GatewaySessionAccessAuthority; assertCurrent: () => 
 async function resolveCarrySource(
   context: GatewayRequestContext,
   target: MoveTarget,
+  requester: ProjectRequester,
   signal?: AbortSignal,
 ): Promise<
   | { source: CarrySource; currentProjectId?: string; [Symbol.dispose]: () => void }
@@ -58,6 +63,14 @@ async function resolveCarrySource(
     return { reason };
   }
   if (switching) {
+    const preview = await previewProjectSwitch({
+      context,
+      session: { agentId, sessionKey },
+      requester,
+    });
+    if (preview?.blocker) {
+      return { reason: preview.blocker };
+    }
     // Switching carries nothing, so no sandbox checkout is needed to list or move.
     return {
       source: { kind: "host", workspaceDir },
@@ -114,7 +127,12 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
         respond(false, undefined, NO_ACCESS);
         return;
       }
-      const resolved = await resolveCarrySource(context, target, signal);
+      const resolved = await resolveCarrySource(
+        context,
+        target,
+        projectRequesterForClient(client, context.getRuntimeConfig()),
+        signal,
+      );
       if ("reason" in resolved) {
         respond(true, { available: false, reason: resolved.reason, projects: [] });
         return;
@@ -157,7 +175,12 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
         return;
       }
       try {
-        const resolved = await resolveCarrySource(context, target, signal);
+        const resolved = await resolveCarrySource(
+          context,
+          target,
+          projectRequesterForClient(client, context.getRuntimeConfig()),
+          signal,
+        );
         if ("reason" in resolved) {
           respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, resolved.reason));
           return;
@@ -170,6 +193,7 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
           carrySource: carrySource.source,
           projectId: params.projectId,
           ...(params.checkout ? { checkout: params.checkout } : {}),
+          ...(params.discardIgnoredFiles ? { discardIgnoredFiles: true } : {}),
           requester: projectRequesterForClient(client, context.getRuntimeConfig()),
           assertCurrent: () => {
             authority.assertCurrent();
@@ -186,7 +210,19 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
         respond(
           false,
           undefined,
-          errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)),
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            formatErrorMessage(error),
+            error instanceof ProjectSwitchIgnoredFilesError
+              ? {
+                  details: {
+                    code: "PROJECT_SWITCH_IGNORED_FILES",
+                    files: error.files.slice(0, 10),
+                    total: error.files.length,
+                  },
+                }
+              : undefined,
+          ),
         );
       }
     },

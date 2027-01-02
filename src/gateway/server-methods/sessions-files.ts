@@ -23,6 +23,7 @@ import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { DEFAULT_IDENTITY_FILENAME } from "../../agents/workspace-bootstrap-policy.js";
+import { hasSessionWorkspaceOrigin } from "../../config/sessions/session-prior-workspace-boundary.js";
 import {
   releaseSessionFilePreviewGrant,
   sessionFilePreviewBinding,
@@ -508,8 +509,8 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
           if (
             (params.expectedSource !== undefined ||
               (source !== undefined &&
-                (loaded.entry?.priorWorkspace?.worktreeId === source.workspaceId ||
-                  Boolean(loaded.entry?.pastCheckouts?.length)))) &&
+                loaded.entry?.priorWorkspace?.worktreeId === source.workspaceId &&
+                hasSessionWorkspaceOrigin(loaded.entry))) &&
             !isDeepStrictEqual(params.expectedSource, source)
           ) {
             throw new SessionMutationAuthorizationChangedError(

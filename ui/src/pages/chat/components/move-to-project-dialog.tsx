@@ -1,3 +1,4 @@
+import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, createUniqueId, Errored, Loading, Show } from "solid-js";
 import type {
   ProjectsMoveSessionOptionsResult,
@@ -22,6 +23,17 @@ type MoveToProjectRequest = {
   agentId?: string;
   signal?: AbortSignal;
 };
+
+type IgnoredFiles = { projectId: string; files: string[]; total: number };
+
+function readIgnoredFiles(failure: unknown, projectId: string): IgnoredFiles | undefined {
+  const details = asRecord(asRecord(failure)?.details);
+  if (details?.code !== "PROJECT_SWITCH_IGNORED_FILES" || !Array.isArray(details.files)) {
+    return undefined;
+  }
+  const files = details.files.filter((file): file is string => typeof file === "string");
+  return { projectId, files, total: Number(details.total) || files.length };
+}
 
 let active = false;
 
@@ -49,11 +61,16 @@ function renderMoveToProjectDialog(
   const [projectChoice, setProjectChoice] = createSignal<string>();
   const [moving, setMoving] = createSignal(false);
   const [error, setError] = createSignal<string>();
+  const [ignored, setIgnored] = createSignal<IgnoredFiles>();
   const project = createMemo(() => {
     const projects = options().projects;
     return projects.find((entry) => entry.id === projectChoice()) ?? projects[0];
   });
   const checkout = () => project()?.checkouts[0];
+  const pendingDiscard = () => {
+    const warning = ignored();
+    return warning && warning.projectId === project()?.id ? warning : undefined;
+  };
   const pickerId = createUniqueId();
   const copySummaryId = createUniqueId();
   const copySummary = () => {
@@ -80,6 +97,7 @@ function renderMoveToProjectDialog(
       return;
     }
     const folder = checkout()?.path;
+    const discard = Boolean(pendingDiscard());
     setMoving(true);
     setError(undefined);
     try {
@@ -87,6 +105,7 @@ function renderMoveToProjectDialog(
         ...scope,
         projectId: target.id,
         ...(folder ? { checkout: folder } : {}),
+        ...(discard ? { discardIgnoredFiles: true } : {}),
       });
       finish(true);
       showToast({
@@ -96,7 +115,11 @@ function renderMoveToProjectDialog(
           : t("chat.sessionHeader.moveToProject.moved", { project: target.name }),
       });
     } catch (failure) {
-      setError(formatUiError(failure, t("chat.sessionHeader.moveToProject.failed")));
+      const warning = readIgnoredFiles(failure, target.id);
+      setIgnored(warning);
+      if (!warning) {
+        setError(formatUiError(failure, t("chat.sessionHeader.moveToProject.failed")));
+      }
       setMoving(false);
     }
   }
@@ -190,6 +213,16 @@ function renderMoveToProjectDialog(
                 <Show when={moving()}>
                   <p role="status">{t("chat.sessionHeader.moveToProject.moving")}</p>
                 </Show>
+                <Show when={!moving() && pendingDiscard()}>
+                  {(warning) => (
+                    <InlineAlert tone="warning" role="alert">
+                      {t("chat.sessionHeader.moveToProject.ignoredFiles", {
+                        total: String(warning().total),
+                        files: warning().files.join(", "),
+                      })}
+                    </InlineAlert>
+                  )}
+                </Show>
                 <Show when={!moving() && error()}>
                   <InlineAlert tone="danger" role="alert">
                     {error()}
@@ -198,7 +231,9 @@ function renderMoveToProjectDialog(
               </div>
               <openclaw-modal-actions class="oc-dialog__footer">
                 <button type="submit" class="btn primary" disabled={moving()}>
-                  {t("chat.sessionHeader.moveToProject.move")}
+                  {pendingDiscard()
+                    ? t("chat.sessionHeader.moveToProject.switchAnyway")
+                    : t("chat.sessionHeader.moveToProject.move")}
                 </button>
               </openclaw-modal-actions>
             </Show>

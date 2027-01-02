@@ -12,11 +12,7 @@ import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-co
 import { createSessionProjectTool } from "../agents/tools/session-project-tool.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
-import {
-  ManagedWorktreeService,
-  managedWorktrees,
-  SNAPSHOT_RETENTION_MS,
-} from "../agents/worktrees/service.js";
+import { ManagedWorktreeService, managedWorktrees } from "../agents/worktrees/service.js";
 import { resolveSessionWorktree } from "../agents/worktrees/session-lifecycle.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -98,13 +94,19 @@ it("switches projects, keeping each checkout's work and its file links", async (
       return entryId;
     };
     const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-    const move = (projectId: string) =>
+    const move = (
+      projectId: string,
+      options: Partial<
+        Pick<Parameters<typeof moveSessionIntoProject>[0], "discardIgnoredFiles" | "requester">
+      > = {},
+    ) =>
       moveSessionIntoProject({
         context,
         session: target,
         carrySource: { kind: "host", workspaceDir: state.workspaceDir },
         projectId,
         requester: { kind: "internal" },
+        ...options,
         assertCurrent() {},
       });
     const load = () => {
@@ -127,11 +129,23 @@ it("switches projects, keeping each checkout's work and its file links", async (
     await fs.writeFile(draft, "alpha work\n");
     const inAlpha = await say("Work in alpha");
     await expect(move(alpha.id)).rejects.toThrow("already in that project");
+    await expect(
+      move(beta.id, { requester: { kind: "operator", scopes: ["operator.write"] } }),
+    ).rejects.toThrow("Only an admin");
 
-    await move(beta.id);
+    const ignored = path.join(first.sessionRoot, "cache.bin");
+    await fs.writeFile(path.join(first.sessionRoot, ".gitignore"), "cache.bin\n");
+    await fs.writeFile(ignored, "local only\n");
+    await expect(move(beta.id)).rejects.toThrow("cache.bin");
+    expect(await fs.readFile(ignored, "utf8")).toBe("local only\n");
+    expect(load().projectId).toBe(alpha.id);
+
+    await move(beta.id, { discardIgnoredFiles: true });
     expect(load()).toMatchObject({
       projectId: beta.id,
-      pastCheckouts: [{ worktreeId: first.worktree?.id, projectId: alpha.id }],
+      // A version without switching must refuse old file links, not open beta's files.
+      priorWorkspace: { through: { generation: "switched-projects", maxSeq: 0 } },
+      pastCheckouts: [{}, { worktreeId: first.worktree?.id, projectId: alpha.id }],
     });
     await expect(fs.stat(draft)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(filesFor(inAlpha)).rejects.toThrow("move back to that project");
@@ -183,9 +197,8 @@ it("switches projects, keeping each checkout's work and its file links", async (
     assert(first.worktree);
     assert(first.worktree);
     await updateRegistryWorktree(process.env, first.worktree.id, {
-      removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      snapshotRef: undefined,
     });
-    await managedWorktrees.gc();
     await expect(move(alpha.id)).resolves.toMatchObject({ savedCheckoutExpired: true });
     expect(load().worktree?.id).not.toBe(first.worktree?.id);
     await expect(filesFor(inAlpha)).rejects.toThrow("no longer saved");
