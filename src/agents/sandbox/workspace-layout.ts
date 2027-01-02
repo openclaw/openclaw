@@ -183,25 +183,21 @@ export async function ensureSandboxWorkspaceLayout(
         skillsSnapshot,
         assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
-        ...(containerSkills || writableSkills
-          ? {
-              sandboxRuntime: {
-                backend,
-                pathPrepend,
-                guestSkillsDir,
-                contextKey,
-                signal: params.abortSignal,
-                onQualified,
-                onPending: (reason: string, skillName: string) => {
-                  pending.set(skillName, reason);
-                },
-                onSelection: (mode) => {
-                  skillsSelectionBound = true;
-                  runtimeRequired ||= mode === "qualify";
-                },
-              },
-            }
-          : {}),
+        sandboxRuntime: {
+          backend,
+          pathPrepend,
+          guestSkillsDir,
+          contextKey,
+          signal: params.abortSignal,
+          onQualified,
+          onPending: (reason: string, skillName: string) => {
+            pending.set(skillName, reason);
+          },
+          onSelection: (mode) => {
+            skillsSelectionBound = true;
+            runtimeRequired ||= mode === "qualify";
+          },
+        },
       });
       assertCurrent?.();
       return {
@@ -290,8 +286,9 @@ export async function ensureSandboxWorkspaceLayout(
                 await import("./skill-runtime-retirement.js");
               await retireUnusedSandboxSkillGenerations({
                 workspaceDir,
-                materializedScopeKey: writableSkills ? scopeKey : undefined,
-                managedSsh: managedSshSkills ? backend : undefined,
+                scopeKey,
+                materialized: writableSkills,
+                managedRemote: containerSkills ? undefined : backend,
                 targetWorkspaceDir,
                 qualified,
                 setupUse,

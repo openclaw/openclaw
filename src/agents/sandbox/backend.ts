@@ -215,6 +215,7 @@ export async function createSandboxBackend(
     backendId: backend.id,
     runtimeLabel: backend.runtimeLabel,
     sessionKey: params.scopeKey,
+    workspaceDir: params.workspaceDir,
     createdAtMs: Date.now(),
     lastUsedAtMs: Date.now(),
     image: backend.configLabel ?? params.cfg.docker.image,

@@ -12,6 +12,7 @@ import { isSandboxContainerInUse } from "./sandbox/container-usage.js";
 import { createConfig as createCustodyConfig } from "./sandbox/context-custody.test-support.js";
 import { ensureSandboxWorkspaceForSession, resolveSandboxContext } from "./sandbox/context.js";
 import { isSandboxProvisioningError } from "./sandbox/provisioning-error.js";
+import { updateRegistry } from "./sandbox/registry.js";
 import { createSshSandboxBackend } from "./sandbox/ssh-backend.js";
 import { resolveWorkspaceMounts } from "./sandbox/workspace-mounts.js";
 
@@ -290,6 +291,48 @@ describe("resolveSandboxContext", () => {
       } finally {
         context?.[Symbol.dispose]?.();
       }
+    },
+  );
+
+  it.each(["rw", "ro", "none"] as const)(
+    "holds the %s sandbox scope across a plugin's runtime selection",
+    async (workspaceAccess) => {
+      const workspaceDir = await createSandboxFixtureDir("plugin-runtime");
+      const id = "test-runtime-mirror";
+      const backend = createBackend({ id, runtimeId: "mirror", runtimeLabel: "Mirror" });
+      backend.skillRuntimeTransport = {
+        prepare: async () => {},
+        runCommand: backend.runShellCommand,
+      };
+      let scope = "";
+      using _ = backendFixture(id, async (params) => {
+        scope = params.scopeKey;
+        return backend;
+      });
+      const config = sandboxConfig(id, {
+        workspaceAccess,
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+      });
+      syncSkillsToWorkspaceMock.mockClear().mockImplementationOnce(async ({ sandboxRuntime }) => {
+        sandboxRuntime?.onSelection("qualify");
+        return [];
+      });
+      const context = await resolveSandboxContext(workspaceRequest(config, workspaceDir));
+      try {
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalledTimes(2);
+        const published = syncSkillsToWorkspaceMock.mock.calls[1]![0];
+        expect(published.sandboxRuntime?.backend).toBe(backend);
+        expect(published.targetWorkspaceDir).toBe(context?.skillsWorkspaceDir);
+        expect(vi.mocked(updateRegistry).mock.calls.at(-1)?.[0]).toMatchObject({
+          backendId: id,
+          sessionKey: scope,
+          workspaceDir: context?.workspaceDir,
+        });
+        expect(isSandboxContainerInUse(scope)).toBe(true);
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+      expect(isSandboxContainerInUse(scope)).toBe(false);
     },
   );
 

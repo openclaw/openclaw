@@ -26,6 +26,13 @@ it.for(
       "SSH lease",
       "SSH background",
       "SSH target",
+      "mirror background",
+      "mirror lease",
+      "mirror target",
+      "mirror peer",
+      "plugin lease",
+      "plugin background",
+      "plugin target",
       "registry",
       "lifecycle",
       "custody read",
@@ -94,12 +101,21 @@ it.for(
         },
       }),
     );
-    const ssh = kind.startsWith("SSH");
+    const mirror = kind.startsWith("mirror");
+    const remote = mirror || kind.startsWith("plugin") || kind.startsWith("SSH");
+    const materialized = remote && !mirror;
+    const backendId = mirror
+      ? "mirror"
+      : kind.startsWith("plugin")
+        ? "plugin"
+        : remote
+          ? "ssh"
+          : "docker";
     const entry = {
       containerName: "fixture",
-      backendId: ssh ? "ssh" : "docker",
+      backendId,
       sessionKey: "scope",
-      ...(ssh ? {} : { workspaceDir }),
+      ...(materialized ? {} : { workspaceDir }),
       createdAtMs: 1,
       lastUsedAtMs: 1,
       image: "fixture",
@@ -110,10 +126,9 @@ it.for(
     const custody = vi
       .spyOn(persistent, "hasSandboxPersistentExecCustody")
       .mockResolvedValue(kind === "persistent");
-    const competing =
-      kind === "lease" || kind === "SSH lease"
-        ? await acquireSandboxRuntimeUse({ workspaceDir, scopeKey: "scope" })
-        : undefined;
+    const competing = kind.endsWith("lease")
+      ? await acquireSandboxRuntimeUse({ workspaceDir, scopeKey: "scope" })
+      : undefined;
     using lifetime = new DisposableStack();
     const setupUse = lifetime.adopt(retainSandboxContainerUsage("scope"), (release) => release());
     const release = kind === "background" ? retainSandboxContainerUsage("scope") : () => {};
@@ -124,9 +139,14 @@ it.for(
     }) =>
       retireUnusedSandboxSkillGenerations({
         setupUse,
-        materializedScopeKey: ssh ? "scope" : undefined,
-        managedSsh: ssh
-          ? { runtimeId: entry.containerName, configLabel: options?.target ?? entry.image }
+        scopeKey: "scope",
+        materialized,
+        managedRemote: remote
+          ? {
+              id: backendId,
+              runtimeId: entry.containerName,
+              configLabel: options?.target ?? entry.image,
+            }
           : undefined,
         signal: options?.signal,
         qualified: [generation("current")],
@@ -138,7 +158,7 @@ it.for(
         },
       });
     try {
-      if (kind === "SSH background") {
+      if (remote && kind.endsWith("background")) {
         const session = createProcessSessionFixture({ id: "ssh-reader", backgrounded: true });
         session.sandboxContainerName = entry.containerName;
         const list = vi
@@ -153,7 +173,12 @@ it.for(
         await retire();
         list.mockRestore();
         expect(custody).not.toHaveBeenCalled();
-      } else if (kind === "SSH target") {
+      } else if (kind === "mirror peer") {
+        await updateRegistry(peer);
+        await retire();
+        expect(custody).not.toHaveBeenCalled();
+        await removeRegistryEntry(peer.containerName);
+      } else if (kind.endsWith("target")) {
         await retire({ target: "other" });
         expect(custody).not.toHaveBeenCalled();
       } else if (kind === "registry" || kind === "lifecycle") {

@@ -641,9 +641,13 @@ function installedNodeProbe() {
   };
 }
 
-it.each([true, false])(
-  "protects a writable workspace across a backend plugin upgrade (approved predecessor: %s)",
-  async (approved) => {
+it.each(
+  (["rw", "ro", "none"] as const).flatMap((workspaceAccess) =>
+    [true, false].map((approved) => ({ workspaceAccess, approved })),
+  ),
+)(
+  "protects a $workspaceAccess workspace across a backend plugin upgrade (approved predecessor: $approved)",
+  async ({ workspaceAccess, approved }) => {
     const f = await createFixture();
     f.admission.mockRestore();
     const { helper, readPath, revision } = await seedReleased(f);
@@ -662,7 +666,7 @@ it.each([true, false])(
     const config: OpenClawConfig = {
       ...f.config,
       agents: {
-        defaults: { sandbox: { mode: "all", backend: backend.id, workspaceAccess: "rw" } },
+        defaults: { sandbox: { mode: "all", backend: backend.id, workspaceAccess } },
       },
     };
     const selected = {
@@ -678,9 +682,9 @@ it.each([true, false])(
       scopeKey: "upgrade",
       agentWorkspaceDir: f.workspace,
       sandboxWorkspaceDir: f.target,
-      workspaceDir: f.workspace,
+      workspaceDir: workspaceAccess === "rw" ? f.workspace : f.target,
       skillsWorkspaceDir: f.target,
-      workspaceSource: "agent",
+      workspaceSource: workspaceAccess === "rw" ? "agent" : "sandbox",
     });
     const prepare = () =>
       ensureSandboxWorkspaceLayout(
