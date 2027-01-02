@@ -14,6 +14,7 @@ import type { SessionEntryCohortReader } from "./session-entry-read-runtime.type
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 import type { InitialSessionTranscriptWriter } from "./session-transcript-writer.types.js";
+import type { StorageWait } from "./storage-wait.js";
 import type { SessionTranscriptTargetBinding } from "./transcript-target-binding.js";
 import type { SessionEntry } from "./types.js";
 
@@ -60,6 +61,7 @@ export type OwnedSessionTranscriptWriteContext = {
   sessionActor?: {
     actor: SessionActor;
     toolUsageRecorder?: RunToolUsageRecorder;
+    storageWait?: StorageWait;
     database: Readonly<OpenClawAgentDatabaseOptions & { agentId: string; path: string }>;
   };
   assertCommitAllowed?: SessionSourceAssertion;

@@ -4,6 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.os.Build
 
+internal enum class PhotoAccess {
+  None,
+  Selected,
+  All,
+}
+
 internal fun photoReadPermissionsForRequest(): List<String> =
   when {
     Build.VERSION.SDK_INT >= 34 -> {
@@ -22,4 +28,14 @@ internal fun photoReadPermissionsForRequest(): List<String> =
     }
   }
 
-internal fun hasPhotoReadPermission(context: Context): Boolean = photoReadPermissionsForRequest().any(context::hasPermission)
+/** The first requested permission covers the whole library; on Android 14 the second covers only chosen photos. */
+internal fun readPhotoAccess(context: Context): PhotoAccess {
+  val permissions = photoReadPermissionsForRequest()
+  return when {
+    context.hasPermission(permissions.first()) -> PhotoAccess.All
+    permissions.any(context::hasPermission) -> PhotoAccess.Selected
+    else -> PhotoAccess.None
+  }
+}
+
+internal fun hasPhotoReadPermission(context: Context): Boolean = readPhotoAccess(context) != PhotoAccess.None

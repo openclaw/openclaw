@@ -376,8 +376,8 @@ extension OpenClawChatViewModel {
         let limits = await self.transport.attachmentLimits() ?? .legacyClientFallback
         guard let attachment = await self.readVoiceNote(
             recording.fileURL, duration: recording.durationSeconds, limits: limits),
-            self.canSendSeparateAttachment else { return false }
-        guard await self.sendSeparateAttachment(attachment, in: session) else { return false }
+            self.canSendSeparately else { return false }
+        guard await self.sendSeparately(attachment, in: session) else { return false }
         try? FileManager.default.removeItem(at: recording.fileURL)
         return true
     }

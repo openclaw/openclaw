@@ -1,4 +1,5 @@
 import { parseStrictInteger } from "@openclaw/normalization-core/number-coercion";
+import { applyPathPrepend } from "../infra/path-prepend.js";
 import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
@@ -52,17 +53,23 @@ export function createBashSandboxConfig(
   };
 }
 
+const DEFAULT_PATH =
+  process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 export function buildSandboxEnv(params: {
-  defaultPath: string;
+  defaultPath?: string;
+  pathPrepend?: string[];
   paramsEnv?: Record<string, string>;
   sandboxEnv?: Record<string, string>;
   containerWorkdir: string;
 }): Record<string, string> {
-  return Object.assign(
-    { PATH: params.defaultPath, HOME: params.containerWorkdir },
+  const env = Object.assign(
+    { PATH: params.defaultPath ?? DEFAULT_PATH, HOME: params.containerWorkdir },
     params.sandboxEnv,
     params.paramsEnv,
   );
+  applyPathPrepend(env, params.pathPrepend);
+  return env;
 }
 
 export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {

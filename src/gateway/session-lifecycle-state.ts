@@ -6,6 +6,7 @@ import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/sess
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
+  resolveSessionLifecycleTerminal,
   type LifecycleEventLike,
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
@@ -17,6 +18,7 @@ import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
@@ -198,12 +200,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
-  const visibleActivityAt =
+  const stop =
+    params.event.data?.stopReason === "rpc" &&
+    resolveSessionLifecycleTerminal(params.event).status === "killed" &&
+    !isIncognitoSessionKey(sessionEntry.canonicalKey) &&
+    Boolean(getDatabaseEngineInput("agent"));
+  const readActivity = () =>
     phase === "start" ||
     params.event.preserveSessionActivity ||
     isIncognitoSessionKey(sessionEntry.canonicalKey)
       ? undefined
-      : await measureDiagnosticsTimelineSpan(
+      : measureDiagnosticsTimelineSpan(
           "gateway.session_lifecycle.activity_backfill",
           () =>
             readVisibleSessionActivityAt({
@@ -215,6 +222,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             }),
           trace,
         );
+  const visibleActivityAt = stop ? undefined : await readActivity();
   const orderedRunIds = phase === "start" ? undefined : previousEntry.queueOrder?.slice(0, 50);
   const settledQueueRunIds =
     orderedRunIds &&
@@ -293,6 +301,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         skipMaintenance: true,
         takeCacheOwnership: true,
         requireWriteSuccess: true,
+        readStopActivity: stop ? readActivity : undefined,
         workerGuard: {
           source: composeSessionSourceAssertion([
             params.assertCommitAllowed,

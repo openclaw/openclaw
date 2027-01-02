@@ -5,6 +5,7 @@ import { readNonBlankString as normalizeOptionalString } from "@openclaw/normali
 import { readChatAppContext } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import { normalizeQueueMode } from "../../../../src/auto-reply/reply/queue/normalize.js";
 import { readChatWorkContext } from "../../../../src/chat/work-context.js";
+import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
@@ -84,7 +85,6 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.savedRecording === right.savedRecording &&
     JSON.stringify(recordingTarget(left.attachments)) ===
       JSON.stringify(recordingTarget(right.attachments)) &&
-    left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
     left.offlineTarget === right.offlineTarget &&
     (!left.offlineTarget ||
@@ -275,7 +275,7 @@ export function normalizeStoredQueueItem(
   if (sessionId) {
     item.sessionId = sessionId;
     if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
-      item.offlineTarget = entry.offlineTarget;
+      item.offlineTarget = "captured";
     }
   }
   if (
@@ -300,6 +300,8 @@ export function normalizeStoredQueueItem(
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
   if (queueMode) {
     item.queueMode = queueMode;
+  } else if (item.offlineTarget) {
+    item.queueMode = offlineQueueMode(text);
   }
   if (attachments.length) {
     item.attachments = attachments;
@@ -337,7 +339,12 @@ export function normalizeStoredQueueItem(
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
+  for (const key of [
+    "sendError",
+    "sendRunId",
+    "supersededFailureRunId",
+    "replacesQueued",
+  ] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;
@@ -345,6 +352,9 @@ export function normalizeStoredQueueItem(
   }
   if (entry.waitingForInjection === true) {
     item.waitingForInjection = true;
+  }
+  if (entry.paused === true) {
+    item.paused = true;
   }
   if (
     item.sendState === "failed" &&
@@ -379,16 +389,9 @@ export function normalizeStoredQueueItem(
   }
   const attempted =
     item.sendRunId && ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined);
-  if (
-    attempted &&
-    item.offlineTarget === "guarded" &&
-    (entry.sendState === "held" || entry.sendState === "sending")
-  ) {
-    const stopped = normalizeOptionalString(entry.retryAbortedAttempt);
-    if (stopped) {
-      item.retryAbortedAttempt = stopped;
-      item.sendState = "held";
-    }
+  if (attempted && entry.offlineTarget === "guarded") {
+    item.sendState = "held";
+    item.sendError ??= "Sending was interrupted. Check the conversation before retrying.";
   }
   if (
     attempted &&
@@ -414,7 +417,7 @@ export function normalizeStoredQueueItem(
   }
   if (
     attempted &&
-    item.offlineTarget === "guarded" &&
+    item.offlineTarget &&
     entry.sendState !== "failed" &&
     item.sendState === "failed"
   ) {
@@ -425,6 +428,10 @@ export function normalizeStoredQueueItem(
     item.sendError = t("chat.queue.destinationMismatch");
   }
   return item;
+}
+
+export function offlineQueueMode(text: string): "followup" | undefined {
+  return /^\s*\//u.test(text) || isBangCommandInput(text) ? undefined : "followup";
 }
 
 export function normalizeStoredSession(

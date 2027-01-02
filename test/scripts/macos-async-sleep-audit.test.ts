@@ -1,157 +1,256 @@
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, expect, it } from "vitest";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-const program = String.raw`
-import contextlib, importlib.util, io, json, struct, subprocess, sys, tempfile, unittest
-from pathlib import Path
-from unittest.mock import patch
+const script = fileURLToPath(
+  new URL("../../apps/macos/scripts/audit-async-sleep-frames.mjs", import.meta.url),
+);
+const node = resolveTestNodeExecPath();
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+const root = "_$ss5ClockPsE5sleep3for9tolerancey8DurationQz_AGSgtYaKFs010ContinuousA0V_Tgq5";
+const other = root.replace("Tgq5", "Tg5");
+const targetName = other + "TY2_";
+const vm = 0x10146b000;
+const target = 0x10146c038;
+const branch = 0x101470350;
+const entry = branch - 16;
+const descriptor = vm + 0x5000;
+const hex = (n: number) => "0x" + n.toString(16);
+const stores = {
+  register: ["str x0, [x19, #112]"],
+  stack: ["ldr x20, [sp, #16]", "str x0, [x20, #112]"],
+  slot: ["ldr x20, [x19, #32]", "str x0, [x20, #112]"],
+  context: ["str x0, [x22, #96]"],
+};
 
-spec = importlib.util.spec_from_file_location("sleep_audit", sys.argv[1])
-m = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m)
+type Fixture = {
+  allocation?: number;
+  state?: keyof typeof stores;
+  name?: string;
+  source?: string;
+  word?: number;
+  transfer?: string;
+  originOffset?: number;
+  container?: "fat" | "fat64" | "thin";
+  local?: boolean;
+  includeDescriptor?: boolean;
+};
 
-ROOT = "_$ss5ClockPsE5sleep3for9tolerancey8DurationQz_AGSgtYaKFs010ContinuousA0V_Tgq5"
-TARGET_ROOT = ROOT.replace("Tgq5", "Tg5")
-TARGET_NAME = TARGET_ROOT + "TY2_"
-VM = 0x10146b000
-TARGET = 0x10146c038
-BRANCH = 0x101470350
-ENTRY = BRANCH - 16
-DESCRIPTOR = VM + 0x5000
+function armExecutable(options: Fixture) {
+  const symbols: [number, string][] = [
+    [descriptor, options.includeDescriptor === false ? "_unrelated" : root + "Tu"],
+    [entry, options.source ?? root + "TY2_"],
+    [descriptor + 8, options.includeDescriptor === false ? "_another" : other + "Tu"],
+    [vm, other],
+    ...Array.from({ length: 8 }, (_, i): [number, string] => [
+      target + (i - 3) * 0x100,
+      options.name ?? targetName,
+    ]),
+    [branch + 4, "_end"],
+  ];
+  const table = Buffer.alloc(symbols.length * 16);
+  let strings = "\0";
+  for (const [i, [address, name]] of symbols.entries()) {
+    table.writeUInt32LE(strings.length, i * 16);
+    table[i * 16 + 4] = options.local === false ? 0x0f : 0x0e;
+    table[i * 16 + 5] = 1;
+    table.writeBigUInt64LE(BigInt(address), i * 16 + 8);
+    strings += name + "\0";
+  }
+  const data = Buffer.alloc(0x6000);
+  const words = (offset: number, ...values: number[]) =>
+    values.forEach((value, i) => data.writeUInt32LE(value, offset + i * 4));
+  words(0, 0xfeedfacf, 0x100000c, 0, 2, 3, 120, 0, 0);
+  words(32, 0x19, 72);
+  data.write("__TEXT", 40);
+  data.writeBigUInt64LE(BigInt(vm), 56);
+  data.writeBigUInt64LE(BigInt(data.length), 64);
+  data.writeBigUInt64LE(BigInt(data.length), 80);
+  words(88, 7, 5, 0, 0);
+  words(104, 2, 24, data.length, symbols.length, data.length + table.length, strings.length);
+  words(128, 0x1b, 24);
+  data.write("00112233445566778899aabbccddeeff", 136, "hex");
+  data.writeInt32LE(entry - descriptor, descriptor - vm);
+  data.writeUInt32LE(options.allocation ?? 128, descriptor - vm + 4);
+  data.writeInt32LE(vm - descriptor - 8, descriptor - vm + 8);
+  data.writeUInt32LE(256, descriptor - vm + 12);
+  data.writeUInt32LE(options.word ?? 0x17ffef3a, branch - vm);
+  const slice = Buffer.concat([data, table, Buffer.from(strings)]);
+  if (!options.container || options.container === "thin") {
+    return slice;
+  }
+  const fat = Buffer.alloc(4096);
+  const wide = options.container === "fat64";
+  fat.writeUInt32BE(wide ? 0xcafebabf : 0xcafebabe, 0);
+  fat.writeUInt32BE(2, 4);
+  fat.writeUInt32BE(0x1000007, 8);
+  const arm = 8 + (wide ? 32 : 20);
+  fat.writeUInt32BE(0x100000c, arm);
+  if (wide) {
+    fat.writeBigUInt64BE(BigInt(fat.length), arm + 8);
+    fat.writeBigUInt64BE(BigInt(slice.length), arm + 16);
+  } else {
+    fat.writeUInt32BE(fat.length, arm + 8);
+    fat.writeUInt32BE(slice.length, arm + 12);
+  }
+  return Buffer.concat([fat, slice]);
+}
 
-class AuditTests(unittest.TestCase):
-    def run_audit(self, allocation=128, state="register", target_name=TARGET_NAME,
-                  word=0x17ffef3a, transfer="b", source_name=ROOT + "TY2_",
-                  branch_operand=TARGET_NAME, origin_offset=32):
-        symbols = [(DESCRIPTOR, ROOT + "Tu"), (ENTRY, source_name),
-                   (DESCRIPTOR + 8, TARGET_ROOT + "Tu"), (VM, TARGET_ROOT)]
-        # The encoded target is neither the first nor last of eight identical local names.
-        symbols += [(TARGET + i * 0x100, target_name) for i in range(-3, 5)]
-        symbols += [(BRANCH + 4, "_end")]
-        strings = bytearray(b"\0")
-        table = bytearray()
-        for address, name in symbols:
-            table += struct.pack("<IBBHQ", len(strings), 0x0e, 1, 0, address)
-            strings += name.encode() + b"\0"
-        data = bytearray(0x6000)
-        struct.pack_into("<8I", data, 0, 0xfeedfacf, 0x100000c, 0, 2, 2, 96, 0, 0)
-        struct.pack_into("<II16s4Q4I", data, 32, 0x19, 72, b"__TEXT",
-                         VM, len(data), 0, len(data), 7, 5, 0, 0)
-        struct.pack_into("<6I", data, 104, 2, 24, len(data), len(symbols),
-                         len(data) + len(table), len(strings))
-        struct.pack_into("<iI", data, DESCRIPTOR - VM, ENTRY - DESCRIPTOR, allocation)
-        struct.pack_into("<iI", data, DESCRIPTOR + 8 - VM, VM - DESCRIPTOR - 8, 256)
-        struct.pack_into("<I", data, BRANCH - VM, word)
-        data += table + strings
-        bodies = {
-            VM: [("str", "x0, [x22, #16]"), ("ldr", "x0, [x22, #8]"), ("br", "x0")],
-            ENTRY: [("mov", "x19, x22"), ("str", "x19, [sp, #16]"),
-                    ("str", f"x19, [x19, #{origin_offset}]"), ("add", "x22, x22, #16"),
-                    (transfer, branch_operand)],
-        }
-        target = {
-            "register": [("str", "x0, [x19, #112]")],
-            "stack": [("ldr", "x20, [sp, #16]"), ("str", "x0, [x20, #112]")],
-            "slot": [("ldr", "x20, [x19, #32]"), ("str", "x0, [x20, #112]")],
-            "context": [("str", "x0, [x22, #96]")],
-        }[state]
-        # Exercise a conditional path in the tail target as well as its fallthrough.
-        target += [("cbz", f"x1, {TARGET + (len(target) + 1) * 4:#x}"),
-                   ("ldr", "x0, [x19, #8]"), ("br", "x0")]
-        bodies[TARGET] = target
-        for i in range(-3, 5):
-            if i != 0:
-                bodies[TARGET + i * 0x100] = [("ret", "")]
-        disassembly = "\n".join(
-            f"{address + index * 4:x}: 00 00 00 00 {op} {args}"
-            for address, instructions in bodies.items()
-            for index, (op, args) in enumerate(instructions)
-        )
-        def disassemble(command, **kwargs):
-            self.assertEqual(command[:2], ["xcrun", "llvm-objdump"])
-            return subprocess.CompletedProcess(command, 0, stdout=disassembly, stderr="")
-        with tempfile.TemporaryDirectory(prefix="sleep-audit-") as directory:
-            binary = Path(directory) / "OpenClaw"
-            binary.write_bytes(data)
-            output = io.StringIO()
-            with patch.object(sys, "argv", [str(spec.origin), str(binary)]), \
-                 patch.object(m.subprocess, "run", side_effect=disassemble), \
-                 contextlib.redirect_stdout(output):
-                status = m.main()
-            return status, json.loads(output.getvalue())
+function disassembly({
+  state = "register",
+  originOffset = 32,
+  transfer = "b " + targetName,
+}: Fixture) {
+  const lines: string[] = [];
+  function code(address: number, ops: string[]) {
+    ops.forEach((op, i) => lines.push((address + i * 4).toString(16) + ": 00 00 00 00 " + op));
+  }
+  code(vm, [
+    "orr x29, x29, #0x1000000000000000",
+    "mov x11, #0x8000000000000000",
+    "sub x11, x11, #0x8",
+    "str x0, [x22, #16]",
+    "ldr x0, [x22, #8]",
+    "br x0",
+  ]);
+  code(entry, [
+    "mov x19, x22",
+    "str x19, [sp, #16]",
+    "str x19, [x19, #" + originOffset + "]",
+    "add x22, x22, #16",
+    transfer,
+  ]);
+  code(target, [
+    ...stores[state],
+    "cbz x1, " + hex(target + (stores[state].length + 1) * 4),
+    "ldr x0, [x19, #8]",
+    "br x0",
+  ]);
+  for (let i = -3; i <= 4; i++) {
+    if (i !== 0) {
+      code(target + i * 0x100, ["ret"]);
+    }
+  }
+  return lines.join("\n");
+}
 
-    def test_direct_tail_uses_concrete_target_and_preserves_origin_state(self):
-        for state in ["register", "stack", "slot", "context"]:
-            with self.subTest(state=state):
-                status, report = self.run_audit(state=state)
-                self.assertEqual(status, 0, report)
-                origin, other = report["frames"]
-                self.assertEqual(origin["descriptor"], hex(DESCRIPTOR))
-                self.assertEqual(origin["entry"], hex(ENTRY))
-                self.assertEqual(origin["allocation_bytes"], 128)
-                self.assertEqual(origin["required_bytes"], 120)
-                self.assertEqual(origin["continuations"], [hex(TARGET), hex(ENTRY)])
-                self.assertEqual(other["allocation_bytes"], 256)
-
-    def test_historical_112_byte_allocation_still_fails_120_byte_store(self):
-        status, report = self.run_audit(allocation=112)
-        self.assertEqual(status, 1, report)
-        self.assertEqual(report["result"], "fail")
-        self.assertFalse(report["frames"][0]["in_bounds"])
-        self.assertEqual(report["frames"][0]["allocation_bytes"], 112)
-        self.assertEqual(report["frames"][0]["required_bytes"], 120)
-        self.assertTrue(report["frames"][1]["in_bounds"])
-
-    def test_stores_before_the_tail_remain_in_the_origin_frame(self):
-        status, report = self.run_audit(origin_offset=128)
-        self.assertEqual(status, 1, report)
-        self.assertEqual(report["frames"][0]["required_bytes"], 136)
-        self.assertEqual(report["frames"][0]["largest_stores"][0]["address"], hex(ENTRY + 8))
-
-    def test_unknown_transfers_fail_closed(self):
-        cases = [
-            {"target_name": TARGET_NAME.replace("Continuous", "Suspending")},
-            {"target_name": TARGET_NAME.replace("Tg5", "Tg4")},
-            {"target_name": TARGET_NAME.replace("TY2_", "TY1_")},
-            {"target_name": TARGET_NAME.replace("TY2_", "TQ2_")},
-            {"target_name": "_unknown"},
-            {"source_name": ROOT},
-            {"word": 0x97ffef3a},  # BL is not a tail B.
-            {"word": 0x17ffef3b},  # Target is inside a function, not a known continuation.
-            {"transfer": "br", "branch_operand": "x9"},
-        ]
-        for case in cases:
-            with self.subTest(case=case):
-                status, report = self.run_audit(**case)
-                self.assertEqual(status, 2, report)
-                self.assertEqual(report["result"], "unsupported")
-                if case.get("word") == 0x97ffef3a:
-                    expected = f"invalid direct branch encoding at {BRANCH:#x}"
-                elif case.get("transfer") == "br":
-                    expected = f"unsupported async transfer at {BRANCH:#x}"
-                else:
-                    address = TARGET + (4 if case.get("word") == 0x17ffef3b else 0)
-                    expected = f"continuation {address:#x} is not a known sleep function"
-                self.assertIn(expected, report["error"])
-
-unittest.main(argv=["sleep-audit"], verbosity=2)
-`;
-
-it("audits concrete Swift tail continuations without losing frame ownership or accepting unknown transfers", () => {
-  const result = spawnSync(
-    "python3",
-    [
-      "-I",
-      "-S",
-      "-B",
-      "-c",
-      program,
-      fileURLToPath(
-        new URL("../../apps/macos/scripts/audit-async-sleep-frames.py", import.meta.url),
-      ),
-    ],
-    { encoding: "utf8", timeout: 10_000 },
+function run(options: Fixture = {}, relative = false) {
+  const dir = dirs.make("sleep-audit-");
+  const binary = path.join(dir, "OpenClaw fixture");
+  const executable = relative ? path.basename(binary) : binary;
+  const data = armExecutable(options);
+  const tool = path.join(dir, "objdump.mjs");
+  writeFileSync(binary, data);
+  writeFileSync(
+    tool,
+    `import assert from "node:assert/strict";
+import child from "node:child_process";
+import {syncBuiltinESMExports} from "node:module";
+child.execFileSync=(command,args)=>{
+  assert.equal(command,"xcrun");
+  assert.deepEqual(args.slice(0,5),["llvm-objdump","--macho","--arch=arm64","--disassemble","--dis-symname"]);
+  assert.equal(args.at(-1),${JSON.stringify(executable)});
+  return ${JSON.stringify(disassembly(options))};
+};
+syncBuiltinESMExports();`,
   );
-  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const input = relative ? "./" + executable + "//" : binary;
+  const result = spawnSync(node, ["--import", pathToFileURL(tool).href, script, input], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, PATH: dir },
+    timeout: 10000,
+  });
+  expect(result.error).toBeUndefined();
+  const report = JSON.parse(result.stdout);
+  expect(report.executable).toBe(executable);
+  if (report.sha256) {
+    expect(report.sha256).toBe(createHash("sha256").update(data).digest("hex"));
+  }
+  return { status: result.status, report };
+}
+
+it("normalizes relative paths once for reading, disassembly and reporting", () => {
+  const { status, report } = run({}, true);
+  expect(status, JSON.stringify(report)).toBe(0);
+  expect(report.executable).toBe("OpenClaw fixture");
+});
+
+it.each(["register", "stack", "slot", "context"] as const)(
+  "preserves the origin %s through the encoded tail among duplicate symbols",
+  (state) => {
+    const { report, status } = run({ state });
+    expect(status, JSON.stringify(report)).toBe(0);
+    expect(report).toMatchObject({
+      result: "pass",
+      slices: ["arm64"],
+      uuid: "00112233-4455-6677-8899-aabbccddeeff",
+      frames: [
+        {
+          descriptor: hex(descriptor),
+          entry: hex(entry),
+          allocation_bytes: 128,
+          required_bytes: 120,
+          in_bounds: true,
+          continuations: [hex(target), hex(entry)],
+        },
+        { allocation_bytes: 256, in_bounds: true },
+      ],
+    });
+  },
+);
+
+it.each(["fat", "fat64"] as const)(
+  "uses ARM64 offsets and the whole %s executable digest",
+  (container) => {
+    const { status, report } = run({ container });
+    expect(status).toBe(0);
+    expect(report.slices).toEqual(["x86_64", "arm64"]);
+    expect(report.frames[0].required_bytes).toBe(120);
+    expect(report.sha256).toHaveLength(64);
+  },
+);
+
+it("rejects the historical 112-byte allocation for the reachable 120-byte store", () => {
+  const { status, report } = run({ allocation: 112 });
+  expect(status).toBe(1);
+  expect(report).toMatchObject({
+    result: "fail",
+    frames: [{ in_bounds: false, allocation_bytes: 112, required_bytes: 120 }, { in_bounds: true }],
+  });
+});
+
+it("keeps stores made before the tail in their origin frame", () => {
+  const { status, report } = run({ originOffset: 128 });
+  expect(status).toBe(1);
+  expect(report.frames[0]).toMatchObject({
+    required_bytes: 136,
+    largest_stores: [{ address: hex(entry + 8), width: 8, offset: 128 }],
+  });
+});
+
+const unknown = (address = target) =>
+  "continuation " + hex(address) + " is not a known sleep function";
+it.each<[Fixture, string]>([
+  [{ name: targetName.replace("Continuous", "Suspending") }, unknown()],
+  [{ name: targetName.replace("Tg5", "Tg4") }, unknown()],
+  [{ name: targetName.replace("TY2_", "TY1_") }, unknown()],
+  [{ name: targetName.replace("TY2_", "TQ2_") }, unknown()],
+  [{ name: "_unknown" }, unknown()],
+  [{ source: root }, unknown()],
+  [{ word: 0x97ffef3a }, "invalid direct branch encoding at " + hex(branch)],
+  [{ word: 0x17ffef3b }, unknown(target + 4)],
+  [{ transfer: "br x9" }, "unsupported async transfer at " + hex(branch)],
+  [{ local: false }, "no local Swift symbols"],
+  [{ includeDescriptor: false }, "sleep functions exist without descriptors"],
+])("refuses unresolved transfers or missing symbols for %j", (options, message) => {
+  const { status, report } = run(options);
+  expect(status).toBe(2);
+  expect(report.result).toBe("unsupported");
+  expect(report.error).toContain(message);
 });

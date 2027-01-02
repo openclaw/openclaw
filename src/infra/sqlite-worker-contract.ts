@@ -5,6 +5,7 @@ import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-wo
 import type {
   DiagnosticWorkerRequestFields,
   PostgresStatementBatch,
+  PostgresWorkerTiming,
 } from "./diagnostic-process-types.js";
 import type { PostgresTrace } from "./diagnostic-trace-propagation.js";
 import type { PostgresPoolEndpoints } from "./postgres-sync/pool-state.js";
@@ -164,6 +165,7 @@ export type SqliteWorkerRequest = {
 export type SqliteWorkerReply = {
   id: number;
   postgresStatements?: PostgresStatementBatch;
+  postgresTiming?: PostgresWorkerTiming;
   transactionCount?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
   lockHolderOperation?: string;
