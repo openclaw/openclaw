@@ -158,6 +158,12 @@ data class ChatQuestionOutcome(
   val answers: QuestionAnswers? = null,
 )
 
+@Serializable
+data class ChatAsyncQuestion(
+  val title: String,
+  val options: List<String> = emptyList(),
+)
+
 private fun JsonObject.text(key: String): String? =
   (this[key] as? JsonPrimitive)
     ?.takeIf { it.isString }
@@ -191,6 +197,15 @@ internal fun parseQuestionOutcome(content: JsonElement?): ChatQuestionOutcome? {
     else -> null
   }
 }
+
+internal fun parseAsyncQuestions(delivery: JsonObject?): List<ChatAsyncQuestion> =
+  (delivery?.get("questions") as? JsonArray).orEmpty().mapNotNull { element ->
+    val question = element as? JsonObject ?: return@mapNotNull null
+    ChatAsyncQuestion(
+      title = question.text("title") ?: return@mapNotNull null,
+      options = (question["options"] as? JsonArray).orEmpty().mapNotNull { JsonObject(mapOf("label" to it)).text("label") },
+    )
+  }
 
 internal fun questionsForSession(
   prompts: List<ChatQuestionPrompt>,

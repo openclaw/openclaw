@@ -134,7 +134,7 @@ class RoomChatTranscriptCacheTest {
             {"role":"user","content":"Check the draft","timestamp":1000},
             {"role":"assistant","content":"Checking","phase":"commentary","timestamp":2000},
             {"role":"assistant","content":"Comparing versions","openclawAsyncDelivery":{"itemId":"note-1"},"timestamp":2100},
-            {"role":"assistant","content":"Which version should I send?","openclawAsyncDelivery":{"itemId":"ask-1","questions":[{"title":"Which version should I send?","options":["Short","Long"]}]},"timestamp":2200},
+            {"role":"assistant","content":"Which version should I send?","openclawAsyncDelivery":{"itemId":"ask-1","questions":[{"title":"Which version should I send?","options":["Short","Long",{"image":"new"}]}]},"timestamp":2200},
             {"role":"assistant","content":[{"type":"text","text":"Draft is ready","textSignature":"{\"v\":1,\"phase\":\"final_answer\"}"}],"timestamp":3000},
             {"role":"assistant","content":"Finishing notes","phase":"commentary","timestamp":4000},
             {"role":"assistant","content":"The follow-up failed","stopReason":"error","timestamp":5000}
@@ -150,6 +150,7 @@ class RoomChatTranscriptCacheTest {
       for (history in listOf(live, loadTranscript())) {
         val timeline =
           prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+        assertEquals(listOf(ChatAsyncQuestion("Which version should I send?", listOf("Short", "Long"))), history.flatMap { it.asyncQuestions })
         assertEquals(
           listOf("The follow-up failed", "Draft is ready", "Which version should I send?", "Check the draft"),
           timeline.items.filterIsInstance<ChatTimelineItem.Message>().map {

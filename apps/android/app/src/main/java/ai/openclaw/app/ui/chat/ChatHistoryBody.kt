@@ -189,6 +189,8 @@ internal fun ChatMessageList(
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
+  repliedEntryIds: Set<String> = emptySet(),
+  onChooseAnswer: ((ChatReplyTarget, String) -> Unit)? = null,
   onOpenDesktop: (ChatQuestionPrompt) -> Unit,
   modifier: Modifier = Modifier,
   photoHealthState: ChatController.PhotoHealthState =
@@ -408,11 +410,16 @@ internal fun ChatMessageList(
             }
             val browserTab = browserTabs[item.message.id]
             val automations = turnAutomations[item.message.id]
-            if (browserTab == null && automations == null) {
+            val canAnswer = onChooseAnswer != null && item.message.entryId.let { it != null && it !in repliedEntryIds }
+            val asked = if (canAnswer) item.message.asyncQuestions else emptyList()
+            if (browserTab == null && automations == null && asked.all { it.options.isEmpty() }) {
               bubble()
             } else {
               Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 bubble()
+                ChatAsyncQuestionChoices(asked) { question, answer ->
+                  onChooseAnswer?.invoke(ChatReplyTarget(agentName, question.title, item.message.entryId), answer)
+                }
                 automations?.let { automationReceipts(it) }
                 browserTab?.let { tab -> ChatBrowserRow(tab, onOpen = { onOpenBrowserTab(tab) }) }
               }

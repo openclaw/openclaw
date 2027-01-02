@@ -1122,6 +1122,22 @@ internal fun ChatScreen(
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
+    repliedEntryIds =
+      remember(messages, currentSessionOutboxItems) {
+        (messages.filter { it.role == "user" }.mapNotNull { it.replyTo?.entryId } + currentSessionOutboxItems.filter { it.status.isPending }.mapNotNull { it.delivery.replyToId }).toSet()
+      },
+    onChooseAnswer =
+      if (
+        composerOwnerReady &&
+        !dictationActive &&
+        chatBlock(activeSession, activeSession?.sessionId?.let(workspaceStarts::get)) == null &&
+        !historyPaging.hasNewer &&
+        (activeSession == null || activeSession.draftAccess() == ChatDraftAccess.Send)
+      ) {
+        { target, answer -> if (viewModel.setChatReply(target, composerOwner)) inputDrafts[composerOwner] = mergeSharedChatText(answer, inputDrafts[composerOwner]) }
+      } else {
+        null
+      },
     onOpenDesktop = { prompt ->
       if (composerOwnerReady && foreground && chatUnobscured) {
         presentedDesktopCommand = null
