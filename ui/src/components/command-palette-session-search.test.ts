@@ -160,3 +160,127 @@ it("adds at most three archived sessions whose titles match, in their own group"
     ["Voice memo", "archived"],
   ]);
 });
+
+it("keeps a late match inside the message excerpt", () => {
+  const row: GatewaySessionRow = {
+    key: "agent:main:dashboard:distant",
+    kind: "direct",
+    sessionId: "current",
+    updatedAt: 2,
+  };
+  const lead = "Run the nightly checklist for the vault, then follow the steps below. ";
+  const snippet = `${lead.repeat(3)}restic backup --tag nightly /srv/data${" Keep the restore drill notes next to the schedule.".repeat(2)}`;
+  const items = buildCommandPaletteSessionItems({
+    visibleRows: [row],
+    visibleKeys: new Set([row.key]),
+    transcriptResult: {
+      results: [
+        {
+          sessionId: "current",
+          sessionKey: row.key,
+          messageId: "match",
+          role: "assistant",
+          score: 1,
+          snippet,
+          timestamp: 1,
+        },
+      ],
+      sessions: [{ ...row, sessionId: "current", derivedTitle: "Backup checklist", updatedAt: 1 }],
+    },
+    search: "restic",
+  });
+  const description = items.find((item) => item.category === "messages")?.description ?? "";
+  expect(description).toContain("restic");
+  expect(description.length).toBeLessThanOrEqual(160);
+  expect(description.startsWith("…")).toBe(true);
+});
+
+it("keeps the leading excerpt when the snippet does not contain the query", () => {
+  const row: GatewaySessionRow = {
+    key: "agent:main:dashboard:distant",
+    kind: "direct",
+    sessionId: "current",
+    updatedAt: 2,
+  };
+  const snippet = "alpha ".repeat(60).trim();
+  const items = buildCommandPaletteSessionItems({
+    visibleRows: [row],
+    visibleKeys: new Set([row.key]),
+    transcriptResult: {
+      results: [
+        {
+          sessionId: "current",
+          sessionKey: row.key,
+          messageId: "match",
+          role: "assistant",
+          score: 1,
+          snippet,
+          timestamp: 1,
+        },
+      ],
+      sessions: [{ ...row, sessionId: "current", updatedAt: 1 }],
+    },
+    search: "zzzz",
+  });
+  expect(items.find((item) => item.category === "messages")?.description).toBe(
+    `${snippet.slice(0, 159)}…`,
+  );
+});
+
+function messageDescription(snippet: string, search: string) {
+  const row: GatewaySessionRow = {
+    key: "agent:main:dashboard:distant",
+    kind: "direct",
+    sessionId: "current",
+    updatedAt: 2,
+  };
+  const items = buildCommandPaletteSessionItems({
+    visibleRows: [row],
+    visibleKeys: new Set([row.key]),
+    transcriptResult: {
+      results: [
+        {
+          sessionId: "current",
+          sessionKey: row.key,
+          messageId: "match",
+          role: "assistant",
+          score: 1,
+          snippet,
+          timestamp: 1,
+        },
+      ],
+      sessions: [{ ...row, sessionId: "current", updatedAt: 1 }],
+    },
+    search,
+  });
+  return items.find((item) => item.category === "messages")?.description ?? "";
+}
+
+it("finds an accent-folded match after the leading window", () => {
+  const snippet = `${"alpha ".repeat(30)}café opens at noon${" and closes late".repeat(6)}`;
+  const description = messageDescription(snippet, "cafe");
+  expect(description).toContain("café");
+  expect(description.length).toBeLessThanOrEqual(160);
+  expect(description.startsWith("…")).toBe(true);
+});
+
+it("finds a typo-recovered match after the leading window", () => {
+  const snippet = `${"alpha ".repeat(30)}Lisbon trip${" and follow-up notes".repeat(6)}`;
+  const description = messageDescription(snippet, "Lisobn");
+  expect(description).toContain("Lisbon");
+  expect(description.length).toBeLessThanOrEqual(160);
+});
+
+it("matches the whole word instead of a longer word containing the query", () => {
+  const snippet = `${"alpha ".repeat(30)}scar tissue${" filler words".repeat(5)} car seat${" tail".repeat(6)}`;
+  const description = messageDescription(snippet, "car");
+  expect(description).toContain("car seat");
+  expect(description).not.toContain("scar");
+  expect(description.length).toBeLessThanOrEqual(160);
+});
+
+it("keeps a match that already fits the leading excerpt", () => {
+  const identifier = "x".repeat(159);
+  const snippet = `${identifier}${" trailing context".repeat(4)}`;
+  expect(messageDescription(snippet, identifier)).toBe(`${identifier}…`);
+});

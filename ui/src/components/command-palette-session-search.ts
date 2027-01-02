@@ -1,3 +1,4 @@
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
 import {
@@ -130,10 +131,50 @@ type SessionItem = CommandPaletteItem & {
   session: GatewaySessionRow;
 };
 
+function locateMessageMatch(text: string, query: string) {
+  const terms = normalizeMessage(query).split(" ").filter(Boolean);
+  if (!terms.length) {
+    return undefined;
+  }
+  for (const match of text.matchAll(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu)) {
+    const word = normalizeMessage(match[0]);
+    if (word && terms.some((term) => matchesWord(word, term))) {
+      return { start: match.index, end: match.index + match[0].length };
+    }
+  }
+  return undefined;
+}
+
+function snippetExcerpt(snippet: string, query: string | undefined, maxChars: number): string {
+  const text = snippet.replace(/\s+/gu, " ").trim();
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const leading = clampText(text, maxChars);
+  const hit = locateMessageMatch(text, query ?? "");
+  if (!hit) {
+    return leading;
+  }
+  const leadingVisible = text.length <= maxChars ? text.length : leading.length - 1;
+  if (hit.end <= leadingVisible) {
+    return leading;
+  }
+  const visible = Math.max(0, maxChars - 2);
+  const hitLength = hit.end - hit.start;
+  const lead = hitLength < visible ? Math.floor((visible - hitLength) / 3) : 0;
+  const start = Math.max(0, hit.start - lead);
+  let end = Math.min(text.length, start + visible);
+  if (start === 0 && end < text.length) {
+    end = Math.min(text.length, maxChars - 1);
+  }
+  return `${start > 0 ? "…" : ""}${sliceUtf16Safe(text, start, end)}${end < text.length ? "…" : ""}`;
+}
+
 function sessionItem(
   session: GatewaySessionRow,
   category: "chats" | "archived" | "messages",
   messageHit?: SessionItem["messageHit"],
+  query?: string,
 ): SessionItem {
   return {
     id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
@@ -144,7 +185,7 @@ function sessionItem(
     action: `${SESSION_ACTION_PREFIX}${session.key}`,
     session,
     description: messageHit
-      ? clampText(messageHit.snippet.replace(/\s+/gu, " ").trim(), SESSION_SEARCH_SNIPPET_MAX_CHARS)
+      ? snippetExcerpt(messageHit.snippet, query, SESSION_SEARCH_SNIPPET_MAX_CHARS)
       : undefined,
   };
 }
@@ -232,7 +273,7 @@ function rankMessages(
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ row, hit }) => sessionItem(row, "messages", hit));
+    .map(({ row, hit }) => sessionItem(row, "messages", hit, search));
 }
 
 export function buildCommandPaletteSessionItems(params: {
