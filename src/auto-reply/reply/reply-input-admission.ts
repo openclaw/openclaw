@@ -131,6 +131,9 @@ export function createReplyInputAdmission(params: {
           provenance.sourceTool === "restart")
           ? captureChatRunRecoveryStart({
               runId: params.runId,
+              execWake:
+                provenance?.kind === "internal_system" &&
+                Boolean(entry.resumeAfterRestart?.wakeRequester),
               sessionKey,
               entry,
               authority,

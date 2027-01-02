@@ -130,6 +130,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
     name: Case | "child";
     input: string;
     current: string;
+    tools: string[];
     resumeInput: boolean;
     ordinal: number;
   }> = [];
@@ -208,6 +209,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
           if (!tools.length) {
             if (input.includes(MEMORY_IMPORT_NOTE)) {
               calls.push({
+                tools,
                 cycle: 0,
                 name: "stream",
                 input,
@@ -238,6 +240,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
               summaries.some((summary) => summary.cycle === cycle && summary.name === name) &&
               hasNewResumeInput(body, TRANSCRIPT_CONTINUATION_PROMPT));
           calls.push({
+            tools,
             cycle,
             name,
             input,
@@ -378,6 +381,23 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
               text(
                 `HANDLED_${current.includes(AFTER_CRASH) ? AFTER_CRASH : current.includes(fresh(cycle)) ? fresh(cycle) : current.includes(LITERAL_QUEUED_COMMAND) ? "LITERAL_STOP" : (/QUEUED_BEFORE_RESTART_\d+_\d+/.exec(current)?.[0] ?? "NEW_INPUT")}`,
               );
+            }
+            return;
+          }
+          if (
+            name === "stream" &&
+            input.includes("START_WAKE_COMMAND") &&
+            !current.includes("WAKE_FINISHED")
+          ) {
+            if (!issued.has(`wake:${cycle}`)) {
+              issued.add(`wake:${cycle}`);
+              tool("exec", {
+                command: "sleep 2 && echo WAKE_'FINISHED'",
+                background: true,
+                pty: true,
+              });
+            } else {
+              text("Waiting for the command.");
             }
             return;
           }
@@ -1213,6 +1233,19 @@ it
     const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
     const importsMemory = scenario === "Memory import interrupted twice";
     const config = restartResumeConfig(model);
+    const crash = scenario === "crashed task and dashboard runs";
+    if (crash) {
+      config.plugins = {
+        enabled: true,
+        allow: ["brave", "openai"],
+        entries: { brave: { config: { webSearch: { apiKey: "test" } } } },
+      };
+      config.tools = {
+        ...config.tools,
+        web: { search: { provider: "brave" } },
+        allow: [...(config.tools?.allow ?? []), "web_search"],
+      };
+    }
     if (importsMemory) {
       config.plugins = {
         enabled: true,
@@ -1363,22 +1396,42 @@ it
           expect(provider.calls.filter((call) => call.resumeInput)).toHaveLength(1);
           return;
         }
-        const crash = scenario === "crashed task and dashboard runs";
-        const crashKeys = [
-          "agent:other:task-fix-login-s1a2b3c4d",
-          "agent:other:task-update-docs-s5e6f7a8b",
-          "agent:other:dashboard:restart-2",
-          "agent:other:task:restart-3",
-        ];
-        const cycles = crash ? [0, 1, 2, 3] : [0, 1];
-        const sessionKeyFor = (cycle: number) => (crash ? crashKeys[cycle]! : key(cycle, "stream"));
+        const restrictedWake = 4;
+        const sessionKeys = crash
+          ? [
+              "agent:other:task-fix-login-s1a2b3c4d",
+              "agent:other:task-update-docs-s5e6f7a8b",
+              "agent:other:dashboard:restart-2",
+              "agent:other:task:restart-3",
+              "agent:other:dashboard:command",
+              "agent:other:task-command-s1a2b3c4d",
+              "agent:other:task:revoked-command",
+            ]
+          : [key(0, "stream"), key(1, "stream"), "agent:other:dashboard:changed-mode"];
+        const cycles = [...sessionKeys.keys()];
+        const refusedWake = crash ? sessionKeys.length - 1 : cycles.length;
+        const resumable = cycles.slice(1, refusedWake);
+        const sessionKeyFor = (cycle: number) => sessionKeys[cycle]!;
         for (const cycle of cycles) {
-          client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
+          const revoked = cycle === 0 || (crash && cycle === refusedWake);
+          client =
+            cycle === restrictedWake
+              ? await connectAs(admin, ["operator.admin"])
+              : await connectAs(revoked ? deniedUser : healthyUser);
           if (cycle === 0) {
             const self = await client.call<{ profile: { id: string } }>("users.self", {});
             deniedProfileId = self.profile.id;
           }
           const sessionKey = sessionKeyFor(cycle);
+          const commandWake = crash ? cycle >= restrictedWake : cycle === 2;
+          if (commandWake) {
+            const created = await client.call<{ key: string }>("sessions.create", {
+              key: sessionKey,
+              agentId: "other",
+              ...(cycle === restrictedWake && { toolOverrides: { webSearch: false } }),
+            });
+            expect(created.key).toBe(sessionKey);
+          }
           const queuedFollowup = crash && cycle === 0 ? "ADOPTED_TASK_FOLLOWUP" : undefined;
           const predecessor = queuedFollowup
             ? await client.call<{ runId: string }>("chat.send", {
@@ -1391,7 +1444,7 @@ it
             await provider.wait(`ready:${cycle}:stream`);
           }
           const accepted =
-            cycle === 2
+            crash && cycle === 2
               ? await client.call<{ runId: string }>("sessions.create", {
                   key: sessionKey,
                   agentId: "other",
@@ -1399,7 +1452,11 @@ it
                 })
               : await client.call<{ runId: string }>("chat.send", {
                   sessionKey,
-                  message: queuedFollowup ?? marker(cycle, "stream"),
+                  message:
+                    queuedFollowup ??
+                    (commandWake
+                      ? `${marker(cycle, "stream")} START_WAKE_COMMAND`
+                      : marker(cycle, "stream")),
                   idempotencyKey: randomUUID(),
                   ...(queuedFollowup ? { queueMode: "followup" } : {}),
                 });
@@ -1429,6 +1486,15 @@ it
           } else {
             await provider.wait(`ready:${cycle}:stream`);
           }
+          if (commandWake) {
+            const wake = readRestartSession(instance.state.agentDir("other"), sessionKey);
+            const wakeId = wake?.lifecycleRunId;
+            assert(typeof wakeId === "string" && wakeId !== accepted.runId);
+            runIds.set(cycle, wakeId);
+            if (cycle === restrictedWake) {
+              await client.call("sessions.patch", { key: sessionKey, toolOverrides: null });
+            }
+          }
           await client.close();
           client = undefined;
         }
@@ -1453,6 +1519,20 @@ it
             ? readRestartSession(instance.state.agentDir("other"), sessionKeyFor(cycle))
             : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry,
         );
+        if (!crash) {
+          const sessionKey = sessionKeyFor(2);
+          const entry = rows.find((row) => row.sessionKey === sessionKey)?.entry;
+          assert(entry);
+          expect(entry.permissionMode).toBeUndefined();
+          expect(entry.resumeAfterRestart).toMatchObject({
+            sourceRunId: runIds.get(2),
+            sourcePolicy: { settings: expect.any(Object) },
+          });
+          replaceSessionEntrySync(
+            { ...scope, sessionKey },
+            { ...entry, permissionMode: "guarded" },
+          );
+        }
         assert(deniedProfileId);
         setUserProfileRole(deniedProfileId, "reader", { env: instance.env });
         await closeOpenClawAgentDatabasesAsync();
@@ -1461,17 +1541,14 @@ it
         provider.restart();
         await instance.startGateway();
         client = await connectAs(admin, ["operator.admin"]);
-        await vi.waitFor(
-          () =>
-            expect(
-              provider.calls
-                .filter((call) => call.resumeInput)
-                .map((call) => call.cycle)
-                .toSorted((a, b) => a - b),
-              instance.logs(),
-            ).toEqual(cycles.slice(1)),
-          { timeout: 15_000 },
-        );
+        const resumedCycles = () =>
+          provider.calls
+            .filter((call) => call.resumeInput)
+            .map((call) => call.cycle)
+            .toSorted((a, b) => a - b);
+        await vi.waitFor(() => expect(resumedCycles(), instance.logs()).toEqual(resumable), {
+          timeout: 15_000,
+        });
         expect(savedEntries[0]).toHaveProperty(
           `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
           deniedProfileId,
@@ -1481,26 +1558,43 @@ it
             const savedMarker = asRecord(savedEntries[cycle]?.resumeAfterRestart);
             expect(savedMarker).toMatchObject({
               sourceRunId: runIds.get(cycle),
-              admittedSource: { kind: "gateway" },
+              admittedSource: { kind: cycle >= restrictedWake ? "unavailable" : "gateway" },
             });
             expect(savedMarker?.operatorSource).toBeUndefined();
           } else {
             expect(savedEntries[cycle]?.resumeAfterRestart).toBeDefined();
           }
         }
-        for (const cycle of cycles.slice(1)) {
-          provider.release(cycle);
+        if (crash) {
+          expect(savedEntries[restrictedWake]?.toolOverrides).toBeUndefined();
+          expect(savedEntries[restrictedWake]?.resumeAfterRestart).toMatchObject({
+            sourcePolicy: { settings: { toolOverrides: { webSearch: false } } },
+          });
+          expect(savedEntries[refusedWake]?.resumeAfterRestart).toMatchObject({
+            wakeRequester: { snapshot: { profileId: deniedProfileId } },
+          });
+          expect(
+            provider.calls.find((call) => call.cycle === 5 && call.resumeInput)?.tools,
+          ).toContain("web_search");
+        }
+        for (const cycle of resumable) {
+          if (cycle !== restrictedWake) {
+            provider.release(cycle);
+          }
         }
         await vi.waitFor(
           async () => {
             for (const cycle of cycles) {
+              if (cycle === restrictedWake) {
+                continue;
+              }
               const history = await client!.call<{
                 messages: unknown[];
                 sessionInfo: { hasActiveRun: boolean };
               }>("chat.history", { sessionKey: sessionKeyFor(cycle) });
               expect(JSON.stringify(history.messages)).toContain(
-                cycle === 0
-                  ? "OpenClaw did not resume this run after the Gateway restarted."
+                cycle === 0 || cycle === refusedWake
+                  ? "OpenClaw did not resume this run after the Gateway restarted. Your role on this Gateway does not allow it."
                   : `RESUMED_${cycle}_stream`,
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
@@ -1508,6 +1602,58 @@ it
           },
           { timeout: 15_000 },
         );
+        if (crash) {
+          const replacements = () =>
+            provider.calls.filter((call) => call.cycle === restrictedWake && call.resumeInput);
+          await client.close();
+          await instance.crashGateway();
+          const replacement = readRestartSession(
+            instance.state.agentDir("other"),
+            sessionKeyFor(restrictedWake),
+          );
+          expect(replacement?.lifecycleRunId).toEqual(expect.any(String));
+          expect(replacement?.lifecycleRunId).not.toBe(runIds.get(restrictedWake));
+          expect(replacement?.resumeAfterRestart).toMatchObject({
+            sourceRunId: replacement?.lifecycleRunId,
+            admittedSource: { kind: "unavailable" },
+            wakeRequester: { kind: "gateway" },
+          });
+          await instance.startGateway();
+          client = await connectAs(admin, ["operator.admin"]);
+          await vi.waitFor(() => expect(replacements()).toHaveLength(2), { timeout: 15_000 });
+          for (const call of replacements()) {
+            expect(call.tools).toContain("exec");
+            expect(call.tools).not.toContain("web_search");
+          }
+          provider.release(restrictedWake);
+          await vi.waitFor(
+            async () => {
+              const history = await client!.call<{ messages: unknown[] }>("chat.history", {
+                sessionKey: sessionKeyFor(restrictedWake),
+              });
+              expect(JSON.stringify(history.messages)).toContain(
+                `RESUMED_${restrictedWake}_stream`,
+              );
+            },
+            { timeout: 15_000 },
+          );
+        }
+        if (!crash) {
+          expect(
+            readRestartSession(instance.state.agentDir("other"), sessionKeyFor(2))?.permissionMode,
+          ).toBe("guarded");
+        }
+        expect(resumedCycles()).toEqual(crash ? [1, 2, 3, 4, 4, 5] : [1, 2]);
+        if (crash) {
+          const refusal = instance
+            .logs()
+            .split("\n")
+            .find((line) =>
+              line.includes(`Skipped restart resume for ${sessionKeyFor(refusedWake)}:`),
+            );
+          expect(refusal).toContain('"admissionStage":"principal"');
+          expect(refusal).not.toContain("operatorRecoveryUnavailableReason");
+        }
         expect(instance.logs()).toContain(sessionKeyFor(0));
         expect(instance.logs()).toContain(
           "OpenClaw did not run your queued request. Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.",
@@ -1517,7 +1663,7 @@ it
         expect(instance.logs()).toContain(deniedRunId);
         expect(instance.logs()).toContain('"admissionStage":"principal"');
         process.stdout.write(
-          `[restart-admission-proof] interrupted=${cycles.length} resumed=${cycles.length - 1} visibleFailure=1 recoveryMs=${performance.now() - started}\n`,
+          `[restart-admission-proof] interrupted=${cycles.length} resumed=${resumable.length} visibleFailure=${cycles.length - resumable.length} recoveryMs=${performance.now() - started}\n`,
         );
       },
       () => client?.close(),

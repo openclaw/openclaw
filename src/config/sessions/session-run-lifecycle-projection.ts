@@ -34,6 +34,7 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
+  execWake?: SessionEntry["resumeAfterRestart"];
   restartSource?: SessionEntry["resumeAfterRestart"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
@@ -444,6 +445,14 @@ export function projectSessionLifecyclePatch(
     patch.queueOrder = order.length ? order : undefined;
   }
   if (
+    patch.lifecycleRunId &&
+    params.execWake?.sourceRunId === patch.lifecycleRunId &&
+    params.execWake.wakeRequester?.kind === "gateway" &&
+    entry.resumeAfterRestart?.sourceRunId !== patch.lifecycleRunId &&
+    !restartResumeSkipReason(params.canonicalKey, entry, false)
+  ) {
+    patch.resumeAfterRestart = params.execWake;
+  } else if (
     params.gatewayShutdown &&
     patch.lifecycleRunId &&
     entry.lifecycleRunId &&

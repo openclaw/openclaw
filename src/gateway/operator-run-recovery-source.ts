@@ -12,6 +12,7 @@ import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycl
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
@@ -43,6 +44,7 @@ export function captureChatRunRecoveryStart(params: {
   runId: string;
   sessionKey: string;
   entry: SessionEntry | undefined;
+  execWake?: boolean;
   authority: AdmittedRunOperatorAuthority | undefined;
   permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   sourcePolicy?: unknown;
@@ -56,19 +58,31 @@ export function captureChatRunRecoveryStart(params: {
     return undefined;
   }
   const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
-  return admittedSource && admittedSource.kind !== "unavailable"
-    ? {
-        resumeAfterRestart: createRestartResumeMarker({
-          sourceRunId: params.runId,
-          admittedSource: params.permissionCeiling
-            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
-            : admittedSource,
-          sourcePolicy: params.sourcePolicy,
-          route: params.route,
-          ...(memoryImport && { memoryImport }),
-        }),
-      }
-    : undefined;
+  if (!admittedSource || admittedSource.kind === "unavailable") {
+    return undefined;
+  }
+  if (params.execWake) {
+    const kind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
+    if (
+      admittedSource.kind !== "gateway" ||
+      (kind !== "task" && !kind?.startsWith("task-") && kind !== "dashboard")
+    ) {
+      return undefined;
+    }
+  }
+  const requester = params.permissionCeiling
+    ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+    : admittedSource;
+  return {
+    resumeAfterRestart: createRestartResumeMarker({
+      sourceRunId: params.runId,
+      admittedSource: params.execWake ? { kind: "unavailable", reason: "no-source" } : requester,
+      ...(params.execWake && { wakeRequester: requester }),
+      sourcePolicy: params.sourcePolicy,
+      route: params.route,
+      ...(memoryImport && { memoryImport }),
+    }),
+  };
 }
 
 export function captureOwnerRelaySource(

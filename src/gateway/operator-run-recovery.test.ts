@@ -12,6 +12,15 @@ import {
   deleteSessionEntryLifecycle,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import {
+  createLiveRestartResumeMarker,
+  selectRestartResumeOperatorSource,
+} from "../config/sessions/session-restart-resume-scope.js";
+import {
+  projectSessionLifecyclePatch,
+  type SessionLifecyclePatchInput,
+} from "../config/sessions/session-run-lifecycle-projection.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
@@ -1018,6 +1027,123 @@ it.each([
     }
   }),
 );
+
+it("binds a wake start only to the current eligible run and preserves its restrictions", () =>
+  withRecovery(async (fixture) => {
+    using source = await restoreFixture(fixture);
+    const canonicalKey = "agent:other:dashboard:command";
+    const request = {
+      sessionKey: canonicalKey,
+      entry: undefined,
+      runId: "wake",
+      authority: source.authority,
+      execWake: true,
+      permissionCeiling: "guarded",
+      route: { channel: "webchat" },
+      sourcePolicy: { settings: { permissionMode: "read-only" }, toolsAllow: ["read"] },
+    } as const;
+    for (const sessionKey of [
+      "",
+      "  ",
+      "main",
+      "agent:other:main",
+      "agent:other:cron:job",
+      "agent:other:acp:job",
+      "agent:other:subagent:job",
+      "agent:other:notes-fix-login",
+      "agent:other:tasks-list",
+      "agent:other:dashboard-fix-login",
+    ]) {
+      expect(captureChatRunRecoveryStart({ ...request, sessionKey })).toBeUndefined();
+    }
+    expect(captureChatRunRecoveryStart({ ...request, authority: undefined })).toBeUndefined();
+    const execWake = captureChatRunRecoveryStart(request)?.resumeAfterRestart;
+    const start: SessionLifecyclePatchInput = {
+      canonicalKey,
+      currentLifecycleGeneration: "current",
+      event: { runId: "wake", ts: 20, data: { phase: "start", startedAt: 20 } },
+      exactCronRun: false,
+      execWake,
+    };
+    const entry = { sessionId: "command", updatedAt: 10 };
+    const project = (fields: Partial<InternalSessionEntry>, event = start.event) =>
+      projectSessionLifecyclePatch({ ...entry, ...fields }, { ...start, event }).patch;
+    expect(project({ lastRunId: "launch" })).toMatchObject({
+      lifecycleRunId: "wake",
+      resumeAfterRestart: {
+        sourceRunId: "wake",
+        admittedSource: { kind: "unavailable", reason: "no-source" },
+        wakeRequester: { kind: "gateway", permissionCeiling: "guarded" },
+        route: request.route,
+        sourcePolicy: request.sourcePolicy,
+      },
+    });
+    const live = createLiveRestartResumeMarker(
+      { lifecycleRunId: "wake", resumeAfterRestart: execWake },
+      { sourceRunId: "wake", operatorSource: execWake?.wakeRequester },
+    );
+    expect(live.route).toEqual(request.route);
+    expect(live.operatorSource).toEqual({ kind: "unavailable", reason: "no-source" });
+    const replacement = captureChatRunRecoveryStart({
+      ...request,
+      entry,
+
+      runId: "replacement",
+    });
+    expect(replacement?.resumeAfterRestart).toMatchObject({
+      sourceRunId: "replacement",
+      admittedSource: { kind: "unavailable" },
+      wakeRequester: { kind: "gateway" },
+      sourcePolicy: request.sourcePolicy,
+    });
+    expect(selectRestartResumeOperatorSource(entry, live)).toMatchObject({
+      kind: "gateway",
+      permissionCeiling: "guarded",
+    });
+    for (const requester of [
+      { kind: "unavailable" },
+      { kind: "local-owner", snapshot: { profileId: "gateway-owner", scopes: ["operator.read"] } },
+      {
+        kind: "channel-owner",
+        sender: { channelId: "discord", accountId: "default", senderId: "sender" },
+      },
+    ] satisfies NonNullable<InternalSessionEntry["resumeAfterRestart"]>["admittedSource"][]) {
+      expect(
+        projectSessionLifecyclePatch(entry, {
+          ...start,
+          execWake: { ...execWake, wakeRequester: requester },
+        }).patch?.resumeAfterRestart,
+      ).toBeUndefined();
+    }
+    for (const fields of [
+      { createdVia: "spawn" },
+      { archivedAt: 15 },
+      { incognito: true },
+      { modelSelectionLocked: true },
+      { resumeAfterRestart: { sourceRunId: "wake" } },
+    ] satisfies Partial<InternalSessionEntry>[]) {
+      expect(project(fields)?.resumeAfterRestart).toBeUndefined();
+    }
+    for (const runId of [undefined, "", " ", "other"]) {
+      expect(project({}, { ...start.event, runId })?.resumeAfterRestart).toBeUndefined();
+    }
+    for (const status of ["killed", "timeout", "interrupted", "done"] as const) {
+      expect(project({ lastRunId: "wake", status })).toBeNull();
+    }
+    expect(project({}, { ts: 21, data: {} })).toBeNull();
+    for (const data of [
+      { phase: "assistant", text: "first" },
+      { phase: "tool" },
+      { phase: "assistant", text: "first second" },
+    ]) {
+      expect(
+        project(
+          { lifecycleRunId: "wake", resumeAfterRestart: execWake },
+          { runId: "wake", ts: 21, data },
+        ),
+      ).toBeNull();
+    }
+  }));
 
 const testSender = { channelId: "telegram", accountId: "default", senderId: "owner" };
 it.each([

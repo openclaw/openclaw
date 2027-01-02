@@ -574,6 +574,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     traceparent?: string;
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
+    wakeRequester?: QueuedOperatorRecoverySource;
     memoryImport?: {
       kind: "memory";
       sources: (import("../../agents/knowledge-scribe-scope.js").MemoryScribeSource | "dreams")[];

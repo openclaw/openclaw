@@ -92,9 +92,9 @@ export async function recordRestartResumeFailure(params: {
   noteContext?: GatewayRequestContext;
 }): Promise<void> {
   const { target, entry, runId, admissionStage, error, signal, log, noteContext } = params;
-  const operatorSource = entry.resumeAfterRestart?.operatorSource;
+  const selected = selectRestartResumeOperatorSource(entry, entry.resumeAfterRestart ?? {});
   const operatorRecoveryUnavailableReason =
-    operatorSource?.kind === "unavailable" ? operatorSource.reason : undefined;
+    selected.kind === "unavailable" ? selected.reason : undefined;
   const diagnostic = truncateSessionRunError(
     sanitizeSessionRunError(
       `${readErrorName(error) ?? "Error"}: ${formatErrorMessageWithCode(error)}`,
@@ -112,7 +112,6 @@ export async function recordRestartResumeFailure(params: {
   const saved = hasAdmittedRestartSource(params.savedMarker, runId)
     ? params.savedMarker
     : undefined;
-  const selected = selectRestartResumeOperatorSource(entry, entry.resumeAfterRestart ?? {});
   const reason =
     noteContext?.restartLoopBreakerTripped && saved && selected.kind === "unavailable"
       ? "The Gateway crashed several times in a row, so OpenClaw did not resume this run. Send a new message to continue."
@@ -140,7 +139,10 @@ export async function recordRestartResumeFailure(params: {
   if (!cfg || !noteRunId) {
     return;
   }
-  const source = selected.kind === "unavailable" ? (saved?.admittedSource ?? selected) : selected;
+  const source =
+    selected.kind === "unavailable"
+      ? (saved?.wakeRequester ?? saved?.admittedSource ?? selected)
+      : selected;
   const own = parseSessionDeliveryRoute(target.sessionKey);
   const prepared =
     source.kind === "channel"

@@ -143,7 +143,7 @@ function hasHumanRestartRequester(sessionKey: string, entry: InternalSessionEntr
     return false;
   }
   const marker = entry.resumeAfterRestart;
-  const source = marker?.operatorSource ?? marker?.admittedSource;
+  const source = marker?.wakeRequester ?? marker?.operatorSource ?? marker?.admittedSource;
   const ingress = source?.kind === "gateway" ? source.snapshot?.sourceIngress : undefined;
   return (
     marker?.directChat === true ||
@@ -954,7 +954,7 @@ async function resumeRestartStore(
                 runId: randomUUID(),
                 assertCurrent: assertRecoveryCurrent,
                 setup:
-                  marker.operatorSource?.kind === "gateway" &&
+                  operatorSource.kind === "gateway" &&
                   sessionWorktreeSetupRequest({
                     runId: marker.sourceRunId,
                     authority: authority?.authority,

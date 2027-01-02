@@ -147,12 +147,13 @@ it("limits restart discovery to the default store being admitted", ({ signal }) 
     expect(inventory.mock.calls.map(([request]) => request.agentIds)).toEqual([["main"]]);
   }));
 
-it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
+it.for(["prepared", "default-to-guarded", "managed", "crash", "slow-crash", "failed"] as const)(
   "retains restart work across readable but write-pending preparation (%s)",
   (mode, test) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const cfg = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
+      const prepared = mode === "prepared" || mode === "default-to-guarded";
       const crash = mode === "crash" || mode === "slow-crash" || mode === "failed";
       const target = { agentId: "main", sessionKey: "agent:main:prepared" };
       const requester = !crash
@@ -179,13 +180,25 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
         ...(crash
           ? { lifecycleRunId: "predecessor", startedAt: 110 }
           : {
+              ...(prepared && { permissionMode: "guarded" as const }),
               resumeAfterRestart: {
-                ...(mode === "prepared" ? { sourceRunId: "retained-run" } : {}),
+                ...(prepared ? { sourceRunId: "retained-run" } : {}),
                 memoryImport:
                   mode === "managed"
                     ? { kind: "memory", sources: ["memory-md", "dreams"] }
                     : undefined,
-                operatorSource: source,
+                operatorSource: prepared ? { kind: "unavailable", reason: "no-source" } : source,
+                wakeRequester: prepared ? source : undefined,
+                sourcePolicy: prepared
+                  ? {
+                      sender: { messageProvider: "webchat" },
+                      settings: {
+                        ...(mode === "prepared" && { permissionMode: "read-only" }),
+                        toolOverrides: { webSearch: false },
+                      },
+                      toolsAllow: { mode: "exact", allow: [] },
+                    }
+                  : undefined,
               },
             }),
       });
@@ -288,7 +301,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
             expect(
               admission.observation.isAgentInputRecoveryPending("main", "agent:main:main"),
             ).toBe(true);
-            if (mode === "prepared") {
+            if (prepared) {
               open.resolve();
               await withinTest(
                 Promise.resolve(admission.waitForAgentPreparation("main")),
@@ -325,11 +338,18 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
                 }),
               ).toHaveBeenCalledOnce();
               expect(resume.mock.calls[0]?.[1].sourceRunId).toBe(
-                mode === "prepared" ? "retained-run" : undefined,
+                prepared ? "retained-run" : undefined,
               );
               expect(recovered).toBe(false);
-              if (mode === "prepared") {
+              if (prepared) {
                 expect(startupFinished).toBe(false);
+                expect(resume.mock.calls[0]?.[1].expectedTarget).toMatchObject({
+                  settings: {
+                    permissionMode: mode === "prepared" ? "read-only" : "guarded",
+                    toolOverrides: { webSearch: false },
+                  },
+                  toolsAllow: { mode: "exact", allow: [] },
+                });
               } else {
                 expect(resume.mock.calls[0]?.[0]).toBe("Only import decisions.");
                 expect(resume.mock.calls[0]?.[1].memoryImport).toEqual({
@@ -355,7 +375,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
             } else {
               const warnings = params.log.warn.mock.calls.flat();
               expect(warnings.filter((line) => !line.includes("Skipped restart resume"))).toEqual(
-                mode === "prepared"
+                prepared
                   ? []
                   : [
                       "Agent main resume deferred: agent database unavailable (agent-database-inspection-pending)",

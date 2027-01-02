@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
+import type { InternalFollowupRun } from "../auto-reply/reply/queue/types.js";
 import { narrowSessionEventSettings } from "../auto-reply/reply/session-event-policy-inheritance.js";
 import { intersectSessionEventToolsAllow } from "../auto-reply/reply/session-event-target.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
@@ -8,7 +9,42 @@ import { readReplyOperationPermissionCeiling } from "../sessions/session-control
 import { captureRunSourcePolicy } from "../sessions/source-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  captureChatRunRecoveryStart,
+  captureOrdinaryOperatorRecoverySource,
+} from "./operator-run-recovery-source.js";
+
+export function captureExecWakeStart(operation: ReplyOperation, runId: string, sessionKey: string) {
+  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+  if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
+    return undefined;
+  }
+  const source: InternalFollowupRun | undefined =
+    claim.sources.length === 1 ? claim.sources[0] : undefined;
+  if (!source || source.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
+    return undefined;
+  }
+  const run = source.run;
+  if (
+    !run.internalEventExecution ||
+    run.internalEventExecution.scheduledOrigin ||
+    run.inputProvenance?.kind !== "internal_system" ||
+    run.inputProvenance.sourceTool !== "exec"
+  ) {
+    return undefined;
+  }
+  return captureChatRunRecoveryStart({
+    runId,
+    sessionKey,
+    entry: undefined,
+    authority: source.operatorAuthority,
+    execWake: true,
+    route: source.recoveryRoute,
+    permissionCeiling:
+      source.controllerInput?.sourceAdapter?.permissionCeiling ?? run.permissionCeiling,
+    sourcePolicy: captureSessionRestartSourcePolicy(operation),
+  })?.resumeAfterRestart;
+}
 
 function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
