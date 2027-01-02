@@ -35,7 +35,7 @@ export type PinnedDockerBind =
   | (BindMapping & {
       file: undefined;
       identity?: never;
-      namespace: readonly InspectedSandboxMount[];
+      namespace?: readonly InspectedSandboxMount[];
     });
 
 export function unverifiedDockerBind({ source, destination }: BindMapping): Error {
@@ -49,20 +49,6 @@ export function unverifiedDockerBind({ source, destination }: BindMapping): Erro
 
 function isAccessDenied(error: unknown) {
   return hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM");
-}
-
-function bindIdentity(file: string) {
-  try {
-    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
-    return stat && (stat.isFile() || stat.isDirectory())
-      ? { identity: restrictedShellObjectKey(stat), directory: stat.isDirectory() }
-      : undefined;
-  } catch (error) {
-    if (isAccessDenied(error)) {
-      return undefined;
-    }
-    throw error;
-  }
 }
 
 function* projectDockerSource(
@@ -140,6 +126,26 @@ function* projectDockerSource(
   }
 }
 
+function inspectDockerSource(source: string, namespace?: readonly InspectedSandboxMount[]) {
+  const views = new Map<string | undefined, fs.BigIntStats | undefined>();
+  for (const file of projectDockerSource(source, namespace)) {
+    if (views.has(file)) {
+      continue;
+    }
+    try {
+      views.set(
+        file,
+        file ? fs.statSync(file, { bigint: true, throwIfNoEntry: false }) : undefined,
+      );
+    } catch (error) {
+      if (!isAccessDenied(error)) {
+        throw error;
+      }
+    }
+  }
+  return views;
+}
+
 export function resolvePinnedDockerBinds(
   binds: ReadonlyMap<string, string>,
   namespace?: readonly InspectedSandboxMount[],
@@ -153,27 +159,26 @@ export function resolvePinnedDockerBinds(
     }
     const source = normalizeSandboxHostPath(bind.host);
     const mapping = { source, destination };
-    const projections = new Set(projectDockerSource(source, namespace));
-    if (namespace && projections.size === 0) {
+    const projections = inspectDockerSource(source, namespace);
+    if (projections.size === 0) {
       pinned.push({ ...mapping, namespace, file: undefined });
       continue;
     }
     const visible: ProjectedBind[] = [];
-    let hidden = false;
+    const hidden = projections.has(undefined);
     const missing: PinnedDockerBind[] = [];
-    for (const file of projections) {
+    for (const [file, stat] of projections) {
       if (!file) {
-        hidden = true;
         continue;
       }
-      const current = bindIdentity(file);
       const projected = { ...mapping, file, namespace };
-      if (!current) {
-        if (customTargets?.has(destination) && !fs.existsSync(file)) {
+      if (!stat?.isFile() && !stat?.isDirectory()) {
+        if (!stat && customTargets?.has(destination)) {
           missing.push({ ...projected, directory: true, ordinaryDirectory: true });
         }
         continue;
       }
+      const current = { identity: restrictedShellObjectKey(stat), directory: stat.isDirectory() };
       const first = visible[0];
       if (first && first.identity !== current.identity && !(first.directory && current.directory)) {
         throw unverifiedDockerBind(mapping);
@@ -198,7 +203,6 @@ export function assertDockerBindsCurrent(
 ) {
   for (const bind of files ?? []) {
     const actual = mounts?.find((mount) => mount.destination === bind.destination);
-    const projections = bind.namespace && new Set(projectDockerSource(bind.source, bind.namespace));
     if (
       mounts &&
       (bind.file === undefined || !bind.ordinaryDirectory || actual) &&
@@ -206,17 +210,19 @@ export function assertDockerBindsCurrent(
     ) {
       throw unverifiedDockerBind(bind);
     }
+    const projections = inspectDockerSource(bind.source, bind.namespace);
     if (bind.file === undefined) {
-      if (projections?.size) {
+      if (projections.size) {
         throw unverifiedDockerBind(bind);
       }
       continue;
     }
-    const current = bindIdentity(bind.file);
-    if (!bind.identity && current?.directory) {
-      bind.identity = current.identity;
+    const current = projections.get(bind.file);
+    const identity = current && restrictedShellObjectKey(current);
+    if (!bind.identity && current?.isDirectory()) {
+      bind.identity = identity;
     }
-    if ((projections && !projections.has(bind.file)) || current?.identity !== bind.identity) {
+    if (!projections.has(bind.file) || identity !== bind.identity) {
       throw unverifiedDockerBind(bind);
     }
   }

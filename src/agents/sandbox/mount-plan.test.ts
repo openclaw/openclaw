@@ -160,6 +160,32 @@ describe("managed mount plan", () => {
     expect(() => assertDockerBindsCurrent(plan.pinnedBinds)).toThrow(/runner.*recreate/i);
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "checks the daemon mapping for an inaccessible direct source without adopting a later directory",
+    async () => {
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
+      const parent = path.join(root, "shared");
+      const source = path.join(parent, "extra");
+      fs.mkdirSync(source, { recursive: true });
+      const binds = [source + ":/exports:rw"];
+      const mapped = namespaceBind(source, "/exports");
+      const visible = await prepare("rw", { binds });
+      fs.chmodSync(parent, 0);
+      try {
+        expect(() => assertDockerBindsCurrent(visible.pinnedBinds, [mapped])).toThrow(/exports/);
+        const plan = await prepare("rw", { binds });
+        assertDockerBindsCurrent(plan.pinnedBinds, [mapped]);
+        expect(() => assertDockerBindsCurrent(plan.pinnedBinds, [])).toThrow(/exports/);
+        fs.chmodSync(parent, 0o700);
+        fs.renameSync(source, source + ".held");
+        fs.mkdirSync(source);
+        expect(() => assertDockerBindsCurrent(plan.pinnedBinds, [mapped])).toThrow(/exports/);
+      } finally {
+        fs.chmodSync(parent, 0o700);
+      }
+    },
+  );
+
   it("allows Docker to create a missing directory but rejects a file at start", async () => {
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue(undefined);
     const source = path.join(root, "agent/data/extra");

@@ -8,6 +8,7 @@ import {
   settleRefusedCronShell,
   validateCronStandingGrant,
 } from "../gateway/operator-approval-store.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { lookupCronRunExecSource, type CronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { prepareCronExecHostPolicyUse } from "../infra/exec-approvals-cron-policy.js";
 import { createKeyedFifoLeaseRegistry, type KeyedFifoLease } from "../shared/keyed-fifo-lease.js";
@@ -170,7 +171,9 @@ export async function prepareCronStandingGrantConsumption(
           useLease = pendingUses.reserve([
             JSON.stringify([context.admission.identity.key, expectedGrant.grantId]),
           ]);
-          await useLease?.wait();
+          if (useLease) {
+            await racePromiseWithAbortSignal(useLease.wait(), signal, (aborted) => aborted.reason);
+          }
           assertAttempt();
         }
         const result = await consumeCronStandingGrant(

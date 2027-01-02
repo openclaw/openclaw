@@ -755,6 +755,41 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "cancels a queued use while the preceding shell is still being verified",
+  async () => {
+    vi.stubEnv("SHELL", "/bin/sh");
+    await prepareCronRun();
+    const shell = await bindHostExecShell({ command: grantCommand, workdir, env: {} });
+    const first = await runCron(grantCommand, shell);
+    const cancel = new AbortController();
+    const queued = await runCron(grantCommand, shell, cancel.signal);
+    const next = await runCron(grantCommand, shell);
+    await expect(first.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+    const verification = createDeferredCore<boolean>();
+    const settlement = first.initiateSpawn?.(() => first.settleShell?.(verification.promise));
+    const cancelled = vi.fn();
+    const admitted = vi.fn();
+    const pending = queued.revalidateBeforeExecution?.();
+    const following = next.revalidateBeforeExecution?.();
+    void pending?.then(cancelled);
+    void following?.then(admitted);
+    try {
+      await expectNoNativeEffects(1);
+      cancel.abort();
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
+      expect((await pending)?.details.status).toBe("failed");
+      expect(admitted).not.toHaveBeenCalled();
+      await expectNoNativeEffects(1);
+    } finally {
+      verification.resolve(true);
+      await settlement;
+    }
+    await expect(following).resolves.toBeUndefined();
+    await expectNoNativeEffects(1);
+  },
+);
+
 it.skipIf(process.platform === "win32").each(["setup", "delivery"])(
   "releases the scheduled grant before command exit on watch %s failure",
   async (failure) => {
@@ -769,8 +804,7 @@ it.skipIf(process.platform === "win32").each(["setup", "delivery"])(
     };
     const shellBinding = await bindHostExecShell(request);
     const first = await runCron(command, shellBinding);
-    const cancel = new AbortController();
-    const next = await runCron(command, shellBinding, cancel.signal);
+    const next = await runCron(command, shellBinding);
     expectApproved(first);
     expectApproved(next);
     const watch = fs.watch.bind(fs);
@@ -797,12 +831,11 @@ it.skipIf(process.platform === "win32").each(["setup", "delivery"])(
       await vi.waitFor(() => expect(fs.existsSync(path.join(workdir, "started"))).toBe(true), {
         timeout: 5000,
       });
-      const pending = next.revalidateBeforeExecution?.();
-      cancel.abort();
       const settled = vi.fn();
-      void pending?.then(settled);
-      await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
-      expect((await pending)?.details.status).toBe("failed");
+      void next.revalidateBeforeExecution?.().then(settled);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(undefined));
+      expect(await readGrantUseCounts()).toEqual([2]);
+      await next.settleShell?.(true);
       expect(await readGrantUseCounts()).toEqual([1]);
     } finally {
       fs.writeFileSync(path.join(workdir, "release"), "");
