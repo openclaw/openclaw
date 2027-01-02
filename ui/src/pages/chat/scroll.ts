@@ -9,6 +9,7 @@ import type { RenderLifecycle } from "./render-lifecycle.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 
 const MAX_CACHED_TRANSCRIPT_SCROLL_PANES = 8;
+const measuredDistance = new WeakMap<ChatScrollHost, number>();
 
 const transcriptScrollTopByPane = new Map<string, Map<string, ChatSessionScrollPosition>>();
 
@@ -82,6 +83,10 @@ function isAtEnd(host: ChatScrollHost): boolean {
   return Boolean(target && target.scrollHeight - target.scrollTop - target.clientHeight <= 1);
 }
 
+export function hasChatOverflowBelowViewport(host: ChatScrollHost): boolean {
+  return (measuredDistance.get(host) ?? 0) > CHAT_TRANSCRIPT_END_THRESHOLD_PX;
+}
+
 export function cancelChatScroll(host: ChatScrollHost): void {
   pendingChatScrolls.get(host)?.cancel();
 }
@@ -127,7 +132,11 @@ function queueChatScroll(
       }
       const scrollHeight = target.scrollHeight;
       const distanceFromBottom = scrollHeight - target.scrollTop - target.clientHeight;
-      const contentGrew = scrollHeight > (host.chatLastScrollHeight ?? 0) + 1;
+      const previousDistance = measuredDistance.get(host);
+      const contentGrew =
+        scrollHeight > (host.chatLastScrollHeight ?? 0) ||
+        (previousDistance !== undefined && distanceFromBottom > previousDistance);
+      measuredDistance.set(host, distanceFromBottom);
       host.chatLastScrollHeight = scrollHeight;
       const contentChanged = options.contentChanged ?? options.source !== "resize";
       const manualScroll = options.source === "manual";
@@ -136,7 +145,9 @@ function queueChatScroll(
       const shouldStick = manualScroll || effectiveForce || !host.chatFollowLocked;
 
       if (!shouldStick) {
-        if (contentChanged || (options.source === "resize" && contentGrew)) {
+        if (distanceFromBottom <= CHAT_TRANSCRIPT_END_THRESHOLD_PX) {
+          host.chatNewMessagesBelow = false;
+        } else if (contentChanged || (options.source === "resize" && contentGrew)) {
           host.chatNewMessagesBelow = true;
         }
         return;
@@ -201,7 +212,7 @@ export function handleChatScroll(host: ChatScrollHost, event: Event): void {
   updateChatScrollPosition(host, container);
 }
 
-export function handleChatScrollTakeover(host: ChatScrollHost, towardEnd?: boolean): void {
+export function handleChatScrollTakeover(host: ChatScrollHost, towardEnd?: boolean | "lock"): void {
   cancelChatScroll(host);
   const container = host.chatScrollElement?.();
   if (container) {
@@ -219,11 +230,12 @@ export function lockChatScroll(host: ChatScrollHost): void {
 function updateChatScrollPosition(
   host: ChatScrollHost,
   container: HTMLElement,
-  takeover?: boolean | "reader",
+  takeover?: boolean | "reader" | "lock",
 ): void {
   const scrollTop = Math.max(0, container.scrollTop);
   const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
   const delta = host.chatLastEndDistance - distanceFromBottom;
+  measuredDistance.set(host, distanceFromBottom);
   host.chatLastEndDistance = distanceFromBottom;
   host.chatLastScrollHeight = container.scrollHeight;
   if (host.chatIsProgrammaticScroll?.() && takeover === undefined) {
@@ -239,6 +251,7 @@ function updateChatScrollPosition(
     return;
   }
   if (
+    takeover === "lock" ||
     (takeover === false && scrollTop > 0) ||
     ((takeover !== undefined || delta < 0) && distanceFromBottom > CHAT_TRANSCRIPT_END_THRESHOLD_PX)
   ) {
@@ -263,6 +276,7 @@ export function resetChatScroll(host: ChatScrollHost): void {
   host.chatHasAutoScrolled = false;
   host.chatFollowLocked = false;
   host.chatReadingHistory = false;
+  measuredDistance.delete(host);
   host.chatLastEndDistance = 0;
   host.chatLastScrollHeight = 0;
   host.chatNewMessagesBelow = false;

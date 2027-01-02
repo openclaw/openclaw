@@ -473,7 +473,7 @@ it("stays at the end while a reply grows, and leaves when the reader scrolls up"
   expect(distance()).toBe(0);
 });
 
-it.each([-2, -40, -300])(
+it.each([-1, -2, -40, -300])(
   "lets the scrollbar leave the end by %i px while a reply grows",
   async (distanceUp) => {
     const { host, thread, distance, visible, largestMove } = await mount();
@@ -1068,4 +1068,49 @@ it("names the message in the middle of the screen as the current one", async () 
   await wheel(3000, 2);
   expect(distance()).toBe(0);
   expect(current()).toBe("row-59");
+});
+
+it("holds the live paragraph when saved markup replaces the bubble and removes activity", async () => {
+  const { host, thread, wheel } = await mount(undefined, 60, 900);
+  const row = expectDefined(host.rows.get("live"), "live");
+  const renderReply = (live: boolean) => {
+    const bubble = document.createElement("div");
+    bubble.dataset.messageId = live ? "stream-working:run" : "msg:saved";
+    const text = document.createElement("div");
+    text.className = "chat-text";
+    const spacer = document.createElement("div");
+    spacer.style.height = live ? "240px" : "70px";
+    const reading = document.createElement("p");
+    reading.style.cssText = "margin:0;line-height:30px;height:260px";
+    reading.innerHTML = "The <em>retained</em> starting line of the current answer. ".repeat(12);
+    text.append(reading);
+    bubble.append(text);
+    row.replaceChildren(spacer, bubble);
+    return reading;
+  };
+  const live = renderReply(true);
+  const view = () => thread.getBoundingClientRect().top;
+  await frames(3);
+  const move = live.getBoundingClientRect().top - view() - thread.clientHeight / 3 + 10;
+  await wheel(move);
+  await frames(16);
+  const before = live.getBoundingClientRect().top - view();
+  expect(Math.abs(before - thread.clientHeight / 3)).toBeLessThan(20);
+  const saved = renderReply(false);
+  row.style.height = "730px";
+  host.requestRender();
+  await frames(12);
+  expect(Math.abs(saved.getBoundingClientRect().top - view() - before)).toBeLessThan(1);
+  expect(host.policy.chatFollowLocked).toBe(true);
+});
+
+it("remembers a wheel away from the end before a short reply overflows", async () => {
+  const { host, wheel } = await mount(undefined, 1);
+  await wheel(-15);
+  expect(host.policy.chatFollowLocked).toBe(true);
+  expect(host.policy.chatNewMessagesBelow).toBe(false);
+  height(host, "row-0", 700);
+  host.requestRender();
+  await frames(12);
+  expect(host.policy.chatFollowLocked).toBe(true);
 });

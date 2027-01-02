@@ -1,5 +1,10 @@
 import { TranscriptGrowth } from "./chat-transcript-growth.ts";
 import {
+  captureReplyAnchor,
+  resolveReplyAnchor,
+  type ReplyAnchor,
+} from "./chat-transcript-reply-anchor.ts";
+import {
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   ownTranscriptScrolls,
   publishTranscriptScroll,
@@ -16,6 +21,7 @@ type Mark = {
   rowKey?: string;
   messageId?: string;
   lost?: boolean;
+  reply?: ReplyAnchor;
 };
 
 type ScrollOwnerHost = {
@@ -218,6 +224,14 @@ export class TranscriptScrollOwner {
     this.#releaseGrowth();
     this.stop();
     this.schedule();
+  }
+
+  nestedScroll(target: EventTarget | null): void {
+    const reading = this.#origin[0];
+    if (reading?.reply && target instanceof HTMLElement && target.contains(reading.element)) {
+      reading.reply = undefined;
+      this.settle();
+    }
   }
 
   touchEnded(): void {
@@ -428,6 +442,7 @@ export class TranscriptScrollOwner {
       return true;
     }
     this.#marks = this.#captureMarks(element, content, view);
+    const previous = this.#origin[0];
     const origin = this.#origin.map((mark) => {
       const located = this.#locate(mark, content);
       return located ? this.#mark(located, view) : { ...mark, lost: true };
@@ -439,6 +454,18 @@ export class TranscriptScrollOwner {
       (first.element.getBoundingClientRect().bottom <= view + 0.5 ||
         first.top >= element.clientHeight);
     this.#origin = moved || !first || left ? this.#marks : origin;
+    const reading = this.#origin[0];
+    if (reading && !reading.lost) {
+      const cached = previous?.reply;
+      reading.reply =
+        !moved &&
+        !resized &&
+        cached &&
+        previous.element === reading.element &&
+        cached.width === content.clientWidth
+          ? cached
+          : captureReplyAnchor(reading.element, content, view + element.clientHeight / 3);
+    }
     return true;
   }
 
@@ -470,6 +497,16 @@ export class TranscriptScrollOwner {
   }
 
   #keepPlace(content: HTMLElement, view: number, top: number): boolean {
+    const reading = this.#origin[0];
+    if (reading?.reply && !content.contains(reading.element)) {
+      const replacement = resolveReplyAnchor(reading.reply, content);
+      if (replacement) {
+        reading.element = replacement.element;
+        reading.top += replacement.element.getBoundingClientRect().top - replacement.top;
+        reading.reply = undefined;
+        reading.lost = false;
+      }
+    }
     const found = [...this.#origin, ...this.#marks].flatMap((mark) => {
       const located = this.#locate(mark, content);
       return located ? [{ mark, located }] : [];

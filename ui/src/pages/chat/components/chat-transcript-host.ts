@@ -493,6 +493,16 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     }
     this.position.attach(viewport);
     const stopInput = observeTranscriptInput(viewport, this.#input());
+    const stopNestedScroll = listen(
+      viewport,
+      "scroll",
+      (event) => {
+        if (event.target !== viewport) {
+          this.position.nestedScroll(event.target);
+        }
+      },
+      { capture: true, passive: true },
+    );
     let size = "";
     const secondLook = createSecondLook();
     this.#secondLook = secondLook;
@@ -526,6 +536,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     this.#observer.observe(secondLook.target);
     this.#detach = () => {
       stopInput();
+      stopNestedScroll();
       secondLook.root.remove();
       this.#secondLook = null;
       this.position.detach();
@@ -544,6 +555,14 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       onInput: (event: Event) => {
         this.cancelScroll();
         position.readerInput(event);
+        if (
+          event instanceof WheelEvent &&
+          event.deltaY < 0 &&
+          this.#viewport &&
+          this.#viewport.scrollHeight <= this.#viewport.clientHeight
+        ) {
+          callbacks.onReaderScroll?.("lock");
+        }
       },
       onReaderScroll: (towardEnd?: boolean) => callbacks.onReaderScroll?.(towardEnd),
       onRequestEnd: callbacks.onRequestEnd,
@@ -591,7 +610,18 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
       event.target instanceof Element
         ? event.target.closest<HTMLElement>("button[aria-expanded], button[aria-pressed], summary")
         : null;
-    if (control?.closest(".chat-virtual-row")) {
+    if (
+      control?.closest(".chat-virtual-row") &&
+      !control.closest("openclaw-message-reaction-picker, [popover]") &&
+      !control.matches(
+        '[aria-haspopup], .chat-footer-btn, .code-block-json-mode[aria-pressed="true"]',
+      ) &&
+      !(
+        control.tagName === "SUMMARY" &&
+        event.target instanceof Element &&
+        event.target.closest("a[href]")
+      )
+    ) {
       this.cancelScroll();
       this.position.holdControl(control);
     }

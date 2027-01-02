@@ -68,6 +68,7 @@ export function MessageJson(props: {
       {(elementRef) => (
         <MarkdownText
           content={content()}
+          jsonSource
           elementRef={elementRef}
           fetchLinkFavicon={props.options.fetchLinkFavicon}
         />
@@ -400,6 +401,7 @@ export function MarkdownText(
     direction?: "ltr" | "rtl" | "auto";
     class?: string;
     inert?: boolean;
+    jsonSource?: boolean;
     elementRef?: (element: HTMLDivElement) => void;
     fetchLinkFavicon?: LinkFaviconFetcher;
     onOpenImage?: (item: ImageLightboxItem, index: number) => void;
@@ -429,6 +431,7 @@ export function MarkdownText(
       class={props.class ?? "chat-text"}
       inert={props.inert}
       dir={props.direction}
+      data-reading-json-source={props.jsonSource ? "true" : undefined}
       onClick={openImage}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
