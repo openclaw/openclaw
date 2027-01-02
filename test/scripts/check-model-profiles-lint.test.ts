@@ -332,6 +332,30 @@ it("rejects destructured copies even through aliases and nested bindings", () =>
   }
 });
 
+it.each([
+  ["({level = 'high'}) => ({level})", 0],
+  ["({level: selected = 'high'}) => ({level: selected})", 0],
+  ["(options = {level: 'high'}) => options", 0],
+  ["({level, unrelated = 'low'}) => ({level})", 1],
+  ["options => Object.assign({}, options)", 1],
+  ["options => { const selected = Object.assign({}, options); return selected; }", 1],
+  ["options => Object.assign({}, options, {level: 'high'})", 0],
+  ["options => Object.freeze({...options})", 1],
+  ["options => { const Object = policy; return Object.assign({}, options); }", 0],
+] as const)("tracks only unchanged helper results: %s", (fn, expected) => {
+  const { write, check } = repo();
+  write("test/scripts/helpers.ts", `export const apply = ${fn};`);
+  write(
+    "test/scripts/default-model-profile.test.ts",
+    `import { apply } from './helpers.js';
+    it('checks the selected level', () => {
+      const level = parseYaml(input).spec.level;
+      expect(apply({level}).level).toBe('high');
+    });`,
+  );
+  check(expected);
+});
+
 it("distinguishes composed selector inputs from copies of authored fields", () => {
   const { write, check } = repo();
   const file = "test/scripts/composed-model-profile.test.ts";

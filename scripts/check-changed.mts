@@ -889,8 +889,10 @@ export function createChangedCheckPlan(
       (file) =>
         file === SHRINK_RATCHET_OWNER_PATH ||
         file === "config/model-profiles-lint-baseline.txt" ||
-        file.includes("model-profiles/") ||
-        /\.[cm]?[jt]s$/u.test(file),
+        file === "scripts/check-model-profiles-lint.mts" ||
+        file === "scripts/lib/model-profile-scope.mjs" ||
+        /model-profiles\/|profile.*\.(?:generated|test)\.ts$/u.test(file) ||
+        ((!options.lintOnly || options.staged || options.base) && /\.[cm]?[jt]s$/u.test(file)),
     )
   ) {
     addLint("model profile lint", profileGuardArgs);

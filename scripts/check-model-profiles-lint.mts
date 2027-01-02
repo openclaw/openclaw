@@ -88,6 +88,12 @@ function isLiteralData(node: Node): boolean {
 function copyExports(source: string) {
   const copies = new Set<string>();
   const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
+  const scopes = new Map<Node, Scope>();
+  traverse(ast, {
+    Function({ node, scope }) {
+      scopes.set(node, scope);
+    },
+  });
   function inspect(name: string, fn: Node) {
     if (
       fn.type !== "FunctionDeclaration" &&
@@ -96,7 +102,21 @@ function copyExports(source: string) {
     ) {
       return;
     }
-    const params = new Set(fn.params.flatMap((param) => Object.keys(getBindingIdentifiers(param))));
+    const scope = scopes.get(fn);
+    const params = new Set<string>();
+    function bind(pattern: Node) {
+      for (const key of Object.keys(getBindingIdentifiers(pattern))) {
+        params.add(key);
+      }
+      traverseFast(pattern, (part) => {
+        if (part.type === "AssignmentPattern") {
+          for (const key of Object.keys(getBindingIdentifiers(part.left))) {
+            params.delete(key);
+          }
+        }
+      });
+    }
+    fn.params.forEach(bind);
     function copied(value: Node): boolean {
       switch (value.type) {
         case "Identifier":
@@ -116,23 +136,63 @@ function copyExports(source: string) {
           );
         case "ArrayExpression":
           return value.elements.length > 0 && value.elements.every((item) => item && copied(item));
-        case "CallExpression":
+        case "CallExpression": {
+          const { callee, arguments: args } = value;
+          if (
+            callee.type === "Identifier" &&
+            callee.name === "structuredClone" &&
+            !scope?.getBinding(callee.name)
+          ) {
+            return Boolean(args[0] && copied(args[0]));
+          }
+          if (
+            callee.type !== "MemberExpression" ||
+            callee.object.type !== "Identifier" ||
+            callee.object.name !== "Object" ||
+            scope?.getBinding("Object")
+          ) {
+            return false;
+          }
+          const method =
+            !callee.computed && callee.property.type === "Identifier"
+              ? callee.property.name
+              : callee.property.type === "StringLiteral"
+                ? callee.property.value
+                : undefined;
+          if (method === "freeze" || method === "seal") {
+            return Boolean(args[0] && copied(args[0]));
+          }
           return (
-            value.callee.type === "Identifier" &&
-            value.callee.name === "structuredClone" &&
-            Boolean(value.arguments[0] && copied(value.arguments[0]))
+            method === "assign" &&
+            args.some(copied) &&
+            args.every(
+              (arg) => (arg.type === "ObjectExpression" && !arg.properties.length) || copied(arg),
+            )
           );
+        }
         default:
           return false;
       }
     }
     const body = fn.body;
-    const result =
-      body.type !== "BlockStatement"
-        ? body
-        : body.body.length === 1 && body.body[0]?.type === "ReturnStatement"
-          ? body.body[0].argument
-          : undefined;
+    let result: Node | null | undefined = body;
+    if (body.type === "BlockStatement") {
+      const last = body.body.at(-1);
+      if (last?.type !== "ReturnStatement") {
+        return;
+      }
+      for (const statement of body.body.slice(0, -1)) {
+        if (statement.type !== "VariableDeclaration" || statement.kind !== "const") {
+          return;
+        }
+        for (const declaration of statement.declarations) {
+          if (declaration.init && copied(declaration.init)) {
+            bind(declaration.id);
+          }
+        }
+      }
+      result = last.argument;
+    }
     if (result && copied(result)) {
       copies.add(name);
     }
