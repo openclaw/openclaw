@@ -8096,7 +8096,7 @@ class NodeRuntime internal constructor(
         if (isCronJobRevisionConflict(err) || (action == GatewayCronAction.Run && err !is GatewayRequestDefinitiveFailure)) {
           reloadCronJobIfSelected(jobId)
         }
-        completionState = cronActionFailureNotice(jobId, action, err)
+        completionState = cronActionFailureNotice(jobId, action, err).copy(action = action)
       } finally {
         cronActionMutex.unlock()
         val notice = completionState

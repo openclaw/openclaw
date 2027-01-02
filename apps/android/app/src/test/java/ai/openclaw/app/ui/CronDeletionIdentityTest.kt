@@ -57,7 +57,7 @@ class CronDeletionIdentityTest {
     showPanel(selected, deleted)
 
     openConfirmation()
-    inDialog(job.name).assertIsDisplayed()
+    inDialog("Delete Daily report?").assertIsDisplayed()
     inDialog(job.id).assertIsDisplayed()
     inDialog("This permanently removes the automation and its schedule from the gateway.").assertIsDisplayed()
     assertEquals(emptyList<String>(), deleted)
@@ -68,7 +68,7 @@ class CronDeletionIdentityTest {
     assertEquals(emptyList<String>(), deleted)
 
     openConfirmation()
-    inDialog(job.name).assertIsDisplayed()
+    inDialog("Delete Daily report?").assertIsDisplayed()
     inDialog(job.id).assertIsDisplayed()
     inDialog("Delete").performClick()
     composeRule.waitForIdle()
@@ -92,7 +92,7 @@ class CronDeletionIdentityTest {
     assertEquals(emptyList<String>(), deleted)
 
     openConfirmation()
-    inDialog(second.name).assertIsDisplayed()
+    inDialog("Delete Daily report?").assertIsDisplayed()
     inDialog(second.id).assertIsDisplayed()
     inDialog(first.id).assertDoesNotExist()
     inDialog("Delete").performClick()
@@ -118,13 +118,17 @@ class CronDeletionIdentityTest {
     composeRule.setContent {
       val job = selected.value
       ClawDesignTheme {
-        CronJobEditPage(
+        CronEditorScreen(
           job = job,
           draft = CronEditorDraftState.from(job),
           onDraftChange = {},
           actionState = GatewayCronActionState.Idle,
-          enabled = true,
+          models = emptyList(),
+          connected = true,
+          canEdit = true,
+          gatewayName = null,
           onSave = {},
+          onReconnect = {},
           onDelete = { deleted.add(job.id) },
           onBack = {},
         )

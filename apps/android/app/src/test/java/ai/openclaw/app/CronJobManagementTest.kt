@@ -6,7 +6,6 @@ import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.ui.cronWakeModeLabel
-import ai.openclaw.app.ui.cronWakeModeOptions
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -18,14 +17,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 class CronJobManagementTest {
   @Test
   fun wakeModeLabelsPreserveGatewayCodes() {
-    assertEquals(
-      listOf("next-heartbeat", "now"),
-      cronWakeModeOptions().map { it.code },
-    )
     assertEquals("Next heartbeat", cronWakeModeLabel("next-heartbeat"))
     assertEquals("Now", cronWakeModeLabel("now"))
     assertEquals("future-mode", cronWakeModeLabel("future-mode"))
@@ -92,7 +90,8 @@ class CronJobManagementTest {
       )
     val initial = original.toCronJobEdit()
     val schedule = initial.schedule as GatewayCronScheduleEdit.Every
-    val edit = initial.copy(schedule = schedule.copy(everyMs = "120000"))
+    assertEquals(CronIntervalUnit.Minutes, schedule.unit)
+    val edit = initial.copy(schedule = schedule.copy(amount = "2"))
 
     val patch =
       objectJson(buildCronUpdateParams(original = original, edit = edit))
@@ -125,26 +124,27 @@ class CronJobManagementTest {
     assertTrue(oneShot.deleteAfterRun)
     assertFalse(
       oneShot
-        .withSchedule(GatewayCronScheduleEdit.Every(everyMs = "60000", anchorMs = ""))
+        .withSchedule(cronIntervalEdit(60_000L, CronClock.from(null, fallbackMs = 0L)))
         .deleteAfterRun,
     )
   }
 
   @Test
-  fun commandArgvRejectsNonStringJsonPrimitives() {
-    val original =
-      requireNotNull(
-        parseGatewayCronJobDetail(
-          jobJson(payload = """{"kind":"command","argv":["echo"],"cwd":"/tmp"}"""),
-        ),
-      )
-    val initial = original.toCronJobEdit()
-    val payload = initial.payload as GatewayCronPayloadEdit.Command
-    val edit = initial.copy(payload = payload.copy(argvJson = """["echo",1,true,null]"""))
+  fun unusualIntervalsAndClocksKeepTheirExactValueUntilEdited() {
+    val zone = ZoneId.of("America/New_York")
+    val anchor = CronClock.from(sourceMs = 1_772_953_265_123L, fallbackMs = 0L, zone = zone)
+    val unusual = cronIntervalEdit(90_001L, anchor)
 
-    val error = runCatching { buildCronUpdateParams(original = original, edit = edit) }.exceptionOrNull()
+    assertEquals("90001" to CronIntervalUnit.Milliseconds, unusual.amount to unusual.unit)
+    assertEquals(90_001L, unusual.everyMs)
+    assertEquals(1_772_953_265_123L, anchor.instantMs(zone))
+    assertEquals(1_772_953_265_123L + 86_400_000L, anchor.copy(value = anchor.value.plusDays(1)).instantMs(zone))
+    assertNull(unusual.copy(amount = Long.MAX_VALUE.toString(), unit = CronIntervalUnit.Days).everyMs)
 
-    assertEquals("Command argv entries must be non-empty strings.", error?.message)
+    val skippedHour = anchor.copy(value = LocalDateTime.of(2027, 3, 14, 2, 30))
+    assertNull(skippedHour.instantMs(zone))
+    val afterChange = anchor.copy(value = LocalDateTime.of(2027, 3, 14, 3, 30))
+    assertEquals("2027-03-14T07:30:00Z", Instant.ofEpochMilli(requireNotNull(afterChange.instantMs(zone))).toString())
   }
 
   @Test
@@ -156,6 +156,7 @@ class CronJobManagementTest {
         ),
       )
     val edit = original.toCronJobEdit().copy(name = "Renamed command")
+    val payload = edit.payload as GatewayCronPayloadEdit.Command
 
     val patch =
       objectJson(buildCronUpdateParams(original = original, edit = edit))
@@ -164,6 +165,17 @@ class CronJobManagementTest {
 
     assertEquals(setOf("name"), patch.keys)
     assertEquals("Renamed command", patch.getValue("name").jsonPrimitive.content)
+
+    val withArgument = edit.copy(payload = payload.copy(arguments = payload.arguments + listOf("two \"words\"", "")))
+    val argv =
+      objectJson(buildCronUpdateParams(original = original, edit = withArgument))
+        .getValue("patch")
+        .jsonObject
+        .getValue("payload")
+        .jsonObject
+        .getValue("argv")
+        .jsonArray
+    assertEquals(listOf("printf", " ", "two \"words\""), argv.map { it.jsonPrimitive.content })
   }
 
   @Test
@@ -321,6 +333,9 @@ class CronJobManagementTest {
       )
     val generic = conflict.copy(details = conflict.details?.copy(code = "OTHER"))
 
+    val invalidSchedule = GatewayRequestRejected(generic.copy(message = "invalid cron.update params: CronPattern: Value out of range (99)"))
+    val rejectedSave = cronActionFailureNotice("job", GatewayCronAction.Save, invalidSchedule)
+    assertEquals(nativeText("Check the schedule expression and try again."), rejectedSave.message)
     assertTrue(isCronJobRevisionConflict(GatewayRequestRejected(conflict)))
     assertFalse(isCronJobRevisionConflict(GatewayRequestRejected(generic)))
     assertTrue(cronActionFailureNotice("job", GatewayCronAction.Run, GatewayRequestRejected(generic)).runNotStarted)
@@ -379,6 +394,11 @@ class CronJobManagementTest {
     val returnedToBaseline = draft.withEdit(draft.baseline)
     assertFalse(returnedToBaseline.isDirty)
     assertTrue(returnedToBaseline.requiresResolution)
+    val gatewayVersion = draft.showGatewayVersion(unrelated).observeJob(unrelated)
+    assertEquals("Gateway revision", gatewayVersion.edit.name)
+    val recovered = gatewayVersion.restoreParked().observeJob(unrelated)
+    assertEquals("Unsaved name", recovered.edit.name)
+    assertTrue(recovered.hasIncomingConflict)
     val reverted = CronEditorDraftState.from(unrelated)
     assertEquals("Gateway revision", reverted.edit.name)
     assertFalse(reverted.isDirty)

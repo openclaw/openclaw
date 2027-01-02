@@ -3,7 +3,6 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPanel
-import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawScaffold
@@ -32,8 +31,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,17 +41,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -223,8 +217,9 @@ internal fun workDetail(
 internal fun WorkSectionLabel(
   title: String,
   top: Dp = 20.dp,
+  bottom: Dp = 6.dp,
 ) {
-  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = top, end = 12.dp, bottom = 6.dp))
+  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = top, end = 12.dp, bottom = bottom))
 }
 
 @Composable
@@ -288,42 +283,6 @@ internal fun WorkCopyRow(
       Icon(ImageVector.vectorResource(R.drawable.ic_symbol_content_copy), contentDescription = null, modifier = Modifier.size(19.dp), tint = ClawTheme.colors.textMuted)
     }
   }
-}
-
-@Composable
-internal fun WorkSearchField(
-  value: String,
-  onValueChange: (String) -> Unit,
-  placeholder: String,
-) {
-  BasicTextField(
-    value = value,
-    onValueChange = onValueChange,
-    modifier = Modifier.fillMaxWidth().padding(8.dp).semantics { contentDescription = placeholder },
-    singleLine = true,
-    textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
-    cursorBrush = SolidColor(ClawTheme.colors.accent),
-    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-    decorationBox = { field ->
-      Row(
-        Modifier
-          .heightIn(min = 56.dp)
-          .background(ClawTheme.colors.surface, RoundedCornerShape(30.dp))
-          .padding(start = 18.dp, top = 4.dp, end = 8.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Icon(ImageVector.vectorResource(R.drawable.ic_symbol_search), contentDescription = null, modifier = Modifier.size(24.dp), tint = ClawTheme.colors.textMuted)
-        Box(Modifier.weight(1f)) {
-          if (value.isEmpty()) Text(placeholder, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          field()
-        }
-        if (value.isNotEmpty()) {
-          ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Clear"), { onValueChange("") })
-        }
-      }
-    },
-  )
 }
 
 @Composable
