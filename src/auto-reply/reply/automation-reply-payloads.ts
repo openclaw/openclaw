@@ -38,11 +38,12 @@ export function resolveAutomationReplyState(
   if (successfulTerminal && pendingContinuation) {
     opts?.onReplyPending?.();
   }
-  const automationNoChange =
+  const quietAutomation =
     successfulTerminal &&
     !pendingContinuation &&
-    execution.automation?.result?.outcome === "no_change" &&
-    !owesJoinedChannelReply(params.replyOperation);
+    execution.automation?.result?.outcome === "no_change";
+  const joinedAnswerOnly = quietAutomation && owesJoinedChannelReply(params.replyOperation);
+  const automationNoChange = quietAutomation && !joinedAnswerOnly;
   const reasoningPayloadsEnabled = execution.automation
     ? execution.automation.includeReasoning &&
       successfulTerminal &&
@@ -72,6 +73,7 @@ export function resolveAutomationReplyState(
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
   };
 }

@@ -201,7 +201,7 @@ export function createSessionEventReplyDelivery(params: {
           job,
           runStartedAt,
         });
-        if (stale && !params.joinedReplyOwed?.()) {
+        if (stale && (!params.joinedReplyOwed?.() || metadata?.beforeFirstInput)) {
           state.deliveryError = stale;
           return;
         }

@@ -275,6 +275,7 @@ export async function settleSessionEventTurn(params: {
     deliveryEvidence?.payloads ?? [],
     settled.automationResult.result?.outcome === "no_change" && !params.joinedReplyOwed,
     deliveryEvidence?.meta?.terminalReply?.disposition === "silent",
+    settled.automationResult.result?.outcome === "no_change" && params.joinedReplyOwed,
   ).filter(
     (payload) =>
       !shouldSuppressReasoningPayload(payload) &&

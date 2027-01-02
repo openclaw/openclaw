@@ -213,6 +213,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
   } = resolveAutomationReplyState(execution.outcome, {
     opts,
@@ -272,6 +273,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     accounting.payloadArray,
     automationNoChange,
     authoredSilence,
+    joinedAnswerOnly,
   );
   if (quietFinal && sourcePayloads.length === 0) {
     return suppress("silent");
