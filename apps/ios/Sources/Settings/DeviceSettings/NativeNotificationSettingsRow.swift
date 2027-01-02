@@ -95,17 +95,32 @@ struct NativeNotificationSettingsRow: View {
                 }
             }
             Spacer(minLength: 8)
-            Toggle(isOn: Binding(
-                get: { self.pendingValue ?? self.delivery.switchOn },
-                set: { enabled in
-                    if enabled { self.activate(openSettingsIfDenied: true) } else { self.deactivate() }
-                })) {
-                    Text("Allow Notifications").font(SettingsType.label)
+            if self.delivery == .unavailable {
+                Menu {
+                    Button("Turn Off for Future Versions") { self.deactivate() }
+                        .font(SettingsType.label)
+                        .accessibilityIdentifier("NativeSettings.Notifications.TurnOff")
+                } label: {
+                    Label("Notification Options", systemImage: "ellipsis.circle")
+                        .font(SettingsType.label)
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
                 }
-                .labelsHidden()
-                    .tint(OpenClawBrand.switchOn)
-                    .disabled(self.actionTask != nil || self.delivery == .unavailable)
-                    .accessibilityIdentifier("NativeSettings.Notifications")
+                .disabled(self.actionTask != nil)
+                .accessibilityIdentifier("NativeSettings.Notifications.Options")
+            } else {
+                Toggle(isOn: Binding(
+                    get: { self.pendingValue ?? self.delivery.switchOn },
+                    set: { enabled in
+                        if enabled { self.activate(openSettingsIfDenied: true) } else { self.deactivate() }
+                    })) {
+                        Text("Allow Notifications").font(SettingsType.label)
+                    }
+                    .labelsHidden()
+                        .tint(OpenClawBrand.switchOn)
+                        .disabled(self.actionTask != nil || self.appModel.appleRegistrationFailure == .unavailable)
+                        .accessibilityIdentifier("NativeSettings.Notifications")
+            }
         }
     }
 

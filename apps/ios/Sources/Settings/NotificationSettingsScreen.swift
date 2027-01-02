@@ -97,7 +97,7 @@ struct NotificationSettingsHubRow: View {
         case .ready: return nil
         case .unavailable: return "Unavailable"
         case .waitingForApple: return "Waiting for Apple"
-        case .waitingForGateway: return "Waiting for OpenClaw"
+        case .waitingForGateway: return "Gateway offline"
         case .notReady: return "Not ready"
         }
     }
