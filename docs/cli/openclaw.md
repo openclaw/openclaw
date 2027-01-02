@@ -24,6 +24,31 @@ It needs a working model. If you have none, run [`openclaw onboard`](/cli/onboar
 The greeting shows whether your config is valid, the default agent, the model in use, and whether the
 Gateway is reachable. Type `status` for details.
 
+## Read bundled documentation
+
+Ask OpenClaw about setup or behavior without granting file access. Its existing
+`openclaw` tool can search public English bundled docs with `docs` and a `query`,
+or read a known route with `docs` and a `path` such as `cli/doctor`. Supply exactly
+one of those arguments. Results include the public documentation URL.
+
+In the OpenClaw TUI or with `openclaw setup --message`, use:
+
+```text
+docs doctor findings
+read docs cli/doctor
+```
+
+Search returns at most eight matches. A page returns at most 6,000 UTF-16 code
+units, with a truncation notice and link when the full text is longer. Only pages
+listed in the bundled English navigation are eligible. Unpublished, private,
+localized, and symlinked files are not read. Some published pages are web-only
+and unavailable in the local bundle.
+
+This lookup never runs repairs, changes settings, reads arbitrary files or skills,
+or fetches documentation from the network. The app and web setup chats use the
+same bounded tool action; CLI and TUI commands use the same read-only operation.
+The normal `openclaw docs <query>` command still searches the live documentation.
+
 ## Explain an error without a model
 
 In the OpenClaw TUI, type `explain error:` followed by the error message. If you
