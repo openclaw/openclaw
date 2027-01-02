@@ -1,6 +1,7 @@
 import {
   hasMutableModelPayloadHook,
   markModelPayloadObserver,
+  someModelPayloadHook,
 } from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
@@ -9,6 +10,11 @@ import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coer
 type PayloadHook = NonNullable<NonNullable<Parameters<StreamFn>[2]>["onPayload"]>;
 
 const sessionPayloadSelections = new WeakMap<object, { result: unknown }>();
+const sessionPayloadHooks = new WeakMap<object, () => boolean>();
+
+export function markBeforeProviderRequestHook(hook: PayloadHook, isActive: () => boolean): void {
+  sessionPayloadHooks.set(hook, isActive);
+}
 
 export function settleBeforeProviderRequestPayload(payload: unknown, result: unknown): unknown {
   const input = asOptionalObjectRecord(payload);
@@ -62,7 +68,12 @@ type CopyObserver = {
 };
 type PayloadPolicy = {
   reconcileCopy?: (payload: Record<string, unknown>, restore: () => void) => void;
-  reconcileSession?: (payload: Record<string, unknown>, restore: () => void) => void;
+  prepareSession?: (payload: Record<string, unknown>) => void;
+  reconcileSession?: (
+    payload: Record<string, unknown>,
+    restore: () => void,
+    input: Record<string, unknown>,
+  ) => void;
   observe?: () => CopyObserver;
 };
 
@@ -98,6 +109,11 @@ export function streamWithPayloadPolicy(
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
+  const prepareSession =
+    copyPolicy?.prepareSession &&
+    someModelPayloadHook(originalOnPayload, (hook) => sessionPayloadHooks.get(hook)?.() === true)
+      ? copyPolicy.prepareSession
+      : undefined;
   const observe =
     copyPolicy?.observe && hasMutableModelPayloadHook(originalOnPayload)
       ? copyPolicy.observe
@@ -118,8 +134,8 @@ export function streamWithPayloadPolicy(
           if (copied && edited) {
             observer?.replaced(edited, replacement);
           }
-          if (fromSession && effective && copyPolicy?.reconcileSession) {
-            copyPolicy.reconcileSession(effective, () => patchPayload(effective));
+          if (fromSession && effective && edited && copyPolicy?.reconcileSession) {
+            copyPolicy.reconcileSession(effective, () => patchPayload(effective), edited);
           } else if (
             copied &&
             edited &&
@@ -131,6 +147,8 @@ export function streamWithPayloadPolicy(
             reconcileEdit(effective, () => patchPayload(effective));
           } else if (copied) {
             patchPayload(replacement);
+          } else if (prepareSession && effective) {
+            patchPayload(effective);
           } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
             // may need to repair just one without resetting an accepted effort.
@@ -141,7 +159,7 @@ export function streamWithPayloadPolicy(
         (payload) => {
           const input = asOptionalObjectRecord(payload);
           if (input) {
-            patchPayload(input);
+            (prepareSession ?? patchPayload)(input);
             observer?.issued(input);
           }
         },

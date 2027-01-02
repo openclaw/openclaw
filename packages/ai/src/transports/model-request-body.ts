@@ -14,6 +14,18 @@ export function markModelPayloadObserver<T extends object>(
   return observer;
 }
 
+export function someModelPayloadHook(
+  hook: object | undefined,
+  matches: (hook: object) => boolean,
+): boolean {
+  for (let current = hook; current; current = payloadObservers.get(current)?.wrapped) {
+    if (matches(current)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
   if (hook === undefined) {
     return false;

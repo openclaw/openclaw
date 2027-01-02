@@ -809,7 +809,7 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
         shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
       });
     };
-    const patchThinking = (payload: Record<string, unknown>, preserveClear = false) => {
+    const applyThinking = (payload: Record<string, unknown>, preserveClear = false) => {
       payload.thinking = { type: enabled ? "enabled" : "disabled" };
       if (!preserveClear) {
         if (enabled) {
@@ -821,9 +821,13 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       if (!enabled) {
         delete payload.reasoning;
       }
+    };
+    const patchThinking = (payload: Record<string, unknown>, preserveClear = false) => {
+      applyThinking(payload, preserveClear);
       normalizeReplay(payload, enabled);
     };
     return streamWithPayloadPolicy(underlying, model, context, options, patchThinking, undefined, {
+      prepareSession: applyThinking,
       reconcileCopy: (payload) => patchThinking(payload, true),
       reconcileSession: (payload) => {
         const type = asOptionalObjectRecord(payload.thinking)?.type;
@@ -982,6 +986,7 @@ export function streamWithOpenAICompatibleReasoningPatch(
     restore: () => void,
     source: "edit" | "copy",
   ) => void,
+  reconcileSession?: (payload: Record<string, unknown>, restore: () => void) => void,
 ): ReturnType<StreamFn> {
   return streamWithPayloadPolicy(
     underlying,
@@ -990,7 +995,10 @@ export function streamWithOpenAICompatibleReasoningPatch(
     options,
     patchPayload,
     (payload, restore) => reconcile(payload, restore, "edit"),
-    { reconcileCopy: (payload, restore) => reconcile(payload, restore, "copy") },
+    {
+      reconcileCopy: (payload, restore) => reconcile(payload, restore, "copy"),
+      reconcileSession,
+    },
   );
 }
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */

@@ -1,7 +1,9 @@
+import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import {
+  markBeforeProviderRequestHook,
   settleBeforeProviderRequestPayload,
   streamWithPayloadPatch,
   streamWithPayloadPolicy,
@@ -47,6 +49,47 @@ describe("streamWithPayloadPatch", () => {
     );
     expect(await result).toEqual(body);
   });
+
+  it.each([false, true])(
+    "runs the baseline final policy when the callback has no selected result (tagged=%s)",
+    async (tagged) => {
+      const body = { replay: "prior reasoning", phase: "initial" };
+      let replay: string | undefined;
+      const callback = () => {
+        replay = body.replay;
+      };
+      if (tagged) {
+        markBeforeProviderRequestHook(callback, () => true);
+      }
+      const onPayload = markModelPayloadObserver(() => callback(), callback);
+      let result: unknown;
+      await streamWithPayloadPolicy(
+        (wireModel, _context, options) => {
+          result = options?.onPayload?.(body, wireModel);
+          return createAssistantMessageEventStream();
+        },
+        model,
+        { messages: [] },
+        { onPayload },
+        (payload) => {
+          delete payload.replay;
+          payload.phase = "baseline";
+        },
+        undefined,
+        {
+          prepareSession: (payload) => {
+            payload.phase = "prepared";
+          },
+          reconcileSession: () => {
+            throw new Error("no settled session selection");
+          },
+        },
+      );
+      expect(result).toBeUndefined();
+      expect(replay).toBe(tagged ? "prior reasoning" : undefined);
+      expect(body).toEqual({ phase: "baseline" });
+    },
+  );
 
   it.each(["undefined", "null", "same"] as const)(
     "respects payload replacement when a hook edits in place and returns %s",

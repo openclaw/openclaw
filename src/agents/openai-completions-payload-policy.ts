@@ -222,9 +222,13 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     }
     const clearsEffort = extraBody?.reasoning_effort === null;
     const bodyOwnsTemplate = extraBody && Object.hasOwn(extraBody, "chat_template_kwargs");
+    const ownsToolChoice = extraBody !== undefined && Object.hasOwn(extraBody, "tool_choice");
+    const issuedToolChoices = ownsToolChoice
+      ? new WeakMap<Record<string, unknown>, boolean>()
+      : undefined;
     const requestBody = extraBody ? { ...extraBody } : undefined;
     if (requestBody) {
-      for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
+      for (const key of ["thinking", "reasoning", "chat_template_kwargs", "tool_choice"]) {
         const setting = asOptionalRecord(requestBody[key]);
         if (setting && isPlainData(setting)) {
           requestBody[key] = copySettings(setting);
@@ -238,10 +242,9 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       localThinking !== extraBody?.thinking
         ? { ...options, [requestThinking]: { source: extraBody?.thinking, value: localThinking } }
         : options;
-    const normalizeShape = (payload: Record<string, unknown>) => {
+    const normalizeShape = (payload: Record<string, unknown>, configuredChoice: boolean) => {
       if (
-        extraBody &&
-        Object.hasOwn(extraBody, "tool_choice") &&
+        configuredChoice &&
         (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
       ) {
         delete payload.tool_choice;
@@ -269,7 +272,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
         }
         Object.assign(payload, requestBody);
       }
-      normalizeShape(payload);
+      normalizeShape(payload, ownsToolChoice);
+      issuedToolChoices?.set(payload, Object.hasOwn(payload, "tool_choice"));
     };
     return streamWithPayloadPolicy(
       streamFn,
@@ -280,7 +284,12 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       undefined,
       {
         ...(clearsEffort ? { observe: trackEffortCopies } : {}),
-        reconcileSession: normalizeShape,
+        reconcileSession: (payload, _restore, input) =>
+          normalizeShape(
+            payload,
+            issuedToolChoices?.get(input) === true &&
+              isDeepStrictEqual(payload.tool_choice, extraBody?.tool_choice),
+          ),
       },
     );
   };

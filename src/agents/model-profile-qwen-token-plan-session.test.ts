@@ -34,7 +34,10 @@ import {
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
 import "./ai-transport-runtime-host.js";
-import { checkpointSummaryRequest } from "./embedded-agent-runner/provider-prompt-state.js";
+import {
+  checkpointSummaryRequest,
+  wrapStreamFnWithProviderPromptState,
+} from "./embedded-agent-runner/provider-prompt-state.js";
 import { prepareEmbeddedThinking } from "./embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
@@ -42,10 +45,12 @@ import { resolveThinkingSelection } from "./model-thinking-default.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
 import type { StreamFn, ThinkingLevel } from "./runtime/index.js";
 import {
+  createAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "./sessions/agent-session-loop-correctness.test-support.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { completionChunk } from "./simple-completion.test-support.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -144,7 +149,9 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
       assert(request);
       return request.json();
     };
-    expect(await send()).toMatchObject(configured);
+    const initial = await send();
+    expect(initial).toMatchObject(configured);
+    expect(initial).not.toHaveProperty("tool_choice");
     for (const effort of ["low", "off", null]) {
       edit = (body) => {
         body.reasoning_effort = effort;
@@ -155,7 +162,7 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
         assert(first);
         body.messages = [{ ...first, name: "fixture-name" }, ...body.messages.slice(1)];
         body.store = true;
-        body.tool_choice = "required";
+        body.tool_choice = "none";
       };
       const request = await send();
       expect(request).toMatchObject({
@@ -164,7 +171,7 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
       });
       expect.soft(request).not.toHaveProperty("messages.0.name");
       expect.soft(request).not.toHaveProperty("store");
-      expect.soft(request).not.toHaveProperty("tool_choice");
+      expect.soft(request).toHaveProperty("tool_choice", "none");
     }
     edit = (body) => {
       delete body.reasoning_effort;
@@ -173,6 +180,10 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
     const cleared = await send();
     expect(cleared).not.toHaveProperty("reasoning_effort");
     expect(cleared).toMatchObject({ reasoning: null });
+    edit = (body) => {
+      body.tool_choice = "required";
+    };
+    expect(await send()).toHaveProperty("tool_choice", "required");
     edit = undefined;
     expect(await send()).toMatchObject(configured);
     expect(session.agent.state.thinkingLevel).toBe("medium");
@@ -183,6 +194,44 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
       reasoning_effort: "high",
       reasoning: { enabled: true, effort: "high", exclude: false },
     });
+  },
+);
+
+it.each([false, true])(
+  "removes only a surviving configured tool choice when the session hook removes tools (copy=%s)",
+  async (copy) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "custom-chat",
+      provider: "custom",
+      api: "openai-completions",
+      baseUrl: "https://example.invalid/v1",
+    });
+    const requests = captureRequests();
+    const configured = { type: "function", function: { name: "lookup" } };
+    const { session } = await createTestSession({
+      model,
+      customTools: [createStubTool("lookup")],
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const input = asOptionalObjectRecord(payload);
+          assert(input);
+          expect(input).toMatchObject({ tools: [expect.anything()], tool_choice: configured });
+          const chosen = copy ? structuredClone(input) : input;
+          delete chosen.tools;
+          return copy ? chosen : undefined;
+        });
+      },
+    });
+    session.agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(session.agent.streamFn, [
+      { extra_body: { tool_choice: configured } },
+    ]);
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).not.toHaveProperty("tools");
+    expect(body).not.toHaveProperty("tool_choice");
   },
 );
 
@@ -339,6 +388,93 @@ it.each([false, true])(
   },
 );
 
+async function createToolCallHistory(model: Model) {
+  const manager = SessionManager.inMemory();
+  await manager.appendMessageAsync({ role: "user", content: "Earlier question", timestamp: 1 });
+  await manager.appendMessageAsync(
+    createAssistant(
+      model,
+      [
+        {
+          type: "thinking",
+          thinking: "earlier reasoning",
+          thinkingSignature: "reasoning_content",
+        },
+        { type: "toolCall", id: "call_1", name: "lookup", arguments: {} },
+      ],
+      "toolUse",
+    ),
+  );
+  await manager.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "call_1",
+    toolName: "lookup",
+    content: [{ type: "text", text: "Earlier result" }],
+    isError: false,
+    timestamp: Date.now(),
+  });
+  return manager;
+}
+
+function readReplayedAssistant(body: unknown) {
+  const messages = asOptionalObjectRecord(body)?.messages;
+  assert(Array.isArray(messages));
+  const assistant = messages.map(asOptionalObjectRecord).find((message) => message?.tool_calls);
+  assert(assistant);
+  expect(assistant).toMatchObject({
+    role: "assistant",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "lookup" } }],
+  });
+  return assistant;
+}
+
+it.each([false, true])(
+  "backfills MiMo replay after a session hook changes assistant history (copy=%s)",
+  async (copy) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "mimo-v2.5",
+      provider: "xiaomi",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: { requiresReasoningContentOnAssistantMessages: true },
+    });
+    const sessionManager = await createToolCallHistory(model);
+    const requests = captureRequests();
+    const { session } = await createTestSession({
+      model,
+      sessionManager,
+      customTools: [createStubTool("lookup")],
+      thinkingLevel: "high",
+      extension: (api) => {
+        api.on("before_provider_request", ({ payload }) => {
+          const body = asOptionalObjectRecord(payload);
+          assert(body);
+          const chosen = copy ? structuredClone(body) : body;
+          delete readReplayedAssistant(chosen).reasoning_content;
+          return copy ? chosen : undefined;
+        });
+      },
+    });
+    const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: "high",
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    session.agent.streamFn = wrapped;
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toHaveProperty("reasoning_effort", "high");
+    expect(readReplayedAssistant(body)).toHaveProperty("reasoning_content", "");
+  },
+);
+
 it.each(["in place", "shallow copy", "deep copy"] as const)(
   "keeps DeepSeek request settings and replay consistent after a before_provider_request %s",
   async (style) => {
@@ -349,19 +485,11 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
       reasoning: true,
       baseUrl: "https://example.invalid/v1",
     });
-    const assistant = {
-      role: "assistant",
-      content: "",
-      reasoning_content: "earlier reasoning",
-      tool_calls: [
-        { id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } },
-      ],
-    };
+    const sessionManager = await createToolCallHistory(model);
     const extraParams = {
       extra_body: {
         reasoning_effort: null,
         thinking: { type: "disabled" },
-        messages: [assistant],
       },
     };
     const originalParams = structuredClone(extraParams);
@@ -369,7 +497,9 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
     let selected: "enable" | "omit" | undefined;
     const { session } = await createTestSession({
       model,
-      thinkingLevel: "high",
+      thinkingLevel: "off",
+      sessionManager,
+      customTools: [createStubTool("lookup")],
       extension: (api) => {
         api.on("before_provider_request", ({ payload }) => {
           const input = asOptionalObjectRecord(payload);
@@ -399,12 +529,17 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
       provider: model.provider,
       modelId: model.id,
       model,
-      thinkingLevel: "high",
+      thinkingLevel: "off",
       extraParams,
       streamFn: session.agent.streamFn,
     });
     assert(wrapped);
-    session.agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    assert(typeof model.contextWindow === "number");
+    session.agent.streamFn = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]),
+      state: {},
+      effectiveContextTokenBudget: model.contextWindow,
+    });
     for (const selection of [undefined, "enable", "omit", undefined] as const) {
       selected = selection;
       await session.prompt("hello");
@@ -412,15 +547,16 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
       const request = requests.shift();
       assert(request);
       const body: unknown = await request.json();
+      const assistant = readReplayedAssistant(body);
       if (selection === "enable") {
         expect(body).toMatchObject({
           reasoning_effort: "max",
           thinking: { type: "enabled" },
-          messages: [assistant],
         });
+        expect(assistant).toHaveProperty("reasoning_content", "earlier reasoning");
       } else {
         expect(body).toMatchObject({ thinking: { type: "disabled" } });
-        expect(body).not.toHaveProperty("messages.0.reasoning_content");
+        expect(assistant).not.toHaveProperty("reasoning_content");
         if (selection === "omit") {
           expect(body).not.toHaveProperty("reasoning_effort");
         } else {
@@ -429,7 +565,7 @@ it.each(["in place", "shallow copy", "deep copy"] as const)(
       }
     }
     expect(extraParams).toEqual(originalParams);
-    expect(session.agent.state.thinkingLevel).toBe("high");
+    expect(session.agent.state.thinkingLevel).toBe("off");
   },
 );
 
