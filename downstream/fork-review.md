@@ -67,8 +67,9 @@ deployment, or access rights.
 
 The fork may use targeted validation only for a **governance-only** PR. The
 complete diff must be limited to this policy, its checker and checker tests,
-the downstream governance documentation, or workflow metadata that invokes
-those checks. Any application, database, release, deployment, security-boundary,
+the downstream governance documentation, or workflow metadata that only
+invokes these targeted governance checks and cannot alter application coverage.
+Any application, database, release, deployment, security-boundary,
 or mixed/uncertain change is not governance-only and requires full CI.
 
 Governance-only PRs still require the independent review above, exact
@@ -82,12 +83,15 @@ An unrelated test or infrastructure failure is not silently ignored. It may be
 excluded from the targeted result only when the failing job is outside the
 changed scope, its logs and failure artifact show an independently diagnosed
 environment/test-harness fault, and every applicable governance and security
-check passes. A code, workflow, security, compatibility, or otherwise uncertain
-failure blocks landing.
+check passes. This evidence cannot satisfy, replace, or override a GitHub-required
+status; a required status must still be green. A code, workflow, security,
+compatibility, or otherwise uncertain failure blocks landing.
 
 The first adoption of this section is a separate governance decision under
-Scope and authority. After adoption, apply it only to governance-only PRs;
-the integrated Life upgrade still requires full CI before landing.
+Scope and authority. After adoption, apply it only to governance-only PRs. Use
+one reviewed pilot PR, then review the evidence before treating the route as
+established. Revert this section if targeted validation misses a relevant
+regression. The integrated Life upgrade still requires full CI before landing.
 
 ## One independent AI review
 
