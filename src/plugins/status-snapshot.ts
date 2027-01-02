@@ -34,6 +34,7 @@ import type {
 } from "./plugin-registry.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
+import { collectStandaloneStartupDiagnostics } from "./standalone-startup-diagnostic.js";
 import {
   buildManagedPluginDependencyStatus,
   buildPluginDependencyStatus,
@@ -335,15 +336,28 @@ export function buildPluginRegistrySnapshotReport(
     { surface: "status" },
   );
   const { index, byPluginId: manifestByPluginId, registryDiagnostics } = metadataSnapshot;
+  const plugins = index.plugins.map((plugin) =>
+    buildPluginRecordFromInstalledIndex(plugin, manifestByPluginId.get(plugin.pluginId)),
+  );
   return projectPluginInstallHealth(
     {
       workspaceDir: workspace.workspaceDir,
       workspaceScope: workspace.workspaceScope,
       ...createEmptyPluginRegistry(),
-      plugins: index.plugins.map((plugin) =>
-        buildPluginRecordFromInstalledIndex(plugin, manifestByPluginId.get(plugin.pluginId)),
+      plugins,
+      diagnostics: appendPluginControlPlaneWorkspaceDiagnostic(
+        [
+          ...index.diagnostics,
+          ...collectStandaloneStartupDiagnostics({
+            config,
+            env,
+            workspaceDir: workspace.workspaceDir,
+            metadata: metadataSnapshot,
+            plugins,
+          }),
+        ],
+        workspace,
       ),
-      diagnostics: appendPluginControlPlaneWorkspaceDiagnostic([...index.diagnostics], workspace),
       registrySource:
         metadataSnapshot.registrySource ??
         (registryDiagnostics.length > 0 ? "derived" : "provided"),

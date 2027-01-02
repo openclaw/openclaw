@@ -43,6 +43,7 @@ import { buildPluginRuntimeLoadOptions } from "./runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
 import { loadPluginMetadataRegistrySnapshot } from "./runtime/metadata-registry-loader.js";
 import { buildPluginSdkDeprecationNotices } from "./sdk-deprecation-notices.js";
+import { collectStandaloneStartupDiagnostics } from "./standalone-startup-diagnostic.js";
 import type { PluginCompatibilityNotice } from "./status-compatibility.js";
 import { projectPluginInstallHealth } from "./status-snapshot.js";
 import type { PluginHookName, PluginLogger } from "./types.js";
@@ -158,7 +159,9 @@ function usesRemovedSessionTranscriptFileApi(
   }
   const messages = [
     inspect.plugin.error,
-    ...inspect.diagnostics.map((diagnostic) => diagnostic.message),
+    ...inspect.diagnostics
+      .filter((diagnostic) => diagnostic.code !== "implicit-startup-lost")
+      .map((diagnostic) => diagnostic.message),
   ].filter((message): message is string => typeof message === "string" && message.length > 0);
   return messages.some((message) =>
     removedSessionTranscriptFileApiMarkers.some((marker) => message.includes(marker)),
@@ -313,7 +316,16 @@ function projectPluginReport(
       workspaceScope: workspace.workspaceScope,
       ...registry,
       diagnostics: appendPluginControlPlaneWorkspaceDiagnostic(
-        [...registry.diagnostics],
+        [
+          ...registry.diagnostics,
+          ...collectStandaloneStartupDiagnostics({
+            config: prepared.rawConfig,
+            env: params?.env,
+            workspaceDir,
+            metadata: metadataSnapshot,
+            plugins: registry.plugins,
+          }),
+        ],
         workspace,
       ),
       plugins: registry.plugins.map((plugin) =>

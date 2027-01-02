@@ -38,9 +38,14 @@ function failPluginInspect(message: string, json: boolean | undefined): void {
   defaultRuntime.exit(1);
 }
 
-function formatGlobalPluginDiagnostics(diagnostics: readonly PluginDiagnostic[]): string {
+function formatGlobalPluginDiagnostics(
+  diagnostics: readonly PluginDiagnostic[],
+  includeStartup = false,
+): string {
   return diagnostics
-    .filter(({ pluginId }) => !pluginId)
+    .filter(
+      ({ pluginId, code }) => !pluginId || (includeStartup && code === "implicit-startup-lost"),
+    )
     .map(
       ({ level, message }) =>
         `${formatConsoleDiagnosticLine({
@@ -110,7 +115,7 @@ export async function runPluginsInspectCommand(
       return;
     }
     const formatReport = (report: PluginStatusReport): string => {
-      globalDiagnostics = formatGlobalPluginDiagnostics(report.diagnostics);
+      globalDiagnostics = formatGlobalPluginDiagnostics(report.diagnostics, !opts.json);
       const inspectAll = buildAllPluginInspectReports({
         config: cfg,
         ...loggerParams,
