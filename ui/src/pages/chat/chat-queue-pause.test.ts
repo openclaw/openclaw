@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 import { expect, it, onTestFinished, vi } from "vitest";
+import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
@@ -7,7 +8,6 @@ import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
@@ -122,19 +122,14 @@ it("says when a Stop could not be saved and keeps holding the message", async ()
   const host = await writeOffline("Written offline");
   onTestFinished(() => void setChatQueuePaused(host, false));
   host.chatRunId = "running";
-  const write = vi.spyOn(Object.getPrototypeOf(sessionStorage), "setItem");
-  const own = vi.spyOn(sessionStorage, "setItem");
-  for (const spy of [write, own]) {
-    spy.mockImplementation(() => {
-      throw new DOMException("full", "QuotaExceededError");
-    });
-  }
+  const write = vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
   try {
     await handleAbortChat(host, { preserveDraft: true });
   } finally {
-    own.mockRestore();
     write.mockRestore();
   }
-  expect(host.chatError).toBe(chatOfflineQueueStorageError());
+  expect(host.chatError).toBe(t("chat.queue.pauseNotSaved"));
   expect(host.chatQueue).toHaveLength(1);
 });

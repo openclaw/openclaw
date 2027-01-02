@@ -576,7 +576,7 @@ it("rechecks Talk with only paused follow-ups and leaves them paused", async () 
   const { host, mount } = scopedVoice();
   host.chatQueue = [row];
   setChatQueuePaused(host, true);
-  onTestFinished(() => setChatQueuePaused(host, false));
+  onTestFinished(() => void setChatQueuePaused(host, false));
   const v = await mount({ queue: [row, { ...row, id: "second" }] });
   await v.refocus(0);
   setChatQueuePaused(host, true);

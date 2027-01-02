@@ -169,7 +169,7 @@ async function patchGatewayQueue(
 
 export async function resumeChatQueue(host: ChatHost): Promise<void> {
   if (!setChatQueuePaused(host, false)) {
-    setChatError(host, chatOfflineQueueStorageError());
+    setChatError(host, t("chat.queue.pauseNotSaved"));
   }
   void flushChatQueueForEvent(host);
   const view = getChatPendingInputs(host);

@@ -487,7 +487,7 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
   const pauseSaved = setChatQueuePaused(host, true, scope);
   const reportUnsavedPause = () => {
     if (!pauseSaved) {
-      setChatError(host, t("chat.queue.storageFailed"));
+      setChatError(host, t("chat.queue.pauseNotSaved"));
     }
   };
   const disconnectedIntent =
