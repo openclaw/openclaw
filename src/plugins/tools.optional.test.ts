@@ -21,6 +21,7 @@ import { loggingState } from "../logging/state.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-policy.js";
 import type { PluginLoadOptions } from "./loader-types.js";
+import { loadPluginManifest } from "./manifest.js";
 import { adoptProcessPluginCache, createPluginCache } from "./plugin-cache.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { makeEmptyPluginMetadataOwners } from "./plugin-metadata-empty.test-support.js";
@@ -613,6 +614,49 @@ describe("resolvePluginTools optional tools", () => {
         expect(factory).not.toHaveBeenCalled();
       }
       expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
+    },
+  );
+
+  const broker = { vault: "Example", items: { demo: { item: "Example item" } } };
+  it.each([
+    { config: undefined, load: false, registered: false },
+    { config: { opTimeoutMs: 15000 }, load: false, registered: false },
+    { config: broker, load: true, registered: true },
+    { config: broker, load: true, registered: false },
+  ])(
+    "cold-loads the 1Password tool only for a configured broker: %j",
+    ({ config, load, registered }) => {
+      const loaded = loadPluginManifest(
+        path.resolve(import.meta.dirname, "../../extensions/onepassword"),
+      );
+      if (!loaded.ok) {
+        throw new Error(loaded.error);
+      }
+      const context = createContext();
+      context.config.plugins = {
+        ...context.config.plugins,
+        entries: { onepassword: { enabled: true, config } },
+      };
+      installToolManifestSnapshot({
+        config: context.config,
+        plugin: { origin: "bundled", ...loaded.manifest },
+      });
+      const registry = createToolRegistry(
+        registered ? [createNamedToolEntry("onepassword", "onepassword")] : [],
+      );
+      loadOpenClawPluginsMock.mockReturnValue(registry);
+
+      const tools = resolvePluginTools(createResolveToolsParams({ context }));
+      expectResolvedToolNames(tools, registered ? ["onepassword"] : []);
+      expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(load ? 1 : 0);
+      if (load && !registered) {
+        expectSingleDiagnosticMessage(
+          registry.diagnostics,
+          "did not include selected plugin tools",
+        );
+      } else {
+        expect(registry.diagnostics).toHaveLength(0);
+      }
     },
   );
 

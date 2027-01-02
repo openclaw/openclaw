@@ -27,6 +27,16 @@
   "contracts": {
     "tools": ["onepassword"]
   },
+  "toolMetadata": {
+    "onepassword": {
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.onepassword.config",
+          "required": ["vault", "items"]
+        }
+      ]
+    }
+  },
   "secretProviderIntegrations": {
     "onepassword": {
       "providerAlias": "onepassword",
