@@ -248,8 +248,10 @@ extension GatewayProcessManager {
         guard self.gatewayHosting == .service else { return nil }
         try self.loadRetainedServiceForResume()
         guard GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty == true else {
+            let olderApp = GatewayLaunchAgentManager.appOlderThanConfig
             throw GatewayHostingError(
-                message: "The Gateway service did not finish pausing. Pause it before retrying the update.")
+                message: self.lastFailureReason == olderApp ? olderApp :
+                    "The Gateway service did not finish pausing. Pause it before retrying the update.")
         }
         return PausedServiceUpdate(
             cli: self.retainedServiceCLI,

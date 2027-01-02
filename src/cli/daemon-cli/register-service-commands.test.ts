@@ -225,6 +225,24 @@ describe("addGatewayServiceCommands", () => {
     expect(expectSingleDaemonCall(runDaemonStatus).rpc).toHaveProperty("timeout", "200");
   });
 
+  it("accepts --keep-environment on the launchd uninstall only", async () => {
+    const parse = async (platform: "darwin" | "linux" | "win32", command: string) => {
+      mockProcessPlatform(platform);
+      const program = new Command().enablePositionalOptions().exitOverride();
+      registerDaemonCli(program);
+      await program.parseAsync(["daemon", command, "--keep-environment"], { from: "user" });
+    };
+    await parse("darwin", "uninstall");
+    expect(runDaemonUninstall).toHaveBeenCalledWith(
+      expect.objectContaining({ keepEnvironment: true }),
+    );
+    runDaemonUninstall.mockClear();
+    await expect(parse("darwin", "start")).rejects.toThrow("unknown option");
+    await expect(parse("linux", "uninstall")).rejects.toThrow("unknown option");
+    await expect(parse("win32", "uninstall")).rejects.toThrow("unknown option");
+    expect(runDaemonUninstall).not.toHaveBeenCalled();
+  });
+
   it("inherits an explicit parent port instead of a status leaf default", async () => {
     const gateway = gatewayCommand().enablePositionalOptions();
     const status = gateway.commands.find((command) => command.name() === "status")!;

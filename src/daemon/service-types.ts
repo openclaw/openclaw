@@ -57,7 +57,12 @@ export type GatewayServiceInstallArgs = {
   definitionTransaction?: GatewayServiceDefinitionTransactionHooks;
 };
 
-export type GatewayServiceManageArgs = Pick<GatewayServiceInstallArgs, "env" | "stdout" | "warn">;
+export type GatewayServiceManageArgs = Pick<
+  GatewayServiceInstallArgs,
+  "env" | "stdout" | "warn"
+> & {
+  keepEnvironment?: boolean;
+};
 
 export type GatewayServiceUninstallResult = "legacy-running" | void;
 

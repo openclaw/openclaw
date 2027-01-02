@@ -1,9 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { NODE_SERVICE_KIND } from "./constants.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
-import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
+import {
+  isGeneratedLaunchAgentEnvironmentWrapper,
+  LAUNCH_AGENT_ENV_FILE_HEADER,
+} from "./launchd-env-wrapper.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
@@ -27,6 +31,7 @@ import {
   captureLaunchAgentInstallFiles,
   readExistingLaunchAgentPlist,
   removeBootedOutLaunchAgentPlist,
+  resolveLaunchAgentEnvironmentReadOptions,
   resolveLaunchAgentPlistPath,
   writeLaunchAgentPlist,
 } from "./launchd-service-files.js";
@@ -51,10 +56,11 @@ export async function uninstallLaunchAgent(
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
-  const { loaded, environmentFiles } =
+  const { loaded, environmentFiles: generatedFiles } =
     kind === "gateway"
       ? await readLaunchAgentGatewayForRemoval(env)
       : { loaded: await readLoadedLaunchAgentState(env), environmentFiles: undefined };
+  const environmentFiles = args.keepEnvironment ? undefined : generatedFiles;
   if (environmentFiles) {
     await fs.access(path.dirname(environmentFiles.envFile), fs.constants.W_OK);
   }
@@ -66,7 +72,7 @@ export async function uninstallLaunchAgent(
     );
   }
 
-  await removeLaunchAgentPlist(args, label);
+  const saved = await removeLaunchAgentPlist(args, label);
   if (environmentFiles) {
     const contents = await fs.readFile(environmentFiles.envFile, "utf8");
     if (contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
@@ -74,11 +80,68 @@ export async function uninstallLaunchAgent(
     }
     await fs.unlink(environmentFiles.wrapper);
     await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
+  } else if (kind === "gateway" && !args.keepEnvironment && !saved && !loaded.launchAgent) {
+    await removeKeptEnvironmentFiles(args, label);
   }
   await clearLaunchAgentOperatorDisable(env);
   await removeReconcileBackups(resolveLaunchAgentPlistPath(env));
   const { stdoutPath } = resolveGatewaySupervisorLogPaths(env);
   args.stdout.write(`${formatLine("Service log is not removed", stdoutPath)}\n`);
+}
+
+async function removeKeptEnvironmentFiles(
+  { env, stdout, warn }: GatewayServiceManageArgs,
+  label: string,
+) {
+  const expected = resolveLaunchAgentEnvironmentReadOptions(env, label);
+  const envFile = expected.expectedEnvironmentFilePath;
+  const wrapper = expected.expectedEnvironmentWrapperPath;
+  const kept = await (async (): Promise<string | boolean> => {
+    const inspect = (file: string) => fs.lstat(file).catch(ignoreMissingPath);
+    const [directory, envStat, wrapperStat] = await Promise.all(
+      [path.dirname(envFile), envFile, wrapper].map(inspect),
+    );
+    if (!envStat && !wrapperStat) {
+      return true;
+    }
+    if (
+      !directory?.isDirectory() ||
+      envStat?.isFile() === false ||
+      wrapperStat?.isFile() === false
+    ) {
+      return "they aren’t regular files in a regular folder";
+    }
+    const environment = envStat ? await fs.readFile(envFile, "utf8") : undefined;
+    const script = wrapperStat ? await fs.readFile(wrapper, "utf8") : undefined;
+    if (
+      environment?.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`) === false ||
+      (script !== undefined && !isGeneratedLaunchAgentEnvironmentWrapper(script))
+    ) {
+      return "OpenClaw didn’t generate them";
+    }
+    if (wrapperStat) {
+      await fs.unlink(wrapper);
+    }
+    if (envStat) {
+      await fs.unlink(envFile).catch(async (error: unknown) => {
+        if (script !== undefined) {
+          await fs.writeFile(wrapper, script, { mode: wrapperStat?.mode });
+        }
+        throw error;
+      });
+    }
+    await fs.rmdir(path.dirname(envFile)).catch(() => undefined);
+    return false;
+  })().catch(() => "it couldn’t delete them");
+  if (kept === false) {
+    stdout.write(`${formatLine("Removed service environment files", path.dirname(envFile))}\n`);
+  } else if (kept !== true) {
+    const line = formatLine(
+      `OpenClaw kept the service environment files (${kept})`,
+      path.dirname(envFile),
+    );
+    (warn ?? ((message: string) => stdout.write(`${message}\n`)))(line);
+  }
 }
 
 async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs, label: string) {
@@ -90,7 +153,7 @@ async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs,
       throw createLaunchAgentRemovalError(error);
     }
     stdout.write(`LaunchAgent not found at ${plistPath}\n`);
-    return;
+    return false;
   }
 
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
@@ -108,13 +171,14 @@ async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs,
       } catch (accessError) {
         if ((accessError as NodeJS.ErrnoException).code === "ENOENT") {
           stdout.write(`LaunchAgent not found at ${plistPath}\n`);
-          return;
+          return true;
         }
         throw createLaunchAgentRemovalError(accessError);
       }
     }
     throw createLaunchAgentRemovalError(error);
   }
+  return true;
 }
 
 function createLaunchAgentRemovalError(error: unknown): Error {

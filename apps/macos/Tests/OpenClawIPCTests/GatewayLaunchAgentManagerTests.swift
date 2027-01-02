@@ -388,6 +388,31 @@ struct GatewayLaunchAgentManagerTests {
 
             #expect(error == nil)
             #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [["uninstall"]])
+
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            _ = await GatewayLaunchAgentManager.runDaemonCommand(
+                ["uninstall"], runtime: BundledRuntime(root: home.appendingPathComponent("runtime/build")))
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() ==
+                [["uninstall", "--keep-environment"]])
+
+            let refused = "Gateway uninstall failed: Error: Refusing to uninstall the gateway service because " +
+                "this OpenClaw binary (2026.12.26) is older than the config last written by OpenClaw 2026.12.27."
+            func settle(_ failure: String?, unresolved: String? = nil, retry: String?) async -> String? {
+                await GatewayLaunchAgentManager.settleUninstall(failure, unresolved: unresolved) { retry }
+            }
+            let unknown = "OpenClaw does not recognize option \"--keep-environment\"."
+            #expect(await settle("unresolved", unresolved: "unresolved", retry: nil) == nil)
+            #expect(await settle("unresolved", unresolved: "unresolved", retry: unknown) == "unresolved")
+            #expect(await settle(refused, retry: unknown) == GatewayLaunchAgentManager.appOlderThanConfig)
+            #expect(await settle(refused, retry: "Gateway service changes are disabled")
+                == "Gateway service changes are disabled")
+            #expect(await settle(nil, retry: "unused") == nil)
+            #expect(await settle("Gateway uninstall failed: timed out", retry: nil)
+                == "Gateway uninstall failed: timed out")
+            #expect(await settle(refused, retry: nil) == nil)
+            #expect(await settle(refused, retry: refused) == GatewayLaunchAgentManager.appOlderThanConfig)
+            #expect(await settle(refused, retry: "Gateway uninstall failed: LaunchAgent removal failed")
+                == "Gateway uninstall failed: LaunchAgent removal failed")
         }
     }
 

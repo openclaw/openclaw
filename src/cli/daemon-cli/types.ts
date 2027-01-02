@@ -37,6 +37,7 @@ export type DaemonLifecycleOptions = {
   preserveDefinition?: boolean;
   wait?: string;
   disable?: boolean;
+  keepEnvironment?: boolean;
 };
 
 export type ServiceLifecycleOptions = DaemonLifecycleOptions & {

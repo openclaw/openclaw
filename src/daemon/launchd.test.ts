@@ -755,7 +755,7 @@ describe("launchd uninstall", () => {
     },
   );
 
-  it.each(["generated", "explicit", "edited", "program override"] as const)(
+  it.each(["generated", "explicit", "edited", "program override", "kept"] as const)(
     "only removes its own Gateway through an installed %s wrapper",
     async (kind) => {
       const entry = nodePath.join(state.fsRoot, "package", "openclaw.mjs");
@@ -800,13 +800,39 @@ describe("launchd uninstall", () => {
         expect(state.files.get(PLIST)).toBe(before);
         expect(state.launchctlCalls.some((call) => call[0] === "bootout")).toBe(false);
       } else {
-        await uninstallLaunchAgent(control());
+        const keepEnvironment = kind === "kept";
+        const wrapper = expectDefined(state.files.get(WRAPPER), "installed wrapper");
+        const generated = expectDefined(state.files.get(ENV_FILE), "installed environment file");
+        await uninstallLaunchAgent({ ...control(), keepEnvironment });
         expect(state.serviceLoaded).toBe(false);
         expect(state.files.has(PLIST)).toBe(false);
-        expect(state.files.has(WRAPPER)).toBe(false);
+        expect(state.files.get(WRAPPER)).toBe(keepEnvironment ? wrapper : undefined);
         const expectedEnv = kind === "program override" ? replacement : undefined;
-        expect(state.files.get(ENV_FILE)).toBe(expectedEnv);
+        expect(state.files.get(ENV_FILE)).toBe(keepEnvironment ? generated : expectedEnv);
         expect(fsSync.existsSync(custom)).toBe(true);
+        if (keepEnvironment) {
+          const edited = "#!/bin/sh\nexec /usr/bin/ssh -N gateway.example\n";
+          state.files.set(WRAPPER, edited);
+          let output = "";
+          const stdout = capturePassThroughOutput((text) => (output += text));
+          await uninstallLaunchAgent({ ...control(), stdout });
+          expect(output).toContain("OpenClaw kept the service environment files");
+          expect(state.files.get(ENV_FILE)).toBe(generated);
+          expect(state.files.get(WRAPPER)).toBe(edited);
+          state.files.set(WRAPPER, wrapper);
+          const unlink = vi.mocked(fs.unlink);
+          const remove = expectDefined(unlink.getMockImplementation(), "fixture unlink");
+          unlink
+            .mockImplementationOnce(remove)
+            .mockRejectedValueOnce(Object.assign(new Error("EPERM"), { code: "EPERM" }));
+          await uninstallLaunchAgent({ ...control(), stdout });
+          expect(state.files.get(WRAPPER)).toBe(wrapper);
+          expect(state.files.get(ENV_FILE)).toBe(generated);
+          state.files.delete(ENV_FILE);
+          await uninstallLaunchAgent({ ...control(), stdout });
+          expect(output).toContain("Removed service environment files");
+          expect(state.files.has(WRAPPER)).toBe(false);
+        }
       }
     },
   );
