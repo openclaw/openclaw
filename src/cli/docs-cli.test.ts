@@ -74,6 +74,7 @@ it("calls the Cloudflare docs search API", async () => {
 it("limits normalized search results before rendering", async () => {
   respond([
     { title: "Invalid result without a link" },
+    { title: "Blank link", link: "   " },
     { title: "CLI reference", link: "https://docs.openclaw.ai/cli" },
     { title: "Plugin guide", link: "https://docs.openclaw.ai/plugins" },
   ]);
@@ -82,6 +83,12 @@ it("limits normalized search results before rendering", async () => {
     query: "openclaw",
     results: [{ title: "CLI reference", link: "https://docs.openclaw.ai/cli" }],
   });
+});
+
+it("reports an empty results array as a successful search", async () => {
+  respond([]);
+  await search(["gateway"], { json: true });
+  expect(loggedJson()).toEqual({ query: "gateway", results: [] });
 });
 
 it("emits one JSON object for the docs homepage", async () => {
@@ -101,6 +108,21 @@ it.each([
     "non-array results",
     JSON.stringify({ results: "unavailable" }),
     "malformed: expected results array",
+  ],
+  [
+    "results without a valid entry",
+    JSON.stringify({ results: [{ title: "Gateway", url: "/gateway" }] }),
+    "malformed: no result has both a title and a link. Browse https://docs.openclaw.ai/ directly.",
+  ],
+  [
+    "results with a blank link",
+    JSON.stringify({ results: [{ title: "Gateway", link: "   " }] }),
+    "malformed: no result has both a title and a link. Browse https://docs.openclaw.ai/ directly.",
+  ],
+  [
+    "results with a blank title",
+    JSON.stringify({ results: [{ title: "", link: "https://docs.openclaw.ai/gateway" }] }),
+    "malformed: no result has both a title and a link. Browse https://docs.openclaw.ai/ directly.",
   ],
   [
     "invalid UTF-8",
