@@ -100,19 +100,15 @@ export function resolveCatalogOwnedModelCompat(params: {
   }
   const configured = params.configuredCompat;
   const thinkingOverrides = projectCatalogThinkingFields(configured, "profile");
-  const overrides =
-    configured?.supportsUsageInStreaming === false
-      ? { ...thinkingOverrides, supportsUsageInStreaming: false }
-      : thinkingOverrides;
   const efforts = configured?.supportedReasoningEfforts;
   if (
     efforts === undefined &&
     configured?.supportsReasoningEffort === undefined &&
     configured?.reasoningEffortMap === undefined
   ) {
-    return overrides
+    return thinkingOverrides
       ? mergeProfileDefaultOrigin(
-          { ...params.catalogCompat, ...overrides },
+          { ...params.catalogCompat, ...thinkingOverrides },
           params.catalogCompat,
           configured,
         )
@@ -135,7 +131,7 @@ export function resolveCatalogOwnedModelCompat(params: {
       ...(configured?.reasoningEffortMap !== undefined
         ? { reasoningEffortMap: configured.reasoningEffortMap }
         : {}),
-      ...overrides,
+      ...thinkingOverrides,
     },
     params.catalogCompat,
     configured,

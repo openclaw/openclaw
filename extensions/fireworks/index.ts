@@ -67,10 +67,17 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
                 contextWindow: FIREWORKS_DEFAULT_CONTEXT_WINDOW,
                 maxTokens: FIREWORKS_DEFAULT_MAX_TOKENS,
               };
-          return isFireworksNativeModel(route) &&
-            template?.compat?.supportsUsageInStreaming === undefined
-            ? { ...defaults, compat: { ...template?.compat, supportsUsageInStreaming: true } }
-            : defaults;
+          if (!isFireworksNativeModel(route)) {
+            return defaults;
+          }
+          const selected = ctx.providerConfig?.models?.find((row) => row.id.trim() === modelId);
+          return {
+            ...defaults,
+            compat: {
+              ...template?.compat,
+              supportsUsageInStreaming: selected?.compat?.supportsUsageInStreaming ?? true,
+            },
+          };
         },
       },
     ],
@@ -113,12 +120,20 @@ export default defineSingleProviderPluginEntry({
       staticRun: async (ctx) => ({ provider: buildFireworksProvider(ctx.manifestModelDefaults) }),
     },
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),
-    normalizeResolvedModel: ({ model }) => {
+    normalizeResolvedModel: ({ model, provider, config }) => {
       if (!isFireworksNativeModel(model)) {
         return model;
       }
+      const providers = config?.models?.providers;
+      const configured =
+        providers?.[provider] ??
+        Object.entries(providers ?? {}).find(([key]) => isFireworksProviderId(key))?.[1];
+      const selected = configured?.models?.find((row) => row.id.trim() === model.id);
       const normalized = applyModelCompatPatch(model, {
-        supportsUsageInStreaming: model.compat?.supportsUsageInStreaming ?? true,
+        supportsUsageInStreaming:
+          selected?.compat?.supportsUsageInStreaming ??
+          model.compat?.supportsUsageInStreaming ??
+          true,
         supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,
         supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? false,
       });

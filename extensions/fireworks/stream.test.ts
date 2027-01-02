@@ -15,6 +15,7 @@ import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { assert, expect, it, vi } from "vitest";
 import { createProviderDynamicModelContext } from "../test-support/provider-model-test-helpers.js";
 import plugin from "./index.js";
+import { buildFireworksProvider } from "./provider-catalog.js";
 
 const glmId = "accounts/fireworks/routers/glm-5p3-fast";
 const kimiId = "accounts/fireworks/routers/kimi-k2.6-synthetic-test";
@@ -62,18 +63,21 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
   ).wrapStreamFn?.({ provider: model.provider, modelId: model.id, model, streamFn, sourceApi });
 }
 
-it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?]>([
+it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?, string?]>([
   ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
   ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
   ["synthesized router", {}, { id: customId }, "synthetic-session"],
   ["templated router", {}, { id: customId, compat: {} }, "synthetic-session"],
   ["templated proxy", {}, { id: customId, baseUrl: proxy, compat: {} }],
   [
-    "templated opt-out",
+    "router independent of its template's opt-out",
     {},
-    { id: customId, compat: { supportsUsageInStreaming: false } },
+    { id: customId, compat: {} },
     "synthetic-session",
+    glmId,
   ],
+  ["configured router opt-out", {}, { id: customId }, "synthetic-session", customId],
+  ["configured catalog opt-out", {}, {}, "synthetic-session", glmId],
   [
     "stream usage opt-out",
     {},
@@ -85,21 +89,46 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
   ["no synthetic affinity without a session", { sessionId: undefined }, {}],
   ["explicit capability opt-out", {}, { compat: { supportsPromptCacheKey: false } }],
   ["no Fireworks affinity for a custom proxy", {}, { baseUrl: proxy }],
-])("sends %s in the provider request", async (_name, options, overrides, affinity) => {
+])("sends %s in the provider request", async (_name, options, overrides, affinity, optOutId) => {
   const provider = await registerSingleProviderPlugin(plugin);
+  const catalog = buildFireworksProvider();
+  const template = catalog.models.find((row) => row.id === glmId);
+  assert(template);
+  const config = optOutId
+    ? {
+        models: {
+          providers: {
+            fireworks: {
+              ...catalog,
+              models: [{ ...template, id: optOutId, compat: { supportsUsageInStreaming: false } }],
+            },
+          },
+        },
+      }
+    : undefined;
   const originalModel =
     overrides.id === customId
       ? provider.resolveDynamicModel?.(
           createProviderDynamicModelContext({
             provider: "fireworks",
             modelId: customId,
-            models: overrides.compat ? [createModel({ ...overrides, id: glmId })] : [],
+            models: overrides.compat
+              ? [
+                  createModel({
+                    ...overrides,
+                    id: glmId,
+                    compat:
+                      optOutId === glmId ? { supportsUsageInStreaming: false } : overrides.compat,
+                  }),
+                ]
+              : [],
           }),
         )
       : createModel({ id: glmId, ...overrides });
   assert(originalModel);
   const model =
     provider.normalizeResolvedModel?.({
+      config,
       provider: originalModel.provider,
       modelId: originalModel.id,
       model: originalModel,
@@ -133,6 +162,7 @@ it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, stri
   expect(payload).not.toHaveProperty("prompt_cache_retention");
   if (
     overrides.baseUrl === proxy ||
+    optOutId === originalModel.id ||
     overrides.compat?.supportsUsageInStreaming === false ||
     overrides.params?.streaming === false
   ) {
