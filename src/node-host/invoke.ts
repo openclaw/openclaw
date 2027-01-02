@@ -14,6 +14,7 @@ import {
   McpSdkCompatibilityError,
   toLegacyMcpCallToolResult,
 } from "../agents/mcp-sdk-compatibility.js";
+import { trustedCwdSegmentCount } from "../infra/exec-approvals-allowlist.js";
 import { DEFAULT_ASK, DEFAULT_SECURITY } from "../infra/exec-approvals-config.js";
 import {
   analyzeArgvCommand,
@@ -42,11 +43,8 @@ import {
   preparedLauncherBinding,
   resolveExecutableRealPath,
 } from "../infra/exec-command-resolution.js";
-import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
-import {
-  extractShellWrapperCommand,
-  resolveShellWrapperTransportArgv,
-} from "../infra/exec-wrapper-resolution.js";
+import { readExecHostApprovalFormats } from "../infra/exec-host.js";
+import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
@@ -59,7 +57,13 @@ import {
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
 } from "../infra/node-commands.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
+import {
+  isReusableMacTarget,
+  isStaticMacShellPayload,
+  macCompanionProbeFailure,
+} from "../infra/system-run-approval-context.js";
 import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
+import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
 import { logWarn } from "../logger.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
@@ -76,8 +80,14 @@ import { boundMcpToolResultPayload } from "./invoke-mcp-result.js";
 import { decodeNodeInvokeParams as decodeParams } from "./invoke-payload.js";
 import { withNodeHostPluginInvocation } from "./invoke-plugin-context.js";
 import { runCommand } from "./invoke-run-command.js";
+import { selectSystemRunShell } from "./invoke-system-run-allowlist.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
-import { handleSystemRunInvoke, resolveEffectiveSystemRunExecPolicy } from "./invoke-system-run.js";
+import {
+  handleSystemRunInvoke,
+  mergeLauncherPatterns,
+  prepareSystemRunAccess,
+  resolveEffectiveSystemRunExecPolicy,
+} from "./invoke-system-run.js";
 import type { NodeInvokeRequestPayload, SystemRunParams } from "./invoke-types.js";
 import { NodeHostMcpError, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
@@ -129,6 +139,7 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 }
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
+  boundArgv?: string[];
   argv: string[];
   allowlist: ExecAllowlistEntry[];
   rawCommand?: string | null;
@@ -147,9 +158,10 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
       return { complete: false, patterns: [] };
     }
     const windows = process.platform === "win32";
+    const shellArgv = selectSystemRunShell(params.argv)?.shell ?? params.argv;
     const analysis = await evaluateShellAllowlistWithAuthorization({
       command: shellWrapper.command,
-      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
+      shellArgv,
       transportArgv: params.argv,
       allowlist: windows ? params.allowlist : [],
       safeBins: new Set(),
@@ -189,10 +201,33 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     const candidates = analysis.authorizationPlan?.ok
       ? analysis.authorizationPlan.groups.flatMap((group) => group.candidates)
       : undefined;
+    if (!windows && candidates) {
+      if (trustedCwdSegmentCount(analysis.segments, shellArgv[0]) < analysis.segments.length) {
+        return { complete: false, patterns: [] };
+      }
+      if (preferMacAppExecHost) {
+        const [candidate] = candidates;
+        const execution = candidate?.sourceSegment.resolution?.execution;
+        complete =
+          params.argv.length === 3 &&
+          path.basename(params.argv[0] ?? "") === "sh" &&
+          params.argv[1] === "-c" &&
+          isStaticMacShellPayload(params.boundArgv?.[2] ?? shellWrapper.command) &&
+          candidates.length === 1 &&
+          candidate?.transport.kind === "direct" &&
+          isReusableMacTarget(
+            execution?.rawExecutable,
+            execution?.resolvedPath,
+            execution?.resolvedRealPath,
+          ) &&
+          !candidate.sourceSegment.resolution?.wrapperChain?.length &&
+          hasLiteralShellWords(candidate.sourceSegment);
+      }
+    }
     segments = analysis.segments.filter(
       (_, index) => !candidates || candidates[index]?.allowAlways,
     );
-    complete = segments.length === analysis.segments.length;
+    complete &&= segments.length === analysis.segments.length;
   } else {
     const analysis = await analyzeArgvCommand({ argv: params.argv, cwd, env: params.env });
     if (!analysis.ok) {
@@ -628,10 +663,8 @@ export async function handleInvoke(
 
     if (command === "system.run.prepare") {
       try {
-        const params = resolveNodeSkillCwdParam(
-          decodeParams<SystemRunPrepareParams>(frame.paramsJSON),
-          frame.nodeId,
-        );
+        const input = decodeParams<SystemRunPrepareParams>(frame.paramsJSON);
+        const params = resolveNodeSkillCwdParam(input, frame.nodeId);
         if (
           params.executionContext !== undefined &&
           (preferMacAppExecHost || !validateSystemRunExecutionContext(params.executionContext))
@@ -644,21 +677,22 @@ export async function handleInvoke(
           agentId: normalizeOptionalString(params.agentId),
           requireSocket: preferMacAppExecHost,
         });
-        const bindApproval =
-          params.security === undefined ||
-          params.ask === undefined ||
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) !== "full" ||
-          maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "off" ||
+        const security = minSecurity(execPolicy.security, resolveExecSecurity(params.security));
+        const ask = maxAsk(execPolicy.ask, resolveExecAsk(params.ask));
+        const strictInlineEval =
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
+        const bindApproval =
+          params.security === undefined ||
+          params.ask === undefined ||
+          security !== "full" ||
+          ask !== "off" ||
+          strictInlineEval;
         const prepared = await buildSystemRunApprovalPlan(
-          params,
+          { ...params, ask },
           bindApproval,
-          minSecurity(execPolicy.security, resolveExecSecurity(params.security)) === "allowlist" &&
-            maxAsk(execPolicy.ask, resolveExecAsk(params.ask)) !== "always"
-            ? execPolicy.approvals.allowlist
-            : undefined,
+          security === "allowlist" && ask !== "always" ? execPolicy.approvals.allowlist : undefined,
         );
         if (!prepared.ok) {
           await response.error(
@@ -676,26 +710,15 @@ export async function handleInvoke(
             agentId: prepared.plan.agentId ?? undefined,
           }),
         };
-        await response.json({
-          plan,
-          ...(preferMacAppExecHost
-            ? {
-                execHost: "app",
-                appSupportsCwdArgvV2:
-                  bindApproval &&
-                  (await supportsExecHostApprovalFormat(
-                    execPolicy.approvals,
-                    runtime.signal,
-                    deadline,
-                  )),
-              }
-            : {}),
-          execPolicy: {
-            security: execPolicy.security,
-            ask: execPolicy.ask,
-          },
-          allowAlwaysCoverage: bindApproval
+        const coverage =
+          bindApproval &&
+          !prepared.delegatedBuiltin &&
+          !prepared.unguardedLogin &&
+          (!preferMacAppExecHost ||
+            plan.policySnapshot.security === "allowlist" ||
+            prepared.receivers?.length)
             ? await buildSystemRunAllowAlwaysCoverage({
+                boundArgv: prepared.boundArgv,
                 argv: prepared.plan.argv,
                 allowlist:
                   execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
@@ -704,7 +727,75 @@ export async function handleInvoke(
                 env: prepared.env,
                 strictInlineEval: params.strictInlineEval === true,
               })
-            : { complete: false, patterns: [] },
+            : { complete: false, patterns: [] };
+        const formats =
+          preferMacAppExecHost && bindApproval
+            ? await readExecHostApprovalFormats(execPolicy.approvals, runtime.signal, deadline)
+            : undefined;
+        const probeFailure = macCompanionProbeFailure(formats);
+        const missingFileSupport =
+          preferMacAppExecHost && prepared.reviewedFileRequirement && !formats?.reviewedFiles;
+        const fullAccess =
+          params.security === "full" &&
+          (params.ask === "off" || params.ask === "on-miss") &&
+          security === "full" &&
+          ask !== "always";
+        const { launcher, inlineEvalHit } = await prepareSystemRunAccess(
+          {
+            argv: plan.argv,
+            cwd: plan.cwd ?? undefined,
+            env: prepared.env,
+            shellPayload: prepared.shellPayload,
+          },
+          prepared,
+          { ...execPolicy, security },
+          skillBins,
+          preferMacAppExecHost,
+          missingFileSupport === true && fullAccess && strictInlineEval,
+        );
+        if (missingFileSupport && (!fullAccess || inlineEvalHit !== null)) {
+          const update =
+            "Update the macOS companion app so it can verify the reviewed files, then retry the command.";
+          await response.error(
+            "UNAVAILABLE",
+            probeFailure?.hint ??
+              (prepared.reviewedFileRequirement === "directory"
+                ? `${update} If only relative inputs depend on the working directory, you can also use equivalent absolute paths.`
+                : update),
+          );
+          return;
+        }
+        if (missingFileSupport) {
+          delete plan.mutableFileOperand;
+        }
+        await response.json({
+          plan,
+          ...(typeof input.cwd === "string" && input.cwd !== plan.cwd
+            ? { cwdResolution: { requested: input.cwd, resolved: plan.cwd } }
+            : {}),
+          ...(preferMacAppExecHost
+            ? {
+                execHost: "app",
+                ...(probeFailure?.flags ?? {
+                  appSupportsCwdArgvV2: formats?.cwdArgvV2 === true,
+                  appSupportsCallerAllowlist: formats?.callerAllowlist === true,
+                }),
+              }
+            : {}),
+          execPolicy: {
+            security: execPolicy.security,
+            ask: execPolicy.ask,
+            ...(launcher !== undefined ? { launcherSatisfied: launcher?.satisfied ?? false } : {}),
+          },
+          allowAlwaysCoverage:
+            launcher === undefined
+              ? coverage
+              : {
+                  ...coverage,
+                  complete:
+                    !preferMacAppExecHost && coverage.complete && launcher?.reusable === true,
+                  patterns: mergeLauncherPatterns(coverage.patterns, launcher?.patterns),
+                },
         });
       } catch (err) {
         logWarn(

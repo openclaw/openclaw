@@ -22,15 +22,52 @@ enum ExecEnvInvocationUnwrapper {
         return token.range(of: pattern, options: .regularExpression) != nil
     }
 
+    private static func consumeDispatchOption(
+        _ command: [String],
+        at idx: inout Int,
+        needsAbsolute: inout Bool) -> Bool
+    {
+        var flags = command[idx].dropFirst()
+        while let flag = flags.popFirst() {
+            switch flag {
+            case "i": needsAbsolute = true
+            case "v", "0": continue
+            case "P", "u", "S":
+                if flags.isEmpty {
+                    idx += 1
+                    guard idx < command.count else { return false }
+                    flags = command[idx][...]
+                }
+                guard !flags.isEmpty else { return false }
+                if flag == "S" {
+                    let payload = String(flags)
+                    guard payload.range(of: #"[\\$]|[^\S \t]"#, options: .regularExpression) == nil,
+                          let commands = ExecCommandResolution.literalCommands(payload),
+                          commands.count == 1, let assignments = commands.first, !assignments.isEmpty,
+                          assignments.allSatisfy(self.isEnvAssignment)
+                    else { return false }
+                }
+                needsAbsolute = needsAbsolute || flag != "u" || flags == "PATH"
+                return true
+            default: return false
+            }
+        }
+        return true
+    }
+
     static func unwrapWithMetadata(
         _ command: [String],
-        skippingEmptyArguments: Bool = false) -> UnwrapResult?
+        skippingEmptyArguments: Bool = false,
+        inspectingDispatch: Bool = false) -> UnwrapResult?
     {
         var idx = 1
         var expectsOptionValue = false
         var usesModifiers = false
+        var needsAbsolute = false
+        var options = true
         while idx < command.count {
             let token = command[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            if inspectingDispatch, token != command[idx] { return nil }
             if token.isEmpty {
                 guard skippingEmptyArguments else { return nil }
                 idx += 1
@@ -42,21 +79,40 @@ enum ExecEnvInvocationUnwrapper {
                 idx += 1
                 continue
             }
-            if token == "--" {
+            if options, token == "-" || token == "--" {
+                usesModifiers = usesModifiers || token == "-"
                 idx += 1
+                if inspectingDispatch {
+                    options = false
+                    needsAbsolute = needsAbsolute || token == "-"
+                    continue
+                }
                 break
             }
-            if token == "-" {
+            let assignment = inspectingDispatch
+                ? (!options || !token.hasPrefix("-")) && token.contains("=") && !token.hasPrefix("=")
+                : self.isEnvAssignment(token)
+            if assignment {
                 usesModifiers = true
-                idx += 1
-                break
-            }
-            if self.isEnvAssignment(token) {
-                usesModifiers = true
+                if inspectingDispatch {
+                    options = false
+                    needsAbsolute = needsAbsolute || token.hasPrefix("PATH=")
+                }
                 idx += 1
                 continue
             }
-            if token.hasPrefix("-") {
+            if options, token.hasPrefix("-") {
+                if inspectingDispatch {
+                    usesModifiers = true
+                    if command.count == 2, token == "--help" || token == "--version" {
+                        return UnwrapResult(command: [], usesModifiers: true)
+                    }
+                    guard self.consumeDispatchOption(command, at: &idx, needsAbsolute: &needsAbsolute) else {
+                        return nil
+                    }
+                    idx += 1
+                    continue
+                }
                 let lower = token.lowercased()
                 let flag = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
                 if ExecEnvOptions.withValue.contains(flag), !ExecEnvOptions.flagOnly.contains(flag) {
@@ -71,6 +127,10 @@ enum ExecEnvInvocationUnwrapper {
                 continue
             }
             break
+        }
+        if inspectingDispatch {
+            if idx == command.count { return UnwrapResult(command: [], usesModifiers: usesModifiers) }
+            if needsAbsolute, !command[idx].hasPrefix("/") { return nil }
         }
         guard !expectsOptionValue,
               idx < command.count,

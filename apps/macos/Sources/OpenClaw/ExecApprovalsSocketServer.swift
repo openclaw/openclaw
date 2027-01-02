@@ -151,12 +151,15 @@ final class ExecApprovalsSocketServer: @unchecked Sendable {
                 id: request.id,
                 ok: format == ExecCommandResolution.cwdBoundArgPatternPrefix,
                 payload: nil,
-                error: nil)
+                error: nil,
+                reviewedFiles: true,
+                callerAllowlist: true,
+                lookupName: true)
         }
-        guard let payload = try? JSONDecoder().decode(ExecHostRequest.self, from: requestData) else {
+        guard let dispatch = try? JSONDecoder().decode(ExecHostDispatch.self, from: requestData) else {
             return invalidRequest("invalid payload", reason: "json")
         }
-        let response = await self.onExec(payload)
+        let response = await self.onExec(dispatch.request)
         return ExecHostResponse(
             type: "exec-res",
             id: request.id,

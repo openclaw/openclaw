@@ -225,6 +225,65 @@ export function buildAuthorizedShellCommandFromPlan(params: {
   });
 }
 
+export function renderBoundShellLaunchers(
+  command: string,
+  launchers: {
+    step: ExecAuthorizationCandidate["sourceStep"];
+    argv: string[];
+    resolvedPath: string;
+  }[],
+  scopes: ReadonlyMap<string, { step: ExecAuthorizationCandidate["sourceStep"] }>,
+): AuthorizedShellRenderResult {
+  const replacements: SourceReplacement[] = [];
+  for (const { step, argv, resolvedPath } of launchers) {
+    const index = step.argv.length - argv.length;
+    const span = step.argvSpans?.[index];
+    const source = step.argvSource?.[index];
+    let text = renderBareShellToken(resolvedPath);
+    if (
+      !span ||
+      !source ||
+      !resolvedPath.startsWith("/") ||
+      !argv.every((token, offset) => token === step.argv[index + offset]) ||
+      hasUnquotedShellExpansionSource(source) ||
+      span.startIndex < step.span.startIndex ||
+      span.endIndex > step.span.endIndex ||
+      command.slice(step.span.startIndex, step.span.endIndex) !== step.text
+    ) {
+      return { ok: false, reason: "unbound shell launcher" };
+    }
+    if (step.context !== "top-level" && text !== resolvedPath) {
+      let inner = step;
+      while (inner.context !== "top-level") {
+        const parent = inner.parentCommandId ? scopes.get(inner.parentCommandId)?.step : undefined;
+        const word =
+          parent?.argvSpans?.findIndex(
+            (arg) => arg.startIndex < inner.span.startIndex && arg.endIndex > inner.span.endIndex,
+          ) ?? -1;
+        const quoted = parent?.argvSource?.[word];
+        const value = parent?.argv[word];
+        if (!parent || !quoted || !value || inner.context !== "wrapper-payload") {
+          return { ok: false, reason: "unverified containing shell" };
+        }
+        if (quoted === "'" + value + "'") {
+          text = shellEscapeSingleArg(text).slice(1, -1);
+        } else if (quoted === '"' + value + '"') {
+          text = text.replaceAll(/["$\\`]/gu, "\\$&");
+        } else {
+          return { ok: false, reason: "nonliteral containing shell" };
+        }
+        inner = parent;
+      }
+    }
+    const replacement = validatedReplacement(command, span, source, text);
+    if ("ok" in replacement) {
+      return replacement;
+    }
+    replacements.push(replacement);
+  }
+  return applyReplacements({ command, replacements });
+}
+
 export function buildReviewedShellCommandFromPlan(params: {
   plan: ExecAuthorizationPlan;
   binding: SystemRunMutableFileBinding;

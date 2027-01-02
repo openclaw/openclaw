@@ -1,18 +1,20 @@
 import { describe, expect, test } from "vitest";
 import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
+  extractEnvAssignmentKeysFromDispatchWrappers,
+  inspectDispatchEnvironment,
+  inspectDispatchInvocation,
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
+  unwrapKnownDispatchWrapperInvocation,
 } from "./dispatch-wrapper-resolution.js";
 import {
-  extractEnvAssignmentKeysFromDispatchWrappers,
   extractShellWrapperCommand,
   hasEnvManipulationBeforeShellWrapper,
   isShellWrapperExecutable,
   isShellWrapperInvocation,
   normalizeExecutableToken,
   resolveShellWrapperTransportArgv,
-  unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
 import { extractShellWrapperInlineCommand } from "./shell-wrapper-resolution.js";
@@ -138,6 +140,7 @@ describe("unwrapEnvInvocation", () => {
       ["--", "/usr/bin/printf", "ok"],
     ],
     [["env", "-"], null],
+    [["env", "-v", "/work/key=value", "/work/report"], ["/work/report"]],
     [["env", "--"], null],
     [["env", "--bogus", "bash", "-lc", "echo hi"], null],
     [["env", "--unset"], null],
@@ -147,6 +150,117 @@ describe("unwrapEnvInvocation", () => {
 });
 
 describe("unwrapKnownDispatchWrapperInvocation", () => {
+  test.each([
+    ["timeout", "-k1", "5"],
+    ["timeout", "-vsTERM", "5"],
+    ["flock", "--fcntl", "--start", "1", "--length=2", "lock"],
+    ["stdbuf", "-oL", "-e0"],
+  ])("inspects the child after %s options without granting reuse", (...prefix) => {
+    const argv = [...prefix, "env", "A=B", "true"];
+    expect(inspectDispatchEnvironment(argv)).toEqual({ assignmentKeys: ["A"], incomplete: false });
+    expect(resolveDispatchWrapperTrustPlan(argv).policyBlocked).toBe(true);
+  });
+
+  test("distinguishes incomplete dispatch from a terminal utility", () => {
+    for (const prefix of [
+      ["timeout", "--unknown", "1"],
+      ["flock", "--unknown"],
+      ["stdbuf", "--unknown"],
+      ["nice", "--unknown"],
+      Array(64).fill("env"),
+    ]) {
+      expect(inspectDispatchEnvironment([...prefix, "true"]).incomplete).toBe(true);
+    }
+    const unknownXcrun = ["xcrun", "--unknown", "env", "A=B", "true"];
+    expect(inspectDispatchEnvironment(unknownXcrun).incomplete).toBe(process.platform === "darwin");
+    expect(resolveDispatchWrapperTrustPlan(unknownXcrun)).toMatchObject({
+      argv: unknownXcrun,
+      policyBlocked: true,
+      dispatchChainComplete: false,
+    });
+    expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["flock", "-V"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["flock", "-h"]).incomplete).toBe(false);
+    for (const query of [
+      ["--help"],
+      ["-h"],
+      ["--show-sdk-path"],
+      ["--show-sdk-version"],
+      ["--find", "clang"],
+      ["-f", "clang"],
+    ]) {
+      for (const selection of [
+        [],
+        ["--sdk", "macosx"],
+        ["-sdk", "macosx", "-toolchain", "default"],
+        ["--sdk", "macosx", "--toolchain", "default"],
+      ]) {
+        const argv = ["xcrun", ...selection, ...query];
+        expect(inspectDispatchEnvironment(argv).incomplete).toBe(false);
+        expect(resolveDispatchWrapperTrustPlan(argv)).toMatchObject({ argv, policyBlocked: true });
+        if (query.length === 2) {
+          expect(inspectDispatchEnvironment(argv.slice(0, -1)).incomplete).toBe(
+            process.platform === "darwin",
+          );
+        }
+        expect(inspectDispatchEnvironment([...argv, "env", "A=B", "true"]).incomplete).toBe(
+          process.platform === "darwin",
+        );
+      }
+    }
+    expect(inspectDispatchEnvironment(["env", "-v", "X=1", "true"])).toEqual({
+      assignmentKeys: ["X"],
+      incomplete: false,
+    });
+    expect(inspectDispatchEnvironment(["nice", "--version"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["stdbuf", "--help"]).incomplete).toBe(false);
+  });
+
+  test.each(["-lp", "-pl"])("retains the child after grouped time flags %s", (flags) => {
+    expect(inspectDispatchInvocation(["time", flags, ...shellCommand])?.command).toEqual(
+      shellCommand,
+    );
+  });
+
+  test.each([
+    ["-o", "Elapsed"],
+    ["--portability", "-o", "Elapsed"],
+    ["-ap", "-o", "Elapsed"],
+    ["-pq", "-aoElapsed"],
+    ["-oElapsed"],
+    ["--output=Elapsed"],
+    ["-f", "-o", "-o", "Elapsed"],
+  ])("retains time output and child without granting reuse (%s)", (...flags) => {
+    const argv = ["time", ...flags, ...shellCommand];
+    expect(inspectDispatchInvocation(argv)).toMatchObject({
+      file: "Elapsed",
+      command: shellCommand,
+    });
+    expect(resolveDispatchWrapperTrustPlan(argv).policyBlocked).toBe(true);
+  });
+
+  test.each([["-w1"], ["-xw0.5"], ["-E8"], ["-w", "1"], ["-xw", "1"], ["--wait=1"]])(
+    "identifies the lock after %s independently from dispatch permissions",
+    (...flags) => {
+      expect(
+        inspectDispatchInvocation(["flock", ...flags, "job.lock", ...shellCommand]),
+      ).toMatchObject({
+        file: "job.lock",
+        command: shellCommand,
+      });
+      expect(
+        extractEnvAssignmentKeysFromDispatchWrappers([
+          "flock",
+          ...flags,
+          "job.lock",
+          "env",
+          "LANG=C",
+          ...shellCommand,
+        ]),
+      ).toEqual(["LANG"]);
+    },
+  );
+
   test.each<[[string, ...string[]], boolean]>([
     [["caffeinate", "-d", "-w", "42", ...shellCommand], true],
     [["script", "-q", "/dev/null", ...shellCommand], supportsScriptPositionalCommandForTests()],
@@ -158,6 +272,7 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     [["flock", "-o", "/tmp/openclaw.lock", ...shellCommand], true],
     [["flock", "--nb", "/tmp/openclaw.lock", ...shellCommand], true],
     [["flock", "--wait", "1", "/tmp/openclaw.lock", ...shellCommand], true],
+    [["flock", "-w1", "job.lock", ...shellCommand], false],
     [["xcrun", ...shellCommand], process.platform === "darwin"],
     [["script", "-q", "/dev/null"], false],
     [["timeout", "--bogus", "5s", ...shellCommand], false],
@@ -175,6 +290,29 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
       ...(unwrapped ? { argv: shellCommand } : {}),
     });
   });
+
+  test.runIf(process.platform === "darwin")(
+    "inspects a selected xcrun tool without trusting its lookup",
+    () => {
+      const prefix = ["xcrun", "--sdk", "macosx", "--toolchain", "default"];
+      const argv = [...prefix, "env", "A=B", "true"];
+      expect(inspectDispatchEnvironment(argv)).toEqual({
+        assignmentKeys: ["A"],
+        incomplete: false,
+      });
+      expect(resolveDispatchWrapperTrustPlan(argv)).toMatchObject({ argv, policyBlocked: true });
+      for (const selector of ["-sdk", "--sdk", "-toolchain", "--toolchain"]) {
+        expect(inspectDispatchEnvironment(["xcrun", selector]).incomplete).toBe(true);
+        expect(inspectDispatchEnvironment(["xcrun", selector, "--find", "clang"]).incomplete).toBe(
+          true,
+        );
+        expect(
+          inspectDispatchEnvironment(["xcrun", selector, "name", "--find", "clang", "extra"])
+            .incomplete,
+        ).toBe(true);
+      }
+    },
+  );
 
   test("keeps the transcript operand after the script option separator", () => {
     expect(

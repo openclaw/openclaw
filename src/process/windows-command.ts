@@ -46,10 +46,11 @@ function createWindowsCommandNotFoundError(command: string): NodeJS.ErrnoExcepti
   return error;
 }
 
-function resolveWindowsCommandFromCwdOrPath(params: {
+export function resolveWindowsCommandFromCwdOrPath(params: {
   command: string;
   cwd?: string;
   env: NodeJS.ProcessEnv;
+  useCache?: boolean;
 }): string | undefined {
   const hasPathSeparator = params.command.includes("/") || params.command.includes("\\");
   if (hasPathSeparator) {
@@ -67,7 +68,7 @@ function resolveWindowsCommandFromCwdOrPath(params: {
       path.basename(candidate),
       path.dirname(candidate),
       params.env,
-      { includeExtensionless: false },
+      { includeExtensionless: false, useCache: params.useCache },
     );
   }
   const cwd = params.cwd && params.cwd.trim() ? params.cwd : process.cwd();
@@ -82,6 +83,7 @@ function resolveWindowsCommandFromCwdOrPath(params: {
     .map((entry) => (path.isAbsolute(entry) ? entry : path.resolve(cwd, entry)));
   return resolveExecutableFromPathEnv(params.command, pathEntries.join(";"), params.env, {
     includeExtensionless: false,
+    useCache: params.useCache,
   });
 }
 

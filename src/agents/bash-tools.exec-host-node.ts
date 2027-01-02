@@ -142,7 +142,7 @@ async function reviewNodeHostCommand(
   const upgradeHint = approvalAnalysis.unverifiedLauncherParent
     ? "The node could not verify the launcher path. Update the node or explicitly select an independently authorized equivalent path without '..'."
     : reasons.includes("companion-upgrade-required")
-      ? "Use Allow once for this run. Update the macOS companion app and node before saving a permanent approval, then review the command interactively."
+      ? `Use Allow once for this run. ${prepared.companionRetryHint ?? "Update the macOS companion app and node before saving a permanent approval, then review the command interactively."}`
       : reasons.includes("node-upgrade-required")
         ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
         : undefined;
@@ -178,7 +178,24 @@ async function reviewNodeHostCommand(
       analysisOk,
       allowlistSatisfied: nodeAllowlistSatisfied,
       durableApprovalSatisfied,
-    }) || inlineEvalHit !== null;
+    }) ||
+    inlineEvalHit !== null ||
+    (prepared.legacyCwd === "unconfirmed" &&
+      effectiveSecurity === "allowlist" &&
+      effectiveAsk === "on-miss" &&
+      !params.nonInteractiveApproval);
+  if (
+    (prepared.legacyCwd === "full-only" && (requiresAsk || effectiveSecurity !== "full")) ||
+    (prepared.legacyCwd === "unconfirmed" &&
+      !requiresAsk &&
+      (effectiveSecurity !== "full" ||
+        nodeSecurity === undefined ||
+        prepared.plan.mutableFileOperand))
+  ) {
+    throw execHostShared.execDeniedError(
+      "exec denied: the node did not confirm how it resolved the relative path or directory alias. Update the node or use the equivalent absolute directory if the node can enforce all required permissions.",
+    );
+  }
   if (
     !requiresAsk &&
     effectiveSecurity === "allowlist" &&
@@ -233,6 +250,10 @@ async function reviewNodeHostCommand(
       ...buildExecApprovalTurnSourceContext(params),
     });
 
+  const fallbackRequiresAllowlist = (current?: NodeGatewayPolicyCheckpoint) =>
+    hostSecurity === "allowlist" ||
+    current?.hostSecurity === "allowlist" ||
+    current?.askFallback === "allowlist";
   const resolveCurrentTimeoutFallback = async (): Promise<{
     approvedByAsk: boolean;
     deniedReason: string | null;
@@ -311,7 +332,8 @@ async function reviewNodeHostCommand(
     const autoReviewBlockedByNodePolicy =
       params.autoReview === true &&
       hostAsk !== "always" &&
-      (!nodeApprovalPolicyKnown ||
+      (prepared.legacyCwd !== undefined ||
+        !nodeApprovalPolicyKnown ||
         nodeAsk === "always" ||
         (nodeSecurity !== undefined && minSecurity(hostSecurity, nodeSecurity) !== hostSecurity));
     let autoReviewRequiresHumanApproval =
@@ -421,7 +443,9 @@ async function reviewNodeHostCommand(
         requiresExplicitApproval: (
           fallback: Awaited<ReturnType<typeof resolveCurrentTimeoutFallback>> | undefined,
         ) =>
-          Boolean(target.machine) || (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
+          Boolean(target.machine) ||
+          prepared.legacyCwd !== undefined ||
+          (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({
@@ -562,32 +586,39 @@ async function reviewNodeHostCommand(
             if (params.signal?.aborted) {
               return;
             }
+            const dispatch =
+              placed ??
+              buildNodeSystemRunInvoke({
+                target,
+                prepared,
+                request: params,
+                approved: approvalSource ? undefined : approvedByAsk,
+                approvalDecision: approvalSource
+                  ? null
+                  : approvalDecision === "allow-always" &&
+                      (inlineEvalHit !== null || allowAlwaysPersistence.kind === "one-shot")
+                    ? "allow-once"
+                    : approvalDecision,
+                approvalSource,
+                requireNodeAllowlist:
+                  approvalSource === "ask-fallback" &&
+                  fallbackRequiresAllowlist(currentFallback ?? undefined),
+                runId: approvalId,
+                suppressNotifyOnExit: true,
+              });
             nodeInvocationStarted = true;
-            const invocation = placed
-              ? {
-                  ok: true as const,
-                  raw: { payload: await placed.deferred() },
-                  ptyWarning: undefined,
-                }
-              : await invokeNodeSystemRun({
-                  ...buildNodeSystemRunInvoke({
-                    target,
-                    prepared,
-                    request: params,
-                    approved: approvalSource ? undefined : approvedByAsk,
-                    approvalDecision: approvalSource
-                      ? null
-                      : approvalDecision === "allow-always" &&
-                          (inlineEvalHit !== null || allowAlwaysPersistence.kind === "one-shot")
-                        ? "allow-once"
-                        : approvalDecision,
-                    approvalSource,
-                    runId: approvalId,
-                    suppressNotifyOnExit: true,
-                  }),
-                  scopes: APPROVED_NODE_INVOKE_SCOPES,
-                  signal: params.signal,
-                });
+            const invocation =
+              "deferred" in dispatch
+                ? {
+                    ok: true as const,
+                    raw: { payload: await dispatch.deferred() },
+                    ptyWarning: undefined,
+                  }
+                : await invokeNodeSystemRun({
+                    ...dispatch,
+                    scopes: APPROVED_NODE_INVOKE_SCOPES,
+                    signal: params.signal,
+                  });
             nodeInvocationCompleted = true;
             if (!invocation.ok) {
               if (invocation.failure.reason !== "outcome-unknown") {
@@ -681,6 +712,33 @@ async function reviewNodeHostCommand(
   }
 
   params.signal?.throwIfAborted();
+  let requireNodeAllowlist =
+    inlineDispatchAuthority === "current-policy"
+      ? hostSecurity === "allowlist"
+      : inlineApprovalSource === "ask-fallback" && fallbackRequiresAllowlist(inlineFallbackPolicy);
+  await assertCurrentNodeGatewayPolicyAllowsDispatch({
+    machine: target.machine,
+    request: params,
+    authority: inlineDispatchAuthority,
+    fallbackPolicy: inlineFallbackPolicy,
+    currentPolicyAllows: (current) => {
+      requireNodeAllowlist ||= current.hostSecurity === "allowlist";
+      return (
+        !requiresExecApproval({
+          ask: current.hostAsk,
+          security: current.hostSecurity,
+          analysisOk,
+          allowlistSatisfied,
+          durableApprovalSatisfied,
+        }) &&
+        (current.hostSecurity !== "allowlist" ||
+          durableApprovalSatisfied ||
+          (analysisOk && allowlistSatisfied)) &&
+        inlineEvalHit === null
+      );
+    },
+  });
+  params.signal?.throwIfAborted();
   const invoke = placed
     ? undefined
     : buildNodeSystemRunInvoke({
@@ -690,27 +748,9 @@ async function reviewNodeHostCommand(
         approved: inlineApprovalSource ? undefined : inlineApprovedByAsk,
         approvalDecision: inlineApprovalSource ? null : inlineApprovalDecision,
         approvalSource: inlineApprovalSource,
+        requireNodeAllowlist,
         runId: inlineApprovalId,
       });
-  await assertCurrentNodeGatewayPolicyAllowsDispatch({
-    machine: target.machine,
-    request: params,
-    authority: inlineDispatchAuthority,
-    fallbackPolicy: inlineFallbackPolicy,
-    currentPolicyAllows: (current) =>
-      !requiresExecApproval({
-        ask: current.hostAsk,
-        security: current.hostSecurity,
-        analysisOk,
-        allowlistSatisfied,
-        durableApprovalSatisfied,
-      }) &&
-      (current.hostSecurity !== "allowlist" ||
-        durableApprovalSatisfied ||
-        (analysisOk && allowlistSatisfied)) &&
-      inlineEvalHit === null,
-  });
-  params.signal?.throwIfAborted();
   if (!invoke) {
     // Reviewed: the caller runs it in the placement sandbox.
     return null;

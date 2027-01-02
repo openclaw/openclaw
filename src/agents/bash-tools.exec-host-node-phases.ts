@@ -16,6 +16,7 @@ import {
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
+import { isSystemRunShellBuiltin } from "../infra/command-carriers.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
@@ -25,7 +26,6 @@ import {
   type ExecCommandSegment,
   type AllowAlwaysPersistenceDecision,
   type ExecSecurity,
-  type SystemRunApprovalPlan,
   buildCwdBoundHashedArgPattern,
   countObsoleteGeneratedExecApprovalRules,
   evaluateShellAllowlistWithAuthorization,
@@ -35,6 +35,7 @@ import {
   hasNodeCommandAllowAlwaysMarker,
   matchesWindowsDispatchScript,
   matchesWindowsPowerShellScriptRule,
+  minSecurity,
   resolveExecApprovalsFromFile,
   resolveAllowAlwaysPersistenceDecision,
   resolveAllowAlwaysPatternCoverage,
@@ -54,14 +55,17 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
+import { NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY } from "../infra/node-commands.js";
 import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
+  isReusableMacTarget,
+  isStaticMacShellPayload,
   parsePreparedSystemRunPayload,
-  type NodeAllowAlwaysCoverage,
-  type PreparedRunExecPolicy,
+  type PreparedRunPayload,
 } from "../infra/system-run-approval-context.js";
 import { extractShellCommandFromArgv } from "../infra/system-run-command.js";
+import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { matchesDeniedSshNode } from "../shared/ssh-nodes.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
@@ -71,6 +75,7 @@ import {
 } from "./bash-tools.exec-host-node-failure.js";
 import { resolveCurrentSshMachine } from "./bash-tools.exec-host-node-policy.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
+import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { resolveNodeExecTimeouts, resolveNodePrepareTimeoutMs } from "./exec-tool-timeout.js";
@@ -87,18 +92,15 @@ type NodeExecutionTarget = {
   env: Record<string, string> | undefined;
   executionContext?: SystemRunExecutionContext;
   supportsSystemRunPrepare: boolean;
+  supportsNodeAllowlist?: boolean;
 };
 
-type PreparedNodeRun = {
-  plan: SystemRunApprovalPlan;
+type PreparedNodeRun = PreparedRunPayload & {
   argv: string[];
   rawCommand: string;
   cwd: string | undefined;
   agentId: string | undefined;
   sessionKey: string | undefined;
-  execPolicy?: PreparedRunExecPolicy;
-  allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
-  execHost?: "app";
   unverifiedCompanion?: boolean;
   companionProbeMs?: number;
 };
@@ -263,6 +265,36 @@ function resolveNodeDispatch(
   return { resolved, reusable };
 }
 
+function preparedMacTarget(entry: NodePolicyCommandEval, prepared: PreparedNodeRun) {
+  const coverage = prepared.allowAlwaysCoverage;
+  const plan = entry.allowlistEval.authorizationPlan;
+  const candidate =
+    plan?.ok && plan.groups.length === 1 ? plan.groups[0]?.candidates[0] : undefined;
+  const segment = candidate?.sourceSegment;
+  const argv = segment?.resolution?.effectiveArgv;
+  if (
+    prepared.execHost !== "app" ||
+    prepared.unverifiedCompanion ||
+    !entry.cwd ||
+    candidate?.transport.kind !== "direct" ||
+    entry.allowlistEval.segments.length !== 1 ||
+    !segment ||
+    !argv ||
+    segment.resolution?.policyBlocked ||
+    !hasLiteralShellWords(segment)
+  ) {
+    return undefined;
+  }
+  const args = buildCwdBoundHashedArgPattern(argv, entry.cwd, "darwin");
+  return coverage?.patterns.find(
+    (target) =>
+      path.posix.isAbsolute(target.pattern) &&
+      target.argPattern === args &&
+      (path.posix.basename(target.pattern) === argv[0] ||
+        (coverage.complete && prepared.plan.mutableFileOperand?.path === target.pattern)),
+  );
+}
+
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
@@ -399,6 +431,7 @@ export async function resolveNodeExecutionTarget(
           : undefined,
     executionContext,
     supportsSystemRunPrepare: nodeInfo.commands?.includes("system.run.prepare") === true,
+    supportsNodeAllowlist: nodeInfo.caps?.includes(NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY),
   };
 }
 
@@ -409,16 +442,22 @@ export function buildNodeSystemRunInvoke(params: {
   approved?: boolean;
   approvalDecision?: "allow-once" | "allow-always" | null;
   approvalSource?: "ask-fallback";
+  requireNodeAllowlist: boolean;
   runId?: string;
   suppressNotifyOnExit?: boolean;
 }): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
+  const mayCheckSavedName =
+    params.approvalSource === "ask-fallback" ||
+    (!params.approvalDecision && prepared.execPolicy?.security === "allowlist");
   const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs, companionInvokeReserveMs } =
     resolveNodeExecTimeouts(
       request.timeoutSec,
       request.defaultTimeoutSec,
       prepared.execHost,
-      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+      params.requireNodeAllowlist || params.approvalDecision === "allow-always" || mayCheckSavedName
+        ? prepared.companionProbeMs
+        : undefined,
     );
   const machine = params.target.machine;
   if (machine) {
@@ -434,6 +473,17 @@ export function buildNodeSystemRunInvoke(params: {
     return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
+  if (params.requireNodeAllowlist) {
+    const deniedReason = !params.target.supportsNodeAllowlist
+      ? "Update the node and Gateway to enforce the caller's allowlist, then retry."
+      : prepared.execHost === "app" && !prepared.appSupportsCallerAllowlist
+        ? (prepared.companionRetryHint ??
+          "Update the macOS companion app to enforce the caller's allowlist, then prepare the command again.")
+        : undefined;
+    if (deniedReason) {
+      throw execDeniedError(`exec denied: ${deniedReason}`, { deniedReason });
+    }
+  }
   const invoke = {
     nodeId: params.target.nodeId,
     command: "system.run",
@@ -441,7 +491,10 @@ export function buildNodeSystemRunInvoke(params: {
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
-      ...(prepared.plan ? { systemRunPlan: prepared.plan } : {}),
+      systemRunPlan:
+        params.requireNodeAllowlist && !params.approvalSource
+          ? { allowlist: prepared.plan }
+          : prepared.plan,
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
@@ -462,7 +515,10 @@ export function buildNodeSystemRunInvoke(params: {
         : {}),
       approved: params.approved,
       approvalDecision: params.approvalDecision ?? undefined,
-      approvalSource: params.approvalSource,
+      approvalSource:
+        params.requireNodeAllowlist && params.approvalSource
+          ? "ask-fallback-allowlist"
+          : params.approvalSource,
       runId,
       suppressNotifyOnExit:
         params.suppressNotifyOnExit === true || request.notifyOnExit === false ? true : undefined,
@@ -537,6 +593,9 @@ export async function dispatchNodeSystemRun(params: {
   };
 }
 
+const INVALID_NODE_PREPARE_RESPONSE =
+  "invalid system.run.prepare response: verify the command and working directory on the node, then prepare again.";
+
 export async function prepareNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
@@ -595,22 +654,23 @@ export async function prepareNodeSystemRun(params: {
     },
     { signal: params.request.signal },
   );
-  const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload);
+  const prepared = parsePreparedSystemRunPayload(prepareRaw?.payload, params.target.argv, {
+    ...params.request,
+    nodeId: params.target.nodeId,
+    platform: params.target.platform,
+  });
   if (!prepared) {
-    throw new Error("invalid system.run.prepare response");
+    throw new Error(INVALID_NODE_PREPARE_RESPONSE);
   }
   return {
-    execHost: prepared.execHost,
+    ...prepared,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
-    companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
-    plan: prepared.plan,
+    companionProbeMs: prepared.execHost === "app" ? prepareTimeoutMs : undefined,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
     cwd: prepared.plan.cwd ?? params.request.workdir,
     agentId: prepared.plan.agentId ?? params.request.agentId,
     sessionKey: prepared.plan.sessionKey ?? params.request.sessionKey,
-    ...(prepared.execPolicy ? { execPolicy: prepared.execPolicy } : {}),
-    allowAlwaysCoverage: prepared.allowAlwaysCoverage,
   };
 }
 
@@ -692,7 +752,8 @@ export async function analyzeNodeApprovalRequirement(params: {
   const sameArgv =
     transport.length === preparedArgv.length &&
     transport.every((arg, index) => arg === preparedArgv[index]);
-  const isNodeTransport = preparedShellPayload === params.request.command && sameArgv;
+  const isNodeTransport =
+    !params.target.machine && preparedShellPayload === params.request.command && sameArgv;
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
@@ -814,6 +875,29 @@ export async function analyzeNodeApprovalRequirement(params: {
             let nodeCommandDurableApprovalSatisfied = false;
             const normalizedCommand = params.prepared.rawCommand.trim();
             const preparedCoverage = params.prepared.allowAlwaysCoverage;
+            const macTarget =
+              allowlistEligible &&
+              isNodeTransport &&
+              !uncertainCwd &&
+              snapshotRules &&
+              params.target.platform === "darwin" &&
+              allowlistEval.analysisOk
+                ? preparedMacTarget(entry, params.prepared)
+                : undefined;
+            const savedMacCommand =
+              macTarget &&
+              preparedCoverage?.complete &&
+              preparedCoverage.patterns.length === 1 &&
+              params.prepared.execPolicy?.security === "allowlist";
+            const grantedMacChild =
+              macTarget &&
+              params.prepared.execPolicy?.launcherSatisfied === true &&
+              allowlist.some(
+                (rule) =>
+                  rule.pattern === macTarget.pattern &&
+                  !rule.argPattern &&
+                  rule.source !== "allow-always",
+              );
             const savedWindowsScript =
               allowlistEligible &&
               isNodeTransport &&
@@ -826,7 +910,7 @@ export async function analyzeNodeApprovalRequirement(params: {
                   allowlistEval.segments,
                   entry.cwd,
                   rule,
-                  transport,
+                  params.target.argv,
                   preparedCoverage.windowsScriptBinding,
                 ),
               );
@@ -835,7 +919,8 @@ export async function analyzeNodeApprovalRequirement(params: {
               coversDispatch &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
-              (savedWindowsScript ||
+              (savedMacCommand ||
+                savedWindowsScript ||
                 hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand }))
             ) {
               const matchingEntries = new Set<string>();
@@ -868,6 +953,7 @@ export async function analyzeNodeApprovalRequirement(params: {
             return {
               allowlistEligible,
               remoteMatch,
+              grantedMacChild,
               exactDurableApprovalSatisfied,
               nodeCommandDurableApprovalSatisfied,
               allowlistEval,
@@ -889,7 +975,9 @@ export async function analyzeNodeApprovalRequirement(params: {
             entry.nodeCommandDurableApprovalSatisfied,
         );
         allowlistSatisfied = allowlistEvals.some(
-          (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,
+          (entry) =>
+            entry.allowlistEligible &&
+            (entry.allowlistEval.allowlistSatisfied || entry.grantedMacChild),
         );
         remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
@@ -904,7 +992,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   );
   if (
     isWindowsShellWrapperAllowlistBlocked({
-      security: params.prepared.execPolicy?.security ?? params.hostSecurity,
+      security: minSecurity(params.hostSecurity, params.prepared.execPolicy?.security ?? "full"),
       shellWrapperInvocation: preparedShellPayload !== null,
       isWindows: windows,
       cmdInvocation: transportExecutable === "cmd.exe" || transportExecutable === "cmd",
@@ -940,6 +1028,23 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
+  const launcherSatisfied = params.prepared.execPolicy?.launcherSatisfied;
+  const macPayload = params.prepared.execHost === "app" && preparedShellPayload;
+  const macBuiltin =
+    launcherSatisfied === undefined &&
+    macPayload &&
+    autoReviewBindingEval.segments.some((segment) =>
+      isSystemRunShellBuiltin(
+        (segment.sourceArgv ?? segment.argv)[0] ?? "",
+        transportArgv[0] ?? "",
+        true,
+      ),
+    );
+  if (launcherSatisfied === false || macBuiltin) {
+    allowlistSatisfied = false;
+    remoteAllowlistSatisfied = false;
+    durableApprovalSatisfied = false;
+  }
   const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   const oneShotLauncher =
     (params.prepared.execHost === "app" && isNodeTransport && dispatch.length > 0) ||
@@ -976,23 +1081,37 @@ export async function analyzeNodeApprovalRequirement(params: {
     ),
     unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
-    allowAlwaysPersistence: oneShotLauncher
-      ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
-      : await resolveAllowAlwaysPersistenceDecision({
-          agentId: params.prepared.agentId,
-          segments: baseAllowlistEval.segments,
-          commandText: approvalCommand,
-          cwd: approvalCwd,
-          env: analysisEnv,
-          platform: params.target.platform,
-          strictInlineEval: params.request.strictInlineEval,
-          authorizationPlan: baseAllowlistEval.authorizationPlan,
-          runtimePayload: inlineEvalHit !== null,
-          uncertainCwd,
-          preparedCoverage:
-            coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
-          unverifiedCompanion: params.prepared.unverifiedCompanion,
-        }),
+    allowAlwaysPersistence:
+      params.prepared.legacyCwd ||
+      oneShotLauncher ||
+      ((launcherSatisfied !== undefined ||
+        params.prepared.execHost === "app" ||
+        hasPosixShellStartupBeforeInlineCommand(params.prepared.argv)) &&
+        !params.prepared.unverifiedCompanion &&
+        (!params.prepared.allowAlwaysCoverage?.complete ||
+          macBuiltin ||
+          (macPayload &&
+            (!isStaticMacShellPayload(macPayload) ||
+              !isReusableMacTarget(
+                autoReviewBindingEval.segments[0]?.argv[0],
+                params.prepared.allowAlwaysCoverage.patterns[0]?.pattern,
+              )))))
+        ? { kind: "one-shot", reasons: ["no-reusable-pattern"] }
+        : await resolveAllowAlwaysPersistenceDecision({
+            agentId: params.prepared.agentId,
+            segments: baseAllowlistEval.segments,
+            commandText: approvalCommand,
+            cwd: approvalCwd,
+            env: analysisEnv,
+            platform: params.target.platform,
+            strictInlineEval: params.request.strictInlineEval,
+            authorizationPlan: baseAllowlistEval.authorizationPlan,
+            runtimePayload: inlineEvalHit !== null,
+            uncertainCwd,
+            preparedCoverage:
+              coversDispatch || !coverage ? coverage : { ...coverage, complete: false },
+            unverifiedCompanion: params.prepared.unverifiedCompanion,
+          }),
     autoReviewArgv,
   };
 }

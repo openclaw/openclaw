@@ -22,7 +22,9 @@ const ENV_SPLIT_STRING_OPTIONS = new Set(["-S", "-s", "--split-string"]);
 const ENV_STANDALONE_OPTIONS = new Set([
   "-0",
   "-i",
+  "-v",
   "--block-signal",
+  "--debug",
   "--default-signal",
   "--ignore-environment",
   "--ignore-signal",
@@ -152,18 +154,27 @@ function parseCarrierOptionToken(
 
 function resolveEnvSplitPayload(
   payload: string,
-  trailingArgv: string[],
+  argv: string[],
+  payloadIndex: number,
   depth: number,
-): { argv: string[]; assignmentKeys: string[]; uncertainCwd: boolean } | null {
-  const innerArgv = splitShellArgs(payload);
+) {
+  if (/[\\$]|[^\S \t]/u.test(payload)) {
+    return null;
+  }
+  const innerArgv = splitShellArgs(payload, { rejectComments: true });
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
-  const carriedArgv = [...innerArgv, ...trailingArgv];
+  const carriedArgv = [...innerArgv, ...argv.slice(payloadIndex + 1)];
   const innerEnvArgv = ["env", ...carriedArgv];
   const { prelude, uncertainCwd } = inspectEnvInvocation(innerEnvArgv, depth + 1);
+  const index = prelude?.literalCommandIndex;
   return {
     argv: prelude ? (prelude.splitArgv ?? innerEnvArgv.slice(prelude.commandIndex)) : carriedArgv,
+    literalCommandIndex:
+      index !== undefined && index > innerArgv.length
+        ? payloadIndex + index - innerArgv.length
+        : undefined,
     assignmentKeys: prelude?.assignmentKeys ?? [],
     uncertainCwd,
   };
@@ -172,6 +183,7 @@ function resolveEnvSplitPayload(
 type ParsedEnvInvocationPrelude = {
   assignmentKeys: string[];
   commandIndex: number;
+  literalCommandIndex?: number;
   splitArgv?: string[];
   usesModifiers: boolean;
 };
@@ -206,9 +218,14 @@ export function inspectEnvInvocation(
     if (!token) {
       return { prelude: null, uncertainCwd: true };
     }
-    if (isEnvAssignmentToken(token)) {
+    const equals = token.indexOf("=");
+    if (equals >= 0 && (!optionsAllowed || !token.startsWith("-"))) {
+      if (equals === 0) {
+        return { prelude: null, uncertainCwd: true };
+      }
+      optionsAllowed = false;
       usesModifiers = true;
-      assignmentKeys.push(token.slice(0, token.indexOf("=")));
+      assignmentKeys.push(token.slice(0, equals));
       continue;
     }
     if (optionsAllowed && (token === "-" || token === "--")) {
@@ -238,10 +255,9 @@ export function inspectEnvInvocation(
       if (splitStringOption) {
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
         const payload = splitStringOption.inlineValue ?? argv[payloadIndex];
-        const trailingIndex = payloadIndex + 1;
         const split =
           typeof payload === "string"
-            ? resolveEnvSplitPayload(payload, argv.slice(trailingIndex), depth)
+            ? resolveEnvSplitPayload(payload, argv, payloadIndex, depth)
             : null;
         if (!split) {
           return { prelude: null, uncertainCwd: true };
@@ -251,7 +267,8 @@ export function inspectEnvInvocation(
           changesLookup: true,
           prelude: {
             assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
-            commandIndex: trailingIndex,
+            commandIndex: payloadIndex + 1,
+            literalCommandIndex: split.literalCommandIndex,
             splitArgv: split.argv,
             usesModifiers,
           },
@@ -263,7 +280,7 @@ export function inspectEnvInvocation(
       continue;
     }
     return {
-      prelude: { assignmentKeys, commandIndex: index, usesModifiers },
+      prelude: { assignmentKeys, commandIndex: index, literalCommandIndex: index, usesModifiers },
       uncertainCwd,
       changesLookup: changesLookup || assignmentKeys.some(isExecutableSearchKey),
     };
@@ -292,6 +309,78 @@ export function unwrapEnvInvocation(argv: string[]): string[] | null {
 function resolveEnvCarriedArgv(argv: string[], depth = 0): string[] | null {
   const parsed = parseEnvInvocationPrelude(argv, depth);
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;
+}
+
+const SHELL_BUILTINS = new Set(
+  ": . [ alias bg break builtin cd command continue echo eval exec exit export false fc fg getopts hash jobs kill printf pwd read readonly return set shift test times trap true type ulimit umask unalias unset wait".split(
+    " ",
+  ),
+);
+
+const BASH_BUILTINS = new Set(
+  "bind caller compgen complete declare dirs disown enable help history let local logout popd pushd shopt source suspend typeset".split(
+    " ",
+  ),
+);
+const ZSH_BUILTINS = new Set(
+  "autoload bindkey bye chdir declare dirs disable disown emulate enable float functions getln history integer let limit local log logout noglob popd print pushd pushln rehash sched setopt source suspend ttyctl typeset unfunction unhash unlimit unsetopt vared whence where which zcompile zle zmodload".split(
+    " ",
+  ),
+);
+
+const KSH_BUILTINS = new Set(
+  "alarm disown enum hist let login newgrp print sleep typeset vmap vpath whence".split(" "),
+);
+const MKSH_BUILTINS = new Set(
+  "bind global integer let local print realpath rename source suspend typeset whence".split(" "),
+);
+const FISH_BUILTINS = new Set(
+  "abbr and argparse begin bind block breakpoint builtin case cd command commandline complete contains continue count disown echo else emit end eval exec exit false fg for function functions history if jobs math not or path printf pwd random read realpath return set set_color source status string switch test time true type ulimit wait while".split(
+    " ",
+  ),
+);
+
+export function isSystemRunShellBuiltin(
+  token: string,
+  shell: string,
+  mac: boolean,
+  resolvedShell?: string,
+): boolean | null {
+  const name = normalizeExecutableToken(shell);
+  if (name === "fish") {
+    return FISH_BUILTINS.has(token);
+  }
+  if (SHELL_BUILTINS.has(token)) {
+    return true;
+  }
+  if (name === "mksh") {
+    return MKSH_BUILTINS.has(token);
+  }
+  if (name === "ksh") {
+    if (KSH_BUILTINS.has(token) && !MKSH_BUILTINS.has(token) && resolvedShell !== "/bin/ksh") {
+      return null;
+    }
+    return KSH_BUILTINS.has(token);
+  }
+  if (name === "bash" && ["mapfile", "readarray", "compopt"].includes(token)) {
+    if (!mac) {
+      return true;
+    }
+    if (resolvedShell === "/bin/bash") {
+      return false;
+    }
+    if (!resolvedShell) {
+      return shell !== "/bin/bash";
+    }
+    const version = /^\/(?:opt\/homebrew|usr\/local)\/Cellar\/bash\/(\d+)\.[^/]+\/bin\/bash$/u.exec(
+      resolvedShell,
+    );
+    return version ? Number(version[1]) >= 4 : null;
+  }
+  if (name === "bash" || (mac && name === "sh")) {
+    return BASH_BUILTINS.has(token);
+  }
+  return name === "zsh" && ZSH_BUILTINS.has(token);
 }
 
 export function resolveCommandBuiltinTargetIndex(argv: string[], from: number): number | null {
@@ -326,14 +415,17 @@ export function resolveOptionCarrier(argv: string[]) {
   }
   const [standaloneOptions, optionsWithValue, nonExecutingOptions] = profile;
   let clearsEnvironment = false;
+  let login = false;
+  let argv0: string | undefined;
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--" || !token.startsWith("-")) {
       const commandArgv = argv.slice(token === "--" ? index + 1 : index);
       if (executable !== "sudo") {
-        return executable === "exec" || commandArgv.length > 0
-          ? { argv: commandArgv, clearsEnvironment }
-          : null;
+        if (executable === "exec") {
+          return { argv: commandArgv, clearsEnvironment, login, argv0 };
+        }
+        return commandArgv.length > 0 ? { argv: commandArgv, clearsEnvironment } : null;
       }
       let assignmentIndex = 0;
       while (
@@ -355,7 +447,15 @@ export function resolveOptionCarrier(argv: string[]) {
     if (!option) {
       return null;
     }
-    clearsEnvironment ||= executable === "exec" && option.some((entry) => entry.name === "-c");
+    if (executable === "exec") {
+      for (const entry of option) {
+        clearsEnvironment ||= entry.name === "-c";
+        login ||= entry.name === "-l";
+        if (entry.name === "-a") {
+          argv0 = entry.inlineValue ?? argv[index + 1];
+        }
+      }
+    }
     if (option.some((entry) => optionsWithValue.has(entry.name) && !entry.hasInlineValue)) {
       index += 1;
     }

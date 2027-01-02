@@ -73,21 +73,30 @@ export function hasNodeCommandAllowAlwaysMarker(params: {
   );
 }
 
-export function hasExactCommandDurableExecApproval(params: {
+type ExactCommandApprovalParams = {
   allowlist?: readonly ExecAllowlistEntry[];
   commandText?: string | null;
-}): boolean {
+};
+
+export function findExactCommandDurableExecApproval(
+  params: ExactCommandApprovalParams & { commandMarkerOnly?: boolean },
+): ExecAllowlistEntry | undefined {
   const normalizedCommand = params.commandText?.trim();
   if (!normalizedCommand) {
-    return false;
+    return undefined;
   }
   const commandPattern = buildDurableCommandApprovalPattern(normalizedCommand);
-  return (params.allowlist ?? []).some(
+  return params.allowlist?.find(
     (entry) =>
       entry.source === "allow-always" &&
+      (!params.commandMarkerOnly || entry.pattern.startsWith("=command:")) &&
       (entry.pattern === commandPattern ||
         (typeof entry.commandText === "string" && entry.commandText.trim() === normalizedCommand)),
   );
+}
+
+export function hasExactCommandDurableExecApproval(params: ExactCommandApprovalParams): boolean {
+  return findExactCommandDurableExecApproval(params) !== undefined;
 }
 
 type DurableExecApprovalRequirement = "exact-command" | "segment-allowlist";

@@ -4868,7 +4868,6 @@
 ["src/node-host/auto-update.test.ts","./launcher-client.js","9ebe213a1c2097ed7bf1f6f1d6dc0816522b940a2a83f69b5ba9f2c61f258bd6",1]
 ["src/node-host/config.test.ts","../logger.js","26ee4edba21db681db096db15cba3d07151c5f2a03945b9008e26437eedeef3e",1]
 ["src/node-host/gateway-platform-identity.test.ts","../infra/machine-model.js","76da91fd54b960df6643d3d6256921b36081b004e079f8df4745611ec36ced6c",1]
-["src/node-host/invoke-system-run.test.ts","../infra/exec-host.js","63d54d9b45f68b0ae40f8d7129f08b40a5d8fe52a2dd268c63881e39b9d72bdb",1]
 ["src/node-host/mac-worker-entry.lifecycle.test.ts","../cli/command-execution-startup.js","a2c8d9e5a15f899c2c699cfb8a05feacab2e8ea19a343aec6f0ad921bfd8c227",1]
 ["src/node-host/mac-worker-entry.lifecycle.test.ts","../cli/dotenv.js","a793587f48380d4c03806460f78ddf162c3ec44652cc7af529833e1be16bdad1",1]
 ["src/node-host/mac-worker-entry.lifecycle.test.ts","../cli/json-output-mode.js","1b58f8ebf132d1687bd82f67271b9d5da4fba2d8cca336e55892ae23a79907ee",1]

@@ -1,16 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GatewayProtocolRequestError,
+  retainGatewayResponsePayload,
+} from "../../packages/gateway-client/src/protocol-request.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import {
   createGatewayTimeoutTransportError,
   createGatewayUnreachableTransportError,
 } from "../gateway/transport-error.js";
 import {
+  formatNodeInvokeFailureFollowup,
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
 } from "./bash-tools.exec-host-node-failure.js";
 import {
   analyzeNodeApprovalRequirement,
   dispatchNodeSystemRun,
+  prepareNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
 import type { NodeListNode } from "./tools/nodes-utils.js";
@@ -47,11 +53,11 @@ function gatewayNodeInvokeError(params: {
   });
 }
 
-async function invokeFailure(error: unknown) {
+async function invokeFailure(error: unknown, approvalSource?: string) {
   callGatewayToolMock.mockRejectedValueOnce(error);
   const result = await invokeNodeSystemRun({
     invokeWaitMs: 1_000,
-    invoke: { nodeId: "node-1", command: "system.run" },
+    invoke: { nodeId: "node-1", command: "system.run", params: { approvalSource } },
   });
   if (result.ok) {
     throw new Error("expected node invoke failure");
@@ -60,6 +66,48 @@ async function invokeFailure(error: unknown) {
 }
 
 describe("invokeNodeSystemRun failure classification", () => {
+  function refusal(details: Record<string, unknown>, message = "approval source invalid") {
+    const error = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message, details });
+    retainGatewayResponsePayload(error, undefined);
+    return error;
+  }
+
+  it.each([
+    ["NODE_ALLOWLIST_REQUIRED", "Update the node"],
+    ["INVALID_APPROVAL_SOURCE", "Update the Gateway"],
+  ])("explains %s before dispatch for inline and deferred commands", async (code, recovery) => {
+    const failure = await invokeFailure(refusal({ code }), "ask-fallback-allowlist");
+    expect(failure).toMatchObject({
+      reason: "policy-denied",
+      nodeCommandDispatched: false,
+      retrySafe: false,
+    });
+    const params = { failure, nodeId: "node-1", command: "tool --version" };
+    const inline = formatNodeInvokeFailureToolResult({ ...params, startedAt: 0, cwd: undefined });
+    const deferred = formatNodeInvokeFailureFollowup({ ...params, approvalId: "approval-1" });
+    for (const expected of ["denied before execution on node-1", recovery]) {
+      expect(inline.content).toMatchObject([
+        { type: "text", text: expect.stringContaining(expected) },
+      ]);
+      expect(deferred).toContain(expected);
+    }
+  });
+
+  it("keeps other approval and ambiguous dispatch failures uncertain", async () => {
+    const code = "INVALID_APPROVAL_SOURCE";
+    const restricted = "ask-fallback-allowlist";
+    for (const error of [
+      refusal({ code, runId: "approval-1" }, "approval record source invalid"),
+      refusal({ code }, "other approval error"),
+      refusal({ code, nodeCommandDispatched: true }),
+      refusal({ code, nodeError: { code: "INVALID_REQUEST" } }),
+      new GatewayProtocolRequestError({ code: "INVALID_REQUEST", details: { code } }),
+    ]) {
+      expect((await invokeFailure(error, restricted)).reason).toBe("outcome-unknown");
+    }
+    expect((await invokeFailure(refusal({ code }), "ask-fallback")).reason).toBe("outcome-unknown");
+  });
+
   it("returns a permission card without labeling rejected execution as an unknown outcome", async () => {
     const permissionMissing = {
       nodeId: "mac-node",
@@ -416,6 +464,119 @@ describe("direct node run", () => {
       payload: { success: true, stdout: "ok", stderr: "", exitCode: 0 },
     });
   });
+
+  it.each([
+    ["linux", "/srv/reports/", "/srv/reports", true],
+    ["linux", "/var/run/lock", "/run/lock", true],
+    ["linux", "/var/run/lock/reports/", "/run/lock/reports", true],
+    ["linux", "/var/run/lock/reports", "/run/lock/reports-old", false],
+    ["linux", "/var/run/../run/lock", "/run/lock", true],
+    ["linux", "/var/runtime/reports", "/runtime/reports", false],
+    ["darwin", "/var/run/lock", "/run/lock", false],
+    ["linux", "./reports/", "/srv/reports", true],
+    ["linux", "reports/../reports", "/srv/reports", true],
+    ["linux", "reports/../../reports", "/srv/reports", false],
+    ["linux", "reports/../daily", "/srv/reports", false],
+    ["linux", "reports", "/srv/other-reports", false],
+    ["linux", "reports", "reports", false],
+    ["linux", "reports", "/srv/../reports", false],
+    ["linux", "reports", "C:\\reports", false],
+    ["darwin", "q:reports", "/srv/q:reports", true],
+    ["darwin", "q:reports", "/srv/reports", false],
+    ["win32", "reports/daily", "C:\\work\\reports\\daily", true],
+    ["win32", "reports\\old/../daily", "C:\\work\\reports\\daily", true],
+    ["win32", "..\\reports", "C:\\work\\reports", false],
+    ["win32", "C:reports\\daily", "C:\\work\\reports\\daily", true],
+    ["win32", "c:reports/old/../daily", "C:\\work\\reports\\daily", true],
+    ["win32", "C:reports", "D:\\reports", false],
+    ["win32", "C:reports", "C:reports", false],
+    ["win32", "C:reports\\daily", "C:\\work\\other\\daily", false],
+    ["win32", "C:..\\reports", "C:\\work\\reports", false],
+    ["win32", "\\reports\\daily", "C:\\reports\\daily", true],
+    ["win32", "/reports/./daily", "D:\\reports\\daily", true],
+    ["win32", "\\reports\\daily", "C:\\work\\reports\\daily", false],
+    ["win32", "\\reports\\daily", "\\reports\\daily", false],
+    ["win32", "/reports/daily", "\\\\files\\reports\\daily", false],
+    ["win32", "/old/../reports", "C:\\reports", true],
+    ["win32", "/old/../reports", "C:\\old\\reports", false],
+    ["linux", "node://node-1/skills/demo", "/srv/skills/demo", true],
+    ["linux", "node://node-2/skills/demo", "/srv/skills/demo", false],
+    ["linux", "node://node-1/skills/../demo", "/srv/skills/demo", false],
+    ["linux", "node://node-1/skills/demo", "relative", false],
+    ["linux", "node://node-1/skills/demo", "/srv/link/../demo", false],
+    ["darwin", "/srv/./reports//", "/srv/reports", true],
+    ["darwin", "/tmp/reports", "/private/tmp/reports", true],
+    ["darwin", "/var/tmp/team/", "/private/var/tmp/team", true],
+    ["macos", "/etc/ssh", "/private/etc/ssh", true],
+    ["darwin", "/var/tmp/team", "/private/var/tmp/team2", false],
+    ["darwin", "/var/tmp/old/../team", "/private/var/tmp/team", true],
+    ["darwin", "/tmp/../reports", "/private/reports", false],
+    ["darwin", "/tmp-backup/team", "/private/tmp-backup/team", false],
+    ["linux", "/tmp/reports", "/private/tmp/reports", false],
+    ["win32", "C:/reports/./", "C:\\reports", true],
+    ["win32", "\\\\files\\reports\\team\\", "\\\\files\\reports\\team", true],
+    ["win32", "//files/reports/./team/", "\\\\files\\reports\\team", true],
+    ["win32", "//files/reports", "\\\\files\\reports\\", true],
+    ["win32", "//files/reports/team/", "\\\\other\\reports\\team", false],
+    ["win32", "//files/reports/team/", "\\\\files\\other\\team", false],
+    ["win32", "//files/reports/team/", "\\\\files\\reports\\other", false],
+    ["win32", "//files/reports/link/../team", "\\\\files\\reports\\team", true],
+    ["win32", "//files/reports/link/../team", "\\\\files\\other\\team", false],
+    ["win32", "//files/../team", "\\\\files\\..\\team", false],
+    ["win32", "//?/C:/team/", "\\\\?\\C:\\team", false],
+    ["win32", "//./pipe/team/", "\\\\.\\pipe\\team", false],
+    ["win32", "//files/./team/", "\\\\files\\.\\team", false],
+    ["win32", "//files/", "\\files", false],
+    ["linux", "/srv/link/../reports", "/srv/reports", true],
+    ["linux", "/srv/team/absent/../reports/./daily", "/srv/other/reports/daily", false],
+    ["linux", "/srv/link/../reports", "/srv/link/../reports", false],
+    ["linux", "/srv/bad\0name/../reports", "/srv/reports", false],
+    ["linux", "/srv\\reports/", "/srv/reports", false],
+    ["linux", "C:/reports/", "C:\\reports", false],
+    ["win32", "C:/reports/", "D:\\reports", false],
+    ["win32", "C:\\link\\..\\reports", "C:\\reports", true],
+    ["win32", "C:\\link\\..\\reports", "D:\\reports", false],
+    ["win32", "/reports/", "/reports", false],
+    ["linux", "//host/reports/", "/host/reports", true],
+    ["linux", "//srv//reports/./dept", "/srv/reports/dept", true],
+    ["linux", "///srv/reports/dept", "/srv/reports/dept", true, "off"],
+    ["linux", "//srv/reports/dept", "/other/srv/reports/dept", false],
+    ["linux", "//srv/reports/dept", "/srv/reports/dept-old", false],
+    ["darwin", "//host/reports/", "/host/reports", false],
+    ["unknown", "//host/reports/", "/host/reports", false],
+    ["linux", "/srv/jobs/../reports", "/srv/reports", true, "off"],
+    ["linux", "/srv/jobs/../reports", "/other/reports", false, "off"],
+    ["linux", "/srv/jobs/../reports", "/srv/jobs/../reports", false, "off"],
+    ["linux", "/var/run/./lock", "/run/lock", true, "off"],
+    ["linux", "/var/run/../run/lock", "/run/lock", true, "off"],
+    ["linux", "/var/run/../run/lock", "/run/other/lock", false, "off"],
+    ["darwin", "/var/tmp/old/../team", "/private/var/tmp/team", true, "off"],
+    ["darwin", "/var/tmp/old/../team", "/private/var/other/team", false, "off"],
+    ["win32", "C:/jobs/../reports", "C:\\reports", true, "off"],
+    ["win32", "//files/data/old/../team", "\\\\files\\data\\team", true, "off"],
+    ["win32", "/jobs/../reports", "C:\\reports", false, "off"],
+    ["win32", "C:jobs/../reports", "C:\\reports", false, "off"],
+  ] as const)(
+    "checks a restrictive legacy %s workdir %s against %s",
+    async (platform, workdir, cwd, accepted, ask?: "off") => {
+      const { request, target } = createDirectNodeRun();
+      callGatewayToolMock.mockResolvedValueOnce({
+        payload: {
+          plan: { argv: target.argv, commandText: request.command, cwd },
+          execPolicy: ask ? { security: "allowlist", ask } : { security: "full", ask: "always" },
+        },
+      });
+      const result = prepareNodeSystemRun({
+        request: { ...request, workdir },
+        target: { ...target, platform },
+      });
+      if (accepted) {
+        await expect(result).resolves.toMatchObject({ cwd, plan: { cwd } });
+      } else {
+        await expect(result).rejects.toThrow("invalid system.run.prepare response");
+      }
+    },
+  );
 
   it.each(["timeout", "malformed response"])("keeps %s outcomes ambiguous", async (kind) => {
     if (kind === "timeout") {

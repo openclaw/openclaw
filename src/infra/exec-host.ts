@@ -6,7 +6,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
-import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
+import type { ExecApprovalPolicySnapshot, SystemRunApprovalFileOperand } from "./exec-approvals.js";
 import { CWD_ARG_V2 } from "./exec-command-resolution.js";
 import { EXEC_HOST_INVOKE_GRACE_MS, EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
@@ -15,7 +15,15 @@ const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
 
 export type ExecHostRequest = {
   command: string[];
+  requireNodeAllowlist?: boolean;
   requestedExecutables?: Record<number, string>;
+  reviewedFiles?: {
+    executables: SystemRunApprovalFileOperand[];
+    script?: SystemRunApprovalFileOperand;
+    device: string;
+    inode: string;
+  };
+  lookupName?: string;
   rawCommand?: string | null;
   cwd?: string | null;
   env?: Record<string, string> | null;
@@ -82,12 +90,21 @@ function reservedExecTimeMs(timeoutMs: number, run: ExecHostTiming): number {
     : runMs;
 }
 
-export async function supportsExecHostApprovalFormat(
+type ExecHostApprovalFormats = {
+  cwdArgvV2: boolean;
+  reviewedFiles: boolean;
+  callerAllowlist: boolean;
+  lookupName: boolean;
+  timedOut?: boolean;
+  unanswered?: boolean;
+};
+
+export async function readExecHostApprovalFormats(
   { socketPath, token }: { socketPath: string; token: string },
   signal?: AbortSignal,
   deadline?: ExecHostDeadline,
   run?: ExecHostTiming,
-): Promise<boolean> {
+): Promise<ExecHostApprovalFormats | null> {
   const remainingMs = Math.floor((deadline?.at ?? Infinity) - performance.now());
   const reservedMs = deadline && run ? reservedExecTimeMs(deadline.timeoutMs, run) : 0;
   const timeoutMs = Math.min(
@@ -95,22 +112,39 @@ export async function supportsExecHostApprovalFormat(
     Math.floor(remainingMs / 2),
     remainingMs - reservedMs,
   );
-  if (!socketPath || !token || timeoutMs <= 0) {
-    return false;
+  if (!socketPath || !token) {
+    return null;
   }
+  const unconfirmed = {
+    cwdArgvV2: false,
+    reviewedFiles: false,
+    callerAllowlist: false,
+    lookupName: false,
+  };
+  const timedOut = { ...unconfirmed, timedOut: true };
+  if (timeoutMs <= 0) {
+    return timedOut;
+  }
+  const unanswered = { ...unconfirmed, unanswered: true };
   const query = signedExecHostMessage("exec-approval-format", token, JSON.stringify(CWD_ARG_V2));
-  const supported = await requestJsonlSocket({
+  const supported = await requestJsonlSocket<ExecHostApprovalFormats>({
     socketPath,
     requestLine: JSON.stringify(query),
     timeoutMs,
     signal,
+    onTimeout: () => timedOut,
+    onResponseLost: () => unanswered,
     accept: (value) =>
-      isRecord(value) &&
-      value.type === "exec-approval-format-res" &&
-      value.id === query.id &&
-      value.ok === true,
+      isRecord(value) && value.type === "exec-approval-format-res" && value.id === query.id
+        ? {
+            cwdArgvV2: value.ok === true,
+            reviewedFiles: value.reviewedFiles === true,
+            callerAllowlist: value.callerAllowlist === true,
+            lookupName: value.lookupName === true,
+          }
+        : unanswered,
   });
-  return supported === true && (!deadline || performance.now() < deadline.at - reservedMs);
+  return !deadline || performance.now() < deadline.at - reservedMs ? supported : timedOut;
 }
 
 export async function requestExecHostViaSocket(params: {
@@ -130,7 +164,12 @@ export async function requestExecHostViaSocket(params: {
       ? 0
       : addTimerTimeoutGraceMs(request.timeoutMs, EXEC_HOST_RESPONSE_GRACE_MS)) ??
     EXEC_HOST_RESPONSE_GRACE_MS;
-  const payload = JSON.stringify(signedExecHostMessage("exec", token, JSON.stringify(request)));
+  const dispatch = request.requireNodeAllowlist
+    ? { allowlist: request }
+    : request.reviewedFiles
+      ? { reviewed: request }
+      : request;
+  const payload = JSON.stringify(signedExecHostMessage("exec", token, JSON.stringify(dispatch)));
   const payloadBytes = Buffer.byteLength(payload);
   if (payloadBytes > EXEC_HOST_MAX_REQUEST_BYTES) {
     return {
@@ -157,6 +196,23 @@ export async function requestExecHostViaSocket(params: {
         return { ok: true, payload: msg.payload as ExecHostRunResult };
       }
       if (msg.ok === false && msg.error) {
+        if (
+          (request.requireNodeAllowlist || request.reviewedFiles) &&
+          isRecord(msg.error) &&
+          msg.error.code === "INVALID_REQUEST" &&
+          msg.error.reason === "json"
+        ) {
+          return {
+            ok: false,
+            error: {
+              code: msg.error.code,
+              reason: msg.error.reason,
+              message: request.requireNodeAllowlist
+                ? "The companion could not enforce the caller's allowlist. Update the macOS app and prepare the command again."
+                : "The companion could not read the reviewed program identities. Update the macOS app and prepare the command again.",
+            },
+          };
+        }
         return { ok: false, error: msg.error as ExecHostError };
       }
       return undefined;

@@ -220,8 +220,10 @@ enum ExecApprovalEvaluator {
         displayCommand: String? = nil,
         cwd: String?,
         envOverrides: [String: String]?,
+        lookupName: String? = nil,
         agentId: String?,
         approvedRequest: Bool = false,
+        requireNodeAllowlist: Bool = false,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
     {
         let searchPaths = await self.searchPaths.value
@@ -229,7 +231,9 @@ enum ExecApprovalEvaluator {
         let trimmedAgent = agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedAgentId = (trimmedAgent?.isEmpty == false) ? trimmedAgent : nil
         let approvals = await ExecApprovalsStore.resolve(agentId: normalizedAgentId)
-        let security = approvals.agent.security
+        let security = requireNodeAllowlist
+            ? ExecSecurity.narrower(approvals.agent.security, .allowlist)
+            : approvals.agent.security
         let ask = approvals.agent.ask
         let shellWrapper = ExecShellWrapperParser.extract(command: command, rawCommand: rawCommand).isWrapper
         let env = HostEnvSanitizer.sanitize(
@@ -257,9 +261,12 @@ enum ExecApprovalEvaluator {
             env: env,
             rawCommand: allowlistRawCommand,
             selection: (allowlistResolutions, boundCommand))
-        let allowlistMatches = ExecAllowlistMatcher.matchAll(
+        let (allowlistMatches, lookup) = self.matchAllowlist(
             entries: approvals.allowlist,
-            resolutions: allowlistResolutions)
+            resolutions: allowlistResolutions,
+            boundCommand: boundCommand,
+            lookupName: lookupName,
+            env: env)
         // Reusable trust must be executable as the same canonical path we
         // matched. Unbindable shell plans are misses so on-miss can still ask.
         let allowlistAuthorizationSatisfied =
@@ -282,7 +289,7 @@ enum ExecApprovalEvaluator {
             askFallback: approvals.agent.askFallback,
             env: env,
             resolution: allowlistResolutions.first,
-            allowlistResolutions: allowlistResolutions,
+            allowlistResolutions: lookup.map { [$0] } ?? allowlistResolutions,
             boundCommand: boundCommand,
             allowAlwaysPatterns: allowAlwaysPatterns,
             allowlistMatches: allowlistMatches,
@@ -291,6 +298,31 @@ enum ExecApprovalEvaluator {
             skillTrust: skillTrust,
             policySnapshot: ExecApprovalPolicySnapshot(resolved: approvals),
             unavailableReason: approvals.unavailableReason)
+    }
+
+    static func matchAllowlist(
+        entries: [ExecAllowlistEntry],
+        resolutions: [ExecCommandResolution],
+        boundCommand: [String]?,
+        lookupName: String?,
+        env: [String: String]) -> (matches: [ExecAllowlistEntry], lookup: ExecCommandResolution?)
+    {
+        let matches = ExecAllowlistMatcher.matchAll(entries: entries, resolutions: resolutions)
+        guard matches.isEmpty, let lookupName, let boundCommand,
+              resolutions.count == 1, let pinned = resolutions.first,
+              pinned.rawExecutable.hasPrefix("/"), pinned.executableName == lookupName,
+              !ExecApprovalHelpers.patternHasPathSelector(lookupName),
+              let lookup = ExecCommandResolution.resolve(
+                  command: [lookupName] + boundCommand.dropFirst(), cwd: pinned.cwd, env: env),
+              lookup.rawExecutable == lookupName,
+              lookup.resolvedPath == pinned.rawExecutable,
+              ExecCommandResolution.bindForAllowlistExecution(
+                  command: lookup.argv ?? [], rawCommand: nil, resolutions: [lookup]) == boundCommand
+        else { return (matches, nil) }
+        guard let entry = ExecAllowlistMatcher.match(entries: entries, resolution: lookup),
+              entry.source != "allow-always"
+        else { return ([], lookup) }
+        return ([entry], lookup)
     }
 
     static func isSkillAutoAllowed(

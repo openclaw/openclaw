@@ -7,9 +7,13 @@ import {
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
-import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import { isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
-import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
+import {
+  MAX_DISPATCH_INSPECTION_DEPTH,
+  MAX_DISPATCH_WRAPPER_DEPTH,
+  inspectDispatchInvocation,
+} from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
@@ -17,7 +21,6 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   POSIX_SHELL_WRAPPERS,
   normalizeExecutableToken,
-  unwrapKnownDispatchWrapperInvocation,
   unwrapKnownShellMultiplexerInvocation,
 } from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
@@ -35,6 +38,7 @@ import {
   resolvePowerShellInvocation,
   trimShellBoundaryWhitespace,
 } from "./shell-inline-command.js";
+import { extractShellWrapperInlineCommand } from "./shell-wrapper-resolution.js";
 import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
@@ -64,12 +68,13 @@ import {
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
+const PHP_EXECUTABLE = /^php(?:\d+(?:\.\d+)?)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^(?:node|nodejs)$/,
   /^perl$/,
-  /^php$/,
+  PHP_EXECUTABLE,
   PYTHON_EXECUTABLE,
   /^ruby$/,
 ] as const;
@@ -91,35 +96,53 @@ function readTrimmedArgToken(argv: readonly string[], index: number): string {
   return normalizeNullableString(argv[index]) ?? "";
 }
 
-export function unwrapArgvForMutableOperand(argv: string[]): {
-  argv: string[];
-  baseIndex: number;
-  opaqueMultiplexerSeen: boolean;
-  uncertainCwd: boolean;
-  unboundLauncher: boolean;
-  powerShell: ReturnType<typeof resolvePowerShellInvocation>;
-  launchers: string[];
-} {
+export function unwrapArgvForMutableOperand(argv: string[]) {
   let current = argv;
   let baseIndex = 0;
   let opaqueMultiplexerSeen = false;
   let uncertainCwd = false;
   let unboundLauncher = false;
   let unboundPosix = false;
-  let unboundPowerShell = false;
+  let packageManagerExec = false;
+  let unboundLookup = false;
   let changedLookup = false;
   let ambiguousUtility = false;
   const launchers: string[] = [];
+  const dispatches: { wrapper: string; index: number; childIndex?: number; file?: string }[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
-    if (normalizeExecutableToken(current[0] ?? "") === "env") {
-      const invocation = inspectEnvInvocation(current);
-      uncertainCwd ||= invocation.uncertainCwd;
-      const { prelude } = invocation;
-      if (!prelude) {
+    const dispatch = inspectDispatchInvocation(current, depth);
+    let childIndex: number | undefined;
+    if (dispatch) {
+      if (dispatch.command) {
+        const offset = dispatch.env
+          ? dispatch.env.prelude?.literalCommandIndex
+          : current.length - dispatch.command.length;
+        if (offset === undefined) {
+          ambiguousUtility = true;
+          break;
+        }
+        childIndex = baseIndex + offset;
+      }
+      dispatches.push({
+        wrapper: dispatch.wrapper,
+        index: baseIndex,
+        childIndex,
+        file: dispatch.file,
+      });
+      if (dispatch.ambiguousUtility && !dispatch.env) {
+        ambiguousUtility = true;
         break;
       }
-      next = prelude.splitArgv ?? current.slice(prelude.commandIndex);
+    }
+    if (dispatch?.env) {
+      const invocation = dispatch.env;
+      uncertainCwd ||= invocation.uncertainCwd;
+      const { prelude } = invocation;
+      if (!prelude || !dispatch.command) {
+        break;
+      }
+      next = dispatch.command;
       if (prelude.usesModifiers) {
         unboundLauncher ||= prelude.splitArgv !== undefined;
         const modifiers = current.slice(current[1] === "--" ? 2 : 1, prelude.commandIndex);
@@ -128,43 +151,58 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
           (!isPosixScriptShell(next[0] ?? "") && !resolveExecWrapperTrustPlan(next).dispatchChain);
         changedLookup ||= Boolean(invocation.changesLookup);
       }
+    } else if (dispatch?.command) {
+      next = dispatch.command;
     } else {
-      const dispatch = unwrapKnownDispatchWrapperInvocation(current);
-      if (dispatch.kind === "blocked" && dispatch.ambiguousUtility) {
-        ambiguousUtility = true;
-        break;
-      }
-      const wrapper =
-        dispatch.kind === "unwrapped" ? dispatch : unwrapKnownShellMultiplexerInvocation(current);
+      const wrapper = unwrapKnownShellMultiplexerInvocation(current);
       if (wrapper.kind === "unwrapped") {
         opaqueMultiplexerSeen ||= OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(wrapper.wrapper);
         next = wrapper.argv;
       } else {
         next = unwrapKnownPackageManagerExecInvocation(current);
-        unboundPowerShell ||= next !== null;
+        packageManagerExec ||= next !== null;
       }
     }
     if (!next) {
       break;
     }
+    if (depth >= MAX_DISPATCH_INSPECTION_DEPTH) {
+      ambiguousUtility = true;
+      break;
+    }
     launchers.push(current[0] ?? "");
     unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
-    unboundPowerShell ||= changedLookup && !path.isAbsolute(next[0] ?? "");
-    baseIndex += current.length - next.length;
+    unboundLookup ||= changedLookup && !(next[0] ?? "").includes(path.sep);
+    baseIndex = childIndex ?? baseIndex + current.length - next.length;
     current = next;
   }
   const powerShell = resolvePowerShellInvocation(current);
+  const fileWrapper = dispatches.some(
+    ({ wrapper }) => wrapper === "flock" || wrapper === "time" || wrapper === "timeout",
+  );
+  const inspectedPayload =
+    fileWrapper &&
+    isPosixScriptShell(current[0] ?? "") &&
+    current.every((arg, offset) => argv[baseIndex + offset] === arg)
+      ? extractShellWrapperInlineCommand(current)
+      : null;
   return {
     argv: current,
     baseIndex,
+    packageManagerExec,
     opaqueMultiplexerSeen,
     uncertainCwd,
+    unboundLookup,
     unboundLauncher:
       ambiguousUtility ||
+      (fileWrapper && unboundLookup) ||
       ((unboundLauncher || unboundPosix) && isPosixScriptShell(current[0] ?? "")) ||
-      ((unboundLauncher || unboundPowerShell) && powerShell?.kind === "file"),
+      ((unboundLauncher || packageManagerExec || unboundLookup) && powerShell?.kind === "file"),
     powerShell,
     launchers,
+    dispatches,
+    fileWrapper,
+    inspectedPayload,
   };
 }
 
@@ -289,6 +327,36 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
     }
   }
   return hits.length === 1 ? expectDefined(hits[0], "hits entry at 0") : null;
+}
+
+function resolvePhpFileOption(argv: string[]): ReturnType<typeof resolveProgramFile> {
+  let selected: { index: number; file: string } | null = null;
+  let ambiguous = false;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (!token.startsWith("-") || token === "--" || token === "-") {
+      break;
+    }
+    const flag = /^(?:--file(?==|$)|-[nqCHlsw]*f)/u.exec(token)?.[0];
+    if (!flag) {
+      ambiguous ||= !/^(?:-[nqCHlsw]+|--no-php-ini|--hide-args|--syntax-check|--strip)$/u.test(
+        token,
+      );
+      continue;
+    }
+    if (selected || ambiguous) {
+      return "ambiguous";
+    }
+    if (token === flag) {
+      index++;
+    }
+    const file = token === flag ? argv[index] : token.slice(flag.length).replace(/^=/u, "");
+    if (!file || file === "-") {
+      return "ambiguous";
+    }
+    selected = { index, file };
+  }
+  return selected;
 }
 
 async function resolveBunScriptOperandIndex(params: {
@@ -712,14 +780,17 @@ export const PROGRAM_SEARCH_DENIED = {
     "SYSTEM_RUN_DENIED: approval cannot verify AWKPATH. Use an explicit path such as -f ./rules.awk.",
 } as const;
 
-export async function resolveSystemRunMutableFileOperandTarget(params: {
-  argv: string[];
-  env?: NodeJS.ProcessEnv;
-  cwd: string | undefined;
-  shellCommand: string | null;
-  parsedPayload?: boolean;
-  expansions?: ReadonlySet<number>;
-}): Promise<
+export async function resolveSystemRunMutableFileOperandTarget(
+  params: {
+    argv: string[];
+    env?: NodeJS.ProcessEnv;
+    cwd: string | undefined;
+    shellCommand: string | null;
+    parsedPayload?: boolean;
+    expansions?: ReadonlySet<number>;
+  },
+  unwrapped = unwrapArgvForMutableOperand(params.argv),
+): Promise<
   | {
       ok: true;
       argvIndex: number | null;
@@ -730,7 +801,6 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     }
   | SystemRunBindingFailure
 > {
-  const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
     return {
       ok: false,
@@ -738,7 +808,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.",
     };
   }
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  const name = normalizeExecutableToken(unwrapped.argv[0] ?? "");
+  const executable = PHP_EXECUTABLE.test(name) ? "php" : name;
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
     return {
       ok: false,
@@ -817,15 +888,18 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
           },
         )
       : null;
-  const program = resolveProgramFile(unwrapped.argv, executable, {
-    resolvedExecutable:
-      mawk && !mawk.policyBlocked
-        ? path.basename(mawk.execution.resolvedRealPath ?? "")
-        : undefined,
-    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-    sourceArgv: params.argv,
-    env: params.env,
-  });
+  const program =
+    executable === "php"
+      ? resolvePhpFileOption(unwrapped.argv)
+      : resolveProgramFile(unwrapped.argv, executable, {
+          resolvedExecutable:
+            mawk && !mawk.policyBlocked
+              ? path.basename(mawk.execution.resolvedRealPath ?? "")
+              : undefined,
+          expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+          sourceArgv: params.argv,
+          env: params.env,
+        });
   if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;

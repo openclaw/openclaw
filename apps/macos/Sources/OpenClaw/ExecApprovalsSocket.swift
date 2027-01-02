@@ -79,9 +79,63 @@ struct ExecHostSocketRequest: Codable {
     var requestJson: String
 }
 
+struct ExecReviewedExecutable: Codable, Sendable {
+    let argvIndex: Int
+    let path: String
+    let sha256: String
+
+    func matches(_ snapshot: ExecApprovalExecutableSnapshot) -> Bool {
+        guard let digest = snapshot.reviewDigest else { return false }
+        return self.path.utf8.elementsEqual(snapshot.path.utf8) &&
+            self.sha256 == digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct ExecReviewedFiles: Codable, Sendable {
+    let executables: [ExecReviewedExecutable]
+    let script: ExecReviewedExecutable?
+    let device: String
+    let inode: String
+
+    func matches(_ cwd: ExecApprovalCwdSnapshot) -> Bool {
+        self.device == String(cwd.device) && self.inode == String(cwd.inode)
+    }
+}
+
+struct ExecHostDispatch: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case command, reviewed, allowlist
+    }
+
+    let request: ExecHostRequest
+
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        guard keys.allKeys.count == 1, let form = keys.allKeys.first else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .reviewed, in: keys, debugDescription: "Invalid reviewed execution")
+        }
+        self.request = try form == .command
+            ? ExecHostRequest(from: decoder)
+            : keys.decode(ExecHostRequest.self, forKey: form)
+        let expected: CodingKeys = if self.request.requireNodeAllowlist == true {
+            .allowlist
+        } else {
+            self.request.reviewedFiles == nil ? .command : .reviewed
+        }
+        guard form == expected else {
+            throw DecodingError.dataCorruptedError(
+                forKey: form, in: keys, debugDescription: "Execution restrictions do not match request")
+        }
+    }
+}
+
 struct ExecHostRequest: Codable {
     var command: [String]
     var requestedExecutables: [Int: String]?
+    var reviewedFiles: ExecReviewedFiles?
+    var requireNodeAllowlist: Bool?
+    var lookupName: String?
     var rawCommand: String?
     var cwd: String?
     var env: [String: String]?
@@ -135,6 +189,9 @@ struct ExecHostResponse: Codable {
     var ok: Bool
     var payload: ExecHostRunResult?
     var error: ExecHostError?
+    var reviewedFiles: Bool?
+    var callerAllowlist: Bool?
+    var lookupName: Bool?
 }
 
 func configureSocketTimeouts(_ fd: Int32, timeoutMs: Int) throws {

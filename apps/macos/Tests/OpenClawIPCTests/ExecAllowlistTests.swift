@@ -139,6 +139,375 @@ struct ExecAllowlistTests {
         #expect(match?.pattern == entry.pattern)
     }
 
+    @Test func `pinned lookup requires the same invocation`() throws {
+        let path = "/bin/date"
+        let command = ["/bin/sh", "-c", "/bin/date -u"]
+        let rule = ExecAllowlistEntry(pattern: "date", argPattern: "^-u$")
+        let env = ["PATH": "/bin"]
+        let resolutions = ExecCommandResolution.resolveForAllowlist(
+            command: command, rawCommand: nil, cwd: "/", env: env)
+        let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: resolutions))
+        #expect(bound == [path, "-u"])
+        func evaluate(_ name: String?, search: String = "/bin", entries: [ExecAllowlistEntry] = [rule])
+            -> (matches: [ExecAllowlistEntry], lookup: ExecCommandResolution?)
+        {
+            ExecApprovalEvaluator.matchAllowlist(
+                entries: entries,
+                resolutions: resolutions,
+                boundCommand: bound,
+                lookupName: name,
+                env: ["PATH": search])
+        }
+        func matches(_ name: String?, search: String = "/bin", entries: [ExecAllowlistEntry] = [rule]) -> Bool {
+            !evaluate(name, search: search, entries: entries).matches.isEmpty
+        }
+        #expect(matches("date"))
+        #expect(!matches(nil))
+        #expect(!matches("./date"))
+        #expect(!matches(path))
+        #expect(!matches("other"))
+        #expect(!matches("date", search: "/usr/sbin"))
+        #expect(!matches("date", entries: []))
+        #expect(!matches("date", entries: [ExecAllowlistEntry(pattern: "date", argPattern: "^-R$")]))
+        let trust: [String: Set<String>] = ["date": [path]]
+        let lookup = try #require(evaluate("date", entries: []).lookup)
+        #expect(ExecApprovalEvaluator.isSkillAutoAllowed([lookup], trustedBinsByName: trust))
+        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed([lookup], trustedBinsByName: [:]))
+        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed([lookup], trustedBinsByName: ["date": ["/other/date"]]))
+        #expect(!ExecApprovalEvaluator.isSkillAutoAllowed(resolutions, trustedBinsByName: trust))
+        #expect(evaluate(nil).lookup == nil)
+        #expect(evaluate(path).lookup == nil)
+        #expect(evaluate("date", search: "/usr/sbin").lookup == nil)
+    }
+
+    @Test func `pinned lookup rejects a retargeted link`() throws {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: directory) }
+        let link = directory.appendingPathComponent("report")
+        try manager.createSymbolicLink(atPath: link.path, withDestinationPath: "/bin/date")
+        let env = ["PATH": directory.path]
+        let command = [link.path, "-u"]
+        let pinned = try #require(ExecCommandResolution.resolve(command: command, cwd: "/", env: env))
+        let bound = try #require(ExecCommandResolution.bindForAllowlistExecution(
+            command: command, rawCommand: nil, resolutions: [pinned]))
+        func matches() -> Bool {
+            !ExecApprovalEvaluator.matchAllowlist(
+                entries: [ExecAllowlistEntry(pattern: "report")],
+                resolutions: [pinned],
+                boundCommand: bound,
+                lookupName: "report",
+                env: env).matches.isEmpty
+        }
+        #expect(matches())
+        try manager.removeItem(at: link)
+        try manager.createSymbolicLink(atPath: link.path, withDestinationPath: "/bin/ls")
+        #expect(!matches())
+    }
+
+    @Test func `forwarded allowlist dispatch keeps its restriction separate from approval`() throws {
+        func decode(_ input: String) throws -> ExecHostRequest {
+            try JSONDecoder().decode(ExecHostDispatch.self, from: Data(input.utf8)).request
+        }
+        let plain = #"{"command":["/usr/bin/printf","OK"]}"#
+        let limited = #"{"command":["/usr/bin/printf","OK"],"requireNodeAllowlist":true}"#
+        #expect(try decode(plain).requireNodeAllowlist == nil)
+        #expect(try decode(#"{"allowlist":\#(limited)}"#).requireNodeAllowlist == true)
+        for invalid in [
+            limited,
+            #"{"allowlist":\#(plain)}"#,
+            #"{"command":["/bin/pwd"],"allowlist":\#(limited)}"#,
+            #"{"reviewed":\#(plain),"allowlist":\#(limited)}"#,
+        ] {
+            #expect(throws: DecodingError.self) { try decode(invalid) }
+        }
+    }
+
+    @Test(.execApprovalsStateIsolated)
+    func `local file reads use the current directory but forwarded approvals require its identity`() async throws {
+        let root = temporaryDirectoryForTests().appendingPathComponent(UUID().uuidString)
+        let work = root.appendingPathComponent("work")
+        let other = root.appendingPathComponent("other")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directory in [work, other] {
+            let reports = directory.appendingPathComponent("reports")
+            try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+            try Data(directory.lastPathComponent.utf8).write(to: reports.appendingPathComponent("current.txt"))
+        }
+        let rule = ExecAllowlistEntry(pattern: "/bin/cat")
+        let launcher = ExecAllowlistEntry(pattern: "nice")
+        let state = ExecApprovalsStore.stateDirURL()
+        var policy = ExecApprovalsFile(
+            version: 1,
+            defaults: ExecApprovalsDefaults(security: .allowlist, ask: .onMiss, autoAllowSkills: false),
+            agents: ["main": ExecApprovalsAgent(allowlist: [rule, launcher])])
+        try await ExecApprovalsSocketTestSupport.seedPolicy(policy, in: state)
+        var request = ExecHostRequest(
+            command: ["/bin/cat", "./reports/current.txt"],
+            rawCommand: "/bin/cat ./reports/current.txt",
+            cwd: work.path,
+            timeoutMs: 2000,
+            agentId: "main")
+        let local = await ExecHostExecutor.handle(request)
+        #expect(local.payload?.success == true)
+        #expect(local.payload?.stdout == "work")
+
+        let wrapped = ExecHostRequest(
+            command: ["/usr/bin/nice", "-n", "3"] + request.command,
+            requestedExecutables: [0: "nice"],
+            cwd: work.path,
+            timeoutMs: 2000,
+            agentId: "main")
+        let launched = await ExecHostExecutor.handle(wrapped)
+        #expect(launched.payload?.success == true)
+        #expect(launched.payload?.stdout == "work")
+        var changedPin = wrapped
+        changedPin.command[0] = "/usr/bin/time"
+        let rejected = await ExecHostExecutor.handle(changedPin)
+        #expect(rejected.error?.reason == "execution-plan-miss")
+        var restricted = wrapped
+        restricted.requireNodeAllowlist = true
+        let unbound = await ExecHostExecutor.handle(restricted)
+        #expect(unbound.error?.reason == "allowlist-unbound")
+
+        request.approvalDecision = .allowOnce
+        request.policySnapshot = .init(
+            security: .allowlist,
+            ask: .onMiss,
+            askFallback: .deny,
+            autoAllowSkills: false,
+            allowlistRules: [.init(pattern: rule.pattern), .init(pattern: launcher.pattern)])
+        let missing = await ExecHostExecutor.handle(request)
+        #expect(missing.error?.reason == "allowlist-unbound")
+        let changed = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(other.path))
+        request.reviewedFiles = ExecReviewedFiles(
+            executables: [], script: nil, device: String(changed.device), inode: String(changed.inode))
+        let mismatched = await ExecHostExecutor.handle(request)
+        #expect(mismatched.error?.reason == "cwd-unavailable")
+
+        policy.defaults = ExecApprovalsDefaults(security: .allowlist, ask: .off, autoAllowSkills: false)
+        policy.agents = ["main": ExecApprovalsAgent(allowlist: [rule])]
+        try await ExecApprovalsSocketTestSupport.seedPolicy(policy, in: state)
+        let revoked = await ExecHostExecutor.handle(wrapped)
+        #expect(revoked.error?.reason == "allowlist-miss")
+    }
+
+    @Test func `full access leaves nested env search to the launcher unless review is required`() async {
+        let command = ["/usr/bin/time", "-p", "/usr/bin/env", "-P", "/bin", "cat", "./summary.txt"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            command, cwd: "/", env: [:], check: .identity)?.isEmpty == true)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            command, cwd: "/", env: [:], requireReview: true) == nil)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            command, cwd: "/", env: [:], check: .content) == nil)
+    }
+
+    @Test func `forwarded timing snapshots follow launchers and ignore output and data arguments`() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let link = root.appendingPathComponent("report").path
+        let target = root.appendingPathComponent("tool")
+        let original = Data("first".utf8)
+        try original.write(to: target)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: target.path)
+        try manager.createSymbolicLink(atPath: link, withDestinationPath: target.path)
+        let nice = ["/usr/bin/nice", "-n", "1"]
+        let command = nice + ["/usr/bin/time", "-o", "/bin/cat", "/usr/bin/env", "-P", "/usr/bin"] + nice + [
+            link,
+            "/bin/date",
+        ]
+        let snapshots = try #require(await ExecHostExecutor.wrappedExecutables(command, cwd: root.path, env: [:]))
+        #expect(snapshots.map(\.rawExecutable) == [
+            "/usr/bin/nice",
+            "/usr/bin/time",
+            "/usr/bin/env",
+            "/usr/bin/nice",
+            link,
+        ])
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            ["/usr/bin/time", "/usr/bin/env", "-P"],
+            cwd: root.path,
+            env: [:]) == nil)
+        let child = try #require(snapshots.last)
+        let digest = try #require(child.reviewDigest).map { String(format: "%02x", $0) }.joined()
+        let reviewed = ExecReviewedExecutable(argvIndex: 0, path: child.path, sha256: digest)
+        let cwd = try #require(ExecCommandResolution.captureApprovalCwdSnapshot(root.path))
+        func files(
+            _ executables: [ExecReviewedExecutable],
+            script: ExecReviewedExecutable? = nil) -> ExecReviewedFiles
+        {
+            ExecReviewedFiles(
+                executables: executables,
+                script: script,
+                device: String(cwd.device),
+                inode: String(cwd.inode))
+        }
+        func savedChild() async -> Bool {
+            await ExecHostExecutor.wrappedExecutables(
+                [child.path, "/bin/date"],
+                cwd: root.path,
+                env: [:],
+                reviewed: files([reviewed]),
+                requireReview: true) != nil
+        }
+        #expect(await savedChild())
+        let viaEnv = ExecReviewedExecutable(argvIndex: 1, path: child.path, sha256: digest)
+        let envCommand = ["/usr/bin/env", link, "note.txt"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            envCommand, cwd: cwd.path, env: [:], reviewed: files([viaEnv]), requireReview: true) != nil)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            envCommand, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
+        let alias = root.appendingPathComponent("clock").path
+        try manager.createSymbolicLink(atPath: alias, withDestinationPath: "/bin/date")
+        let date = try Data(contentsOf: URL(fileURLWithPath: "/bin/date"))
+        let reviewedDate = ExecReviewedExecutable(
+            argvIndex: 1,
+            path: "/bin/date",
+            sha256: SHA256.hash(data: date).map { String(format: "%02x", $0) }.joined())
+        let invocation = ["/usr/bin/env", alias, "-u"]
+        let launcher = root.appendingPathComponent("env").path
+        try manager.createSymbolicLink(atPath: launcher, withDestinationPath: reviewedDate.path)
+        let reviewedEnv = ExecReviewedExecutable(argvIndex: 0, path: reviewedDate.path, sha256: reviewedDate.sha256)
+        func acceptsPair(_ evidence: [ExecReviewedExecutable]) async -> Bool {
+            await ExecHostExecutor.wrappedExecutables(
+                ["/bin/sh", "-c", "'\(launcher)' '\(link)' report"],
+                cwd: cwd.path,
+                env: [:],
+                reviewed: files(evidence),
+                requireReview: true) != nil
+        }
+        #expect(await acceptsPair([reviewedEnv, reviewed]))
+        #expect(await !acceptsPair([reviewed, reviewedEnv]))
+        let verified = try #require(await ExecHostExecutor.wrappedExecutables(
+            invocation, cwd: cwd.path, env: [:], reviewed: files([reviewedDate]), requireReview: true))
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            invocation,
+            cwd: cwd.path,
+            env: [:],
+            reviewed: files([reviewedDate, reviewedDate]),
+            requireReview: true) == nil)
+        let clock = try #require(verified.last)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(clock, cwd: cwd.path, env: [:]))
+        try manager.removeItem(atPath: alias)
+        try manager.createSymbolicLink(atPath: alias, withDestinationPath: "/bin/ls")
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(clock, cwd: cwd.path, env: [:]))
+        let script = root.appendingPathComponent("job.sh")
+        try original.write(to: script)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: script.path)
+        let binding = ExecReviewedExecutable(argvIndex: 3, path: cwd.path + "/job.sh", sha256: digest)
+        let timed = ["/usr/bin/time", "-p", "/bin/sh", "job.sh"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            timed, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
+        let checked = try #require(await ExecHostExecutor.wrappedExecutables(
+            timed, cwd: cwd.path, env: [:], reviewed: files([], script: binding), requireReview: true))
+        let dash = root.appendingPathComponent("-x")
+        try original.write(to: dash)
+        for (index, command) in [
+            (2, ["/bin/sh", "-", "-x", "report"]),
+            (2, ["/bin/sh", "--", "job.sh"]),
+            (2, ["/bin/sh", "-e", "job.sh"]),
+            (2, ["/bin/bash", "-eu", "job.sh"]),
+            (3, ["/bin/bash", "-o", "errexit", "job.sh"]),
+            (3, ["/usr/bin/env", "/bin/sh", "-e", "job.sh"]),
+            (1, ["pwsh", "job.sh", "-File", "data"]),
+            (3, ["pwsh", "-NoProfile", "-File", "job.sh", "data"]),
+            (3, ["pwsh", "-i", "-File", "job.sh"]),
+            (2, ["pwsh", "-in", "job.sh", "data"]),
+            (4, ["pwsh", "-inp", "Text", "-f", "job.sh"]),
+            (4, ["pwsh", "-OutputFormat", "Text", "-f", "job.sh"]),
+        ] {
+            let script = ExecReviewedExecutable(argvIndex: index, path: cwd.path + "/" + command[index], sha256: digest)
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], requireReview: true) == nil)
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], reviewed: files([], script: script), requireReview: true) != nil)
+        }
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            ["pwsh", "-NoProfile", "-File", ".\\job.sh"],
+            cwd: cwd.path,
+            env: [:],
+            reviewed: files([], script: binding),
+            requireReview: true) != nil)
+        for command in [
+            ["/bin/sh", "-c", "echo OK"], ["/bin/sh", "-s", "job.sh"],
+            ["pwsh", "-NoProfile", "-Command", "Write-Output OK"],
+            ["/usr/bin/xcrun", "--sdk", "macosx", "--find", "clang"],
+        ] {
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], requireReview: true) != nil)
+        }
+        let attached = ExecReviewedExecutable(argvIndex: 1, path: binding.path, sha256: digest)
+        let separate = root.appendingPathComponent("-fjob.sh")
+        try manager.createSymbolicLink(atPath: separate.path, withDestinationPath: script.path)
+        let literal = ExecReviewedExecutable(argvIndex: 2, path: binding.path, sha256: digest)
+        let sed = ["/usr/bin/sed", "-f", "-fjob.sh", "input"]
+        let selection = try #require(await ExecHostExecutor.wrappedExecutables(
+            sed, cwd: cwd.path, env: [:], reviewed: files([], script: literal), requireReview: true))
+        let literalScript = selection.first(where: \.isScript)
+        let selected = try #require(literalScript)
+        try manager.removeItem(at: separate)
+        try manager.createSymbolicLink(atPath: separate.path, withDestinationPath: dash.path)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(selected, cwd: cwd.path, env: [:]))
+        for command in [
+            ["/usr/bin/sed", "-f./job.sh", "input"],
+            ["php", "--file=./job.sh", "input"],
+            ["php8.4", "-nf./job.sh", "input"],
+            ["php", "./job.sh", "--file=input"],
+        ] {
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], reviewed: files([], script: attached), requireReview: true) != nil)
+        }
+        let prefix = ["/usr/bin/time", "-p", "/usr/bin/env", "-S"]
+        for value in ["LABEL='two words'", "X=1 Y=2", "REPORT_TAG='build #42'"] {
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                prefix + [value, "/bin/date", "-u"], cwd: cwd.path, env: [:], requireReview: true) != nil)
+        }
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            prefix + ["REPORT_TAG=build #42", "/bin/date"], cwd: cwd.path, env: [:]) == nil)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            prefix + ["LABEL=ok /bin/echo OTHER", "/bin/date"], cwd: cwd.path, env: [:]) == nil)
+        let inline = ["/bin/sh", "-c", "'\(link)' 'two words'"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            inline, cwd: cwd.path, env: [:], requireReview: true) == nil)
+        let carried = try #require(await ExecHostExecutor.wrappedExecutables(
+            inline, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true))
+        #expect(carried.contains(child))
+        for (shell, prefix) in [("/bin/bash", "exec"), ("/bin/bash", "exec -a label"), ("/bin/zsh", "command")] {
+            let modified = [shell, "-c", "\(prefix) '\(link)' OK"]
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                modified, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true) != nil)
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                modified, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
+        }
+        let nested = ["/bin/sh", "-c", "/bin/sh -c \"/usr/bin/time -p '\(link)' report\""]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            nested, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true) != nil)
+        let selectedScript = checked.first(where: \.isScript)
+        let operand = try #require(selectedScript)
+        #expect(ExecCommandResolution.revalidateApprovalExecutable(operand, cwd: cwd.path, env: [:]))
+        try Data("changed".utf8).write(to: script)
+        #expect(!ExecCommandResolution.revalidateApprovalExecutable(operand, cwd: cwd.path, env: [:]))
+        func current() -> Bool {
+            snapshots.allSatisfy { ExecCommandResolution.revalidateApprovalExecutable($0, cwd: root.path, env: [:]) }
+        }
+        #expect(current())
+        try Data("other".utf8).write(to: target)
+        #expect(!current())
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            inline, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true) == nil)
+        #expect(await !savedChild())
+        try original.write(to: target)
+        #expect(current())
+        #expect(await savedChild())
+        try manager.removeItem(atPath: link)
+        try manager.createSymbolicLink(atPath: link, withDestinationPath: "/bin/cat")
+        #expect(!current())
+    }
+
     @Test func `match never treats durable command markers as executable patterns`() {
         for marker in ["=command:0123456789abcdef", "=node-command:0123456789abcdef"] {
             let entry = ExecAllowlistEntry(pattern: marker, source: "allow-always")
@@ -872,13 +1241,17 @@ struct ExecAllowlistTests {
         }
     }
 
-    @Test func `direct launchers require the launcher and child and bind both`() throws {
+    @Test func `direct launchers require the launcher and child and bind both`() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: root) }
         let stdbuf = root.appendingPathComponent("stdbuf")
         try Self.makeExecutable(at: stdbuf)
+        let flock = root.appendingPathComponent("flock")
+        let timeout = root.appendingPathComponent("timeout")
+        try Self.makeExecutable(at: flock)
+        try Self.makeExecutable(at: timeout)
 
         let tool = "/usr/bin/printf"
         let child = ExecAllowlistEntry(pattern: tool)
@@ -889,9 +1262,13 @@ struct ExecAllowlistTests {
             ["/usr/bin/nohup"],
             ["/usr/bin/nohup", "--"],
             ["/usr/bin/time", "-p"],
+            ["/usr/bin/time", "--format", "/bin/cat"],
             ["/usr/bin/caffeinate", "-i", "-t", "1"],
             ["/usr/bin/arch", "-arm64"],
+            ["/usr/bin/arch", "-arch", "arm64"],
             [stdbuf.path, "-o", "L"],
+            [flock.path, "-w", "2", "/bin/cat"],
+            [timeout.path, "-s", "TERM", "2"],
             ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"],
         ] {
             let launcher = ExecAllowlistEntry(pattern: prefix[0])
@@ -905,6 +1282,22 @@ struct ExecAllowlistTests {
             #expect(ExecCommandResolution.bindForAllowlistExecution(
                 command: command, rawCommand: nil, resolutions: positions) == prefix + [tool, "ok"])
             #expect(ExecCommandResolution.captureApprovalExecutables(positions).map(\.path) == [prefix[0], tool])
+            let verified = try #require(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: "/", env: ["PATH": "/usr/bin:/bin"]))
+            #expect(verified.map(\.path) == [prefix[0], tool])
+        }
+        for prefix in [
+            ["/usr/bin/time", "-po", "/bin/cat"],
+            [flock.path, "--start", "1", "/bin/cat"],
+            [timeout.path, "-vs", "TERM", "2"],
+        ] {
+            let command = prefix + [tool, "ok"]
+            let verified = try #require(await ExecHostExecutor.wrappedExecutables(command, cwd: "/", env: [:]))
+            #expect(verified.map(\.path) == [prefix[0], tool])
+            let positions = ExecCommandResolution.resolveForAllowlist(
+                command: command, rawCommand: nil, cwd: "/", env: [:])
+            #expect(ExecCommandResolution.bindForAllowlistExecution(
+                command: command, rawCommand: nil, resolutions: positions) == nil)
         }
     }
 

@@ -3,6 +3,7 @@ import {
   buildAllowlistEntryMatchKey,
   createExecApprovalPolicySnapshot,
   hasExactCommandDurableExecApproval,
+  hasNodeCommandAllowAlwaysMarker,
   isExecApprovalPolicySnapshotCurrent,
 } from "./exec-approvals-allow-always.js";
 import type {
@@ -13,9 +14,22 @@ import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
 import {
+  classifyExecAllowlistScope,
   isGeneratedHashedArgPattern,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
+
+function isActiveMatch(
+  entry: ExecAuthorizationCommitInput["matches"][number],
+  authorization: ExecApprovalUsageAuthorization,
+): boolean {
+  return (
+    !requiresExecApprovalRenewal(entry) &&
+    (!authorization.requireSavedNodeInvocation || entry.source === "allow-always") &&
+    (authorization.nodeReceiverKeys === undefined ||
+      classifyExecAllowlistScope(entry) !== "inactive")
+  );
+}
 
 export function assertCurrentUsageAuthorization(params: {
   file: ExecApprovalsFile;
@@ -86,21 +100,41 @@ export function assertCurrentUsageAuthorization(params: {
       !hasExactCommandDurableExecApproval({
         allowlist: current.allowlist,
         commandText: params.command,
-      })
+      }) ||
+      params.authorization.nodeReceiverKeys?.some(
+        (key) =>
+          !current.allowlist.some(
+            (entry) =>
+              buildAllowlistEntryMatchKey(entry) === key &&
+              isActiveMatch(entry, params.authorization),
+          ),
+      )
     ) {
       throw new Error("Exec approval changed before execution");
     }
     return;
   }
   const durable = params.authorization.requireDurableAllowlistApproval;
-  if (!params.authorization.allowlistSatisfied || (durable && params.matchKeys.size === 0)) {
+  const receivers = params.authorization.nodeReceiverKeys;
+  if (
+    !params.authorization.allowlistSatisfied ||
+    (params.authorization.requireSavedNodeInvocation &&
+      !hasNodeCommandAllowAlwaysMarker({
+        allowlist: current.allowlist,
+        commandText: params.command,
+      })) ||
+    (durable && ![...params.matchKeys].some((key) => !receivers?.includes(key)))
+  ) {
     throw new Error("Exec approval changed before execution");
   }
   const currentKeys = new Set(
     current.allowlist
       .filter(
         (entry) =>
-          (!durable || entry.source === "allow-always") && !requiresExecApprovalRenewal(entry),
+          (!durable ||
+            entry.source === "allow-always" ||
+            receivers?.includes(buildAllowlistEntryMatchKey(entry))) &&
+          isActiveMatch(entry, params.authorization),
       )
       .map(buildAllowlistEntryMatchKey),
   );
@@ -115,16 +149,22 @@ export function assertCurrentUsageAuthorization(params: {
 function applyRecordedAllowlistMetadata(params: {
   file: ExecApprovalsFile;
   agentId: string | undefined;
-  keys: ReadonlySet<string>;
+  keys: Set<string>;
   command: string;
   resolvedPath?: string;
   matches: ExecAuthorizationCommitInput["matches"];
+  authorization: ExecApprovalUsageAuthorization;
 }): ExecApprovalsFile | null {
   const { keys } = params;
   if (keys.size === 0) {
     return null;
   }
-  if (!params.agentId) {
+  const exactNodeCommand =
+    params.authorization.requireExactCommandApproval &&
+    params.authorization.nodeReceiverKeys !== undefined &&
+    params.matches.every((entry) => classifyExecAllowlistScope(entry) === "command text");
+  const target = params.agentId || (exactNodeCommand ? "*" : undefined);
+  if (!target) {
     throw new Error("Exec allowlist metadata update requires an explicit agent id.");
   }
   const matchedPaths = new Map(
@@ -132,7 +172,6 @@ function applyRecordedAllowlistMetadata(params: {
       .filter((match) => match.resolvedPath !== undefined)
       .map((match) => [buildAllowlistEntryMatchKey(match), match.resolvedPath]),
   );
-  const target = params.agentId;
   const agents = params.file.agents ?? {};
   let changed = false;
   const nextAgents = { ...agents };
@@ -143,17 +182,27 @@ function applyRecordedAllowlistMetadata(params: {
     }
     let entryChanged = false;
     const nextAllowlist = existing.allowlist.map((entry) => {
-      if (requiresExecApprovalRenewal(entry) || !keys.has(buildAllowlistEntryMatchKey(entry))) {
+      const matchKey = buildAllowlistEntryMatchKey(entry);
+      if (!keys.has(matchKey) || !isActiveMatch(entry, params.authorization)) {
         return entry;
+      }
+      const commandMarker = classifyExecAllowlistScope(entry) === "command text";
+      if (exactNodeCommand) {
+        if (!commandMarker) {
+          return entry;
+        }
+        keys.delete(matchKey);
       }
       changed = true;
       entryChanged = true;
       return Object.assign({}, entry, {
         id: entry.id ?? crypto.randomUUID(),
         lastUsedAt: Date.now(),
-        lastUsedCommand: isGeneratedHashedArgPattern(entry.argPattern) ? undefined : params.command,
-        lastResolvedPath:
-          matchedPaths.get(buildAllowlistEntryMatchKey(entry)) ?? params.resolvedPath,
+        lastUsedCommand:
+          isGeneratedHashedArgPattern(entry.argPattern) || commandMarker
+            ? undefined
+            : params.command,
+        lastResolvedPath: matchedPaths.get(matchKey) ?? params.resolvedPath,
       });
     });
     if (entryChanged) {

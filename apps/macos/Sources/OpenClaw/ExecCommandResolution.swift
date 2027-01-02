@@ -20,13 +20,14 @@ struct ExecApprovalCwdSnapshot: Sendable, Equatable {
 
 struct ExecApprovalExecutableSnapshot: Sendable, Equatable {
     enum Check: Sendable {
-        case identity, content, protectedEnv
+        case identity, content, reviewed, protectedEnv
     }
 
     let rawExecutable: String
     let invocation: String?
     let check: Check
-    let content: SHA256.Digest?
+    let reviewDigest: SHA256.Digest?
+    let isScript: Bool
     let path: String
     let device: UInt64
     let inode: UInt64
@@ -89,6 +90,7 @@ struct ExecCommandResolution {
             defer { try? file.close() }
             var hash = SHA256()
             while let chunk = try file.read(upToCount: 65536), !chunk.isEmpty {
+                try Task.checkCancellation()
                 hash.update(data: chunk)
             }
             return hash.finalize()
@@ -133,34 +135,60 @@ struct ExecCommandResolution {
         return false
     }
 
-    private static func approvalExecutable(
+    static func approvalExecutable(
         _ resolution: ExecCommandResolution,
         check: ExecApprovalExecutableSnapshot.Check) -> ExecApprovalExecutableSnapshot?
     {
         guard let path = resolution.resolvedRealPath,
-              FileManager.default.isExecutableFile(atPath: path),
-              let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        return self.approvalFile(
+            resolution.rawExecutable,
+            path: path,
+            invocation: resolution.resolvedPath,
+            isScript: false,
+            check: check)
+    }
+
+    static func approvalScript(_ operand: String, cwd: String) -> ExecApprovalExecutableSnapshot? {
+        let requested = operand.hasPrefix("/") ? operand : cwd + "/" + operand
+        guard let path = self.existingApprovalPath(requested) else { return nil }
+        return self.approvalFile(operand, path: path, invocation: requested, isScript: true, check: .content)
+    }
+
+    private static func approvalFile(
+        _ token: String,
+        path: String,
+        invocation: String?,
+        isScript: Bool,
+        check: ExecApprovalExecutableSnapshot.Check) -> ExecApprovalExecutableSnapshot?
+    {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
               attributes[.type] as? FileAttributeType == .typeRegular,
               let device = attributes[.systemNumber] as? NSNumber,
               let inode = attributes[.systemFileNumber] as? NSNumber
         else { return nil }
-        var content: SHA256.Digest?
-        if check != .identity, !path.hasPrefix("/usr/bin/"), !path.hasPrefix("/bin/") {
-            content = self.fileDigest(path)
-            if content == nil {
+        var digest: SHA256.Digest?
+        if check != .identity, isScript || check == .reviewed || invocation != path ||
+            (!path.hasPrefix("/usr/bin/") && !path.hasPrefix("/bin/"))
+        {
+            digest = self.fileDigest(path)
+            if digest == nil {
                 guard check == .protectedEnv,
                       access(path, R_OK) != 0, errno == EACCES || errno == EPERM,
-                      let invocation = resolution.resolvedPath,
+                      let invocation,
                       self.isProtectedPath(path),
                       invocation.utf8.elementsEqual(path.utf8) || self.isProtectedPath(invocation)
                 else { return nil }
+                let identity = "protected-env:\(device.uint64Value):\(inode.uint64Value)"
+                digest = SHA256.hash(data: Data(identity.utf8))
             }
         }
         return ExecApprovalExecutableSnapshot(
-            rawExecutable: resolution.rawExecutable,
-            invocation: resolution.resolvedPath,
+            rawExecutable: token,
+            invocation: invocation,
             check: check,
-            content: content,
+            reviewDigest: digest,
+            isScript: isScript,
             path: path,
             device: device.uint64Value,
             inode: inode.uint64Value)
@@ -171,6 +199,9 @@ struct ExecCommandResolution {
         cwd: String,
         env: [String: String]) -> Bool
     {
+        if snapshot.isScript {
+            return self.approvalScript(snapshot.rawExecutable, cwd: cwd) == snapshot
+        }
         // Resolve the original dispatch again: an unchanged old target does not
         // protect against a retargeted symlink or an earlier executable on PATH.
         guard let resolution = self.resolveInvocation([snapshot.rawExecutable], cwd: cwd, env: env)
@@ -228,13 +259,13 @@ struct ExecCommandResolution {
                 return []
             }
             guard let shellCommand = shell.command,
-                  let segments = splitShellCommandChain(shellCommand)
+                  let segments = self.literalCommands(shellCommand)
             else {
                 // Fail closed: if we cannot safely parse a shell wrapper payload,
                 // treat this as an allowlist miss and require approval.
                 return []
             }
-            commands = segments.map(self.tokenizeShellWords)
+            commands = segments
             if command.first.map(ExecCommandToken.basenameLower) == "sh" {
                 guard var launcher = self.resolveInvocation(command, cwd: cwd, env: env) else { return [] }
                 if launcher.resolvedRealPath != "/bin/sh" {
@@ -285,23 +316,31 @@ struct ExecCommandResolution {
         return resolutions
     }
 
-    private static func childIndex(in command: [String], direct: Bool, profile: inout String?) -> Int? {
+    static let directLaunchers: Set<String> = [
+        "nice", "nohup", "time", "arch", "caffeinate", "stdbuf", "flock", "timeout", "sandbox-exec",
+    ]
+
+    static func childIndex(
+        in command: [String],
+        direct: Bool,
+        profile: inout String?,
+        inspectingDispatch: Bool = false) -> Int?
+    {
         guard let token = command.first else { return nil }
         let name = ExecCommandToken.basenameLower(token)
         if name == "env" {
-            guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(command), !next.usesModifiers else {
-                return nil
-            }
+            guard let next = ExecEnvInvocationUnwrapper.unwrapWithMetadata(
+                command, inspectingDispatch: inspectingDispatch),
+                inspectingDispatch || !next.usesModifiers else { return nil }
             return command.count - next.command.count
         }
-        guard direct, ["nice", "nohup", "time", "arch", "caffeinate", "stdbuf", "flock", "timeout", "sandbox-exec"]
-            .contains(name) else { return nil }
+        guard direct, self.directLaunchers.contains(name) else { return nil }
         var index = 1
         var hasProfile = false
         while index < command.count, command[index].hasPrefix("-") {
             let option = command[index]
             index += 1
-            if option == "--", name != "arch" { break }
+            if option == "--", name != "arch" || inspectingDispatch { break }
             if name == "sandbox-exec" {
                 guard index < command.count, !command[index].isEmpty else { return nil }
                 switch option {
@@ -314,14 +353,21 @@ struct ExecCommandResolution {
                 }
                 index += 1
             } else {
-                guard let width = self.optionWidth(name, option: option, value: command.dropFirst(index).first)
-                else { return nil }
+                let width = self.optionWidth(
+                    name, option: option, value: command.dropFirst(index).first, inspectingDispatch: inspectingDispatch)
+                guard let width else { return nil }
                 index += width
             }
         }
         if name == "flock" || name == "timeout" {
+            if inspectingDispatch, index >= command.count { return command.count }
             guard index < command.count, !command[index].isEmpty else { return nil }
             index += 1
+        }
+        if inspectingDispatch, name != "sandbox-exec",
+           index >= command.count || (name == "flock" && command[index].hasPrefix("-"))
+        {
+            return command.count
         }
         guard name != "sandbox-exec" || hasProfile, index < command.count, !command[index].isEmpty,
               !command[index].hasPrefix("-"),
@@ -330,39 +376,52 @@ struct ExecCommandResolution {
         return index
     }
 
-    private static func optionWidth(_ name: String, option: String, value: String?) -> Int? {
+    private static func optionWidth(
+        _ name: String, option: String, value: String?, inspectingDispatch: Bool) -> Int?
+    {
         let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
         let flag = String(parts[0])
         let width = parts.count == 2 ? 0 : 1
         let operand = width == 0 ? String(parts[1]) : value
+        let unknown: Int? = inspectingDispatch ? 0 : nil
         switch name {
         case "nice":
             if flag == "-n" || flag == "--adjustment" || flag == "--priority" {
-                return operand.flatMap(Int.init) == nil ? nil : width
+                return inspectingDispatch || operand.flatMap(Int.init) != nil ? width : nil
             }
-            return option.wholeMatch(of: #/-(?:n[+-]?)?[0-9]+/#) == nil ? nil : 0
+            return option.wholeMatch(of: #/-(?:n[+-]?)?[0-9]+/#) == nil ? unknown : 0
         case "time":
+            if inspectingDispatch, option == "--output" || option.wholeMatch(of: #/-[alpqv]*[of]/#) != nil {
+                return 1
+            }
             if ["-a", "-l", "-p", "-h", "-q", "-v", "--append", "--quiet", "--verbose"].contains(option) { return 0 }
-            return ["-f", "--format"].contains(flag) ? width : nil
+            return ["-f", "--format"].contains(flag) ? width : unknown
         case "arch":
             let architectures = ["arm64", "arm64e", "i386", "x86_64", "x86_64h"]
-            if option == "-arch" { return architectures.contains(value ?? "") ? 1 : nil }
-            return ["-32", "-64"].contains(option) || architectures.contains(String(option.dropFirst())) ? 0 : nil
+            if option == "-arch" { return inspectingDispatch || architectures.contains(value ?? "") ? 1 : nil }
+            return ["-32", "-64"].contains(option) || architectures.contains(String(option.dropFirst())) ? 0 : unknown
         case "caffeinate":
             if ["-d", "-i", "-m", "-s", "-u"].contains(option) { return 0 }
-            return ["-t", "-w"].contains(flag) && operand.flatMap(UInt.init) != nil ? width : nil
+            guard ["-t", "-w"].contains(flag) else { return unknown }
+            return inspectingDispatch || operand.flatMap(UInt.init) != nil ? width : nil
         case "stdbuf":
-            return ["-i", "-o", "-e", "--input", "--output", "--error"].contains(flag) ? width : nil
+            return ["-i", "-o", "-e", "--input", "--output", "--error"].contains(flag) ? width : unknown
         case "flock":
+            if inspectingDispatch,
+               ["--start", "--length"].contains(option) || option.wholeMatch(of: #/-[eFnsxo]+[Ew]/#) != nil
+            {
+                return 1
+            }
             if option.wholeMatch(of: #/-[eFnsxo]+/#) != nil ||
                 ["--close", "--exclusive", "--nb", "--no-fork", "--nonblock", "--shared", "--verbose"].contains(option)
             { return 0 }
-            return ["-E", "-w", "--conflict-exit-code", "--timeout", "--wait"].contains(flag) ? width : nil
+            return ["-E", "-w", "--conflict-exit-code", "--timeout", "--wait"].contains(flag) ? width : unknown
         case "timeout":
+            if inspectingDispatch, option.wholeMatch(of: #/-v+[ks]/#) != nil { return 1 }
             if ["--foreground", "--preserve-status", "-v", "--verbose"].contains(option) { return 0 }
-            return ["-k", "-s", "--kill-after", "--signal"].contains(flag) ? width : nil
+            return ["-k", "-s", "--kill-after", "--signal"].contains(flag) ? width : unknown
         default:
-            return nil
+            return unknown
         }
     }
 
@@ -630,13 +689,13 @@ struct ExecCommandResolution {
                 return
             }
             guard let shellCommand = shell.command,
-                  let segments = splitShellCommandChain(shellCommand) else { return }
+                  let segments = self.literalCommands(shellCommand) else { return }
             if command.first.map(ExecCommandToken.basenameLower) == "sh",
                self.resolveInvocation(command, cwd: cwd, env: env)?.resolvedRealPath != "/bin/sh"
             {
                 return
             }
-            children = segments.map(self.tokenizeShellWords)
+            children = segments
             childRawCommand = nil
         }
 
@@ -729,6 +788,10 @@ struct ExecCommandResolution {
         "xcrun",
         "yarn",
     ])
+
+    static func literalCommands(_ command: String) -> [[String]]? {
+        self.splitShellCommandChain(command)?.map(self.tokenizeShellWords)
+    }
 
     private static func tokenizeShellWords(_ command: String) -> [String] {
         let trimmed = self.trimmingShellWordSeparators(command)

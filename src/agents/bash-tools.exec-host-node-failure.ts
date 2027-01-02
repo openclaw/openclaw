@@ -1,5 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readString } from "@openclaw/normalization-core/string-coerce";
+import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
 import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { APPROVAL_READ_FAILED_PREFIX } from "../node-host/invoke-system-run-denied.js";
@@ -46,7 +47,7 @@ type NodeInvokeFailure =
       requestSent?: boolean;
     };
 
-function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
+function classifyNodeInvokeFailure(error: unknown, invoke: unknown): NodeInvokeFailure {
   const errorRecord = asNullableRecord(error);
   const details = asNullableRecord(errorRecord?.details);
   const nodeError = asNullableRecord(details?.nodeError);
@@ -59,6 +60,33 @@ function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
     typeof details?.nodeCommandDispatched === "boolean" ? details.nodeCommandDispatched : undefined;
   const requestSent =
     typeof errorRecord?.requestSent === "boolean" ? errorRecord.requestSent : undefined;
+  if (
+    isGatewayProtocolResponseError(error) &&
+    error.gatewayCode === "INVALID_REQUEST" &&
+    error.responsePayload == null &&
+    details &&
+    details.nodeError === undefined &&
+    details.runId === undefined &&
+    (details.nodeCommandDispatched === undefined || details.nodeCommandDispatched === false)
+  ) {
+    const nodeRefusal = details.code === "NODE_ALLOWLIST_REQUIRED";
+    const relayRefusal =
+      details.code === "INVALID_APPROVAL_SOURCE" &&
+      error.message === "approval source invalid" &&
+      asNullableRecord(asNullableRecord(invoke)?.params)?.approvalSource ===
+        "ask-fallback-allowlist";
+    if (nodeRefusal || relayRefusal) {
+      return {
+        reason: "policy-denied",
+        retrySafe: false,
+        code: "SYSTEM_RUN_DENIED",
+        nodeCommandDispatched: false,
+        message: nodeRefusal
+          ? "Update the node to enforce the caller's allowlist, then prepare the command again."
+          : "Update the Gateway to enforce the caller's allowlist after an approval timeout, then prepare the command again.",
+      };
+    }
+  }
   const permissionMissing = readNodePermissionError(error);
   if (code === "PERMISSION_MISSING" && permissionMissing) {
     return {
@@ -279,6 +307,6 @@ export async function invokeNodeSystemRun(params: {
     if (params.signal?.aborted) {
       throw error;
     }
-    return { ok: false, failure: classifyNodeInvokeFailure(error) };
+    return { ok: false, failure: classifyNodeInvokeFailure(error, params.invoke) };
   }
 }

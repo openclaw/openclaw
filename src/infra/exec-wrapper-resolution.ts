@@ -1,9 +1,5 @@
 export { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
-export {
-  extractEnvAssignmentKeysFromDispatchWrappers,
-  unwrapDispatchWrappersForResolution,
-  unwrapKnownDispatchWrapperInvocation,
-} from "./dispatch-wrapper-resolution.js";
+export { unwrapDispatchWrappersForResolution } from "./dispatch-wrapper-resolution.js";
 export {
   extractBindableShellWrapperInlineCommand,
   extractShellWrapperCommand,

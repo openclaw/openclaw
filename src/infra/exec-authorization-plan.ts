@@ -59,6 +59,7 @@ type ExecAuthorizationTransport =
   | {
       kind: "shell-wrapper";
       wrapperSegment: ExecCommandSegment;
+      wrapperStep?: CommandStep;
       wrapperArgv: string[];
       inlineCommand: string;
     };
@@ -84,6 +85,7 @@ export type ExecAuthorizationPlan =
       dialect: ExecAuthorizationDialect;
       originalCommand: string;
       groups: ExecAuthorizationGroup[];
+      nestedSteps?: CommandStepWithSegment[];
       operators: CommandOperator[];
     }
   | {
@@ -92,6 +94,7 @@ export type ExecAuthorizationPlan =
       originalCommand: string;
       reason: string;
       inspection?: ExecCommandSegment[] | "incomplete";
+      inspectionSteps?: CommandStep[];
       loginOperand?: ExecCommandSegment;
       reviewPlan?: ExecAuthorizationPlan;
       groups: [];
@@ -101,6 +104,7 @@ export type ExecAuthorizationPlan =
 type CommandStepWithSegment = {
   step: CommandStep;
   segment: ExecCommandSegment;
+  functionCall?: "local" | "possible";
 };
 
 type PlanningContext = {
@@ -662,6 +666,7 @@ function wrapperPayloadPlan(params: {
   const transport: ExecAuthorizationTransport = {
     kind: "shell-wrapper",
     wrapperSegment: wrapper.segment,
+    wrapperStep: wrapper.step,
     wrapperArgv: wrapper.segment.argv,
     inlineCommand: wrapperRisk.payload,
   };
@@ -693,6 +698,7 @@ function unanalyzablePlan(params: {
   command: string;
   reason: string;
   inspection?: ExecCommandSegment[] | "incomplete";
+  inspectionSteps?: CommandStep[];
   loginOperand?: ExecCommandSegment;
   reviewPlan?: ExecAuthorizationPlan;
 }): ExecAuthorizationPlan {
@@ -702,6 +708,7 @@ function unanalyzablePlan(params: {
     originalCommand: params.command,
     reason: params.reason,
     inspection: params.inspection,
+    inspectionSteps: params.inspectionSteps,
     loginOperand: params.loginOperand,
     reviewPlan: params.reviewPlan,
     groups: [],
@@ -728,6 +735,43 @@ function canBindLocalizedOutput(explanation: CommandExplanation): boolean {
   return explanation.risks.every(
     (risk) => risk.kind === "dynamic-argument" && /^\$"[^"$`\\]*"$/u.test(risk.text),
   );
+}
+
+function leavesFunctionsIntact(step: CommandStep, explanation: CommandExplanation) {
+  return (
+    path.isAbsolute(step.executable) ||
+    ([":", "echo", "printf", "true", "false", "pwd", "test", "["].includes(step.executable) &&
+      !explanation.risks.some(
+        (r) => r.kind === "function-definition" && r.name === step.executable,
+      ))
+  );
+}
+
+function preservesFunctionDefinition(
+  command: string,
+  explanation: CommandExplanation,
+  definition: CommandRisk,
+) {
+  const { startIndex, endIndex } = definition.span;
+  let cursor = startIndex;
+  for (const step of explanation.nestedCommands) {
+    if (
+      step.context !== "function-definition" ||
+      step.span.startIndex < startIndex ||
+      step.span.endIndex > endIndex
+    ) {
+      continue;
+    }
+    const gap = command.slice(cursor, step.span.startIndex);
+    if (cursor === startIndex ? !gap.trimEnd().endsWith("{") : !/^[;\s]*$/u.test(gap)) {
+      return false;
+    }
+    if (!leavesFunctionsIntact(step, explanation)) {
+      return false;
+    }
+    cursor = step.span.endIndex;
+  }
+  return cursor > startIndex && /^[;\s}]*$/u.test(command.slice(cursor, endIndex));
 }
 
 async function planFromExplanation(params: {
@@ -761,13 +805,12 @@ async function planFromExplanation(params: {
     (blockingRisk && !canFallBackToExactWrapper && !bindOutput)
   ) {
     const inspection: ExecCommandSegment[] = [];
-    for (const step of [
+    const inspectionSteps = [
       ...params.explanation.topLevelCommands,
       ...params.explanation.nestedCommands,
-    ]) {
-      if (step.functionInvoked !== false) {
-        inspection.push(await commandSegmentFromStep(step, params.context));
-      }
+    ].filter((step) => step.functionInvoked !== false);
+    for (const step of inspectionSteps) {
+      inspection.push(await commandSegmentFromStep(step, params.context));
     }
     const transport = params.context.shellArgv;
     if (
@@ -787,6 +830,7 @@ async function planFromExplanation(params: {
         blockingRisk ??
         (params.explanation.ok ? "no commands to authorize" : "unable to parse command"),
       inspection,
+      inspectionSteps,
       loginOperand:
         blockingRisk === "dynamic-assignment" &&
         params.context.shellArgv &&
@@ -872,12 +916,54 @@ async function planFromExplanation(params: {
     groups,
     operators: params.explanation.operators ?? [],
   };
+  if (nestedSteps.length) {
+    const projected = new Set(
+      groups.flatMap((group) => group.candidates.map((candidate) => candidate.sourceStep)),
+    );
+    const nested = nestedSteps.filter(({ step }) => !projected.has(step));
+    if (nested.length) {
+      const simple = params.explanation.shapes.every(
+        (shape) => shape === "sequence" || shape === "group",
+      );
+      for (const risk of params.explanation.risks) {
+        if (risk.kind !== "function-definition") {
+          continue;
+        }
+        const owner =
+          params.explanation.nestedCommands.findLast((step) => riskInsideStep(risk, step)) ??
+          topLevelStep;
+        const stable =
+          simple && preservesFunctionDefinition(params.command, params.explanation, risk);
+        let cursor = risk.span.endIndex;
+        for (const entry of nested) {
+          const { step } = entry;
+          if (step.parentCommandId !== owner.id || step.span.startIndex < risk.span.endIndex) {
+            continue;
+          }
+          const known =
+            simple && /^[;\s]*$/u.test(params.command.slice(cursor, step.span.startIndex));
+          const callsFunction = step.executable === risk.name;
+          if (callsFunction) {
+            entry.functionCall = known ? "local" : "possible";
+          }
+          if (
+            known &&
+            (leavesFunctionsIntact(step, params.explanation) || (stable && callsFunction))
+          ) {
+            cursor = step.span.endIndex;
+          }
+        }
+      }
+      plan.nestedSteps = nested;
+    }
+  }
   if (bindOutput && !params.context.localFileBinding) {
     return unanalyzablePlan({
       dialect: plan.dialect,
       command: params.command,
       reason: blockingRisk,
       inspection: topLevelSteps.map(({ segment }) => segment),
+      inspectionSteps: topLevelSteps.map(({ step }) => step),
       reviewPlan: plan,
     });
   }

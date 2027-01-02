@@ -476,14 +476,18 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
     expectRejectedForwardingResult(result, "APPROVAL_PLAN_REQUIRED");
   });
 
-  test.for(["timeout", "no-approval-route"] as const)(
-    "forwards %s fallback only during the approval owner's resolved grace",
-    async (reason, testContext) => {
+  test.for([
+    ["timeout", "full", "ask-fallback", "ask-fallback"],
+    ["timeout", "allowlist", "ask-fallback", "ask-fallback-allowlist"],
+    ["no-approval-route", "full", "ask-fallback-allowlist", "ask-fallback-allowlist"],
+  ] as const)(
+    "preserves the untimed reserve during %s grace with %s security and %s",
+    async ([reason, security, approvalSource, expectedSource], testContext) => {
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       const approvalManager = createTestApprovalManager(testContext, {
         scheduler: createApprovalScheduler().scheduler,
       });
-      const record = approvalManager.create(makeTimedOutRecord().request, 60_000);
+      const record = approvalManager.create({ ...makeTimedOutRecord().request, security }, 60_000);
       record.requestedByDeviceId = "dev-1";
       try {
         await approvalManager.register(record, 60_000);
@@ -493,23 +497,96 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
         } else {
           expect(await approvalManager.expire(record.id, reason)).toBe(true);
         }
-        const forward = () =>
+        const forward = (caps = ["system.run.allowlist.v1"]) =>
           sanitizeSystemRunParamsForForwarding({
             nodeId: "node-1",
-            rawParams: fallbackRunParams({ command: echoSafeArgv, runId: record.id }),
+            caps,
+            rawParams: {
+              ...fallbackRunParams({ command: echoSafeArgv, runId: record.id, approvalSource }),
+              timeoutMs: 0,
+              companionInvokeReserveMs: 65_000,
+            },
             client,
             execApprovalManager: approvalManager,
           });
 
+        if (expectedSource === "ask-fallback-allowlist") {
+          expectRejectedForwardingResult(
+            await forward(["system", "system.run.pty.v1"]),
+            "NODE_ALLOWLIST_REQUIRED",
+          );
+        }
         expect(await forward()).toMatchObject({
           ok: true,
-          params: { command: echoSafeArgv, approvalSource: "ask-fallback" },
+          params: {
+            command: echoSafeArgv,
+            approvalSource: expectedSource,
+            companionInvokeReserveMs: 65_000,
+          },
         });
         expectRejectedForwardingResult(await forward(), "APPROVAL_REQUIRED");
         clock.mockReturnValue(Date.now() + 15_000);
         expectRejectedForwardingResult(await forward(), "UNKNOWN_APPROVAL_ID");
       } finally {
         clock.mockRestore();
+      }
+    },
+  );
+
+  test("checks the active node before forwarding a caller-dependent plan", async () => {
+    const rawParams = {
+      command: echoSafeArgv,
+      systemRunPlan: { allowlist: makeTimedOutRecord().request.systemRunPlan },
+      timeoutMs: 0,
+      companionInvokeReserveMs: 65_000,
+    };
+    const forward = (caps: string[]) =>
+      sanitizeSystemRunParamsForForwarding({ client, caps, rawParams });
+    expectRejectedForwardingResult(await forward(["system"]), "NODE_ALLOWLIST_REQUIRED");
+    expect(await forward(["system.run.allowlist.v1"])).toMatchObject({
+      ok: true,
+      params: rawParams,
+    });
+  });
+
+  test("preserves the untimed reserve when only the prepared node checks a saved name", async () => {
+    const result = await sanitizeSystemRunParamsForForwarding({
+      client,
+      rawParams: {
+        command: ["/bin/sh", "-c", "date -u"],
+        systemRunPlan: { argv: ["/bin/sh", "-c", "date -u"], commandText: "date -u" },
+        timeoutMs: 0,
+        companionInvokeReserveMs: 65_000,
+      },
+    });
+    expect(result).toMatchObject({ ok: true, params: { companionInvokeReserveMs: 65_000 } });
+    expect(result).not.toHaveProperty("params.requireNodeAllowlist");
+  });
+
+  test.each([
+    [true, 0, 65_000, 65_000],
+    [true, 0, 1.5, undefined],
+    [true, 0, Number.MAX_SAFE_INTEGER + 1, undefined],
+    [true, 5000, 65_000, undefined],
+    [false, 0, 65_000, undefined],
+  ] as const)(
+    "filters the companion reserve for allowlist=%s, timeout=%s, reserve=%s",
+    async (requireNodeAllowlist, timeoutMs, companionInvokeReserveMs, expected) => {
+      const result = await sanitizeSystemRunParamsForForwarding({
+        client,
+        caps: ["system.run.allowlist.v1"],
+        rawParams: {
+          command: echoSafeArgv,
+          requireNodeAllowlist,
+          timeoutMs,
+          companionInvokeReserveMs,
+        },
+      });
+      expect(result).toMatchObject({ ok: true, params: { timeoutMs } });
+      if (expected === undefined) {
+        expect(result).not.toHaveProperty("params.companionInvokeReserveMs");
+      } else {
+        expect(result).toHaveProperty("params.companionInvokeReserveMs", expected);
       }
     },
   );

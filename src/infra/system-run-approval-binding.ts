@@ -8,6 +8,7 @@ import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
+  SystemRunApprovalPlan,
 } from "./exec-approvals-core.js";
 import { analyzeArgvCommand } from "./exec-argv-analysis.js";
 import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
@@ -16,12 +17,14 @@ import {
   bindSandboxProfile,
   isPosixScriptShell,
   isTransparentEnv,
+  isSystemLauncherTarget,
   realpathForExec,
   resolveExternalLauncher,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
   type ShellLauncher,
 } from "./exec-command-resolution.js";
+import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
@@ -58,6 +61,7 @@ import {
   hasLiteralShellWords,
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
+  resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 import { getWindowsPowerShellExePath } from "./windows-install-roots.js";
 import {
@@ -236,15 +240,26 @@ export function toSystemRunApprovalMismatchError(params: {
   };
 }
 
-export async function resolveMutableFileOperandSnapshot(params: {
-  argv: string[];
-  env?: NodeJS.ProcessEnv;
-  cwd: string | undefined;
-  shellCommand: string | null;
-  expansions?: ReadonlySet<number>;
-  separateExecutableBinding?: boolean;
-}): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand | null } | SystemRunBindingFailure> {
-  const target = await resolveSystemRunMutableFileOperandTarget(params);
+export async function resolveMutableFileOperandSnapshot(
+  params: {
+    argv: string[];
+    env?: NodeJS.ProcessEnv;
+    cwd: string | undefined;
+    shellCommand: string | null;
+    expansions?: ReadonlySet<number>;
+    separateExecutableBinding?: boolean;
+  },
+  unwrapped = unwrapArgvForMutableOperand(params.argv),
+): Promise<
+  | {
+      ok: true;
+      snapshot: SystemRunApprovalFileOperand | null;
+      programFile?: string;
+      wrappedFile?: SystemRunApprovalFileOperand;
+    }
+  | SystemRunBindingFailure
+> {
+  const target = await resolveSystemRunMutableFileOperandTarget(params, unwrapped);
   if (!target.ok || target.argvIndex === null) {
     if (
       params.shellCommand &&
@@ -299,6 +314,9 @@ export async function resolveMutableFileOperandSnapshot(params: {
     };
   }
   const file = await snapshotFileOperandAtPath({ argvIndex: target.argvIndex, filePath });
+  if (file.ok && target.programFile) {
+    return { ...file, programFile: target.programFile };
+  }
   if (!file.ok || !target.powerShellFile) {
     return file;
   }
@@ -353,6 +371,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   );
   return {
     ok: true,
+    ...(process.platform === "win32" ? {} : { wrappedFile: file.snapshot }),
     snapshot: {
       ...file.snapshot,
       sha256: sha256Hex(JSON.stringify([file.snapshot.sha256, identities])),
@@ -367,7 +386,17 @@ function isPowerShellCommand(argv: string[]): boolean {
 
 export async function resolvePreparedFileOperandSnapshot(
   params: Parameters<typeof resolveMutableFileOperandSnapshot>[0],
-): ReturnType<typeof resolveMutableFileOperandSnapshot> {
+  unwrapped = unwrapArgvForMutableOperand(params.argv),
+): Promise<
+  | {
+      ok: true;
+      snapshot: SystemRunApprovalFileOperand | null;
+      wrappedFile?: SystemRunApprovalFileOperand | null;
+      programFile?: string;
+      literalWindowsDispatch?: true;
+    }
+  | SystemRunBindingFailure
+> {
   const command = params.argv[4];
   if (process.platform === "win32" && command && isNodeCmdTransport(params.argv, command)) {
     const analysis = await analyzeWindowsShellCommand({ ...params, command });
@@ -382,16 +411,19 @@ export async function resolvePreparedFileOperandSnapshot(
         return payload;
       }
       return payload.snapshot
-        ? { ok: true, snapshot: { ...payload.snapshot, argvIndex: 4 } }
+        ? {
+            ok: true,
+            literalWindowsDispatch: true,
+            snapshot: { ...payload.snapshot, argvIndex: 4 },
+          }
         : { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
   }
-  const file = await resolveMutableFileOperandSnapshot(params);
+  const file = await resolveMutableFileOperandSnapshot(params, unwrapped);
   if (!file.ok || !isDispatchWrapperExecutable(params.argv[0] ?? "")) {
     return file;
   }
-  const unwrapped = file.snapshot ? unwrapArgvForMutableOperand(params.argv) : undefined;
-  if (unwrapped?.powerShell?.kind === "file" && !unwrapped.opaqueMultiplexerSeen) {
+  if (file.snapshot && unwrapped.powerShell?.kind === "file" && !unwrapped.opaqueMultiplexerSeen) {
     return file;
   }
   const resolution = await resolveCommandResolutionFromArgv(
@@ -406,7 +438,7 @@ export async function resolvePreparedFileOperandSnapshot(
   }
   const first = resolution.dispatch[0];
   const scriptShell =
-    resolution.blockedWrapper === "env" && unwrapped
+    resolution.blockedWrapper === "env" && file.snapshot
       ? unwrapped.argv[0]
       : resolution.execution.rawExecutable;
   if (
@@ -494,35 +526,14 @@ export async function resolvePreparedFileOperandSnapshot(
     });
   }
   return {
-    ok: true,
+    ...file,
+    wrappedFile: script,
     snapshot: {
       argvIndex: script?.argvIndex ?? 0,
       path: script?.path ?? launcher,
       sha256: sha256Hex(JSON.stringify(positions)),
     },
   };
-}
-
-export async function revalidateApprovedMutableFileOperand(params: {
-  snapshot: SystemRunApprovalFileOperand;
-  env?: NodeJS.ProcessEnv;
-  argv: string[];
-  cwd: string | undefined;
-}): Promise<boolean> {
-  const current = await resolvePreparedFileOperandSnapshot({
-    env: params.env,
-    argv: params.argv,
-    cwd: params.cwd,
-    shellCommand: isDispatchWrapperExecutable(params.argv[0] ?? "")
-      ? extractShellCommandFromArgv(params.argv)
-      : null,
-  });
-  return (
-    current.ok &&
-    current.snapshot?.argvIndex === params.snapshot.argvIndex &&
-    current.snapshot.path === params.snapshot.path &&
-    current.snapshot.sha256 === params.snapshot.sha256
-  );
 }
 
 export type SystemRunMutableFileBinding = {
@@ -884,6 +895,7 @@ async function prepareMutableFileBindingsForSegments(params: {
 
 export async function prepareSystemRunExecutableIdentityBinding(params: {
   segments: readonly ExecCommandSegment[];
+  reviewedNodePlan?: SystemRunApprovalPlan | null;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   shellCommand: boolean;
@@ -928,16 +940,48 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       (selectedEnv || powerShellFile || isPosixScriptShell(invocation.argv[0] ?? ""))
     ) {
       const innerLaunchers = invocation.launchers.slice(1);
+      const wrapper = segment.resolution?.blockedWrapper;
+      const reviewed = params.reviewedNodePlan;
+      const script =
+        reviewed?.mutableFileOperand && !params.shellCommand && !powerShellFile
+          ? resolvePosixShellScriptOperand(
+              invocation.argv,
+              normalizeExecutableToken(invocation.argv[0] ?? ""),
+            )
+          : null;
+      const prefix = reviewed && effective ? reviewed.argv.length - effective.length : -1;
+      const inspectedShell =
+        reviewed &&
+        !powerShellFile &&
+        (wrapper === "flock" || wrapper === "time") &&
+        (params.shellCommand ||
+          (prefix >= 0 &&
+            effective &&
+            effective.every((arg, offset) => reviewed.argv[prefix + offset] === arg) &&
+            ((invocation.inspectedPayload && reviewed.mutableFileOperand) ||
+              (script &&
+                reviewed.mutableFileOperand?.argvIndex ===
+                  prefix + invocation.baseIndex + script.index))));
       if (
-        segment.resolution?.blockedWrapper !== "env" ||
-        (isPosixScriptShell(invocation.argv[0] ?? "") &&
-          params.shellCommand &&
-          innerLaunchers.length > 0)
+        !inspectedShell &&
+        (wrapper !== "env" ||
+          (isPosixScriptShell(invocation.argv[0] ?? "") &&
+            params.shellCommand &&
+            innerLaunchers.length > 0))
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
       for (const name of innerLaunchers) {
-        external.push(await resolveExternalLauncher([name], params));
+        const launcher = await resolveExternalLauncher([name], params);
+        if (
+          inspectedShell &&
+          (!launcher.resolvedPath ||
+            !launcher.resolvedRealPath ||
+            !(await isSystemLauncherTarget(launcher.resolvedPath, launcher.resolvedRealPath)))
+        ) {
+          return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        }
+        external.push(launcher);
       }
       const receiver = await resolveExternalLauncher(invocation.argv, params);
       if (selectedEnv) {

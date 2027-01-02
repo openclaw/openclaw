@@ -12,6 +12,7 @@ import {
   resolveOptionCarrier,
   SOURCE_EXECUTABLES,
 } from "../command-carriers.js";
+import { inspectDispatchChain } from "../dispatch-wrapper-resolution.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
   isDangerousHostInheritedEnvVarName,
@@ -27,7 +28,6 @@ import {
   trimShellBoundaryWhitespace,
 } from "../shell-inline-command.js";
 import {
-  extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -1503,12 +1503,21 @@ function recordCommandRisks(
 
   const invocation = target ? argv.slice(target) : argv;
   const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
-  const shellArgv = exec?.argv ?? invocation;
-  const shellWrapper = extractShellWrapperCommand(shellArgv);
-  const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
+  const current = exec?.argv ?? invocation;
+  let transportArgv = resolveShellWrapperTransportArgv(current);
+  if (!transportArgv) {
+    for (const { wrapper, command } of inspectDispatchChain(current)) {
+      if (command && (wrapper === "flock" || wrapper === "time")) {
+        transportArgv = resolveShellWrapperTransportArgv(command);
+        if (transportArgv) {
+          break;
+        }
+      }
+    }
+  }
+  const shellWrapperPayload = transportArgv && extractShellWrapperInlineCommand(transportArgv);
   let wrapperPayload: WrapperPayload | null = null;
-  if (shellWrapper.isWrapper && shellWrapperPayload) {
-    const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
+  if (transportArgv && shellWrapperPayload) {
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
     const { valueTokenIndex } = resolveInlineCommandMatch(
@@ -1575,7 +1584,7 @@ function recordCommandRisks(
   if (normalizedExecutable === "alias") {
     output.risks.push({ kind: "alias", span });
   }
-  const carrierShellWrapper = !shellWrapper.isWrapper
+  const carrierShellWrapper = !transportArgv
     ? detectShellWrapperThroughCarrierArgv(argv, shellCommandFlag)
     : null;
   if (carrierShellWrapper) {

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import * as native from "./system-run-native-binary.test-helpers.js";
@@ -24,25 +25,61 @@ it.each([
   expect(await buildSystemRunApprovalPlan({ command })).toMatchObject(DENIED_RUNTIME_APPROVAL);
 });
 
-posix("preserves native shell literal arguments", async ({ skip }) => {
-  const binaryPath = native.resolveNativeBinaryFixturePath();
-  if (native.canMutateNativeBinaryFixturePath(binaryPath)) {
-    skip();
-  }
-  const callback = "http://127.0.0.1:9876/oauth2/callback?state=synthetic&code=synthetic";
-  for (const [executable, argument] of [
-    [binaryPath, "'" + callback + ";pipe|redirect<>$value`text`'"],
-    [binaryPath, `"${callback}"`],
-    [binaryPath, callback.replace("&", "\\&")],
-    ["printf", `'${callback}'`],
-  ]) {
-    const command = `${executable} --auth-url ${argument}`;
-    expect(await prepareShell(command), command).toMatchObject({
-      ok: true,
-      plan: { argv: ["/bin/sh", "-lc", command], mutableFileOperand: undefined },
-    });
-  }
-});
+const callback = "http://127.0.0.1:9876/oauth2/callback?state=synthetic&code=synthetic";
+const queryGlob = callback.replace("&", "\\&");
+function shellBinding() {
+  return { argvIndex: 0, path: fs.realpathSync("/bin/sh"), sha256: expect.any(String) };
+}
+
+posix(
+  "preserves native arguments and binds possible file inputs and expansions",
+  async ({ skip }) => {
+    const binaryPath = native.resolveNativeBinaryFixturePath();
+    if (native.canMutateNativeBinaryFixturePath(binaryPath)) {
+      skip();
+    }
+    const input = binaryPath.endsWith("/ls") ? shellBinding() : undefined;
+    for (const [executable, argument, mutableFileOperand] of [
+      [binaryPath, "'" + callback + ";pipe|redirect<>$value`text`'", input],
+      [binaryPath, `"${callback}"`, input],
+      [binaryPath, queryGlob, shellBinding()],
+      ["printf", `'${callback}'`, undefined],
+    ] as const) {
+      const command = `${executable} --auth-url ${argument}`;
+      expect(await prepareShell(command), command).toMatchObject({
+        ok: true,
+        plan: { argv: ["/bin/sh", "-lc", command], mutableFileOperand },
+      });
+    }
+  },
+);
+
+posix(
+  "distinguishes literal query text from a native command's unquoted glob",
+  async ({ skip }) => {
+    const echo = ["/bin/echo", "/usr/bin/echo"].find(
+      (file) => fs.existsSync(file) && !native.canMutateNativeBinaryFixturePath(file),
+    );
+    if (!echo) {
+      skip();
+    }
+    for (const argument of [
+      `'${callback}'`,
+      `"${callback}"`,
+      queryGlob.replace("?", "\\?"),
+      queryGlob,
+    ]) {
+      const command = `${echo} --auth-url ${argument}`;
+      expect(await prepareShell(command), command).toMatchObject({
+        ok: true,
+        plan: {
+          argv: ["/bin/sh", "-lc", command],
+          mutableFileOperand: argument === queryGlob ? shellBinding() : undefined,
+        },
+      });
+    }
+  },
+);
 
 it
   .skipIf(process.platform === "win32")

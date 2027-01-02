@@ -5,16 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
-import {
-  resolveMutableFileOperandSnapshot,
-  revalidateApprovedMutableFileOperand,
-} from "../infra/system-run-approval-binding.js";
+import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
+import { captureApprovedCwdSnapshot } from "../infra/system-run-cwd-binding.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,
   hardenApprovedExecutionPaths,
+  resolveSystemRunFiles,
 } from "./invoke-system-run-plan.js";
 import {
   canMutateNativeBinaryFixturePath,
@@ -77,6 +76,15 @@ async function shellPlan(command: string, cwd: string) {
     command: ["/bin/sh", "-lc", command],
     rawCommand: command,
     cwd,
+  });
+}
+
+function expectShellDirectoryBinding(prepared: Awaited<ReturnType<typeof shellPlan>>) {
+  requireSuccess(prepared);
+  expect(prepared.plan.mutableFileOperand).toEqual({
+    argvIndex: 0,
+    path: fs.realpathSync("/bin/sh"),
+    sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
   });
 }
 
@@ -152,18 +160,17 @@ async function expectSnapshotRejectsRewrite(
   script: string,
   argvIndex: number,
 ) {
-  const result = await resolveMutableFileOperandSnapshot({ argv, cwd, shellCommand: null });
-  expect(result).toEqual({
-    ok: true,
-    snapshot: { argvIndex, path: fs.realpathSync(script), sha256: sha256FileSync(script) },
-  });
-  if (!result.ok || result.snapshot === null) {
-    throw new Error("expected mutable file operand snapshot");
-  }
+  const snapshot = async () => {
+    const result = await resolveMutableFileOperandSnapshot({ argv, cwd, shellCommand: null });
+    expect(result).toEqual({
+      ok: true,
+      snapshot: { argvIndex, path: fs.realpathSync(script), sha256: sha256FileSync(script) },
+    });
+    return result;
+  };
+  const original = await snapshot();
   fs.writeFileSync(script, "echo CHANGED\n");
-  expect(await revalidateApprovedMutableFileOperand({ snapshot: result.snapshot, argv, cwd })).toBe(
-    false,
-  );
+  expect(await snapshot()).not.toEqual(original);
 }
 
 function writeFakeRuntimeBin(binDir: string, binName: string) {
@@ -217,13 +224,22 @@ async function expectShellPayloadApprovalDenied(fileName: string, body: string) 
 }
 
 async function expectMutableFileOperandApprovalPlan(fixture: ScriptOperandFixture, cwd: string) {
-  const prepared = await buildSystemRunApprovalPlan({ command: fixture.command, cwd });
-  requireSuccess(prepared);
-  expect(prepared.plan.mutableFileOperand).toEqual({
-    argvIndex: fixture.expectedArgvIndex,
-    path: fs.realpathSync(fixture.scriptPath),
-    sha256: sha256FileSync(fixture.scriptPath),
-  });
+  const { command, scriptPath, expectedArgvIndex } = fixture;
+  const prepare = async () => {
+    const result = await buildSystemRunApprovalPlan({ command, cwd });
+    requireSuccess(result);
+    const operand = result.plan.mutableFileOperand;
+    expect(operand).toMatchObject({
+      argvIndex: expectedArgvIndex,
+      path: fs.realpathSync(scriptPath),
+    });
+    return operand?.sha256;
+  };
+  const original = await prepare();
+  await expectSnapshotRejectsRewrite(command, cwd, scriptPath, expectedArgvIndex);
+  expect(await prepare()).not.toBe(original);
+  writeScriptOperandFixture(fixture);
+  expect(await prepare()).toBe(original);
 }
 
 function writeScriptOperandFixture(fixture: ScriptOperandFixture) {
@@ -332,6 +348,19 @@ const unsafeRuntimeInvocationCases = [
   ),
 ];
 
+async function currentFileSnapshot(argv: string[], cwd: string) {
+  const directory = await captureApprovedCwdSnapshot(cwd);
+  requireSuccess(directory);
+  const files = await resolveSystemRunFiles({
+    argv,
+    cwd,
+    shellCommand: null,
+    approvedCwdSnapshot: directory.snapshot,
+    bindOperand: true,
+  });
+  return files.ok ? files.snapshot : null;
+}
+
 it("checks the PowerShell receiver and selected file across a prepared approval", async () => {
   const cwd = createFixtureDir("pwsh");
   const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
@@ -349,14 +378,14 @@ it("checks the PowerShell receiver and selected file across a prepared approval"
     throw new Error("missing PowerShell file binding");
   }
   expect(snapshot.path).toBe(fs.realpathSync(path.join(cwd, script)));
-  const current = () =>
-    revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
-  expect(await current()).toBe(true);
+  const current = () => currentFileSnapshot(prepared.plan.argv, cwd);
+  expect(await current()).toEqual(snapshot);
   fs.writeFileSync(receiver, "updated receiver");
-  expect(await current()).toBe(false);
+  expect(await current()).not.toEqual(snapshot);
   fs.writeFileSync(receiver, "receiver");
+  expect(await current()).toEqual(snapshot);
   fs.writeFileSync(path.join(cwd, script), "updated report");
-  expect(await current()).toBe(false);
+  expect(await current()).not.toEqual(snapshot);
 });
 
 it.skipIf(process.platform === "win32")(
@@ -394,13 +423,12 @@ it.skipIf(process.platform === "win32")(
       if (!snapshot) {
         throw new Error("missing script");
       }
-      const current = () =>
-        revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
+      const current = () => currentFileSnapshot(prepared.plan.argv, cwd);
       fs.writeFileSync(script.trimEnd(), "neighbor");
-      expect(await current()).toBe(true);
+      expect(await current()).toEqual(snapshot);
       for (const file of [receiver, script, ...(launchers.includes(prefix) ? [prefix] : [])]) {
         fs.writeFileSync(file, "changed");
-        expect(await current(), file).toBe(false);
+        expect(await current(), file).not.toEqual(snapshot);
         fs.writeFileSync(file, file);
       }
     }
@@ -439,6 +467,13 @@ describe("hardenApprovedExecutionPaths", () => {
           requireSuccess(hardened);
           expect(hardened.argv).toEqual(argv[0] === "poccmd" ? [pinned, "SAFE"] : argv);
         }
+        expect(
+          await buildSystemRunApprovalPlan({
+            command: ["./env", "sh", "-c", "echo SAFE"],
+            cwd: tmp,
+          }),
+        ).toMatchObject({ ok: false, message: expect.stringContaining("shell launcher") });
+        fs.symlinkSync("/usr/bin/env", path.join(tmp, "env"));
         for (const [argv, expectedArgv, commandText, commandPreview] of [
           [
             ["env", "sh", "-c", "echo SAFE"],
@@ -593,13 +628,8 @@ describe("hardenApprovedExecutionPaths", () => {
           throw new Error("missing initial working-directory snapshot");
         }
         expect(
-          await revalidateApprovedMutableFileOperand({
-            snapshot: initial.snapshot,
-            argv,
-            cwd,
-            env,
-          }),
-        ).toBe(false);
+          await resolveMutableFileOperandSnapshot({ argv, cwd, env, shellCommand: null }),
+        ).toMatchObject({ ok: false, message: expect.stringContaining("AWKPATH") });
         const explicit = await prepare("./search/rules.awk");
         requireSuccess(explicit);
         expect(explicit.plan.mutableFileOperand?.path).toBe(
@@ -630,14 +660,13 @@ describe("hardenApprovedExecutionPaths", () => {
       return;
     }
     const binaryPath = resolveNativeBinaryFixturePath();
-    for (const command of [binaryPath, `! ${binaryPath}`]) {
+    for (const command of [`${binaryPath} /dev/null`, `! ${binaryPath} /dev/null`]) {
       const prepared = await shellPlan(command, process.cwd());
       if (canMutateNativeBinaryFixturePath(binaryPath)) {
         expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
         continue;
       }
-      requireSuccess(prepared);
-      expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      expectShellDirectoryBinding(prepared);
     }
   });
 
@@ -670,11 +699,10 @@ describe("hardenApprovedExecutionPaths", () => {
       return handle;
     });
     try {
-      const prepared = await shellPlan(binaryPath, process.cwd());
+      const prepared = await shellPlan(`${binaryPath} /dev/null`, process.cwd());
 
       expect(shortReadCalls).toBeGreaterThan(1);
-      requireSuccess(prepared);
-      expect(prepared.plan.mutableFileOperand).toBeUndefined();
+      expectShellDirectoryBinding(prepared);
     } finally {
       openSpy.mockRestore();
     }
@@ -765,8 +793,7 @@ describe("hardenApprovedExecutionPaths", () => {
       const cwd = createFixtureDir("openclaw-command-lookup-");
       for (const flag of ["-v", "-V", "-p -v", "-pv", "-Vp"]) {
         const prepared = await shellPlan(`command ${flag} git`, cwd);
-        requireSuccess(prepared);
-        expect(prepared.plan.mutableFileOperand).toBeUndefined();
+        expectShellDirectoryBinding(prepared);
       }
     },
   );
@@ -854,7 +881,19 @@ describe("hardenApprovedExecutionPaths", () => {
       });
       const pattern = fs.realpathSync(path.join(cwd, "sub/sh"));
       for (const args of [["./job.sh"], ["-", "-i", "report"], ["-", "-i", "", "report"]]) {
-        const command = [pattern, ...args];
+        const relative = [pattern, ...args];
+        const grant = buildCwdBoundHashedArgPattern(relative, cwd);
+        for (const argPattern of [grant, grant.replace(":v2:", ":v1:")]) {
+          expect(
+            await buildSystemRunApprovalPlan({ command: relative, cwd }, true, [
+              { pattern, argPattern },
+            ]),
+          ).toMatchObject({ ok: false, message: expect.stringContaining("absolute script") });
+        }
+        const argvIndex = args.length === 1 ? 1 : 2;
+        const command = relative.map((word, i) =>
+          i === argvIndex ? path.resolve(cwd, word) : word,
+        );
         const argPattern = buildCwdBoundHashedArgPattern(command, cwd);
         const exact = [{ pattern, argPattern }];
         const old = { pattern, argPattern: argPattern.replace(":v2:", ":v1:") };
@@ -873,7 +912,7 @@ describe("hardenApprovedExecutionPaths", () => {
         });
         expect(await buildSystemRunApprovalPlan({ command, cwd }, true, exact)).toMatchObject({
           ok: true,
-          plan: { mutableFileOperand: { argvIndex: args.length === 1 ? 1 : 2 } },
+          plan: { mutableFileOperand: { argvIndex } },
         });
         expect(
           (await buildSystemRunApprovalPlan({ command: [...command, "other"], cwd }, true, exact))
@@ -959,20 +998,7 @@ describe("hardenApprovedExecutionPaths", () => {
         "openclaw-pnpm-dlx-approval-",
         runtimeFixture("pnpm dlx rewritten script", ["pnpm", "dlx", "tsx", "./run.ts"], 3),
       );
-      const prepared = await buildSystemRunApprovalPlan({ command: fixture.command, cwd: tmp });
-      requireSuccess(prepared);
-      const mutableFileOperand = prepared.plan.mutableFileOperand;
-      if (mutableFileOperand == null) {
-        throw new Error("expected mutable file operand snapshot");
-      }
-      fs.writeFileSync(fixture.scriptPath, 'console.log("PWNED");\n');
-      expect(
-        await revalidateApprovedMutableFileOperand({
-          snapshot: mutableFileOperand,
-          argv: prepared.plan.argv,
-          cwd: prepared.plan.cwd ?? tmp,
-        }),
-      ).toBe(false);
+      await expectMutableFileOperandApprovalPlan(fixture, tmp);
     });
   });
 
