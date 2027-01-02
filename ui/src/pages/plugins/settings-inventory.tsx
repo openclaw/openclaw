@@ -124,7 +124,7 @@ function InstalledRows(
                   name={plugin().name}
                   iconUrl={props.iconUrls[plugin().id]}
                   onIconError={() => props.onIconError(plugin().id)}
-                  loading={props.iconLoading?.(plugin().id)}
+                  loading={plugin().hasIcon === true && !props.iconUnavailable?.(plugin().id)}
                 />
                 <div class="settings-row__text oc-settings-row-content">
                   <a

@@ -302,6 +302,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
       <PluginSettingsInventory
         {...shared()}
         loading={inventoryProps.loading}
+        iconUnavailable={(pluginId) => page().icons.installed.isUnavailable(pluginId)}
         returnPluginId={inventoryProps.returnPluginId}
         tab={page().settingsTab()}
         query={query()}
