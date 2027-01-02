@@ -314,9 +314,12 @@ export async function readLogTail(
           }
           const finished = new Set<RedactContext>();
           for (const { context, block } of blocks) {
+            const prevBound = resolvedUnchangedSince.get(context) ?? 0;
+            if (contextEnd > prevBound) {
+              resolvedUnchangedSince.set(context, contextEnd);
+            }
             if (block.finish()) {
               finished.add(context);
-              resolvedUnchangedSince.set(context, contextEnd);
             }
           }
           if (finished.size > 0) {

@@ -113,12 +113,26 @@ it.each([false, true])("keeps cold and incremental PEM context (closed=%s)", asy
   });
   await tail(closed ? ["cold line"] : masked, { limit: 1, maxBytes: 64 });
   expect(bytesRead).toBeLessThan(256);
+  const wider = await tail(closed ? ["older line", "cold line"] : ["***", "***"], {
+    limit: 2,
+    maxBytes: 256,
+  });
+  expect(wider.cursor).toBe(cold.cursor);
   await fs.appendFile(file, "incremental line\n");
   const incremental = await tail(closed ? ["incremental line"] : masked, {
     cursor: cold.cursor,
     maxBytes: 64,
   });
   expect(incremental.cursor).toBe((await fs.stat(file)).size);
+  if (closed) {
+    await seed(
+      "before\n".repeat(10) + pemBegin + "secret\n".repeat(6) + pemEnd + "after\n".repeat(6),
+    );
+    await tail(["after"], { limit: 1, maxBytes: 16 });
+    const spanning = await readConfiguredLogTail({ limit: 8, maxBytes: 90 });
+    expect(spanning.lines.some((line) => line.includes("secret"))).toBe(false);
+    expect(spanning.lines.at(-1)).toBe("after");
+  }
 });
 
 it("tracks filtered openers and closes between the anchor and selection", async () => {

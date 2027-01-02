@@ -1,7 +1,7 @@
 import type { RedactContext, RedactMatch } from "./redact-pattern-runtime.js";
 
 export const PEM_REDACT_PATTERN_SOURCE = String.raw`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----`;
-const PEM_DELIMITER_MARKER = Buffer.from("-----", "ascii");
+const PEM_DELIMITER_MARKER = new Uint8Array([0x2d, 0x2d, 0x2d, 0x2d, 0x2d]);
 
 type Delimiter = { kind: "begin" | "end"; start: number; end: number };
 type Scanner = {
