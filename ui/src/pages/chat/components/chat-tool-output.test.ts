@@ -352,4 +352,15 @@ describe("tool output inspection", () => {
     expect(panel.container.querySelectorAll(".chat-tool-output__chunk").length).toBeGreaterThan(1);
     expect(panel.container.querySelector(".chat-tool-output__text code")?.textContent).toBe(large);
   });
+
+  it("keeps an unbroken long line with a surrogate pair in one chunk", async () => {
+    const unbroken = `${"a".repeat(8191)}🦞${"b".repeat(9000)}`;
+    const load = vi.fn<SidebarFullMessageLoader>().mockResolvedValue(result(unbroken));
+    const panel = mount(outputCard({ outputText: "short" }), load);
+    await expectText(panel.container, unbroken);
+    expect(panel.container.querySelectorAll(".chat-tool-output__chunk")).toHaveLength(0);
+    expect(panel.container.querySelector(".chat-tool-output__text code")?.textContent).toBe(
+      unbroken,
+    );
+  });
 });

@@ -461,12 +461,16 @@
   }
 
   .chat-group.assistant .chat-bubble > .chat-text > .markdown-table {
+    --chat-table-column-width: min(
+      100cqw - 2 * var(--chat-thread-inline-inset),
+      var(--chat-thread-max-width, 48rem)
+    );
     --chat-table-outset: clamp(
       0px,
       calc(
         (
-            100cqw - var(--chat-table-reserved-space, 0px) -
-              var(--chat-transcript-column-width, 100cqw) - 2 * var(--chat-thread-inline-inset)
+            100cqw - var(--chat-table-reserved-space, 0px) - var(--chat-table-column-width) - 2 *
+              var(--chat-thread-inline-inset)
           ) /
           2
       ),

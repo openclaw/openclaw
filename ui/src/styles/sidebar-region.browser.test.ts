@@ -58,6 +58,10 @@ it("resizes the side surface without changing the transcript's inherited sizes",
     const before = [transcript, panelContent].map((element) =>
       sizes.map((name) => computed(element, name)),
     );
+    region.classList.remove("sidebar-region--open");
+    expect(sizes.map((name) => computed(transcript, name))).toEqual(before[0]);
+    region.classList.add("sidebar-region--open");
+    expect(sizes.map((name) => computed(transcript, name))).toEqual(before[0]);
     region.style.setProperty("--side-panel-width", "400px");
     expect(side.getBoundingClientRect().width).toBe(400);
     expect(

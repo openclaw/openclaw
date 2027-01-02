@@ -46,21 +46,22 @@ function splitToolOutputChunks(text: string): ToolOutputChunk[] | null {
   const chunks: ToolOutputChunk[] = [];
   let start = 0;
   while (start < text.length) {
-    const target = Math.min(text.length, start + TOOL_OUTPUT_CHUNK_CHARS);
+    const target = start + TOOL_OUTPUT_CHUNK_CHARS;
     if (target >= text.length) {
       const slice = text.slice(start);
       chunks.push({ text: slice, lines: countChunkLines(slice) });
       break;
     }
     const newline = text.indexOf("\n", target);
-    const end = newline !== -1 && newline - start <= TOOL_OUTPUT_CHUNK_CHARS * 2 ? newline : target;
-    const slice = text.slice(start, end);
-    chunks.push({ text: slice, lines: countChunkLines(slice) });
-    start = end;
-    if (text[start] === "\n") {
-      chunks.push({ text: "\n", lines: 0 });
-      start += 1;
+    if (newline === -1) {
+      const slice = text.slice(start);
+      chunks.push({ text: slice, lines: countChunkLines(slice) });
+      break;
     }
+    const slice = text.slice(start, newline);
+    chunks.push({ text: slice, lines: countChunkLines(slice) });
+    chunks.push({ text: "\n", lines: 0 });
+    start = newline + 1;
   }
   return chunks.length > 1 ? chunks : null;
 }
