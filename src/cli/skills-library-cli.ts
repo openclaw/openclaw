@@ -39,7 +39,7 @@ type LibraryOptions = GatewayRpcOpts & {
   session?: string;
 };
 
-const isUploadReceipt = (v: unknown): v is SkillsLibraryReceipt =>
+const isLibraryReceipt = (v: unknown): v is SkillsLibraryReceipt =>
   isRecord(v) &&
   isRecord(v.entry) &&
   (v.state === "published" || v.state === "unchanged" || v.state === "removed") &&
@@ -60,8 +60,20 @@ function receiptText(receipt: SkillsLibraryReceipt): string {
   return `${receipt.state}: ${sanitizeTerminalText(receipt.entry.slug)} (${receipt.target}, owner ${sanitizeTerminalText(receipt.entry.ownerLabel)})\nSkill ID: ${sanitizeTerminalText(receipt.entry.skillId)}\nRevision: ${sanitizeTerminalText(receipt.entry.revision)}\n${receipt.nextAction}\n`;
 }
 
+async function callLibraryReceipt(
+  method: string,
+  rpc: GatewayRpcOpts,
+  params: unknown,
+): Promise<SkillsLibraryReceipt> {
+  const result = await callGatewayFromCliWithTransport<unknown>(method, rpc, params);
+  if (!isLibraryReceipt(result)) {
+    throw new Error("Gateway did not confirm publication. List your library before retrying.");
+  }
+  return result;
+}
+
 async function saveLocalLibrarySkill(input: string, slug: string, rpc: GatewayRpcOpts) {
-  return callGatewayFromCliWithTransport<SkillsLibraryReceipt>("skills.library.save", rpc, {
+  return callLibraryReceipt("skills.library.save", rpc, {
     slug,
     expectedRevision: null,
     ...(await readLibraryInput(input)),
@@ -256,7 +268,7 @@ export function registerSkillsLibraryCli(skills: Command): void {
               throw new Error(`Supporting file not found: ${deleted}`);
             }
           }
-          return callGatewayFromCliWithTransport<SkillsLibraryReceipt>("skills.library.save", rpc, {
+          return callLibraryReceipt("skills.library.save", rpc, {
             skillId,
             expectedRevision: opts.expectedRevision,
             slug: opts.slug ?? current.entry.slug,
@@ -284,18 +296,14 @@ export function registerSkillsLibraryCli(skills: Command): void {
             throw new Error("--version requires --clawhub.");
           }
           if (opts.clawhub) {
-            return callGatewayFromCliWithTransport<SkillsLibraryReceipt>(
-              "skills.library.import",
-              rpc,
-              {
-                slug: opts.slug,
-                source: {
-                  kind: "clawhub",
-                  slug: source,
-                  ...(opts.version ? { version: opts.version } : {}),
-                },
+            return callLibraryReceipt("skills.library.import", rpc, {
+              slug: opts.slug,
+              source: {
+                kind: "clawhub",
+                slug: source,
+                ...(opts.version ? { version: opts.version } : {}),
               },
-            );
+            });
           }
           if (source.toLowerCase().endsWith(".zip") && !(await fs.lstat(source)).isDirectory()) {
             const { buffer: bytes } = await readRegularFile({
@@ -343,7 +351,7 @@ export function registerSkillsLibraryCli(skills: Command): void {
               offset = chunk.offset;
             }
             const result = await call({ action: "commit", uploadId: begin.uploadId });
-            if (!isUploadReceipt(result)) {
+            if (!isLibraryReceipt(result)) {
               throw new Error(
                 "Gateway did not confirm publication. List your library before retrying.",
               );
@@ -381,7 +389,7 @@ export function registerSkillsLibraryCli(skills: Command): void {
         execute(
           cmd,
           (rpc) =>
-            callGatewayFromCliWithTransport<SkillsLibraryReceipt>("skills.library.mutate", rpc, {
+            callLibraryReceipt("skills.library.mutate", rpc, {
               skillId,
               action,
               expectedRevision: opts.expectedRevision,
