@@ -145,7 +145,10 @@ it.each([
   ]);
 });
 
-it("invalidates a dispatched DM quote across its LID and phone aliases", async () => {
+it.each([
+  ["555@lid", "999@s.whatsapp.net"],
+  ["999@s.whatsapp.net", "555@lid"],
+])("refreshes dispatched DM quotes across %s and %s", async (original, revision) => {
   const onMessage = vi.fn<InboxOnMessage>(async () => {});
   const { listener, sock } = await startInboxMonitor(onMessage, {
     debounceMs: 60_000,
@@ -153,14 +156,19 @@ it("invalidates a dispatched DM quote across its LID and phone aliases", async (
   });
   sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue("999@s.whatsapp.net");
   const direct = (remoteJid: string, id: string, message: proto.IMessage) => ({
-    key: { remoteJid, fromMe: false, id },
+    key: {
+      remoteJid,
+      fromMe: false,
+      id,
+      participant: id === "edited" ? "999@s.whatsapp.net" : undefined,
+    },
     message: proto.Message.fromObject(message),
   });
   try {
     sock.ev.emit("messages.upsert", {
       type: "notify",
-      messages: ["withdrawn", "ordinary"].map((id) =>
-        direct("555@lid", id, {
+      messages: ["ordinary", "edited", "withdrawn"].map((id) =>
+        direct(original, id, {
           extendedTextMessage: {
             text: `${id} follow-up`,
             contextInfo: {
@@ -171,11 +179,23 @@ it("invalidates a dispatched DM quote across its LID and phone aliases", async (
         }),
       ),
     });
-    await waitForMessageCalls(onMessage, 2);
+    await waitForMessageCalls(onMessage, 3);
+    for (let index = 0; index < 497; index += 1) {
+      cacheInboundMessageMeta(DEFAULT_ACCOUNT_ID, original, `cache-fill-${index}`, {
+        body: `Quote ${index}`,
+      });
+    }
     sock.ev.emit("messages.upsert", {
       type: "notify",
       messages: [
-        direct("999@s.whatsapp.net", "withdraw-event", {
+        direct(revision, "edit-event", {
+          protocolMessage: {
+            type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+            key: { id: "edited" },
+            editedMessage: { conversation: "Delivery Friday" },
+          },
+        }),
+        direct(revision, "withdraw-event", {
           protocolMessage: {
             type: proto.Message.ProtocolMessage.Type.REVOKE,
             key: { id: "withdrawn" },
@@ -184,12 +204,26 @@ it("invalidates a dispatched DM quote across its LID and phone aliases", async (
       ],
     });
     await waitForInboundWorkDrained();
+    expect(onMessage).toHaveBeenCalledTimes(3);
+    expect({
+      edited: lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "edited"),
+      ordinary: lookupInboundMessageMetaForTarget(
+        DEFAULT_ACCOUNT_ID,
+        "999@s.whatsapp.net",
+        "ordinary",
+      )?.body,
+    }).toMatchObject({
+      edited: {
+        remoteJid: original,
+        body: "Delivery Friday",
+        fromMe: false,
+        participant: "999@s.whatsapp.net",
+      },
+      ordinary: "ordinary follow-up",
+    });
     expect(
       lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "withdrawn"),
     ).toBeUndefined();
-    expect(
-      lookupInboundMessageMetaForTarget(DEFAULT_ACCOUNT_ID, "999@s.whatsapp.net", "ordinary")?.body,
-    ).toBe("ordinary follow-up");
   } finally {
     await listener.close();
   }

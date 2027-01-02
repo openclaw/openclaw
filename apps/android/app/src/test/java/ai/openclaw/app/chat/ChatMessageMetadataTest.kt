@@ -2,7 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.ui.chat.ChatTimelineItem
 import ai.openclaw.app.ui.chat.buildTimeline
-import ai.openclaw.app.ui.chat.chatMessageMetadata
+import ai.openclaw.app.ui.chat.chatMessageDetails
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
@@ -40,11 +40,11 @@ class ChatMessageMetadataTest {
     }"""
     verifyHistoryAndCache(history, expectedSize = 10) { messages ->
       val timeline = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null)
-      val displayed = timeline.items.filterIsInstance<ChatTimelineItem.Message>().associate { chatText(it.message) to chatMessageMetadata(it.message).toMap() }
-      assertEquals(mapOf("Input tokens" to "120", "Output tokens" to "30", "Cache read" to "40", "Cache write" to "17", "Est. cost" to "$0.012", "Model" to "first-model"), displayed["First answer"])
-      assertEquals(mapOf("Input tokens" to "200", "Output tokens" to "50", "Cache write" to "19", "Model" to "second-model"), displayed["Second answer"])
+      val displayed = timeline.items.filterIsInstance<ChatTimelineItem.Message>().associate { chatText(it.message) to recorded(it.message).toMap() }
+      assertEquals(mapOf("Input" to "120", "Output" to "30", "Cache read" to "40", "Cache write" to "17", "Cost" to "0.012", "Model" to "first-model"), displayed["First answer"])
+      assertEquals(mapOf("Input" to "200", "Output" to "50", "Cache write" to "19", "Model" to "second-model"), displayed["Second answer"])
       assertTrue(displayed.getValue("No metadata").isEmpty())
-      assertTrue(messages.filter { it.model == "delivery-mirror" }.all { chatMessageMetadata(it).isEmpty() })
+      assertTrue(messages.filter { it.model == "delivery-mirror" }.all { recorded(it).isEmpty() })
       assertFalse(displayed.values.any { facts -> facts.values.any { it == "999" || it == "88.9k" || it == "different-current-model" } })
       assertEquals(23L, messages.first { it.model == "first-model" }.usage?.cacheWrite)
     }
@@ -130,16 +130,21 @@ class ChatMessageMetadataTest {
       runCurrent()
       val parsed = controller.messages.value
       assertEquals(rows.size, parsed.size)
-      assertEquals(emptyList<Pair<String, String>>(), chatMessageMetadata(parsed[0]))
-      assertEquals(listOf("Model" to "example-model"), chatMessageMetadata(parsed[1]))
-      assertEquals(listOf("Output tokens" to "12", "Model" to "media-model"), chatMessageMetadata(parsed[2]))
-      assertEquals(listOf("Output tokens" to "3"), chatMessageMetadata(parsed[3]))
-      assertEquals(listOf("Output tokens" to "4"), chatMessageMetadata(parsed[4]))
+      assertEquals(emptyList<Pair<String, String>>(), recorded(parsed[0]))
+      assertEquals(listOf("Model" to "example-model"), recorded(parsed[1]))
+      assertEquals(listOf("Output" to "12", "Model" to "media-model"), recorded(parsed[2]))
+      assertEquals(listOf("Output" to "3"), recorded(parsed[3]))
+      assertEquals(listOf("Output" to "4"), recorded(parsed[4]))
       assertTrue(parsed[3].isError && parsed[4].isError)
-      assertTrue(chatMessageMetadata(parsed[5]).isEmpty())
-      assertTrue(chatMessageMetadata(parsed[6]).isEmpty())
-      assertEquals(listOf("Cache write" to "9"), chatMessageMetadata(parsed[7]))
+      assertTrue(recorded(parsed[5]).isEmpty())
+      assertTrue(recorded(parsed[6]).isEmpty())
+      assertEquals(listOf("Cache write" to "9"), recorded(parsed[7]))
     }
+
+  private fun recorded(message: ChatMessage): List<Pair<String, String>> {
+    val details = chatMessageDetails(message)
+    return details.tokens.map { (label, count) -> label to count.toString() } + listOfNotNull(details.cost?.let { "Cost" to it.toString() }, details.model?.let { "Model" to it })
+  }
 
   private fun chatText(message: ChatMessage) = message.content.mapNotNull { it.text }.joinToString("")
 }

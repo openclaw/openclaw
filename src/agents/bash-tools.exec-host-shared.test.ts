@@ -4,6 +4,10 @@ import {
   GatewayProtocolRequestTimeoutError,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
+import * as clientCredentials from "../infra/client-credential-async.js";
+import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
+import { makeExecApprovalsTempDir } from "../infra/exec-approvals-test-helpers.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { expectText } from "../test-utils/text-assertions.js";
 import {
   claimExecApprovalFollowupRuntimeHandoff,
@@ -20,26 +24,12 @@ import {
   sendExecApprovalFollowupResult,
 } from "./bash-tools.exec-host-shared.js";
 
-const mocks = vi.hoisted(() => {
-  function approvals(security = "allowlist", ask = "off", askFallback = "deny") {
-    const policy = { security, ask, askFallback, autoAllowSkills: false };
-    return {
-      defaults: policy,
-      agent: { ...policy },
-      allowlist: [],
-      file: { version: 1, agents: {} },
-      hash: "approvals-hash",
-    };
-  }
-  return {
-    approvals,
-    logWarn: vi.fn(),
-    sendExecApprovalFollowup: vi.fn<typeof sendFollowup>(),
-    resolveExecApprovals: vi.fn(async () => approvals()),
-    approvalRunAbortedError: new Error("approval owning run aborted"),
-    resolveRegisteredExecApprovalDecision: vi.fn(async (): Promise<string | null> => "allow-once"),
-  };
-});
+const mocks = vi.hoisted(() => ({
+  logWarn: vi.fn(),
+  sendExecApprovalFollowup: vi.fn<typeof sendFollowup>(),
+  approvalRunAbortedError: new Error("approval owning run aborted"),
+  resolveRegisteredExecApprovalDecision: vi.fn(async (): Promise<string | null> => "allow-once"),
+}));
 
 vi.mock("../logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../logger.js")>()),
@@ -49,10 +39,6 @@ vi.mock("../logger.js", async (importOriginal) => ({
 vi.mock("./bash-tools.exec-approval-followup.js", () => {
   return { sendExecApprovalFollowup: mocks.sendExecApprovalFollowup };
 });
-vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/exec-approvals.js")>()),
-  resolveExecApprovalsLocked: mocks.resolveExecApprovals,
-}));
 vi.mock("./bash-tools.exec-approval-request.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bash-tools.exec-approval-request.js")>()),
   isExecApprovalRunAbortedError: (error: unknown) => error === mocks.approvalRunAbortedError,
@@ -148,19 +134,49 @@ describe("sendExecApprovalFollowupResult", () => {
 });
 
 describe("resolveExecHostApprovalContext", () => {
-  it("clamps host security, ask mode, and fallback to the stricter caller policy", async () => {
-    mocks.resolveExecApprovals.mockResolvedValue(mocks.approvals("full", "off", "full"));
-    await expect(
-      resolveExecHostApprovalContext({
-        agentId: "agent-main",
-        security: "allowlist",
-        ask: "always",
-        host: "gateway",
-      }),
-    ).resolves.toMatchObject({
-      hostSecurity: "allowlist",
-      hostAsk: "always",
-      askFallback: "allowlist",
+  it("enforces Gateway policy and caller floors without accessing socket credentials", async () => {
+    await withEnvAsync({ OPENCLAW_STATE_DIR: makeExecApprovalsTempDir() }, async () => {
+      saveExecApprovals({
+        version: 1,
+        socket: { token: "synthetic-companion-token" },
+        defaults: { security: "full", ask: "off", askFallback: "full" },
+        agents: {
+          blocked: { security: "deny" },
+          restricted: {
+            security: "allowlist",
+            ask: "on-miss",
+            allowlist: [{ id: "echo", pattern: "/bin/echo" }],
+          },
+        },
+      });
+      using credentials = vi.spyOn(clientCredentials, "runClientCredentialOperationAsync");
+      const request = { host: "gateway", security: "full", ask: "off" } as const;
+      await expect(resolveExecHostApprovalContext(request)).resolves.toMatchObject({
+        hostSecurity: "full",
+        hostAsk: "off",
+        approvals: { token: "" },
+      });
+      await expect(
+        resolveExecHostApprovalContext({ ...request, agentId: "blocked" }),
+      ).rejects.toMatchObject({
+        code: "SYSTEM_RUN_DENIED",
+        message: "exec denied: host=gateway security=deny",
+      });
+      await expect(
+        resolveExecHostApprovalContext({ ...request, agentId: "restricted" }),
+      ).resolves.toMatchObject({
+        hostSecurity: "allowlist",
+        hostAsk: "on-miss",
+        approvals: { token: "", allowlist: [{ pattern: "/bin/echo" }] },
+      });
+      await expect(
+        resolveExecHostApprovalContext({ ...request, security: "allowlist", ask: "always" }),
+      ).resolves.toMatchObject({
+        hostSecurity: "allowlist",
+        hostAsk: "always",
+        askFallback: "allowlist",
+      });
+      expect(credentials.mock.calls.map(([, operation]) => operation.kind)).toEqual([]);
     });
   });
 });

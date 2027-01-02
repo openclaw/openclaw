@@ -8,7 +8,7 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
     func testWorkingLabelShimmerStopsWhenAnswerBegins() async throws {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         let host = UIHostingController(rootView: OpenClawChatView(
-            viewModel: model, loadsOnAppear: false, showsAssistantAvatars: false, showsComposer: false))
+            viewModel: model, loadsOnAppear: false, showsComposer: false))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.keyWindow
@@ -85,13 +85,13 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         }
         for _ in 1...5 {
             let host = UIHostingController(
-                rootView: ChatTypingIndicatorBubble(showsAssistantAvatar: false, status: "Waiting for a response…"))
+                rootView: ChatTypingIndicatorBubble(status: "Waiting for a response…"))
             window.rootViewController = host
             window.makeKeyAndVisible()
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(30))
             Self.blockMainThread(milliseconds: 120)
-            host.rootView = ChatTypingIndicatorBubble(showsAssistantAvatar: false, status: nil)
+            host.rootView = ChatTypingIndicatorBubble(status: nil)
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(700))
             let deadline = ContinuousClock.now.advanced(by: .seconds(3))

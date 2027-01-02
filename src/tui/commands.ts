@@ -45,12 +45,12 @@ export function parseCommand(input: string) {
   if (!trimmed) {
     return { name: "", args: "" };
   }
-  const [name, ...rest] = trimmed.split(/\s+/);
-  const normalized = normalizeLowercaseStringOrEmpty(name);
-  const descriptor = resolveTuiCommandDescriptor(normalized);
+  const [rawName = "", ...rest] = trimmed.split(/\s+/);
+  const normalized = normalizeLowercaseStringOrEmpty(rawName);
+  const name = resolveTuiCommandDescriptor(normalized)?.name ?? normalized;
   return {
-    name: descriptor?.name ?? normalized,
-    args: rest.join(" ").trim(),
+    name,
+    args: name === "attach" ? trimmed.slice(rawName.length).trimStart() : rest.join(" ").trim(),
   };
 }
 

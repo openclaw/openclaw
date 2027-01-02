@@ -56,7 +56,7 @@ internal fun chatMessagePeers(
   val requests = messages.filter { it.role == "user" }
   val people = requests.mapNotNull { it.sender }.filter { !it.local && it.agentId == null }
   // Until the profile is known, a chat you own with one writer is still yours.
-  val soleWriter = viewerOwnsChat && people.all { it.channel == null } && people.distinctBy { it.key }.size <= 1
+  val soleWriter = viewerOwnsChat && people.all { it.channel == null && it.profileId != null } && people.distinctBy { it.key }.size <= 1
 
   fun isReader(sender: ChatMessageSender): Boolean =
     when {
@@ -65,13 +65,19 @@ internal fun chatMessagePeers(
       viewerId == null -> soleWriter
       else -> (sender.profileId ?: sender.id.takeIf { sender.channel == null }) == viewerId
     }
-  val shared = people.any { !isReader(it) }
+  val shared = !viewerOwnsChat || people.any { !isReader(it) }
   return buildMap {
     requests.forEach { message ->
       val sender = message.sender
       when {
-        sender == null -> if (shared) put(message.id, ChatPeer("unknown:${message.id}", null))
-        !isReader(sender) -> put(message.id, ChatPeer(sender.key, sender.name, sender.channel, sender.agentId))
+        sender == null -> {
+          if (shared) put(message.id, ChatPeer("unknown:${message.id}", null))
+        }
+
+        !isReader(sender) -> {
+          val identified = sender.profileId != null || sender.id != null || sender.agentId != null
+          put(message.id, ChatPeer(if (identified) sender.key else "unknown:${message.id}", sender.name, sender.channel, sender.agentId))
+        }
       }
     }
   }
@@ -116,13 +122,13 @@ internal fun parseChatMessageOrigin(
   val provenance = message["provenance"] as? JsonObject
   val automation = message["openclawAutomation"] as? JsonObject
   val sender = message["senderSession"] as? JsonObject
-  val sessionKey = sender.nonBlankString("sessionKey")
   val scheduled =
     listOf(
       automation.takeIf { it.nonBlankString("kind") == "cron" },
       provenance.takeIf { it.nonBlankString("kind") == "internal_system" && it.nonBlankString("sourceTool") == "cron" },
     ).firstOrNull { it.nonBlankString("jobId") != null && it.nonBlankString("runId") != null }
   val forwarded = provenance.nonBlankString("kind") == "inter_session" && provenance.nonBlankString("sourceTool") == "sessions_send"
+  val sessionKey = sender.nonBlankString("sessionKey") ?: provenance.nonBlankString("sourceSessionKey").takeIf { forwarded }
   if (scheduled == null && !forwarded && sessionKey == null) return null
   return ChatMessageOrigin(
     sessionKey = sessionKey,

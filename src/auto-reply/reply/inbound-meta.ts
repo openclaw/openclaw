@@ -151,6 +151,39 @@ export function formatThreadStarterNote(body: string) {
   return `[Thread starter - for context]\n${body}`;
 }
 
+export function refreshQueuedReplyContext(
+  context: CurrentInboundPromptContext | undefined,
+  original: TemplateContext,
+  updated: TemplateContext,
+  envelope?: EnvelopeFormatOptions,
+): CurrentInboundPromptContext | undefined {
+  if (!context) {
+    return context;
+  }
+  const before = formatConversationInfo(original, envelope);
+  if (!before) {
+    return context;
+  }
+  const after = formatConversationInfo(updated, envelope);
+  const updateText = (text: string) => text.replace(before, () => after);
+  const updateFragment = (fragment: RuntimeContextFragment) =>
+    fragment.kind === "conversation-data"
+      ? { ...fragment, text: updateText(fragment.text) }
+      : fragment;
+  return {
+    ...context,
+    text: updateText(context.text),
+    fragments: context.fragments?.map(updateFragment),
+    participationAssessed: context.participationAssessed
+      ? {
+          text: updateText(context.participationAssessed.text),
+          fragments: context.participationAssessed.fragments.map(updateFragment),
+        }
+      : undefined,
+    resumableText: context.resumableText ? updateText(context.resumableText) : undefined,
+  };
+}
+
 export function formatThreadHistoryNote(body: string) {
   return `[Thread history - for context]\n${body}`;
 }
@@ -483,17 +516,11 @@ export function buildInboundMetaSystemPrompt(
   return deliveryFormat ? `${messageContext}\n${deliveryFormat}` : messageContext;
 }
 
-export function buildInboundUserContext(
+function formatConversationInfo(
   ctx: TemplateContext,
   envelope?: EnvelopeFormatOptions,
-  sessionEntry?: SessionEntry,
-  pending?: GetReplyOptions["pendingGroupHistory"],
-): { text: string; hasHistory: boolean; pendingGroupHistory?: QueuedGroupHistory } {
-  const blocks: string[] = [];
-  let hasHistory = false;
-  const appendJsonContext = (label: string, payload: unknown) => {
-    blocks.push(formatContextJsonBlock(markInboundContextLabel(label), payload));
-  };
+  { boundedHistory, truncated } = selectInboundHistoryContext(ctx),
+): string {
   const chatType = normalizeChatType(ctx.ChatType);
   const isDirect = !chatType || chatType === "direct";
   const directChannelValue = resolveInboundChannel(ctx);
@@ -510,65 +537,7 @@ export function buildInboundUserContext(
     ctx.Timestamp,
     senderTimeZone ? { ...envelope, timezone: senderTimeZone } : envelope,
   );
-  const { boundedHistory, historyLabel, truncated, limit } = selectInboundHistoryContext(ctx);
-  const replyChainPayload =
-    ctx.ReplyChain?.flatMap((entry) => {
-      const rawBody = sanitizePromptBody(entry.body);
-      const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
-      const mediaType = normalizePromptMetadataString(entry.mediaType);
-      const mediaPath = normalizePromptMediaPath(entry.mediaPath);
-      const mediaRef = normalizePromptMetadataString(entry.mediaRef);
-      if (!body && !mediaType && !mediaPath && !mediaRef) {
-        return [];
-      }
-      return [
-        {
-          message_id: normalizePromptMetadataString(entry.messageId),
-          thread_id: normalizePromptMetadataString(entry.threadId),
-          sender: normalizePromptMetadataString(entry.sender),
-          sender_id: normalizePromptMetadataString(entry.senderId),
-          sender_username: normalizePromptMetadataString(entry.senderUsername),
-          timestamp: formatChatWindowTimestamp(entry.timestamp, envelope),
-          body,
-          is_quote: entry.isQuote === true ? true : undefined,
-          media_type: mediaType,
-          media_path: mediaPath,
-          media_ref: mediaRef,
-          reply_to_id: normalizePromptMetadataString(entry.replyToId),
-          forwarded_from: normalizePromptMetadataString(entry.forwardedFrom),
-          forwarded_from_id: normalizePromptMetadataString(entry.forwardedFromId),
-          forwarded_from_username: normalizePromptMetadataString(entry.forwardedFromUsername),
-          forwarded_date: formatChatWindowTimestamp(entry.forwardedDate, envelope),
-        },
-      ];
-    }) ?? [];
-  const structuredContext = ctx.ChannelStructuredContext ?? [];
-  const chatWindowMessageIds = new Set<string>();
-  for (const entry of structuredContext) {
-    if (!isChatWindowStructuredContext(entry)) {
-      continue;
-    }
-    const messages = Array.isArray(entry.payload["messages"]) ? entry.payload["messages"] : [];
-    for (const message of messages) {
-      if (!isRecord(message)) {
-        continue;
-      }
-      const id = normalizePromptMetadataString(message["message_id"]);
-      if (id) {
-        chatWindowMessageIds.add(id);
-      }
-    }
-  }
   const replyToId = normalizePromptMetadataString(ctx.ReplyToId);
-  const chatWindowCoversReplyContext =
-    replyChainPayload.length > 0
-      ? replyChainPayload.every((entry) => {
-          const messageIdLocal = normalizePromptMetadataString(entry["message_id"]);
-          return messageIdLocal ? chatWindowMessageIds.has(messageIdLocal) : false;
-        })
-      : Boolean(replyToId && chatWindowMessageIds.has(replyToId));
-  const chatWindowCoversHistory = structuredContext.some(isChatWindowHistoryContext);
-  const currentMessageContext = formatTelegramCurrentMessageContext(ctx);
   const senderId = normalizePromptMetadataString(ctx.SenderId);
   const senderE164 = normalizePromptMetadataString(ctx.SenderE164);
   const senderIdDigits = senderId?.replace(/\D/gu, "");
@@ -635,8 +604,85 @@ export function buildInboundUserContext(
     history_count: boundedHistory.length > 0 ? boundedHistory.length : undefined,
     history_truncated: truncated ? true : undefined,
   };
-  if (Object.values(conversationInfo).some((v) => v !== undefined)) {
-    appendJsonContext("Conversation info:", conversationInfo);
+  return Object.values(conversationInfo).some((v) => v !== undefined)
+    ? formatContextJsonBlock(markInboundContextLabel("Conversation info:"), conversationInfo)
+    : "";
+}
+
+export function buildInboundUserContext(
+  ctx: TemplateContext,
+  envelope?: EnvelopeFormatOptions,
+  sessionEntry?: SessionEntry,
+  pending?: GetReplyOptions["pendingGroupHistory"],
+): { text: string; hasHistory: boolean; pendingGroupHistory?: QueuedGroupHistory } {
+  const blocks: string[] = [];
+  let hasHistory = false;
+  const appendJsonContext = (label: string, payload: unknown) => {
+    blocks.push(formatContextJsonBlock(markInboundContextLabel(label), payload));
+  };
+  const history = selectInboundHistoryContext(ctx);
+  const { boundedHistory, historyLabel, truncated, limit } = history;
+  const replyChainPayload =
+    ctx.ReplyChain?.flatMap((entry) => {
+      const rawBody = sanitizePromptBody(entry.body);
+      const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
+      const mediaType = normalizePromptMetadataString(entry.mediaType);
+      const mediaPath = normalizePromptMediaPath(entry.mediaPath);
+      const mediaRef = normalizePromptMetadataString(entry.mediaRef);
+      if (!body && !mediaType && !mediaPath && !mediaRef) {
+        return [];
+      }
+      return [
+        {
+          message_id: normalizePromptMetadataString(entry.messageId),
+          thread_id: normalizePromptMetadataString(entry.threadId),
+          sender: normalizePromptMetadataString(entry.sender),
+          sender_id: normalizePromptMetadataString(entry.senderId),
+          sender_username: normalizePromptMetadataString(entry.senderUsername),
+          timestamp: formatChatWindowTimestamp(entry.timestamp, envelope),
+          body,
+          is_quote: entry.isQuote === true ? true : undefined,
+          media_type: mediaType,
+          media_path: mediaPath,
+          media_ref: mediaRef,
+          reply_to_id: normalizePromptMetadataString(entry.replyToId),
+          forwarded_from: normalizePromptMetadataString(entry.forwardedFrom),
+          forwarded_from_id: normalizePromptMetadataString(entry.forwardedFromId),
+          forwarded_from_username: normalizePromptMetadataString(entry.forwardedFromUsername),
+          forwarded_date: formatChatWindowTimestamp(entry.forwardedDate, envelope),
+        },
+      ];
+    }) ?? [];
+  const structuredContext = ctx.ChannelStructuredContext ?? [];
+  const chatWindowMessageIds = new Set<string>();
+  for (const entry of structuredContext) {
+    if (!isChatWindowStructuredContext(entry)) {
+      continue;
+    }
+    const messages = Array.isArray(entry.payload["messages"]) ? entry.payload["messages"] : [];
+    for (const message of messages) {
+      if (!isRecord(message)) {
+        continue;
+      }
+      const id = normalizePromptMetadataString(message["message_id"]);
+      if (id) {
+        chatWindowMessageIds.add(id);
+      }
+    }
+  }
+  const replyToId = normalizePromptMetadataString(ctx.ReplyToId);
+  const chatWindowCoversReplyContext =
+    replyChainPayload.length > 0
+      ? replyChainPayload.every((entry) => {
+          const messageIdLocal = normalizePromptMetadataString(entry["message_id"]);
+          return messageIdLocal ? chatWindowMessageIds.has(messageIdLocal) : false;
+        })
+      : Boolean(replyToId && chatWindowMessageIds.has(replyToId));
+  const chatWindowCoversHistory = structuredContext.some(isChatWindowHistoryContext);
+  const currentMessageContext = formatTelegramCurrentMessageContext(ctx);
+  const conversationInfo = formatConversationInfo(ctx, envelope, history);
+  if (conversationInfo) {
+    blocks.push(conversationInfo);
   }
 
   const threadStarterBody = sanitizePromptBody(ctx.ThreadStarterBody);

@@ -108,6 +108,7 @@ type Row = {
   toolsBySender?: Record<string, { deny?: string[] }>;
   movedRoute?: true;
   crashed?: true;
+  emptyRules?: true;
   probe?: "write";
   background?: true;
   sharedGroup?: true;
@@ -362,6 +363,7 @@ async function runRequesterTurn(
               ...saved,
               sourceRunId: runId,
               ...(row.crashed && { operatorSource: undefined, sourcePolicy: undefined }),
+              ...(row.emptyRules && { sourcePolicy: null }),
             },
             delivery: externalDelivery({ ...route, to: `${channel}:3333` }),
           },
@@ -508,6 +510,20 @@ it.for<Row>([
     });
   },
 );
+
+it("allows no tools when the saved rules of a stopped turn are null", async (context) => {
+  const row = {
+    label: "null",
+    channel: "telegram",
+    movedRoute: true,
+    emptyRules: true,
+    outcome: "gated",
+  } as const;
+  expect(await runRequesterTurn(row, "resumed", context)).toMatchObject({ ran: false });
+  expect(
+    await runRequesterTurn({ ...row, emptyRules: undefined }, "resumed", context),
+  ).toMatchObject({ ran: true });
+});
 
 const groupDeny = { groups: { "-100500": { tools: { deny: ["exec"] } } } };
 const groupDenyWrite = { groups: { "-100500": { tools: { deny: ["write"] } } } };

@@ -2,6 +2,7 @@ import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { configResponse } from "./chat-flow-fixtures.test-support.ts";
 import {
@@ -61,7 +62,13 @@ suite.define(() => {
       methodResponses: {
         "config.get": configResponse({ messages: { queue: { mode } } }, "follow-up-mode"),
       },
-      sessionInfo: { key: "agent:main:main", activeRunIds: [runId], hasActiveRun: true },
+      sessions: [
+        createControlUiSessionRow("agent:main:main", "Main", Date.now(), {
+          activeRunIds: [runId],
+          hasActiveRun: true,
+          status: "running",
+        }),
+      ],
     });
     const thread = page.locator(".chat-thread");
     const composer = page.locator(".agent-chat__composer-combobox textarea");

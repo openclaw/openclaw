@@ -1,16 +1,17 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawSearchField
-import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,8 +45,8 @@ import androidx.compose.ui.unit.dp
 private const val FIND_CONTEXT_CHARS = 160
 
 internal data class ChatFindMatch(
-  val entryId: String,
-  val fromUser: Boolean,
+  val message: ChatMessage,
+  val rowKey: String,
   val insideWork: Boolean,
   val text: String,
   val start: Int,
@@ -54,25 +55,30 @@ internal data class ChatFindMatch(
 
 internal fun findInChat(
   timeline: List<ChatTimelineItem>,
+  messages: List<ChatMessage>,
   query: String,
 ): List<ChatFindMatch> {
   val needle = query.trim()
   if (needle.isEmpty()) return emptyList()
-  return timeline.asReversed().flatMap { item ->
+  val matches = mutableMapOf<String, ChatFindMatch>()
+  for (item in timeline) {
+    fun collect(row: ChatTimelineItem.Message) {
+      row.message.find(needle, item)?.let { matches[row.message.id] = it }
+    }
     when (item) {
-      is ChatTimelineItem.Message -> listOfNotNull(item.message.find(needle, insideWork = false))
-      is ChatTimelineItem.IncomingMessages -> item.messages.mapNotNull { it.message.find(needle, insideWork = false) }
-      is ChatTimelineItem.WorkedSummary -> item.work.mapNotNull { (it as? ChatTimelineItem.Message)?.message?.find(needle, insideWork = true) }
-      else -> emptyList()
+      is ChatTimelineItem.Message -> collect(item)
+      is ChatTimelineItem.IncomingMessages -> item.messages.forEach(::collect)
+      is ChatTimelineItem.WorkedSummary -> item.work.forEach { if (it is ChatTimelineItem.Message) collect(it) }
+      else -> Unit
     }
   }
+  return messages.mapNotNull { matches.remove(it.id) }
 }
 
 private fun ChatMessage.find(
   needle: String,
-  insideWork: Boolean,
+  item: ChatTimelineItem,
 ): ChatFindMatch? {
-  val entry = entryId ?: return null
   val text = chatMessagePlainText(content)
   val at = text.indexOf(needle, ignoreCase = true)
   if (at < 0) return null
@@ -82,9 +88,9 @@ private fun ChatMessage.find(
   val lead = if (from > 0) "…" else ""
   val start = lead.length + at - from
   return ChatFindMatch(
-    entryId = entry,
-    fromUser = role == "user",
-    insideWork = insideWork,
+    message = this,
+    rowKey = chatTimelineItemKey(item),
+    insideWork = item is ChatTimelineItem.WorkedSummary,
     text = lead + text.substring(from, to) + if (to < text.length) "…" else "",
     start = start,
     end = start + needle.length,
@@ -109,7 +115,10 @@ internal fun ChatFindHeader(
 @Composable
 internal fun ChatFindResults(
   matches: List<ChatFindMatch>,
-  hasOlder: Boolean,
+  paging: ChatHistoryPaging,
+  online: Boolean,
+  peers: Map<String, ChatPeer>,
+  origins: ChatOriginNavigation,
   onLoadOlder: () -> Unit,
   onOpen: (ChatFindMatch) -> Unit,
   contentPadding: PaddingValues,
@@ -120,24 +129,27 @@ internal fun ChatFindResults(
     contentPadding = contentPadding,
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    if (hasOlder) {
-      item(key = "older") {
-        ClawStatusStrip(
-          text = nativeString("Searching loaded messages"),
-          icon = ImageVector.vectorResource(R.drawable.ic_symbol_search),
-          actionLabel = nativeString("Load earlier"),
-          onAction = onLoadOlder,
-        )
-      }
+    if (paging.hasOlder && online) {
+      item(key = "older") { ChatHistoryOlderBoundary(paging, enabled = true, showBoundary = false, onLoad = onLoadOlder) }
     }
     if (matches.isEmpty()) {
       item(key = "empty") {
         ClawEmptyState(nativeString("No messages found"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off))
       }
     }
-    items(matches, key = { it.entryId }) { match ->
-      Box(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = nativeString("Show in chat")) { onOpen(match) }) {
-        ChatBubbleContainer(user = match.fromUser, speaker = nativeString(if (match.fromUser) "You" else "Assistant")) {
+    items(matches, key = { "hit:${it.message.id}" }) { match ->
+      val message = match.message
+      val peer = peers[message.id]
+      val source = message.origin?.let { origins.name(it) ?: nativeString("Forwarded messages") }
+      val user = message.role == "user" && peer == null && source == null
+      val speaker = source ?: peer?.let { it.agentId?.let(origins.agentName) ?: it.name ?: nativeString("Unknown sender") } ?: nativeString(if (user) "You" else "Assistant")
+      Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = nativeString("Show in chat")) { onOpen(match) }) {
+        if (source != null) {
+          Text(source, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        } else if (peer != null) {
+          ChatPeerName(peer, origins)
+        }
+        ChatBubbleContainer(user = user, peer = peer != null, speaker = speaker) {
           ChatFindText(match)
         }
       }

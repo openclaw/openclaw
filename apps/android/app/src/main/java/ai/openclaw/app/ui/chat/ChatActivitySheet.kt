@@ -53,9 +53,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -89,20 +89,23 @@ internal fun ChatActivityHost(
   SideEffect { source?.let { known = it.second } }
   val steps = source?.second ?: known
   if (steps.isEmpty()) return
-  ChatActivitySheet(steps, live = (source?.first as? ChatTimelineItem.ToolActivity)?.live == true, onReviewChanges, onDismiss)
+  ChatActivitySheet(steps, key, live = (source?.first as? ChatTimelineItem.ToolActivity)?.live == true, onReviewChanges, onDismiss)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatActivitySheet(
   steps: List<ChatActivityStep>,
+  openStep: String,
   live: Boolean,
   onReviewChanges: ((path: String?) -> Unit)?,
   onDismiss: () -> Unit,
 ) {
   var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
   val selected = steps.firstOrNull { it.key == selectedKey } as? ChatActivityStep.Tool
-  val list = rememberLazyListState()
+  val noteIndex = steps.indexOfFirst { it is ChatActivityStep.Note && it.key == openStep }
+  val countRows = if (steps.any { it is ChatActivityStep.Tool }) 1 else 0
+  val list = rememberLazyListState(initialFirstVisibleItemIndex = if (noteIndex > 0) noteIndex + countRows else 0)
   AppModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -133,25 +136,27 @@ private fun ColumnScope.StepList(
   LaunchedEffect(list) {
     snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, hasMore) -> if (scrolling) following = !hasMore }
   }
-  LaunchedEffect(steps.size, live) { if (live && following) list.scrollToItem(steps.size) }
+  LaunchedEffect(steps.size, live) { if (live && following) list.scrollToItem(steps.lastIndex + if (steps.any { it is ChatActivityStep.Tool }) 1 else 0) }
   LazyColumn(
     modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
     state = list,
     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
   ) {
-    item(key = "count") {
-      val count = steps.count { it is ChatActivityStep.Tool }
-      Text(
-        if (count == 1) nativeString("1 step") else nativeString("\$count steps", count),
-        Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal),
-        color = ClawTheme.colors.textMuted,
-      )
+    val count = steps.count { it is ChatActivityStep.Tool }
+    if (count > 0) {
+      item(key = "count") {
+        Text(
+          if (count == 1) nativeString("1 step") else nativeString("\$count steps", count),
+          Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+          style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal),
+          color = ClawTheme.colors.textMuted,
+        )
+      }
     }
     itemsIndexed(steps, key = { index, step -> "$index:${step.key}" }) { index, step ->
       when (step) {
         is ChatActivityStep.Tool -> StepRow(step, connected = index < steps.lastIndex) { onOpen(step.key) }
-        is ChatActivityStep.Note -> Text(step.text, Modifier.padding(start = 56.dp, top = 10.dp, end = 16.dp, bottom = 12.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium), color = ClawTheme.colors.textMuted)
+        is ChatActivityStep.Note -> SelectionContainer { Text(step.text, Modifier.padding(start = 56.dp, top = 10.dp, end = 16.dp, bottom = 12.dp), style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium), color = ClawTheme.colors.textMuted) }
       }
     }
   }
@@ -219,50 +224,53 @@ private fun ColumnScope.StepDetail(
     }
   val name = if (kind == CompletedToolKind.Command) subject else subject?.substringAfterLast('/')
   val changesFiles = kind == CompletedToolKind.Command || kind == CompletedToolKind.Edit || kind == CompletedToolKind.Write
-  val minimumHeight = LocalConfiguration.current.screenHeightDp.dp * 0.68f - 42.dp
-  Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = minimumHeight)) {
-    Row(
-      Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 2.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), onBack)
-      Text(
-        detailTitle(kind),
-        Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
-        style = ClawTheme.type.title.copy(fontSize = 18.sp, lineHeight = 23.4.sp),
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Close"), onClose)
-    }
-    Column(
-      Modifier
-        .fillMaxWidth()
-        .weight(1f)
-        .verticalScroll(rememberScrollState())
-        .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
-    ) {
-      ClawRow(
-        title = name ?: step.title(),
-        detail = step.status() ?: if (step.running) nativeString("Running") else null,
-        icon = stepIcon(step),
-        horizontalPadding = 16.dp,
-        trailing = subject?.let { { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_content_copy), contentDescription = nativeString("Copy"), modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted) } },
-        onClick = subject?.let { { copyChatText(context, it) } },
-      )
-      if (!step.running && step.settled) {
-        ClawSectionLabel(nativeString("Output"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
-        SelectionContainer {
-          Text(
-            step.activity.result?.takeIf(String::isNotBlank) ?: nativeString("No output"),
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium),
-            color = ClawTheme.colors.text,
-          )
-        }
-        if (step.activity.catalogTruncated) {
-          Text(nativeString("Output truncated"), Modifier.padding(horizontal = 16.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+  val windowHeight = LocalWindowInfo.current.containerSize.height
+  val minimumHeight = with(LocalDensity.current) { windowHeight.toDp() } * 0.68f - 42.dp
+  Column(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = minimumHeight), verticalArrangement = Arrangement.SpaceBetween) {
+    Column(Modifier.weight(1f, fill = false)) {
+      Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), onBack)
+        Text(
+          detailTitle(kind),
+          Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
+          style = ClawTheme.type.title.copy(fontSize = 18.sp, lineHeight = 23.4.sp),
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Close"), onClose)
+      }
+      Column(
+        Modifier
+          .fillMaxWidth()
+          .weight(1f, fill = false)
+          .verticalScroll(rememberScrollState())
+          .padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
+      ) {
+        ClawRow(
+          title = name ?: step.title(),
+          detail = step.status() ?: if (step.running) nativeString("Running") else null,
+          icon = stepIcon(step),
+          horizontalPadding = 16.dp,
+          trailing = subject?.let { { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_content_copy), contentDescription = nativeString("Copy"), modifier = Modifier.size(18.dp), tint = ClawTheme.colors.textMuted) } },
+          onClick = subject?.let { { copyChatText(context, it) } },
+        )
+        if (!step.running && step.settled) {
+          ClawSectionLabel(nativeString("Output"), Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
+          SelectionContainer {
+            Text(
+              step.activity.result?.takeIf(String::isNotBlank) ?: nativeString("No output"),
+              Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+              style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium),
+              color = ClawTheme.colors.text,
+            )
+          }
+          if (step.activity.catalogTruncated) {
+            Text(nativeString("Output truncated"), Modifier.padding(horizontal = 16.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+          }
         }
       }
     }

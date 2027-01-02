@@ -25,8 +25,9 @@ private val ChatTimelineItem.rowRole: ChatRowRole
       is ChatTimelineItem.Message -> if (message.role.trim().equals("user", ignoreCase = true)) ChatRowRole.Request else ChatRowRole.Answer
       is ChatTimelineItem.StreamingAssistant -> ChatRowRole.Answer
       is ChatTimelineItem.OutboxCommand, is ChatTimelineItem.RecoveryOutboxCommand -> ChatRowRole.Request
-      is ChatTimelineItem.ToolActivity, is ChatTimelineItem.WorkedSummary -> ChatRowRole.Activity
-      is ChatTimelineItem.IncomingMessages -> ChatRowRole.Incoming
+      is ChatTimelineItem.ToolActivity, is ChatTimelineItem.WorkedSummary, ChatTimelineItem.Thinking -> ChatRowRole.Activity
+      is ChatTimelineItem.SubagentWait -> ChatRowRole.Activity
+      is ChatTimelineItem.DelegationReceipt, is ChatTimelineItem.IncomingMessages -> ChatRowRole.Incoming
       is ChatTimelineItem.SystemDivider, is ChatTimelineItem.SystemNotice, is ChatTimelineItem.CatalogLimit -> ChatRowRole.Event
       else -> ChatRowRole.Other
     }

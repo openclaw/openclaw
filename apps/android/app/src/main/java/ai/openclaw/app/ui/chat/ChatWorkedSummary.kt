@@ -83,7 +83,7 @@ internal fun prepareCompletedWorkSpans(
 
   fun isOutput(item: ChatTimelineItem): Boolean =
     when (item) {
-      is ChatTimelineItem.ToolActivity -> {
+      is ChatTimelineItem.ToolActivity, is ChatTimelineItem.DelegationReceipt -> {
         true
       }
 
@@ -112,7 +112,7 @@ internal fun prepareCompletedWorkSpans(
   fun isCompletedReply(item: ChatTimelineItem): Boolean = item is ChatTimelineItem.Message && isOutput(item) && hasReplyContent(item.message) && item.message.phase != "commentary" && !hasUnresolvedWork(item)
 
   // A delivered automation is a message of its own, not a step of the next reply.
-  fun isWork(item: ChatTimelineItem): Boolean = isOutput(item) && (item !is ChatTimelineItem.Message || (item.message.origin == null && !hasMedia(item.message) && item.message.phase != "final_answer"))
+  fun isWork(item: ChatTimelineItem): Boolean = isOutput(item) && item !is ChatTimelineItem.DelegationReceipt && (item !is ChatTimelineItem.Message || (item.message.origin == null && !hasMedia(item.message) && item.message.phase != "final_answer"))
   // Steering messages continue an existing run; they are not completed-turn boundaries.
   val runTurns = mutableMapOf<String, Int>()
   val continuations = mutableMapOf<Int, Int>()
@@ -349,7 +349,7 @@ internal fun ChatWorkedSummary(
   // Failed attempts are read inside Activity; a screen reader also hears them here.
   val outcomes = WorkedToolOutcome.entries.mapNotNull { outcome -> item.outcomes[outcome]?.let { workedToolOutcomeLabel(outcome, it) } }
   ChatActivityLine(
-    label = item.summary ?: workedSummaryLabel(item.durationMs),
+    label = item.tools?.let { completedToolGroupSummary(it, toolActivityLabels()) }?.ifEmpty { null } ?: workedSummaryLabel(item.durationMs),
     expanded = null,
     onClick = { item.activitySteps().firstOrNull()?.let { onOpen(it.key) } },
     spokenDetail = outcomes.joinToString(". "),

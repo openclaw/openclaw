@@ -25,9 +25,17 @@ class ChatMessageAuthorTest {
     assertEquals(mapOf("namesake" to "Alex", "slack" to "Sam", "unknown" to null), peers.mapValues { it.value.name })
     assertEquals("slack", peers.getValue("slack").channel)
     assertEquals(3, peers.values.distinctBy { it.key }.size)
+    val unattributed = listOf(messages.first(), messages.last())
+    assertEquals(setOf("unknown"), chatMessagePeers(unattributed, "me", viewerOwnsChat = false).keys)
+    assertEquals(emptySet<String>(), chatMessagePeers(unattributed, "me", viewerOwnsChat = true).keys)
 
     assertEquals(emptySet<String>(), chatMessagePeers(messages.take(1) + messages.last(), null, viewerOwnsChat = true).keys)
     assertEquals(setOf("mine", "unknown"), chatMessagePeers(messages.take(1) + messages.last(), null, viewerOwnsChat = false).keys)
+
+    val legacy = listOf("a", "b").map { request(it, """{"senderLabel":"Alex (Slack)"}""") }
+    val labels = chatMessagePeers(legacy, null, viewerOwnsChat = true).values
+    assertEquals(listOf("Alex (Slack)", "Alex (Slack)"), labels.map { it.name })
+    assertEquals(2, labels.distinctBy { it.key }.size)
   }
 
   @Test
@@ -38,6 +46,8 @@ class ChatMessageAuthorTest {
     ) = message(id, "assistant").copy(
       origin = origin("""{"provenance":{"kind":"inter_session","sourceTool":"sessions_send"},"senderSession":{"sessionKey":"$session","agentId":"main","label":"Cover photo"}}"""),
     )
+    val unlabeled = origin("""{"provenance":{"kind":"inter_session","sourceTool":"sessions_send","sourceSessionKey":"agent:main:cover"}}""")
+    assertEquals(ChatMessageOrigin(sessionKey = "agent:main:cover", agentId = "main"), unlabeled)
     val scheduled = origin("""{"openclawAutomation":{"kind":"cron","jobId":"weekly","runId":"run"}}""")
     assertEquals(ChatMessageOrigin(automation = true, jobId = "weekly"), scheduled)
     val history =

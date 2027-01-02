@@ -220,12 +220,12 @@ async function settleTerminalNoVisibleDelivery(
 
 export async function adoptProgressDraft(
   turn: Turn,
-  payload: ReplyPayload,
+  payload: ReplyPayload | undefined,
   info: Parameters<NonNullable<Deliver>>[1],
 ): Promise<boolean> {
   if (
     info.kind !== "final" ||
-    payload.isError === true ||
+    payload?.isError === true ||
     typeof info.adoptProgressDraft !== "function"
   ) {
     return false;
@@ -237,6 +237,7 @@ export async function adoptProgressDraft(
   }
   await info.onPlatformSendDispatch?.();
   if (
+    payload &&
     !turn.progressCompositor.isVisible &&
     !turn.progressCompositor.hasStarted &&
     (turn.progressCompositor.hasStatusHeadline ||
@@ -247,6 +248,9 @@ export async function adoptProgressDraft(
     await turn.progressCompositor.start();
   }
   if (!turn.progressCompositor.isVisible || turn.isSuperseded()) {
+    return false;
+  }
+  if (!payload && (!Number.isFinite(stream.messageId()) || !stream.lastDeliveredText())) {
     return false;
   }
   turn.progressCompositor.cancel();
@@ -271,7 +275,9 @@ export async function adoptProgressDraft(
   turn.finalHandoff = "progress-continuation";
   resetLaneState(turn, turn.answerLane);
   resetReasoningStepState(turn);
-  turn.deliveryState.markDelivered();
+  if (payload) {
+    turn.deliveryState.markDelivered();
+  }
   return true;
 }
 export async function deliverReply(

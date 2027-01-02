@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -9,16 +10,66 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ToolActivityPresentationTest {
+  private val labels =
+    mapOf(
+      "readChangesSummary" to "Read and changed files",
+      "commandsRunning" to "Running commands",
+      "commandsSummary" to "Ran commands",
+      "commandsPending" to "Commands",
+      "readsPending" to "File reads",
+      "searchesSummary" to "Searched",
+      "otherSummary" to "Used tools",
+      "otherPending" to "Tool calls",
+    )
+
   @Test
-  fun `a stretch of work reads as one phrase and skips hidden tools`() {
-    fun read(path: String) = tool("read", buildJsonObject { put("path", path) })
-    val hidden = tool("process").copy(activity = ChatAgentActivity("wait", "tool", "end", "Wait", status = "completed", hideFromChannelProgress = true), activityPrepared = true)
-    val command = tool("bash", buildJsonObject { put("command", "npm test") })
-    assertEquals("Read 2 files, ran 3 commands", toolGroupSummary(listOf(read("a.md"), read("a.md"), hidden, read("b.md"), command, command, command)))
-    assertEquals("Ran 1 command, used 1 tool", toolGroupSummary(listOf(command, tool("arbitrary_name"))))
-    assertEquals(null, toolGroupSummary(listOf(hidden)))
-    assertEquals("Reading a.md", runningToolLabel(read("notes/a.md")))
-    assertEquals("Running npm test", runningToolLabel(command))
+  fun `headlines combine file work and omit completed discovery and raw titles`() {
+    val calls = listOf(tool("read"), tool("write"), tool("exec"), tool("exec", isError = true).copy(toolCallId = "failed"), tool("browser"), tool("ToolSearch"), tool("grep"))
+    val entries = calls.mapIndexed { index, call -> ChatTimelineTool("call-$index", call, recordedResultFailed = call.isError) }
+    val group = ChatTimelineItem.ToolActivity("group", entries)
+    assertEquals("Read and changed files, ran commands", completedToolGroupSummary(group, labels))
+    val browser = entries.single { it.activity.name == "browser" }
+    assertEquals("Used tools", completedToolGroupSummary(group.copy(tools = listOf(browser)), labels))
+    val skipped =
+      browser.copy(
+        activity = browser.activity.copy(activity = ChatAgentActivity("browser-id", "tool", "end", "Browser", status = "skipped"), activityPrepared = true, isError = true),
+        recordedResultFailed = true,
+      )
+    assertEquals("Tool calls", completedToolGroupSummary(group.copy(tools = listOf(skipped)), labels))
+    val poll = ChatTimelineTool("poll", tool("process", result = "No new output").copy(activityPrepared = true), recordedResultFailed = false)
+    assertEquals("", completedToolGroupSummary(group.copy(tools = listOf(poll)), labels))
+  }
+
+  @Test
+  fun `headline follows live settlement and approval without inventing success`() {
+    val entry = ChatTimelineTool("call", tool("exec"))
+    val live = ChatPendingToolCall(checkNotNull(entry.activity.toolCallId), "exec", startedAtMs = 1)
+    val group = ChatTimelineItem.ToolActivity("group", listOf(entry), liveTools = mapOf(entry.identity to live))
+    assertEquals("Running commands", completedToolGroupSummary(group, labels))
+    assertEquals("Commands", completedToolGroupSummary(group, labels, waitingForApproval = true))
+    assertEquals("Commands", completedToolGroupSummary(group.copy(liveTools = mapOf(entry.identity to live.copy(isComplete = true))), labels))
+    assertEquals("Ran commands", completedToolGroupSummary(group.copy(tools = listOf(entry.copy(recordedResultFailed = false))), labels))
+    val blocked = entry.copy(activity = entry.activity.copy(activity = ChatAgentActivity("approval", "tool", "end", "Exec", status = "blocked"), activityPrepared = true), recordedResultFailed = false)
+    assertEquals("Commands", completedToolGroupSummary(group.copy(tools = listOf(blocked)), labels))
+  }
+
+  @Test
+  fun `successful search remains visible when the file read failed`() {
+    val group =
+      ChatTimelineItem.ToolActivity(
+        "group",
+        listOf(
+          ChatTimelineTool("search", tool("web_search", result = "Found notes"), recordedResultFailed = false),
+          ChatTimelineTool("read", tool("read", result = "File not found", isError = true), recordedResultFailed = true),
+        ),
+      )
+    assertEquals("File reads, searched", completedToolGroupSummary(group, labels))
+  }
+
+  @Test
+  fun `a running step names its file or command`() {
+    assertEquals("Reading a.md", runningToolLabel(tool("read", buildJsonObject { put("path", "notes/a.md") })))
+    assertEquals("Running npm test", runningToolLabel(tool("bash", buildJsonObject { put("command", "npm test") })))
   }
 
   @Test
