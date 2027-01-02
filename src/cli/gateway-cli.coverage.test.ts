@@ -480,6 +480,56 @@ describe("gateway-cli coverage", () => {
     }
   });
 
+  it.each([{}, null, [], { daily: "stale" }, { totals: {} }])(
+    "rejects malformed usage.cost reply %j in text and json modes",
+    async (malformed) => {
+      runtimeErrors.length = 0;
+      defaultRuntime.writeJson.mockClear();
+      callGateway.mockResolvedValueOnce(malformed);
+      await expect(runGatewayCommand(["usage-cost"])).rejects.toThrow(
+        "invalid usage.cost response",
+      );
+      expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+
+      runtimeErrors.length = 0;
+      defaultRuntime.writeJson.mockClear();
+      callGateway.mockResolvedValueOnce(malformed);
+      await expectGatewayExit(["usage-cost", "--json"]);
+      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: expect.objectContaining({
+            message: expect.stringContaining("invalid usage.cost response"),
+          }),
+        }),
+      );
+    },
+  );
+
+  it.each([{}, null, [], { summary: {} }])(
+    "rejects malformed diagnostics.stability reply %j in text and json modes",
+    async (malformed) => {
+      runtimeErrors.length = 0;
+      defaultRuntime.writeJson.mockClear();
+      callGateway.mockResolvedValueOnce(malformed);
+      await expect(runGatewayCommand(["stability"])).rejects.toThrow(
+        "invalid diagnostics.stability response",
+      );
+      expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+
+      runtimeErrors.length = 0;
+      defaultRuntime.writeJson.mockClear();
+      callGateway.mockResolvedValueOnce(malformed);
+      await expectGatewayExit(["stability", "--json"]);
+      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: expect.objectContaining({
+            message: expect.stringContaining("invalid diagnostics.stability response"),
+          }),
+        }),
+      );
+    },
+  );
+
   it("prints the latest stability bundle without calling Gateway", async () => {
     const tempDir = tempDirs.make("openclaw-gateway-cli-bundle-");
     const bundleDir = path.join(tempDir, "logs", "stability");
