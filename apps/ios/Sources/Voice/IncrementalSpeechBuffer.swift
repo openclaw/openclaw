@@ -12,15 +12,15 @@ struct IncrementalSpeechBuffer {
     private(set) var latestText: String = ""
     private(set) var directive: TalkDirective?
     private(set) var segmentStart: Int = 0
-    private(set) var tookBackSegments = false
+    private(set) var correctedFrom: Int?
     private var spokenOffset: Int = 0
     private var inCodeBlock = false
 
-    mutating func ingest(text: String, isFinal: Bool, unspokenFrom: Int? = nil) -> [String] {
-        self.tookBackSegments = false
+    mutating func ingest(text: String, isFinal: Bool, unspokenStarts: [Int] = []) -> [String] {
+        self.correctedFrom = nil
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
         guard let usable = stripDirectiveIfReady(from: normalized, isFinal: isFinal) else { return [] }
-        self.updateText(usable, unspokenFrom: unspokenFrom)
+        self.updateText(usable, unspokenStarts: unspokenStarts)
         return self.extractSegments(isFinal: isFinal)
     }
 
@@ -46,17 +46,16 @@ struct IncrementalSpeechBuffer {
         return parsed.stripped
     }
 
-    private mutating func updateText(_ newText: String, unspokenFrom: Int?) {
+    private mutating func updateText(_ newText: String, unspokenStarts: [Int]) {
         if !newText.hasPrefix(self.latestText) {
             // A correction can only retain the spoken portion shared by both versions.
             let commonPrefix = self.latestText.hasPrefix(newText)
                 ? newText.count
                 : Self.commonPrefixCount(self.latestText, newText)
-            if let unspokenFrom, commonPrefix < self.spokenOffset {
-                self.tookBackSegments = true
-                self.spokenOffset = unspokenFrom
+            if commonPrefix < self.spokenOffset {
+                self.spokenOffset = unspokenStarts.last { $0 <= commonPrefix } ?? commonPrefix
+                self.correctedFrom = self.spokenOffset
             }
-            self.spokenOffset = min(self.spokenOffset, commonPrefix)
         }
         self.latestText = newText
         self.spokenOffset = min(self.spokenOffset, newText.count)

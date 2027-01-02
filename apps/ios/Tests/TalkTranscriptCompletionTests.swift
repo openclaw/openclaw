@@ -29,10 +29,15 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.corrected)
     }
 
+    func testASentenceCorrectedBeforeItsAudioArrivesIsNotPlayed() async throws {
+        try await self.checkTranscriptCompletion(.correctedWhileFetching)
+    }
+
     private enum Outcome: Sendable {
         case finalBeforeAcknowledgement
         case aborted
         case corrected
+        case correctedWhileFetching
         case streamed
         case stop
         case disconnect
@@ -135,6 +140,11 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 try await stream("The list is fixed. I also") { !player.payloads.isEmpty }
                 try socket.emitReceiveSuccess(.data(Self.chatEvent(
                     runID: runID, state: "aborted", text: "The list is fixed. I also", sequence: sequence + 1)))
+            case .correctedWhileFetching:
+                synthesizer.holdsNext = true
+                try await stream("The total is 12. It") { synthesizer.texts.count == 1 }
+                try await stream("The total is 15. It is paid.", state: "final") { synthesizer.texts.count == 2 }
+                synthesizer.release()
             case .corrected:
                 player.holdsPlayback = true
                 let first = "Here is the result."
@@ -181,7 +191,7 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             XCTAssertNil(params["thinking"], "Talk must inherit the session's thinking policy")
             if outcome == .finalBeforeAcknowledgement {
                 XCTAssertEqual(synthesizer.texts, ["The list is fixed."])
-                XCTAssertEqual(player.payloads, [Data([1, 2, 3])])
+                XCTAssertEqual(player.spokenTexts, ["The list is fixed."])
             } else if outcome == .aborted {
                 XCTAssertEqual(synthesizer.texts, ["The list is fixed."])
                 XCTAssertEqual(player.payloads.count, 1)
@@ -191,7 +201,9 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 XCTAssertEqual(
                     synthesizer.texts,
                     ["Here is the result.", "The total is 12.", "The total is 15. It is paid."])
-                XCTAssertEqual(player.payloads.count, 2)
+                XCTAssertEqual(player.spokenTexts, ["Here is the result.", "The total is 15. It is paid."])
+            } else if outcome == .correctedWhileFetching {
+                XCTAssertEqual(player.spokenTexts, ["The total is 15. It is paid."])
             } else if outcome == .streamed {
                 XCTAssertEqual(
                     synthesizer.texts,
@@ -258,10 +270,21 @@ private actor TranscriptRequestCapture {
 @MainActor
 private final class TranscriptSpeechSynthesizer: TalkGatewaySpeechSynthesizing {
     private(set) var texts: [String] = []
+    var holdsNext = false
+    private var held: CheckedContinuation<Void, Never>?
 
     func synthesize(_ request: TalkGatewaySpeechRequest) async throws -> TalkGatewaySpeechAudio {
         self.texts.append(request.text)
-        return TalkGatewaySpeechAudio(data: Data([1, 2, 3]), provider: "xiaomi", outputFormat: "mp3")
+        if self.holdsNext {
+            self.holdsNext = false
+            await withCheckedContinuation { self.held = $0 }
+        }
+        return TalkGatewaySpeechAudio(data: Data(request.text.utf8), provider: "xiaomi", outputFormat: "mp3")
+    }
+
+    func release() {
+        self.held?.resume()
+        self.held = nil
     }
 }
 
@@ -270,6 +293,10 @@ private final class TranscriptAudioPlayer: TalkBufferedAudioPlaying {
     private(set) var payloads: [Data] = []
     var holdsPlayback = false
     private var held: CheckedContinuation<Void, Never>?
+    var spokenTexts: [String] {
+        self.payloads.map { String(decoding: $0, as: UTF8.self) }
+    }
+
     var isHeld: Bool {
         self.held != nil
     }
