@@ -1047,4 +1047,67 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
     },
     60_000,
   );
+
+  it.each(["owned", "borrowed"] as const)(
+    "authenticates HTTP Basic auth pages through the %s relay",
+    async (topology) => {
+      const startServer = async (expected: readonly [string, string] | null, label: string) => {
+        const auth = expected && `Basic ${Buffer.from(expected.join(":")).toString("base64")}`;
+        const stats = { requests: 0, withAuth: 0, authorized: 0 };
+        const server = http.createServer((req, res) => {
+          if (req.url === "/favicon.ico") {
+            res.writeHead(404).end();
+            return;
+          }
+          const ok = !auth || req.headers.authorization === auth;
+          stats.requests += 1;
+          stats.withAuth += Number(Boolean(req.headers.authorization));
+          stats.authorized += Number(ok && Boolean(auth));
+          const body = `${ok ? "ok" : "denied"}:${label}`;
+          res.writeHead(ok ? 200 : 401, {
+            "content-type": "text/html",
+            ...(ok ? {} : { "www-authenticate": `Basic realm="${label}"` }),
+          });
+          res.end(`<title>${body}</title><main id="status">${body}</main>`);
+        });
+        await new Promise<void>((r) => {
+          server.listen(0, "127.0.0.1", r);
+        });
+        onTestFinished(() => {
+          server.closeAllConnections();
+          return new Promise<void>((r) => {
+            server.close(() => r());
+          });
+        });
+        return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, stats };
+      };
+      await withRelayProbe(topology, async ({ evaluate, dispatch }) => {
+        const readStatus = () => evaluate("document.querySelector('#status')?.textContent");
+        const badStats = { requests: 2, withAuth: 1, authorized: 0 };
+        for (const [srvCreds, send, label, ok, expected] of [
+          [["alice", "s1"], ["alice", "s1"], "before-fence", true, { authorized: 1 }],
+          [["bob", "s2"], ["bob", "s2"], "after-fence", true, { authorized: 1 }],
+          [null, null, "plain", true, { authorized: 0 }],
+          [["carol", "s3"], ["carol", "s3"], "re-enabled", true, { authorized: 1 }],
+          [["bob", "expected"], ["bob", "wrong"], "wrong-pass", false, badStats],
+        ] as const) {
+          const srv = await startServer(srvCreds, label);
+          const body = send ? { username: send[0], password: send[1] } : { clear: true };
+          expectSuccess(await dispatch("/set/credentials", body));
+          expectSuccess(await dispatch("/navigate", { url: srv.url }));
+          expect(await readStatus()).toBe(`${ok ? "ok" : "denied"}:${label}`);
+          expect(srv.stats).toMatchObject(expected);
+        }
+        const afterClear = await startServer(["carol", "s3"], "after-clear");
+        expectSuccess(await dispatch("/set/credentials", { clear: true }));
+        const rejected = await dispatch("/navigate", { url: afterClear.url });
+        expect(rejected.status, JSON.stringify(rejected.body)).toBe(500);
+        expect((rejected.body as { error?: string }).error ?? "").not.toContain(
+          "Fetch interception is owned by another session",
+        );
+        expect(afterClear.stats).toStrictEqual({ requests: 1, withAuth: 0, authorized: 0 });
+      });
+    },
+    60_000,
+  );
 });

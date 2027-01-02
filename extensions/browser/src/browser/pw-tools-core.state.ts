@@ -4,6 +4,12 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { BrowserContextOptions, CDPSession, Page } from "playwright-core";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 import type { PageState } from "./pw-session-contracts.js";
+import {
+  resolveTargetBcId,
+  updateHttpCredentialsTransaction,
+  usesExtensionRelay,
+} from "./pw-session-http-auth.js";
+import { pageTargetId } from "./pw-session-page-target.js";
 import { ensurePageState, getPageForTargetId } from "./pw-session.js";
 import {
   assertInteractionCurrent,
@@ -137,16 +143,41 @@ export async function setHttpCredentialsViaPlaywright(
   },
 ): Promise<void> {
   await changePageState(opts, async (page) => {
-    if (opts.clear) {
-      await page.context().setHTTPCredentials(null);
-      return;
-    }
+    const context = page.context();
+    const playwrightAuth = !usesExtensionRelay(context);
     const username = opts.username ?? "";
-    const password = opts.password ?? "";
-    if (!username) {
+    if (!opts.clear && !username) {
       throw new Error("username is required (or set clear=true)");
     }
-    await page.context().setHTTPCredentials({ username, password });
+    await updateHttpCredentialsTransaction(context, async ({ getPrevious, setFence }) => {
+      if (opts.clear) {
+        let fenceError: Error | undefined;
+        await setFence(null).catch((error: unknown) => {
+          fenceError = toErrorObject(error, "Failed to clear browser HTTP auth credentials");
+        });
+        if (playwrightAuth) {
+          await context.setHTTPCredentials(null);
+        }
+        if (fenceError) {
+          throw fenceError;
+        }
+        return;
+      }
+      const credentials = { username, password: opts.password ?? "" };
+      const bcId = await resolveTargetBcId(context, opts.targetId, () => pageTargetId(page));
+      const previous = getPrevious();
+      if (playwrightAuth) {
+        await context.setHTTPCredentials(credentials);
+      }
+      try {
+        await setFence(credentials, bcId);
+      } catch (error) {
+        if (playwrightAuth) {
+          await context.setHTTPCredentials(previous ?? null).catch(() => {});
+        }
+        throw error;
+      }
+    });
   });
 }
 

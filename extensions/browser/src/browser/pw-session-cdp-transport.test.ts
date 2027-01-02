@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
-import { chromium, type ConnectOverCDPTransport } from "playwright-core";
+import { chromium, type BrowserContext, type ConnectOverCDPTransport } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openCdpWebSocket } from "./cdp.helpers.js";
 import { connectOverCdpTransport } from "./pw-session-cdp-transport.js";
+import { setFenceHttpCredentials, usesExtensionRelay } from "./pw-session-http-auth.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/runtime-env", { spy: true });
@@ -137,4 +138,46 @@ it("gives Windows Chrome a Windows download path from WSL2", async () => {
   await connectOverCdpTransport("ws://127.0.0.1:18799", { timeout: 1000, headers: {} });
   expect(JSON.parse(send.mock.lastCall![0]).params.downloadPath).toBe(windowsPath);
   expect(params.downloadPath).toBe(localPath);
+});
+
+it.each([
+  { label: "relay revision", revision: "openclaw-extension-relay", noDefaults: false, relay: true },
+  { label: "noDefaults", revision: "chromium-123", noDefaults: true, relay: true },
+  { label: "direct CDP", revision: "chromium-123", noDefaults: false, relay: false },
+])("classifies $label and isolates native CDP auth", async ({ revision, noDefaults, relay }) => {
+  const sent: Array<{ params?: { authChallengeResponse?: unknown } }> = [];
+  let cdp: ConnectOverCDPTransport | undefined;
+  const wire: ConnectOverCDPTransport = {
+    send: (msg) => {
+      sent.push(msg as { params?: { authChallengeResponse?: unknown } });
+      const { id, method } = msg as { id?: number; method?: string };
+      if (id !== undefined && method === "Browser.getVersion") {
+        wire.onmessage?.({ id, result: { revision } });
+      }
+    },
+    close: vi.fn<() => void>(),
+  };
+  connectOverCdpSpy.mockImplementationOnce((async (t: ConnectOverCDPTransport) => {
+    cdp = t;
+    t.send({ id: 1, method: "Browser.getVersion" });
+    return {};
+  }) as never);
+  const opts = { timeout: 1000, headers: {}, preparedTransport: wire, noDefaults };
+  const browser = await connectOverCdpTransport("http://127.0.0.1:18799", opts);
+  const ctx = { browser: () => browser } as unknown as BrowserContext;
+  expect(usesExtensionRelay(ctx)).toBe(relay);
+  if (!relay) {
+    for (const [sessionId, browserContextId] of Object.entries({ sel: "BC1", oth: "BC2" })) {
+      const targetInfo = { targetId: `t-${sessionId}`, browserContextId };
+      wire.onmessage?.({ method: "Target.attachedToTarget", params: { sessionId, targetInfo } });
+    }
+    await setFenceHttpCredentials(ctx, { username: "u", password: "p" }, "BC1");
+    const reply = { response: "ProvideCredentials", username: "u", password: "p" };
+    for (const [i, sessionId] of ["sel", "oth"].entries()) {
+      const params = { requestId: `r${i}`, authChallengeResponse: reply };
+      cdp?.send({ id: i + 2, sessionId, method: "Fetch.continueWithAuth", params });
+    }
+    const got = sent.slice(-2).map((m) => m.params?.authChallengeResponse);
+    expect(got).toStrictEqual([reply, { response: "Default" }]);
+  }
 });
