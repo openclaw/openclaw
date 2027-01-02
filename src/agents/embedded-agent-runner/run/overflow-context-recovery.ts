@@ -27,9 +27,11 @@ import {
   getFailoverHttpStatus,
   resolveFailoverClassificationFromError,
 } from "../../failover-error.js";
+import { renderSpecificProviderAccessFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import { isRequestBodyTooLarge } from "../../failover/context-overflow-tables.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "../../failover/provider-access-failure.js";
 import type { FailoverClassification } from "../../failover/signal.js";
 import { MODELS_SIGN_IN_HINT, renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
 import {
@@ -82,7 +84,7 @@ type EmbeddedRunOverflowRecoveryOutcome =
       kind: "compaction_failure" | "context_overflow";
       errorText: string;
       userText: string;
-      loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string };
+      loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string; code?: string };
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
@@ -281,7 +283,7 @@ export async function recoverEmbeddedRunOverflow(
     userText: string,
     failureText = errorText,
     guidance = limitGuidance,
-    loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string },
+    loginFailure?: { reason: "auth" | "auth_permanent"; rawError?: string; code?: string },
   ): EmbeddedRunOverflowRecoveryOutcome => {
     log.warn(
       `[context-overflow-recovery] unrecoverable provider overflow for ${provider}/${model}; ` +
@@ -411,18 +413,28 @@ export async function recoverEmbeddedRunOverflow(
   const accountReason = result.failure?.reason;
   const loginFailure =
     accountReason === "auth" || accountReason === "auth_permanent"
-      ? { reason: accountReason, rawError: result.failure?.rawError }
+      ? { reason: accountReason, rawError: result.failure?.rawError, code: result.failure?.code }
       : undefined;
+  const access =
+    loginFailure &&
+    classifySpecificProviderAccessFailure({
+      message: loginFailure.rawError,
+      code: loginFailure.code,
+      status: result.failure?.status,
+    });
+  const accessText =
+    access === "api_key_rejected" ? undefined : renderSpecificProviderAccessFailureCopy(access);
   const signInText =
     loginFailure &&
-    (result.failure?.provider
-      ? renderAuthProfileFailoverCopy({
-          reason: loginFailure.reason,
-          provider: result.failure.provider,
-          allInCooldown: false,
-          recoveryHint: MODELS_SIGN_IN_HINT,
-        })
-      : `Couldn't sign in to summarize this conversation. ${MODELS_SIGN_IN_HINT}`);
+    (accessText ??
+      (result.failure?.provider
+        ? renderAuthProfileFailoverCopy({
+            reason: loginFailure.reason,
+            provider: result.failure.provider,
+            allInCooldown: false,
+            recoveryHint: MODELS_SIGN_IN_HINT,
+          })
+        : `Couldn't sign in to summarize this conversation. ${MODELS_SIGN_IN_HINT}`));
   const accountFailure = ACCOUNT_FAILURES.has(accountReason ?? "");
   const reportReason = reasonClass === "unshrinkable_request" || accountFailure;
   if (reportReason || input.contextEngine.info.ownsCompaction) {

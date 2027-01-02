@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.types.js";
@@ -767,6 +767,35 @@ describe("request body too large (#194854)", () => {
       expect(JSON.stringify(sentToolResults(manager))).not.toContain("not sent");
     });
   });
+});
+
+it.each([
+  ["gateway_credential_missing", "credential gateway couldn't find credentials"],
+  ["api_key_expired", "API key has expired"],
+])("points to the right place when a summary fails with %s", async (code, expected) => {
+  await withRecovery(
+    SessionManager.inMemory("/tmp/workspace"),
+    "run-summary-access",
+    async (input) => {
+      input.contextEngine.compact = vi.fn(async () => ({
+        ok: false,
+        compacted: false,
+        reason: "401 status code",
+        failure: { reason: "auth", provider: "summary-login", status: 401, code },
+      }));
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error(
+          "This model's maximum context length is 128000 tokens. However, your messages resulted in 190000 tokens.",
+        ),
+        attempt: makeAttemptResult({}),
+      });
+      assert(outcome.action === "surface");
+      expect(outcome.userText).toContain(expected);
+      expect(outcome.userText).not.toContain("sign in again");
+      expect(outcome.loginFailure).toMatchObject({ reason: "auth", code });
+    },
+  );
 });
 
 it.each(["summary-login", undefined])(

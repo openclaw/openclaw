@@ -562,17 +562,18 @@ async function executeAgentTurnInternalLoop(
       if (!payload.isError || !failure?.reason || metadata?.precedingInputAnswer) {
         continue;
       }
-      const shared =
-        runResult.meta?.error?.kind === "compaction_failure"
-          ? failure.reason === "auth" || failure.reason === "auth_permanent"
-          : metadata?.terminalProviderError &&
-            (failure.reason === "server_error" || failure.reason === "overloaded");
+      const failedSummary = runResult.meta?.error?.kind === "compaction_failure";
+      const shared = failedSummary
+        ? failure.reason === "auth" || failure.reason === "auth_permanent"
+        : metadata?.terminalProviderError &&
+          (failure.reason === "server_error" || failure.reason === "overloaded");
       if (!shared) {
         continue;
       }
       const raw = failure.rawError ?? "";
       const error = new FailoverError(raw, {
         reason: failure.reason,
+        code: failedSummary ? failure.code : undefined,
         rateLimitResetAt: failure.rateLimitResetAt,
         rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
       });
