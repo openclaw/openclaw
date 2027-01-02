@@ -162,6 +162,7 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
 }
 
 .agent-chat__welcome-identity {
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
