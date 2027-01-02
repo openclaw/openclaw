@@ -35,6 +35,7 @@ export function createManagedChildStdin(
   }
   let ended = stream.writableEnded || stream.writableFinished;
   let destroyed = stream.destroyed;
+  let pendingWrites = 0;
   let closedError: NodeJS.ErrnoException | undefined;
   stream.once("finish", () => {
     ended = true;
@@ -68,7 +69,9 @@ export function createManagedChildStdin(
         return;
       }
       try {
+        pendingWrites++;
         stream.write(data, (error) => {
+          pendingWrites--;
           const code = extractErrorCode(error);
           callback?.(
             closedError && (code === "ECANCELED" || code === "ERR_STREAM_DESTROYED")
@@ -77,6 +80,7 @@ export function createManagedChildStdin(
           );
         });
       } catch (error) {
+        pendingWrites--;
         callback?.(error instanceof Error ? error : new Error(String(error)));
       }
     },
@@ -92,7 +96,7 @@ export function createManagedChildStdin(
     destroy() {
       ended = true;
       destroyed = true;
-      if (onWriteError) {
+      if (onWriteError && pendingWrites > 0) {
         closedError ??= Object.assign(new Error("stdin is not writable"), { code: "EPIPE" });
       }
       try {

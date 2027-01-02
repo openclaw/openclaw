@@ -7,6 +7,7 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
 import type { SpawnResult } from "../exec-result.js";
 import { pipeProcessOutput } from "../pipe-output.js";
@@ -208,6 +209,7 @@ export async function createServiceChildRelayAdapter(
   void Promise.allSettled([resultCompletion.promise, cleanup.outcome]).then(() => {
     completionSettled = true;
     cleanupDeadline.clear();
+    cleanupExpiryJoin?.cancel();
     commandOptions?.signal?.removeEventListener("abort", abortCommand);
   });
 
@@ -268,6 +270,29 @@ export async function createServiceChildRelayAdapter(
     rejectCleanup(waitError);
   };
 
+  let cleanupExpiryJoin: { cancel(): void } | undefined;
+  const settleCleanupExpiry = (
+    error: Error,
+    expiredState: "starting" | "active" | "closing" | "closed" | "identity-lost",
+  ) => {
+    resultError ??= error;
+    rejectStartup(error);
+    resultCompletion.reject(error);
+    cleanup.completion.reject(error);
+    try {
+      loseIdentity(error.message);
+    } finally {
+      if (retirementDeferred) {
+        retireAnchor(child, anchorPid, expiredState, skipRetire, control, loseIdentity);
+      }
+      control?.destroy();
+      if (!params.ownedWorker) {
+        lineage?.destroy();
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }
+  };
   const expireCleanup = () => {
     if (completionSettled) {
       return;
@@ -293,23 +318,86 @@ export async function createServiceChildRelayAdapter(
       },
       retirement.diagnostics(),
     );
-    resultError ??= error;
-    rejectStartup(error);
-    resultCompletion.reject(error);
-    cleanup.completion.reject(error);
-    try {
-      loseIdentity(error.message);
-    } finally {
-      if (retirementDeferred) {
-        retireAnchor(child, anchorPid, expiredState, skipRetire, control, loseIdentity);
-      }
-      control?.destroy();
-      if (!params.ownedWorker) {
-        lineage?.destroy();
-      }
-      child.stdout?.destroy();
-      child.stderr?.destroy();
+    // A detached anchor owns the stuck group; signal it at expiry and keep the
+    // bounded extinction join open so a successful reap still settles cleanup
+    // (the owner keeps the server's disposal record) instead of rejecting first.
+    const detachedAnchorPid =
+      !skipRetire &&
+      !custody &&
+      !useLinuxSubreaper &&
+      !closingReceipt &&
+      waitError === undefined &&
+      state !== "identity-lost" &&
+      anchorPid !== undefined &&
+      child.pid !== anchorPid
+        ? anchorPid
+        : undefined;
+    if (detachedAnchorPid === undefined) {
+      settleCleanupExpiry(error, expiredState);
+      return;
     }
+    if (cleanupExpiryJoin) {
+      return;
+    }
+    traceCleanup("cleanup-expiry-group-escalation");
+    try {
+      process.kill(-detachedAnchorPid, "SIGKILL");
+    } catch {}
+    control?.destroy();
+    const joinDeadline = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
+    let joinTimer: NodeJS.Timeout | undefined;
+    let joinPoll: NodeJS.Immediate | undefined;
+    const finishJoin = (extinct: boolean) => {
+      cleanupExpiryJoin = undefined;
+      clearTimeout(joinTimer);
+      joinTimer = undefined;
+      clearImmediate(joinPoll);
+      joinPoll = undefined;
+      if (completionSettled) {
+        return;
+      }
+      if (extinct) {
+        traceCleanup("cleanup-expiry-extinction-confirmed");
+        finishAuthorityClose();
+      } else {
+        settleCleanupExpiry(error, expiredState);
+      }
+    };
+    const pollJoin = () => {
+      if (completionSettled) {
+        cleanupExpiryJoin = undefined;
+        clearTimeout(joinTimer);
+        return;
+      }
+      let extinct = false;
+      try {
+        // The bounded join keeps both of the existing extinction checks open:
+        // the detached anchor's process group must be gone AND the relay
+        // itself must have exited before cleanup can settle successfully.
+        extinct = childExited && isOwnedProcessGroupGone(detachedAnchorPid);
+      } catch {
+        extinct = false;
+      }
+      if (extinct) {
+        finishJoin(true);
+        return;
+      }
+      if (performance.now() >= joinDeadline) {
+        finishJoin(false);
+        return;
+      }
+      joinTimer = setTimeout(() => {
+        joinPoll = setImmediate(pollJoin);
+      }, 100);
+    };
+    cleanupExpiryJoin = {
+      cancel() {
+        clearTimeout(joinTimer);
+        clearImmediate(joinPoll);
+        cleanupExpiryJoin = undefined;
+      },
+    };
+    pollJoin();
   };
   const skipRetire = Boolean(custody || commandOptions);
   const traceCleanup = createServiceChildCleanupTrace(() => ({
@@ -433,6 +521,12 @@ export async function createServiceChildRelayAdapter(
   };
 
   const finishPosixAuthority = async () => {
+    // While the expiry-side bounded extinction join owns settlement, the
+    // ordinary control-close path must not reject cleanup first — the join
+    // destroys the control channel itself and settles on confirmed extinction.
+    if (cleanupExpiryJoin) {
+      return;
+    }
     traceCleanup("authority-close-observed");
     const missingReceiptError =
       childError?.message ??

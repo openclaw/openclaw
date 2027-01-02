@@ -594,4 +594,5 @@ describe("OpenClawStdioClientTransport", () => {
     expect(onerror).toHaveBeenCalledOnce();
     expect(onerror.mock.calls[0]?.[0].message).toMatch(/exceeded maximum size/);
   });
+
 });

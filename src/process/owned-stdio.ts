@@ -104,6 +104,7 @@ export async function closeOwnedStdioProcess(
     process.waitForExtinction?.() ??
       Promise.reject(new Error("stdio process cleanup cannot confirm descendant extinction")),
   ]);
+  const graceMs = options.graceMs ?? 2_000;
   try {
     if (!options.force) {
       try {
@@ -111,7 +112,6 @@ export async function closeOwnedStdioProcess(
       } catch {
         process.kill("SIGTERM");
       }
-      const graceMs = options.graceMs ?? 2_000;
       if (!(await settlesWithin(settled, graceMs))) {
         process.kill("SIGTERM");
         if (!(await settlesWithin(settled, graceMs))) {

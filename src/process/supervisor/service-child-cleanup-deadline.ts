@@ -62,6 +62,11 @@ export function createServiceChildCleanupDeadline(params: {
     deadline = budget?.deadline ?? startedAt + GRACEFUL_CANCEL_TIMEOUT_MS;
     const remainingMs = budget ? Math.max(0, deadline - now) : GRACEFUL_CANCEL_TIMEOUT_MS;
     if (budget) {
+      // Only a Gateway shutdown budget arms the in-window soft/hard escalation.
+      // The ordinary no-budget deadline must keep main's behaviour: a single
+      // expiry callback at the full window, so a late closing receipt (e.g. at
+      // 4s of 5s) still settles. Expiry-side group escalation is handled by the
+      // relay host's bounded extinction join, not by early timers.
       scheduleForce(Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, remainingMs / 2));
     }
     expiryTimer = setTimeout(() => {
