@@ -18,7 +18,7 @@ import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/
 import { normalizeGoogleApiBaseUrl } from "../../infra/google-api-base-url.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
 import { streamWithPayloadPatch } from "../../llm/providers/stream-wrappers/stream-payload-utils.js";
-import type { Model } from "../../llm/types.js";
+import type { AssistantMessageEvent, Model } from "../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../llm/utils/event-stream.js";
 import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redaction-registry.js";
 import { runPluginStreamConsumer } from "../../plugins/plugin-instance-scope.js";
@@ -232,7 +232,12 @@ function recoverMissingGoogleCache(
   const output = createAssistantMessageEventStream();
   const result = runPluginStreamConsumer(source, async () => {
     let emitted = false;
+    let opening: Extract<AssistantMessageEvent, { type: "start" }> | undefined;
     for await (const event of source) {
+      if (!emitted && event.type === "start" && !event.partial.content.length) {
+        opening = event;
+        continue;
+      }
       if (
         !emitted &&
         event.type === "error" &&
@@ -252,6 +257,10 @@ function recoverMissingGoogleCache(
             return replacement.result();
           });
         }
+      }
+      if (opening) {
+        output.push(opening);
+        opening = undefined;
       }
       emitted = true;
       output.push(event);

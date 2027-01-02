@@ -814,75 +814,84 @@ describe("google prompt cache", () => {
     expect(innerStreamFn).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["missing", "partial", "unrelated", "retry-failed"] as const)(
-    "only retries a rejected managed handle before output (%s)",
-    async (scenario) => {
-      const model = makeGoogleModel();
-      const sessionManager = makeSessionManager();
-      const fetchMock = createCacheFetchMock({
-        name: "cachedContents/fresh",
-        expireTime: new Date(Date.now() + 60_000).toISOString(),
-      });
-      vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
-      const requests: Record<string, unknown>[] = [];
-      const tools = [{ name: "lookup", description: "Lookup", parameters: Type.Object({}) }];
-      const context = { systemPrompt: "Follow policy.", messages: [], tools };
-      const streamFn: StreamFn = async (target, input, options) => {
-        const payload = { tools: input.tools, systemInstruction: input.systemPrompt };
-        await options?.onPayload?.(payload, target);
-        requests.push(payload);
-        return createQueuedAssistantStream((push) => {
-          if (requests.length === 1 || scenario === "retry-failed") {
-            const error = makeAssistantMessageFixture({
-              content: [],
-              errorMessage:
-                scenario === "unrelated" ? "Model not found" : "CachedContent not found",
-            });
-            if (scenario === "partial") {
-              push({ type: "text_delta", contentIndex: 0, delta: "Partial", partial: error });
-            }
-            push({ type: "error", reason: "error", error });
-          } else {
-            push({
-              type: "done",
-              reason: "stop",
-              message: makeAssistantMessageFixture({ stopReason: "stop" }),
-            });
+  it.each([
+    "missing",
+    "opened",
+    "text_delta",
+    "thinking_start",
+    "toolcall_start",
+    "unrelated",
+    "retry-failed",
+  ] as const)("only retries a rejected managed handle before output (%s)", async (scenario) => {
+    const model = makeGoogleModel();
+    const sessionManager = makeSessionManager();
+    const fetchMock = createCacheFetchMock({
+      name: "cachedContents/fresh",
+      expireTime: new Date(Date.now() + 60_000).toISOString(),
+    });
+    vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+    const requests: Record<string, unknown>[] = [];
+    const tools = [{ name: "lookup", description: "Lookup", parameters: Type.Object({}) }];
+    const context = { systemPrompt: "Follow policy.", messages: [], tools };
+    const streamFn: StreamFn = async (target, input, options) => {
+      const payload = { tools: input.tools, systemInstruction: input.systemPrompt };
+      await options?.onPayload?.(payload, target);
+      requests.push(payload);
+      return createQueuedAssistantStream((push) => {
+        if (requests.length === 1 || scenario === "retry-failed") {
+          const error = makeAssistantMessageFixture({
+            content: [],
+            errorMessage: scenario === "unrelated" ? "Model not found" : "CachedContent not found",
+          });
+          if (scenario !== "missing") {
+            push({ type: "start", partial: error });
           }
-        });
-      };
-      const wrapped = expectDefined(
-        await prepareGooglePromptCacheStreamFn({
-          streamFn,
-          model,
-          provider: model.provider,
-          modelId: model.id,
-          sessionManager,
-          apiKey: "gemini-api-key",
-          resolveCachePreference: () => ({ retention: "short" }),
-        }),
-        "cache wrapper",
+          if (scenario === "text_delta") {
+            push({ type: scenario, contentIndex: 0, delta: "Partial", partial: error });
+          } else if (scenario === "thinking_start" || scenario === "toolcall_start") {
+            push({ type: scenario, contentIndex: 0, partial: error });
+          }
+          push({ type: "error", reason: "error", error });
+        } else {
+          const message = makeAssistantMessageFixture({ stopReason: "stop", content: [] });
+          push({ type: "start", partial: message });
+          push({ type: "done", reason: "stop", message });
+        }
+      });
+    };
+    const wrapped = expectDefined(
+      await prepareGooglePromptCacheStreamFn({
+        streamFn,
+        model,
+        provider: model.provider,
+        modelId: model.id,
+        sessionManager,
+        apiKey: "gemini-api-key",
+        resolveCachePreference: () => ({ retention: "short" }),
+      }),
+      "cache wrapper",
+    );
+    const stream = await wrapped(model, context, {});
+    const events = [];
+    for await (const event of stream) {
+      events.push(event.type);
+    }
+    expect(requests[0]).toMatchObject({ cachedContent: "cachedContents/fresh" });
+    if (scenario !== "missing" && scenario !== "opened" && scenario !== "retry-failed") {
+      expect(requests).toHaveLength(1);
+      expect(events).toEqual(
+        scenario === "unrelated" ? ["start", "error"] : ["start", scenario, "error"],
       );
-      const stream = await wrapped(model, context, {});
-      const events = [];
-      for await (const event of stream) {
-        events.push(event.type);
-      }
-      expect(requests[0]).toMatchObject({ cachedContent: "cachedContents/fresh" });
-      if (scenario === "unrelated" || scenario === "partial") {
-        expect(requests).toHaveLength(1);
-        expect(events).toEqual(scenario === "partial" ? ["text_delta", "error"] : ["error"]);
-        return;
-      }
-      expect(requests).toHaveLength(2);
-      expect(requests[1]).toEqual({ tools, systemInstruction: context.systemPrompt });
-      expect(events).toEqual([scenario === "missing" ? "done" : "error"]);
-      expect((await stream.result()).stopReason).toBe(scenario === "missing" ? "stop" : "error");
-      await (await wrapped(model, context, {})).result();
-      expect(requests[2]).toEqual(requests[1]);
-      expect(fetchMock).toHaveBeenCalledOnce();
-    },
-  );
+      return;
+    }
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual({ tools, systemInstruction: context.systemPrompt });
+    expect(events).toEqual(["start", scenario === "retry-failed" ? "error" : "done"]);
+    expect((await stream.result()).stopReason).toBe(scenario === "retry-failed" ? "error" : "stop");
+    await (await wrapped(model, context, {})).result();
+    expect(requests[2]).toEqual(requests[1]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
 
   it.each([
     { extraParams: {}, expected: "long" },
