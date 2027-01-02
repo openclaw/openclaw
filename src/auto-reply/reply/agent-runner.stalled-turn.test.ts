@@ -8,6 +8,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
 } from "../../agents/code-mode.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -345,12 +346,12 @@ describe("runReplyAgent stalled turn continuation", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     using bridgeWait = observeCodeModeBridgeWait();
+    const bridgeStarted = createTestCheckpoint();
     const toolSettled = createDeferred<unknown>();
-    const bridge = pluginToolWithExecute(
-      "never_reply",
-      "Never replies",
-      async () => await new Promise<never>(() => {}),
-    );
+    const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
+      bridgeStarted.resolve();
+      return await new Promise<never>(() => {});
+    });
     executeAgentTurnMock.mockImplementationOnce(
       async ({ replyOperation }: { replyOperation: ReplyOperation }) => {
         const harness = createCatalogCodeModeHarness([bridge], {
@@ -382,6 +383,11 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     try {
       const stalled = await createStalledRun();
+      await bridgeStarted.waitBefore(
+        stalled.run,
+        "Code Mode settled before the bridge started",
+        signal,
+      );
       await bridgeWait.waitBefore(
         stalled.run,
         "Code Mode settled before it waited for the bridge",
