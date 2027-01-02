@@ -423,6 +423,15 @@ it.for([
     notices: [NOTE],
   },
   {
+    name: "a Slack direct message with a saved reply target, outside that thread",
+    sessionKey: MAIN,
+    source: slackOwner,
+    route: { channel: "slack", to: "user:U1" },
+    saved: { route: { ...slackDm, replyToId: "100.1" } },
+    sentTo: { channel: "slack", to: "user:U1", threadId: undefined },
+    notices: [NOTE],
+  },
+  {
     name: "a Slack direct message outside the session's last thread",
     sessionKey: MAIN,
     source: slackOwner,
@@ -506,6 +515,7 @@ it.for([
             }),
           ),
         );
+        expect(notices.filter((notice) => notice.replyToId)).toEqual([]);
       },
     ),
 );

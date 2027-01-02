@@ -421,6 +421,10 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL chat.history page reads", () 
       ]);
       for (const batch of batches) {
         expect(batch.traceparent).toBe(formatDiagnosticTraceparent(exported));
+        const statementMs = batch.statements.reduce((sum, item) => sum + item.durationMs, 0);
+        expect(batch.roundTrips).toBe(batch.statements.length);
+        expect(batch.statementMs).toBeCloseTo(statementMs, 6);
+        expect(batch.bridgeMs).toBeGreaterThanOrEqual(statementMs);
         expect(batch.statements).toContainEqual(
           expect.objectContaining({ operation: "SELECT", store: "agent", outcome: "ok" }),
         );

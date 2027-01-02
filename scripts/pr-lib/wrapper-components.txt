@@ -537,6 +537,7 @@ src/infra/database-engine/vector-contract.ts
 src/infra/doctor-progress.ts
 src/infra/format-time/format-duration.ts
 src/infra/gateway-shutdown-budget.ts
+src/infra/postgres-application-name.ts
 src/infra/postgres-sync/bridge-prestart.ts
 src/infra/postgres-sync/connection.ts
 src/infra/postgres-sync/idle-bridges.ts
