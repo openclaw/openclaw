@@ -304,6 +304,7 @@ public enum OpenClawChatModelUnavailableReason: Sendable, Equatable, Hashable {
 }
 
 public struct OpenClawChatSessionSettingsPatch: Sendable, Hashable {
+    var project: ChatProjectDestination?
     /// Outer optional means unchanged; inner optional clears the override.
     public let expectedSessionID: String?
     public let expectedPermissionMode: OpenClawChatPermissionMode??
