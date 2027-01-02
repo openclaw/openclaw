@@ -16,7 +16,12 @@ import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-e
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
-import { markSessionControllerInputRetiring } from "./session-controller.mailbox-source.js";
+import {
+  cancelHeldAgentInputs,
+  holdSessionControllerSourceWithdrawal,
+  markSessionControllerInputRetiring,
+  saveQueuedAgentStop,
+} from "./session-controller.mailbox-source.js";
 import {
   isSessionControllerSourceQueued,
   retireSessionControllerInput,
@@ -327,6 +332,41 @@ export function isRpcSourceWaitingForTurn(ref: RpcSourceRef): boolean {
     ref.adapter.projectSessionTerminalPersistence === undefined &&
     ref.adapter.projectSessionTerminalPersisted !== true
   );
+}
+
+export async function saveQueuedAgentStops<T>(
+  inputs: Iterable<SessionControllerInput>,
+  cancel: (failures: unknown[]) => T,
+  assertCurrent?: () => void,
+  onSaved?: (runId: string) => void,
+): Promise<Awaited<T>> {
+  const failures: unknown[] = [];
+  const held: SessionControllerInput[] = [];
+  const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
+  for (const input of inputs) {
+    const runId = input.protocolRunId;
+    const entry = runId && getRpcSourceForSignal(runId, input.abortSignal);
+    if (
+      !entry ||
+      entry.adapter.kind !== "agent" ||
+      !entry.adapter.stopQueuedInput ||
+      !isRpcSourceWaitingForTurn(entry)
+    ) {
+      continue;
+    }
+    try {
+      holds.push(holdSessionControllerSourceWithdrawal(input));
+      held.push(input);
+      await saveQueuedAgentStop(entry.adapter.stopQueuedInput, () => {
+        assertCurrent?.();
+        return isRpcSourceRegistered(entry) && isRpcSourceWaitingForTurn(entry);
+      });
+      onSaved?.(runId);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  return await cancelHeldAgentInputs(holds, held, () => cancel(failures));
 }
 
 export function isRpcSourceExecuting(ref: RpcSourceRef | undefined): boolean {

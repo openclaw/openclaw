@@ -26,7 +26,7 @@ export function parseLogLine(line: string): LogEntry {
   if (!parsed) {
     return { raw: line, message: stripAnsi(line) };
   }
-  const subsystem = parsed.subsystem ?? parsed.module;
+  const subsystem = parsed.subsystem ?? parsed.module ?? parsed.plugin;
   return {
     raw: parsed.raw,
     time: parsed.time ?? null,

@@ -245,20 +245,24 @@ it("starts a stream at the next start once its missing owner is replaced", async
       const restarted = makeWatchers();
       try {
         const created = await cron.add(job(), { saver: { profileId: "missing-person" } });
-        await missing.watchers.start(created).catch(() => {});
+        const reason = "human owner no longer exists";
+        await expect(missing.watchers.start(created)).rejects.toThrow(reason);
         expect(missing.fake.spawn).not.toHaveBeenCalled();
-        expect(missing.recordFailure).not.toHaveBeenCalled();
-        expect(missing.updateState).toHaveBeenLastCalledWith(
+        expect(missing.recordFailure).toHaveBeenCalledExactlyOnceWith(
           created.id,
-          {
-            streamStatus: "error",
-            streamError: expect.stringContaining("human owner no longer exists"),
-          },
+          expect.stringContaining(reason),
+          { streamStatus: "error", streamError: expect.stringContaining(reason) },
           expect.any(String),
-          expect.any(String),
+          created.state.streamSourceIdentity,
         );
         const owner = await ensureCanonicalUserProfileForEmail("new-owner@example.test");
-        await restarted.watchers.start({ ...created, ownerProfileId: owner.id });
+        const reassigned = await cron.update(
+          created.id,
+          { enabled: true, ownerProfileId: owner.id },
+          { saver: { profileId: owner.id } },
+        );
+        await restarted.watchers.start(reassigned);
+        expect(restarted.recordFailure).not.toHaveBeenCalled();
         expect(restarted.fake.spawn).toHaveBeenCalledOnce();
       } finally {
         for (const fixture of [missing, restarted]) {

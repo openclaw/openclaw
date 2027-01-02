@@ -633,6 +633,43 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun aLongAbsenceKeepsLoadedMessagesAndLoadsTheMissingOnesOnRequest() =
+    runTest {
+      var tail = page(positioned("read", 3), """, "olderCursor":"start", "deltaCursor":"old-delta"""")
+      val requested = mutableListOf<String?>()
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          requested += cursor
+          when (cursor) {
+            null -> tail
+            "start" -> page(positioned("first", 1))
+            "old-delta" -> """{"kind":"reset"}"""
+            "missing-1" -> pageWithOlder("missing-2", positioned("fifth", 5))
+            "missing-2" -> pageWithOlder("start", positioned("read", 3), positioned("fourth", 4))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+
+      fun rows() = controller.messages.value.map { it.entryId }
+      tail = page(positioned("latest", 9), """, "olderCursor":"missing-1", "deltaCursor":"new-delta"""")
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf("first", "read", "latest"), rows())
+      assertEquals("read", controller.historyPaging.value.gapAfterEntryId)
+      assertFalse("Missing messages wait for the reader", requested.contains("missing-1"))
+
+      controller.loadHistoryPage(ChatHistoryPart.Gap)
+      runCurrent()
+      assertEquals(listOf("first", "read", "fifth", "latest"), rows())
+      assertEquals("read", controller.historyPaging.value.gapAfterEntryId)
+      controller.loadHistoryPage(ChatHistoryPart.Gap)
+      runCurrent()
+      assertEquals(listOf("first", "read", "fourth", "fifth", "latest"), rows())
+      assertEquals(null, controller.historyPaging.value.gapAfterEntryId)
+      assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
   fun refusedReadsOfOneRefreshShareFiveRetries() =
     runTest {
       var refusals = mutableMapOf<String?, Int>()

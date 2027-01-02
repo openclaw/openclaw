@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import timers from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
@@ -10,7 +11,10 @@ import {
   switchSessionBranch,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as completeSessionEntries from "./complete-session-entries.js";
 import {
   cleanupManagedOutgoingMediaRecords,
   MANAGED_OUTGOING_IMAGE_ARTIFACT_ID_PREFIX,
@@ -147,4 +151,176 @@ describe("managed attachment branch retention", () => {
       expect(await download()).not.toBeNull();
     },
   );
+});
+
+describe("managed attachment fork retention", () => {
+  const sessionKey = "agent:main:deleted-original";
+  const attachmentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const url = `/api/chat/media/outgoing/${encodeURIComponent(sessionKey)}/${attachmentId}/full`;
+  const cleanup = () => cleanupManagedOutgoingMediaRecords({ stateDir: state.stateDir });
+  const seedChat = async (
+    agentId: string,
+    name: string,
+    entry: { forkSource?: { sessionKey: string; sessionId: string }; forkedFromParent?: true },
+    messageId = "attached",
+    storePath = state.statePath("agents", agentId, "sessions", "sessions.json"),
+  ) => {
+    const sessionId = randomUUID();
+    const scope = {
+      agentId,
+      sessionId,
+      sessionKey: `agent:${agentId}:${name}`,
+      storePath,
+    };
+    ensureSessionEntrySync(scope, { sessionId, updatedAt: Date.now(), ...entry });
+    await replaceTranscriptEvents(scope, [
+      { type: "session", version: 3, id: sessionId, timestamp, cwd: state.stateDir },
+      message("user", null, "make an image", "user"),
+      message(messageId, "user", [{ type: "image", url, openUrl: url }]),
+    ]);
+    await readSessionMessageCountAsync(scope);
+    const download = () =>
+      resolveManagedOutgoingMediaArtifactDownload({
+        sessionKey: scope.sessionKey,
+        agentId,
+        stateDir: state.stateDir,
+        artifactId: `${MANAGED_OUTGOING_IMAGE_ARTIFACT_ID_PREFIX}${attachmentId}`,
+      });
+    return { scope, download };
+  };
+
+  beforeEach(async () => {
+    setRuntimeConfigSnapshot({ agents: { entries: { main: {}, ops: {} } } });
+    await createFixture(state.stateDir, {
+      attachmentId,
+      sessionKey,
+      agentId: "main",
+      messageId: "attached",
+      createdAt: timestamp,
+    });
+  });
+
+  it.each([
+    ["another agent", "ops", { forkSource: { sessionKey, sessionId: "deleted" } }],
+    ["a fork recorded before sources were", "main", { forkedFromParent: true }],
+    [
+      "a fork with a stale source",
+      "main",
+      { forkSource: { sessionKey: "agent:main:elsewhere", sessionId: "other" } },
+    ],
+  ] as const)("keeps and serves a file shown by %s", async (_, agentId, entry) => {
+    const fork = await seedChat(agentId, "fork", entry);
+    await cleanup();
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).not.toBeNull();
+    expect(await fork.download()).toMatchObject({ sessionKey: fork.scope.sessionKey });
+  });
+
+  it("neither serves nor keeps a file for a chat that did not inherit its message", async () => {
+    const unrelated = await seedChat("main", "unrelated", {});
+    const copied = await seedChat(
+      "main",
+      "copied",
+      { forkSource: { sessionKey, sessionId: "deleted" } },
+      "another-message",
+    );
+    expect(await unrelated.download()).toBeNull();
+    expect(await copied.download()).toBeNull();
+    await cleanup();
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).toBeNull();
+  });
+
+  it("keeps a file shown by a fork of an agent removed from a shared store's config", async () => {
+    const store = state.statePath("shared", "sessions.json");
+    const configure = (entries: Record<string, object>) =>
+      setRuntimeConfigSnapshot({ agents: { entries }, session: { store } });
+    configure({ main: {}, ops: {} });
+    await seedChat("main", "other", {}, "another-message", store);
+    await seedChat("ops", "unrelated", {}, "another-message");
+    await seedChat(
+      "ops",
+      "fork",
+      { forkSource: { sessionKey, sessionId: "deleted" } },
+      "attached",
+      store,
+    );
+    configure({ main: {} });
+    await cleanup();
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).not.toBeNull();
+  });
+
+  it("looks again for forks that a changing chat list hid from one pass", async () => {
+    await seedChat("main", "fork", { forkSource: { sessionKey, sessionId: "deleted" } });
+    const read = completeSessionEntries.readCompleteSessionEntries;
+    using entries = vi.spyOn(completeSessionEntries, "readCompleteSessionEntries");
+    entries.mockImplementationOnce(async function* (...args) {
+      for await (const row of read(...args)) {
+        if (!row.entry.forkSource) {
+          yield row;
+        }
+      }
+    });
+    await cleanup();
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).not.toBeNull();
+  });
+
+  it("keeps pauses within half the interval while checking original chats and forks", async () => {
+    const intervalMs = 1200;
+    for (const name of ["first", "second", "third"]) {
+      await createFixture(state.stateDir, {
+        attachmentId: randomUUID(),
+        sessionKey: `agent:main:deleted-${name}`,
+        agentId: "main",
+        messageId: "attached",
+        createdAt: timestamp,
+      });
+      await seedChat(
+        "main",
+        name,
+        { forkSource: { sessionKey, sessionId: "deleted" } },
+        "another-message",
+      );
+    }
+    const pauses: number[] = [];
+    using delays = vi.spyOn(timers, "setTimeout");
+    delays.mockImplementation(async (ms) => {
+      pauses.push(ms ?? 0);
+      return undefined as never;
+    });
+    await cleanupManagedOutgoingMediaRecords({
+      stateDir: state.stateDir,
+      scheduledSweep: { intervalMs, signal: new AbortController().signal },
+    });
+    expect(pauses.length).toBeGreaterThan(3);
+    expect(pauses.reduce((total, ms) => total + ms, 0)).toBeLessThanOrEqual(intervalMs / 2);
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).toBeNull();
+  });
+
+  it("deletes nothing after the sweep is stopped while it looks for forks", async () => {
+    await seedChat("main", "other", {}, "another-message");
+    const stop = new AbortController();
+    const read = completeSessionEntries.readCompleteSessionEntries;
+    using entries = vi.spyOn(completeSessionEntries, "readCompleteSessionEntries");
+    entries.mockImplementationOnce(async function* (...args) {
+      yield* read(...args);
+      stop.abort();
+    });
+    await cleanupManagedOutgoingMediaRecords({
+      stateDir: state.stateDir,
+      scheduledSweep: { intervalMs: 20, signal: stop.signal },
+    });
+    expect(stop.signal.aborted).toBe(true);
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).not.toBeNull();
+  });
+
+  it("keeps files while another agent's chats cannot be read", async () => {
+    await seedChat("ops", "fork", { forkSource: { sessionKey, sessionId: "deleted" } });
+    await seedChat("main", "other", {});
+    closeOpenClawAgentDatabasesForTest();
+    const database = resolveOpenClawAgentSqlitePath({ agentId: "ops" });
+    const contents = fs.readFileSync(database);
+    fs.writeFileSync(database, "unreadable");
+    await cleanup();
+    expect(await readManagedImageRecord(attachmentId, state.stateDir)).not.toBeNull();
+    fs.writeFileSync(database, contents);
+  });
 });

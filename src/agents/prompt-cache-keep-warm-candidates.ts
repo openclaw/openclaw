@@ -3,6 +3,7 @@ import { preparedSessionTargetRelation } from "../config/sessions/prepared-sessi
 import type { captureSessionModelContextView } from "../config/sessions/session-model-context-view.js";
 import { readCommittedTranscriptPrefix } from "../config/sessions/session-transcript-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   sessionModelContextMemoryOwner,
   type SessionTranscriptTargetBinding,
@@ -12,6 +13,7 @@ import { classifySessionKeyShape, resolveAgentIdFromSessionKey } from "../routin
 import { isPromptCacheKeepWarmSessionKey } from "../sessions/prompt-cache-recovery.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
 import type { CompactionResult } from "./runtime/index.js";
 
 export const MAX_WARM_TTL_MS = 60 * 60_000;
@@ -79,6 +81,7 @@ export type BackgroundSummary = {
   idle?: Promise<void>;
   /** An early summary runs, or continues once the idle one ends. */
   early?: true;
+  notesUnclaimed?: true;
   /** A turn waits to apply it, so it stays usable beside that turn's message. */
   awaited?: true;
   signal: AbortSignal;
@@ -146,8 +149,10 @@ function followPrefix(prefix: SummarizedPrefix, change: SessionRowChange) {
 // A summary no longer held leaves its session row too.
 function release(idle: PromptCacheIdleCompaction) {
   if (idle.row) {
-    void import("./prompt-cache-idle-summary-store.js").then(({ releaseIdleSummary }) =>
-      releaseIdleSummary(idle),
+    void runOutsideStoreWriterContext(() =>
+      import("./prompt-cache-idle-summary-store.js").then(({ releaseIdleSummary }) =>
+        releaseIdleSummary(idle),
+      ),
     );
   }
 }
@@ -206,8 +211,10 @@ class HeldIdleCompactions {
       }
       for (const idle of summaries) {
         if (followPrefix(idle, change) && idle.row && !idle.pendingAppend) {
-          void import("./prompt-cache-idle-summary-store.js").then(({ persistIdleSummary }) =>
-            this.#holds(key, idle) ? persistIdleSummary(idle) : undefined,
+          void runOutsideStoreWriterContext(() =>
+            import("./prompt-cache-idle-summary-store.js").then(({ persistIdleSummary }) =>
+              this.#holds(key, idle) ? persistIdleSummary(idle) : undefined,
+            ),
           );
         }
       }
@@ -278,6 +285,19 @@ class HeldIdleCompactions {
 
   clear() {
     this.#prepared.clear();
+  }
+
+  forgetRemoved(key: string, storePath: string) {
+    for (const slot of this.#prepared.get(key) ?? []) {
+      if (
+        [slot.target.storePath, slot.databasePath].some((path) =>
+          sameSessionTranscriptStorePath(path, storePath),
+        ) &&
+        !slot.idle?.pendingAppend
+      ) {
+        this.#remove(key, slot);
+      }
+    }
   }
 
   beginAppend(
@@ -400,6 +420,12 @@ export function notePromptCacheKeepWarmChange(
     promptCacheKeepWarmState.summaries
       .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
       ?.cancelIfReplaced();
+  }
+  if (facts?.kind === "removed" && storePath) {
+    promptCacheKeepWarmState.held.forgetRemoved(
+      promptCacheKeepWarmCandidateKey(agentId, sessionKey),
+      storePath,
+    );
   }
   if (change.scope !== "transcript" || !storePath) {
     return undefined;

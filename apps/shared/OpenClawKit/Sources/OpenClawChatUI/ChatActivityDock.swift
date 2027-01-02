@@ -15,6 +15,7 @@ struct ChatActivityDock: View {
     /// The chat view's local "Dismiss plan" record, shared with the old card where it still shows.
     @Binding var dismissedProgressCards: Set<String>
     @Binding var sheet: ChatActivitySheet?
+    @Binding var projectSheet: ChatProjectSheet?
     let composerIsReplaced: Bool
     let talkControl: OpenClawChatTalkControl?
     let onEdit: () -> Void
@@ -210,6 +211,16 @@ struct ChatActivityDock: View {
                 .padding(.top, ChatActivityPillMetrics.dockTop)
                 .padding(.bottom, ChatActivityPillMetrics.dockBottom)
                 .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { .init(pills: $0) }
+        }
+        if self.viewModel.isNewChatDraft {
+            ChatProjectPicker(viewModel: self.viewModel, sheet: self.$projectSheet)
+                .id(self.viewModel.sessionKey)
+                .chatColumn(self.column)
+                .padding(.top, ChatActivityPillMetrics.dockTop)
+                .padding(.bottom, ChatActivityPillMetrics.dockBottom)
+                .opacity(self.panels?.panel == .effort ? 0 : 1)
+                .allowsHitTesting(self.panels?.panel != .effort)
+                .anchorPreference(key: ChatSlashPanelAnchor.self, value: .bounds) { .init(pills: hasPills ? nil : $0) }
         }
         #else
         self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())

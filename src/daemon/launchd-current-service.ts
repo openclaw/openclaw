@@ -22,11 +22,15 @@ export function isCurrentProcessLaunchdServiceLabel(
 }
 
 export async function isCurrentProcessInsideLaunchdService(label: string): Promise<boolean> {
+  return (await readEnclosingLaunchdServicePid(label)) !== undefined;
+}
+
+export async function readEnclosingLaunchdServicePid(label: string): Promise<number | undefined> {
   const probe = await probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`);
   if (probe.state === "running" && probe.runtime.pid !== undefined) {
     const ancestors = getSelfAndAncestorPidsSync();
     if (ancestors.has(probe.runtime.pid)) {
-      return true;
+      return probe.runtime.pid;
     }
     const block = resolveServiceProcessMembershipBlock(
       inspectServiceProcessMembershipSync(probe.runtime.pid, "darwin"),
@@ -34,15 +38,15 @@ export async function isCurrentProcessInsideLaunchdService(label: string): Promi
       "darwin",
     );
     if (block === "inside-gateway-service") {
-      return true;
+      return probe.runtime.pid;
     }
     if (block) {
       throw new ServiceInspectionError(block);
     }
-    return false;
+    return undefined;
   }
   if (probe.state === "unknown" || probe.state === "running") {
     throw new ServiceInspectionError("service-membership-unverified");
   }
-  return false;
+  return undefined;
 }

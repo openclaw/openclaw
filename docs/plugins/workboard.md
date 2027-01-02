@@ -227,18 +227,18 @@ Workers that Workboard starts from a card do not need this. Each gets `workboard
 | `workboard_decompose`                                                                                                                            | Split a parent card into linked children; can complete the parent.                                                            |
 | `workboard_notify_subscribe` / `workboard_notify_list` / `workboard_notify_events` / `workboard_notify_advance` / `workboard_notify_unsubscribe` | Manage notification subscriptions. Event reads are replay-safe; `advance` moves the durable cursor.                           |
 | `workboard_boards` / `workboard_stats`                                                                                                           | Inspect boards and queue stats.                                                                                               |
-| `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off stuck work. No claim token needed.                                                                        |
+| `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off work. A card claimed by another agent requires its token.                                                 |
 | `workboard_comment` / `workboard_proof`                                                                                                          | Add handoff notes or attach proof/artifact references.                                                                        |
 | `workboard_verify`                                                                                                                               | Record a checker's conclusion. See [Verification](#verification).                                                             |
 | `workboard_unblock`                                                                                                                              | Move blocked work back to `todo`.                                                                                             |
-| `workboard_move`                                                                                                                                 | Move a card to another status; claimed cards require the caller's agent claim scope.                                          |
+| `workboard_move`                                                                                                                                 | Change card status.                                                                                                           |
 | `workboard_dispatch`                                                                                                                             | Run dependency promotion and stale-claim cleanup without starting workers.                                                    |
 
-- **Claims:** other agents cannot change a claimed card without the token that `workboard_claim` returns once. Everywhere else the token shows as `[redacted]`.
-- **Partial failures:** linking and decomposition save one card at a time and do not roll back. Inspect the board before you retry.
+- **Claims:** ownership normally follows the agent ID. All owner sessions can omit the token; other agents need it to change claimed cards. `workboard_claim` returns it once; elsewhere it's `[redacted]`. `workboard_heartbeat` and `workboard_release` reject incorrect tokens even from the owner. Reassignment never transfers claims.
+- **Partial failures:** linking and decomposition save cards individually without rollback. Check the board before retrying.
 - **Promotion** only moves `todo` to `ready`. Use `workboard_unblock` first for blocked cards. `force` bypasses only dependency or schedule holds.
 - **Proof** is worker-reported, not independent verification. `workboard_proof` returns a `proofId`; pass it to `workboard_complete` to resolve that record. Without it, completion appends a new proof.
-- **Completion** fails without changing the card if its proof, artifacts, or notification do not validate. Run IDs can have up to 512 characters.
+- **Completion** rejects invalid proof, artifacts, or notifications without changing the card. Run IDs: 512 characters maximum.
 
 ### Verification
 

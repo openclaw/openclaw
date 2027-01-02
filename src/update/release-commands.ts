@@ -28,11 +28,7 @@ export async function runCheckRelease(
   // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
   const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
   if (!parsed) {
-    return {
-      ok: false,
-      reason: result.code === null ? "timed out" : `exited ${result.code}`,
-      detail: result.stderr,
-    };
+    return { ok: false, reason: result.ending, detail: result.stderr };
   }
   const failed = parsed.surfaces.filter((surface) => surface.error);
   return {
@@ -102,8 +98,7 @@ export async function runPluginMaintenance(params: {
     : [];
   if (failed && !consentOnly && messages.length === 0) {
     const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
-    const fallback = result.code === null ? "timed out" : `exited ${result.code}`;
-    messages.push(reason || result.stderr.trim() || fallback);
+    messages.push(reason || result.stderr.trim() || result.ending);
   }
   const retry = failed ? createPluginMaintenanceRetry("update", failedIds, consentOnly) : undefined;
   return {
@@ -137,8 +132,10 @@ async function runReleaseCommand(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
     { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
+  const code = result.termination === "exit" ? result.code : null;
   return {
-    code: result.termination === "exit" ? result.code : null,
+    code,
+    ending: code === null ? "timed out" : `exited ${code}`,
     parsed: safeParseJson(result.stdout.trim().split("\n").at(-1) ?? ""),
     stderr: result.stderr.slice(-8192),
   };

@@ -462,13 +462,13 @@ function releaseStart(part: TextAppend) {
 function firstVisibleAppend(
   event: object,
   times: AssistantEventTiming | undefined,
-  settled = false,
+  mode: "visible" | "settled" | "live" = "visible",
 ) {
   if (!times?.textAppends || !("delta" in event) || typeof event.delta !== "string") {
     return undefined;
   }
   const offset = event.delta.search(/\S/u);
-  if (offset < 0 || (!settled && offset === 0)) {
+  if (offset < 0 || (mode === "visible" && offset === 0)) {
     return undefined;
   }
   let first: TextAppend | undefined;
@@ -478,32 +478,47 @@ function firstVisibleAppend(
     part = part.previous
   ) {
     if (
-      !settled ||
-      (!part.pendingOutput && /\S/u.test(event.delta.slice(part.previous?.end ?? 0, part.end)))
+      mode === "visible" ||
+      (!part.pendingOutput &&
+        (mode !== "live" || (!part.unverifiedText && !releaseStart(part).buffered)) &&
+        /\S/u.test(event.delta.slice(part.previous?.end ?? 0, part.end)))
     ) {
       first = part;
     }
   }
-  return first && (settled || first.previous) ? releaseStart(first) : undefined;
+  return first && (mode !== "visible" || first.previous) ? releaseStart(first) : undefined;
 }
 
 export function getAssistantEventTimes(
   event: object,
   observeTiming = true,
-): (AssistantEventTiming & { pendingSnapshotAt?: number; settledText?: TextArrival }) | undefined {
+):
+  | (AssistantEventTiming & {
+      pendingSnapshotAt?: number;
+      settledText?: TextArrival;
+      liveTextAt?: number;
+    })
+  | undefined {
   if (!observeTiming) {
     return peekAssistantTiming(event);
   }
   const raw = resolveAssistantTiming(event);
+  if (!raw) {
+    return undefined;
+  }
   const visible = firstVisibleAppend(event, raw);
-  const selected =
-    raw && visible ? { ...raw, ...textArrival(visible, Boolean(visible.buffered)) } : raw;
+  const selected = visible ? { ...raw, ...textArrival(visible, Boolean(visible.buffered)) } : raw;
+  const settledText =
+    selected.pendingOutput === "text" ? firstVisibleAppend(event, selected, "settled") : undefined;
+  const first = settledText ?? selected;
+  const liveTextAt =
+    first.buffered || first.unverifiedText || ("buffered" in event && event.buffered === true)
+      ? firstVisibleAppend(event, selected, "live")?.first
+      : undefined;
   const times =
-    selected?.pendingOutput === "text" && selected.textAppends
-      ? { ...selected, settledText: firstVisibleAppend(event, selected, true) }
-      : selected;
-  if (!times?.replayGroup || !times.textAppends) {
-    if (times?.pendingOutput === "text" && times.snapshotAt !== undefined && !times.provisional) {
+    settledText || liveTextAt !== undefined ? { ...selected, settledText, liveTextAt } : selected;
+  if (!times.replayGroup || !times.textAppends) {
+    if (times.pendingOutput === "text" && times.snapshotAt !== undefined && !times.provisional) {
       return { ...times, pendingSnapshotAt: times.snapshotAt, snapshotAt: undefined };
     }
     return times;

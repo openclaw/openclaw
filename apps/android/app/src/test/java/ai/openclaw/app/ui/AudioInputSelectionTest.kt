@@ -20,7 +20,6 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
@@ -126,13 +125,10 @@ class AudioInputSelectionTest {
 
     val unavailable = composeRule.onNodeWithText(nativeString("Unavailable"))
     unavailable.performScrollTo()
-    unavailable.assertIsNotSelected()
-    unavailable.assertIsNotEnabled()
-    unavailable.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+    unavailable.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Selected))
+    composeRule.onNodeWithText(nativeString("\$name unavailable. The next session will use automatic input.", nativeString("USB microphone"))).assertExists()
     val automatic = composeRule.onNodeWithText(nativeString("Automatic"))
     automatic.assertIsSelected()
-    unavailable.performClick()
-    composeRule.waitForIdle()
     assertEquals(key, prefs.preferredAudioInputDevice.value)
 
     composeRule.runOnIdle { audioManager.addInputDevice(device, true) }
@@ -169,6 +165,7 @@ class AudioInputSelectionTest {
         SettingsDetailScreen(viewModel = model, route = SettingsRoute.Voice, onBack = {})
       }
     }
+    composeRule.onNodeWithText(nativeString("Audio input")).performScrollTo().performClick()
     composeRule.waitForIdle()
   }
 

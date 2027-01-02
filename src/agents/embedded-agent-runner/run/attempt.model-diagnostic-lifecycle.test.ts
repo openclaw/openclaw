@@ -991,6 +991,90 @@ describe("model diagnostic lifecycle", () => {
     expect(events[1]).toMatchObject({ timeToFirstTokenMs: 15, generationDurationMs: 25 });
   });
 
+  it("distinguishes reasoning from the first nonblank live text delta", async () => {
+    const events = await observeQueuedCall(async (source, stream, advance) => {
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [
+          { type: "thinking", thinking: "plan" },
+          { type: "text", text: "  answer" },
+        ],
+      });
+      advance(10);
+      source.push({ type: "thinking_delta", contentIndex: 0, delta: "plan", partial: message });
+      advance(15);
+      source.push({ type: "text_delta", contentIndex: 1, delta: "  " });
+      advance(25);
+      source.push({ type: "text_delta", contentIndex: 1, delta: "ans" });
+      advance(30);
+      source.push({ type: "text_delta", contentIndex: 1, delta: "wer" });
+      source.push({ type: "done", reason: "stop", message });
+      advance(1000);
+      await drainResult(stream);
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTokenMs: 10, timeToFirstTextDeltaMs: 50 });
+  });
+
+  it.each([true, false])(
+    "times the live suffix after buffered text (queued=%s)",
+    async (queued) => {
+      const events = await observeQueuedCall(async (source, stream, advance) => {
+        const reader = stream[Symbol.asyncIterator]();
+        advance(30);
+        source.push({ type: "text_delta", contentIndex: 0, delta: "held", buffered: true });
+        if (!queued) {
+          expect((await reader.next()).value).toMatchObject({ delta: "held" });
+        }
+        advance(50);
+        source.push({ type: "text_delta", contentIndex: 0, delta: "answer" });
+        const message = makeAssistantMessageFixture({
+          stopReason: "stop",
+          content: [{ type: "text", text: "heldanswer" }],
+        });
+        source.push({ type: "done", reason: "stop", message });
+        advance(1000);
+        expect((await reader.next()).value).toMatchObject({
+          delta: queued ? "heldanswer" : "answer",
+        });
+        await reader.next();
+        await stream.result();
+      });
+      expect(events[1]).toMatchObject({
+        timeToFirstTokenUpperBoundMs: 30,
+        timeToFirstTextDeltaMs: 80,
+      });
+    },
+  );
+
+  it("times the live suffix in a single buffered sanitizer release", async () => {
+    const events = await observeQueuedCall(async (source, stream, advance) => {
+      const reader = stream[Symbol.asyncIterator]();
+      advance(80);
+      const delta = "heldanswer";
+      source.push(
+        { type: "text_delta", contentIndex: 0, delta, buffered: true },
+        {
+          trackTextAppends: {
+            held: 4,
+            length: delta.length,
+            trimmedSuffix: false,
+            deliveryOnly: true,
+          },
+        },
+      );
+      const message = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: delta }],
+      });
+      source.push({ type: "done", reason: "stop", message });
+      advance(1000);
+      expect((await reader.next()).value).toMatchObject({ delta, buffered: true });
+      await reader.next();
+      await stream.result();
+    });
+    expect(events[1]).toMatchObject({ timeToFirstTextDeltaMs: 80 });
+  });
+
   it("does not time reasoning separators as output", async () => {
     const events = await observeSource(() => {
       const source = createAssistantMessageEventStream();
@@ -1005,6 +1089,7 @@ describe("model diagnostic lifecycle", () => {
     expect(events[1]?.type).toBe("model.call.completed");
     expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
     expect(events[1]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
+    expect(events[1]).not.toHaveProperty("timeToFirstTextDeltaMs");
   });
 
   it.each(["text_delta", "toolcall_delta"] as const)(
@@ -1019,6 +1104,7 @@ describe("model diagnostic lifecycle", () => {
       });
       expect(events[1]).toHaveProperty("timeToFirstTokenUpperBoundMs", expect.any(Number));
       expect(events[1]).not.toHaveProperty("timeToFirstTokenMs");
+      expect(events[1]).not.toHaveProperty("timeToFirstTextDeltaMs");
       expect(events[1]).not.toHaveProperty("generationDurationMs");
     },
   );
@@ -1581,6 +1667,7 @@ describe("model diagnostic lifecycle", () => {
         return stream;
       });
       expectInternalTiming(events[1], undefined, undefined, 80);
+      expect(events[1]).not.toHaveProperty("timeToFirstTextDeltaMs");
     },
   );
 

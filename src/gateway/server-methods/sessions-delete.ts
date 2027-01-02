@@ -31,6 +31,7 @@ import { assertCapturedSessionEntryReadSource } from "../../config/sessions/sess
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { validateSessionPurgePrecondition } from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { listSideChats } from "../../config/sessions/session-subagent-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { failChatDeliveries } from "../../infra/outbound/delivery-queue-storage.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
@@ -70,6 +71,7 @@ import {
   type SessionLifecycleDrain,
 } from "./sessions-lifecycle-drain.js";
 import { isAgentMainSessionKey, requireSessionKey, sessionLog } from "./sessions-shared.js";
+import { deleteSideChats } from "./sessions-side-chats.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -85,6 +87,8 @@ type DeleteGatewaySessionOptions = Pick<
 > & {
   params: SessionsDeleteParams;
   assertCurrent?: () => void;
+  canManageCron?: boolean;
+  canDeleteEntry?: (entry: SessionEntry) => boolean;
   onDeleted?: (result: SessionsDeleteResult) => void;
 };
 type DeleteGatewaySessionResult =
@@ -117,6 +121,8 @@ async function deleteGatewaySessionInScope(
     sessionMutationAuthorization,
     expectedSessionMutationTarget,
     assertCurrent: assertCallerCurrent,
+    canManageCron = client === null || client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
+    canDeleteEntry,
     onDeleted,
   }: DeleteGatewaySessionOptions,
   memory?: SessionActorStorageBinding,
@@ -306,7 +312,8 @@ async function deleteGatewaySessionInScope(
       }
       if (
         (expectedSessionId && entry?.sessionId !== expectedSessionId) ||
-        (expectedLifecycleRevision && entry?.lifecycleRevision !== expectedLifecycleRevision)
+        (expectedLifecycleRevision && entry?.lifecycleRevision !== expectedLifecycleRevision) ||
+        (entry && canDeleteEntry?.(entry) === false)
       ) {
         return sessionChangedError();
       }
@@ -505,6 +512,26 @@ async function deleteGatewaySessionInScope(
             ),
           );
         }
+        const mainChat = { agentId: target.agentId, sessionKey: target.canonicalKey, storePath };
+        const sideChatErrors = await deleteSideChats(
+          context,
+          mainChat,
+          {
+            ...(purge ? { purge } : { deleteTranscript }),
+            ...(p.archivedOnly === true ? { archivedOnly: true } : {}),
+          },
+          canManageCron,
+          memory ? assertCurrent : assertRefreshable,
+        );
+        if (sideChatErrors.length > 0) {
+          throw new SessionDeletionError(
+            errorShape(
+              ErrorCodes.UNAVAILABLE,
+              `Session ${key} was not deleted because a side chat could not be deleted: ${sideChatErrors.join("; ")}`,
+              { retryable: true },
+            ),
+          );
+        }
         return await runSessionMutation({
           diagnosticLabel: "delete",
           target: captureSessionTarget({
@@ -557,6 +584,15 @@ async function deleteGatewaySessionInScope(
             });
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
+            }
+            if ((await listSideChats(context.getRuntimeConfig(), mainChat)).length > 0) {
+              throw new SessionDeletionError(
+                errorShape(
+                  ErrorCodes.UNAVAILABLE,
+                  `Session ${key} was not deleted because a side chat was just started from it. Try again.`,
+                  { retryable: true },
+                ),
+              );
             }
             const postCleanupTarget = { entry: (await refreshCurrent()).entry, target };
             const postCleanupEntry = postCleanupTarget.entry;
@@ -614,8 +650,7 @@ async function deleteGatewaySessionInScope(
                   action: "delete",
                   cfg,
                   context,
-                  callerCanManageCron:
-                    client === null || client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
+                  callerCanManageCron: canManageCron,
                   sessions: new Map([
                     [
                       target.canonicalKey,

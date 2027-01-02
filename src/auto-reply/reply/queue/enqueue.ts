@@ -13,7 +13,9 @@ import { defaultRuntime } from "../../../runtime.js";
 import {
   isWaitingForegroundDirectTurn,
   type SessionControllerSourceInjection,
+  waitsForChatResult,
 } from "../../../sessions/session-controller.contracts.js";
+import { notify } from "../../../sessions/session-controller.lifecycle-state.js";
 import {
   publishSessionControllerTurn,
   settleSessionControllerSourceInjectionOrder,
@@ -267,6 +269,9 @@ export function enqueueFollowupRun(
     if (restartIfIdle) {
       queue.dispatchEnabled = true;
       queue.wake();
+    }
+    if (queue.owner.lifecycle && waitsForChatResult(input)) {
+      notify(queue.owner);
     }
     if (!options.steerCandidate) {
       retainQueuedHistory(run);

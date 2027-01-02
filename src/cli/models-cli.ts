@@ -12,6 +12,7 @@ import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 import { isModelsStatusJsonOutput } from "./models-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type ModelsCliRuntime = typeof import("./models-cli.runtime.js");
 type ModelsAuthCommands = typeof import("../commands/models/auth.js");
@@ -409,6 +410,7 @@ export function registerModelsCli(program: Command) {
   }
 
   const aliases = models.command("aliases").description("Manage model aliases");
+  applyParentDefaultHelpAction(aliases.helpCommand(true));
 
   aliases
     .command("list")
@@ -475,6 +477,12 @@ export function registerModelsCli(program: Command) {
   for (const params of fallbackGroups) {
     const { name, modelType, noun, article } = params;
     const group = models.command(name).description(`Manage ${modelType} fallback list`);
+    applyParentDefaultHelpAction(group.helpCommand(true));
+    group.hook("preAction", async (_thisCommand, actionCommand) => {
+      if (actionCommand === group) {
+        await withGlobalModelsRuntime(actionCommand, name, async () => {});
+      }
+    });
 
     group
       .command("list")
@@ -719,6 +727,7 @@ export function registerModelsCli(program: Command) {
     );
 
   const order = auth.command("order").description("Manage per-agent auth profile order overrides");
+  applyParentDefaultHelpAction(order.helpCommand(true));
 
   order
     .command("get")

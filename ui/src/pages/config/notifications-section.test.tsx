@@ -625,6 +625,105 @@ it("reuses selection membership across searches and allows replacement at the ra
   expect(save).toHaveBeenCalledWith([...retained, "support-eu"]);
 });
 
+it("matches composed and decomposed accented agent names and saves exact IDs", () => {
+  const accentedCatalog = {
+    agentsLoading: false,
+    agentsError: null,
+    agentsList: {
+      defaultId: "alpha-1",
+      mainKey: "main",
+      scope: "per-sender" as const,
+      agents: [
+        { id: "alpha-1", name: "Caf\u00e9" },
+        { id: "beta-2", name: "Resume\u0301" },
+        { id: "gamma-3", name: "\u00cdris" },
+        { id: "delta-4", name: "I\u0301ris" },
+        { id: "support-eu", name: "Support" },
+      ],
+    },
+  };
+  const save = vi.fn();
+  const view = mountSolid(() => (
+    <NotificationAgentsRow
+      setting="notifications.account.agents"
+      agentCatalog={accentedCatalog}
+      agentIds={[]}
+      onChange={save}
+    />
+  ));
+  const open = () => {
+    view.getByRole("button", { name: "Choose notification agents" }).click();
+    flush();
+    change(select(view.container, "Notify for"), "specific");
+    flush();
+  };
+  const filter = (value: string) => {
+    const search = view.getByRole("searchbox") as HTMLInputElement;
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+  };
+  const assertSearchAndSave = (
+    query: string,
+    matchNames: readonly string[],
+    selectName: string,
+    expectedId: string,
+  ) => {
+    open();
+    filter(query);
+    for (const matchName of matchNames) {
+      expect(view.getByRole("checkbox", { name: matchName })).toBeTruthy();
+    }
+    expect(view.queryAllByRole("checkbox")).toHaveLength(matchNames.length);
+    view.getByRole("checkbox", { name: selectName }).click();
+    flush();
+    view.getByRole("button", { name: "Save" }).click();
+    flush();
+    expect(save).toHaveBeenCalledExactlyOnceWith([expectedId]);
+    save.mockClear();
+  };
+  const assertNoMatches = (query: string) => {
+    open();
+    filter(query);
+    expect(view.queryAllByRole("checkbox")).toHaveLength(0);
+    view.getByRole("button", { name: "Cancel" }).click();
+    flush();
+  };
+  for (const [query, matchNames, selectName, expectedId] of [
+    ["cafe\u0301", ["Caf\u00e9 alpha-1"], "Caf\u00e9 alpha-1", "alpha-1"],
+    ["CAFE\u0301", ["Caf\u00e9 alpha-1"], "Caf\u00e9 alpha-1", "alpha-1"],
+    ["resum\u00e9", ["Resume\u0301 beta-2"], "Resume\u0301 beta-2", "beta-2"],
+    ["resume", ["Resume\u0301 beta-2"], "Resume\u0301 beta-2", "beta-2"],
+    ["fe\u0301", ["Caf\u00e9 alpha-1"], "Caf\u00e9 alpha-1", "alpha-1"],
+  ] as const) {
+    assertSearchAndSave(query, matchNames, selectName, expectedId);
+  }
+  assertNoMatches("cafe");
+  const localeSpy = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
+    this: string,
+  ) {
+    return this.replaceAll("I", "ı").replaceAll("İ", "i").toLowerCase();
+  });
+  try {
+    assertSearchAndSave(
+      "I\u0301ris",
+      ["\u00cdris gamma-3", "I\u0301ris delta-4"],
+      "\u00cdris gamma-3",
+      "gamma-3",
+    );
+    assertSearchAndSave(
+      "\u00cdris",
+      ["\u00cdris gamma-3", "I\u0301ris delta-4"],
+      "I\u0301ris delta-4",
+      "delta-4",
+    );
+    assertSearchAndSave("resume", ["Resume\u0301 beta-2"], "Resume\u0301 beta-2", "beta-2");
+    assertNoMatches("iris");
+  } finally {
+    localeSpy.mockRestore();
+  }
+});
+
 it("retains unresolved saved agents through catalog refresh and submission", async () => {
   const [available, setAvailable] = createSignal<
     NonNullable<NotificationProps["notificationAgents"]>

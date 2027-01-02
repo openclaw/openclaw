@@ -8,8 +8,9 @@ enum ChatToolOperationCopy {
     enum Outcome {
         case running
         case succeeded
-        /// Failed, blocked, unknown or unrecorded: the row names the action.
+        /// Blocked or skipped: the row names the action.
         case other
+        case unknown
         case failed
     }
 
@@ -27,7 +28,7 @@ enum ChatToolOperationCopy {
         switch outcome {
         case .running: running
         case .succeeded: succeeded
-        case .other, .failed: other
+        case .other, .unknown, .failed: other
         }
     }
 
@@ -540,39 +541,47 @@ enum ChatToolOperationCopy {
         }
     }
 
-    /// A message to another chat names the chat and what its receipt proves (web :146-174).
-    static func sessionSend(_ call: Call, showsReceipt: Bool = true) -> String? {
-        var result = call.details ?? [:]
-        result.merge(self.json(self.unwrappedText(call.resultText)) ?? [:]) { $1 }
-        let status = result["status"] as? String
-        var action = call.outcome == .running ? "sending" : "send"
-        if call.outcome == .failed || call.outcome == .succeeded, result["sentBeforeError"] as? Bool == true,
+    static func sessionSendReceipt(details: [String: Any]?, text: String?) -> [String: Any] {
+        (details ?? [:]).merging(self.json(self.unwrappedText(text)) ?? [:]) { $1 }
+    }
+
+    static func sessionSendAction(outcome: Outcome, receipt: [String: Any]) -> String {
+        let status = receipt["status"] as? String
+        if outcome == .failed || outcome == .succeeded, receipt["sentBeforeError"] as? Bool == true,
            status == "timeout" || status == "error"
         {
-            action = status == "timeout" ? "replyTimedOut" : "unconfirmed"
-        } else if call.outcome == .succeeded {
-            action = switch status {
-            case "ok", "no_reply", "accepted": "sent"
-            case "queued": "queued"
-            case "started" where (result["retained"] as? [String: Any])?["acceptance"] as? String == "not_accepted":
-                "deferred"
-            default: "unconfirmed"
-            }
+            return status == "timeout" ? "replyTimedOut" : "queued"
         }
+        if outcome == .failed, receipt["notSent"] as? Bool == true { return "failed" }
+        guard outcome == .succeeded || outcome == .unknown else { return outcome == .running ? "sending" : "send" }
+        return switch status {
+        case "queued": "queued"
+        case "accepted" where receipt["targetDisposition"] as? String == "steered": "queued"
+        case "ok", "no_reply", "accepted": "sent"
+        case "started" where outcome == .succeeded:
+            (receipt["retained"] as? [String: Any])?["acceptance"] as? String == "not_accepted"
+                ? "deferred" : "queued"
+        default: "send"
+        }
+    }
+
+    /// A message to another chat names the chat and what its receipt proves (web :146-174).
+    static func sessionSend(_ call: Call, showsReceipt: Bool = true) -> String? {
+        var action = self.sessionSendAction(
+            outcome: call.outcome, receipt: self.sessionSendReceipt(details: call.details, text: call.resultText))
         // The transcript names the action; the sheet keeps the precise receipt. An explicitly
-        // deferred or unconfirmed send is not described as having reached the other session.
+        // deferred send is not described as having reached the other session.
         if !showsReceipt {
             switch action {
-            case "queued", "replyTimedOut": action = "sent"
-            case "deferred", "unconfirmed": action = "send"
+            case "replyTimedOut": action = "sent"
+            case "deferred": action = "send"
             default: break
             }
         }
         let target = call.addressedName ?? self.string(call.args["label"])
         // Catalog keys, not copy: "sendNamed" is the named form of "send".
-        var key = "sessionSend.\(action)"
-        if target != nil { key += "Named" }
-        return self.toolCards(key, ["name": target ?? ""])
+        let key = "sessionSend.\(action)"
+        return target.flatMap { self.toolCards(key + "Named", ["name": $0]) } ?? self.toolCards(key)
     }
 }
 

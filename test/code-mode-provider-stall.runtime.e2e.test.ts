@@ -200,8 +200,9 @@ it(
           expect.objectContaining({
             event: "agent",
             payload: expect.objectContaining({
+              runId: started.runId,
               stream: "run_status",
-              data: expect.objectContaining({ phase: "retrying", reason: "timeout" }),
+              data: expect.objectContaining({ phase: "retrying", reason: "silent" }),
             }),
           }),
         );

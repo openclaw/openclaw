@@ -3,10 +3,20 @@ import { AsyncContext } from "../shared/async-context.js";
 
 const LOGGING_STATE_KEY = Symbol.for("openclaw.loggingState");
 export const APPLIED_LOGGING_CONFIG_UNOWNED = "unowned" as const;
-const fileLoggingSuppressed = new AsyncContext<true>(Symbol.for("openclaw.fileLoggingSuppressed"));
+const fileLoggingSuppressed = new AsyncContext<true | string>(
+  Symbol.for("openclaw.fileLoggingSuppressed"),
+);
 
 export function withoutFileLogging<T>(operation: () => T): T {
   return fileLoggingSuppressed.run(true, operation);
+}
+
+export function withoutFileLoggingToState<T>(stateDir: string, operation: () => T): T {
+  return fileLoggingSuppressed.run(fileLoggingSuppressed.getStore() ?? stateDir, operation);
+}
+
+export function isFileLoggingToStateSuppressed(stateDir: string): boolean {
+  return fileLoggingSuppressed.getStore() === stateDir;
 }
 
 export function isFileLoggingSuppressed(): boolean {
