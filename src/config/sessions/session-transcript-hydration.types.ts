@@ -42,6 +42,7 @@ export type SessionTranscriptMaintenanceRead =
       version: SessionTranscriptContextVersion;
       entryId: string;
       pendingLeafId?: string;
+      branchWindow?: readonly number[];
       retainedIds: readonly string[];
       firstKeptIds?: readonly string[];
     }
@@ -74,6 +75,7 @@ export type SessionTranscriptMaintenanceFacts = {
     order: string[];
     parentId: string | null;
     nextEntryId?: string;
+    branchSeqs?: readonly number[];
   };
   store?: { writes: CodeModeStoreWrites; incremental: boolean };
 };

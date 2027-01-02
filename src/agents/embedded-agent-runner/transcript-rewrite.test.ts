@@ -26,6 +26,7 @@ import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/s
 import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
 import * as projectionRecovery from "../../config/sessions/session-transcript-projection-recovery.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
@@ -654,6 +655,49 @@ it("repairs the selected branch when the append parent is on a sibling branch", 
         }`;
       }),
   ).toEqual(["user:question", "assistant:answer", "custom:", "user:follow-up"]);
+});
+
+it("preserves a paged hidden gap after reselecting a resident sibling", async () => {
+  const { target, directory } = await persistedTarget("bounded-paged-sibling");
+  const question = makeUserMessage("question", 1);
+  const tail = makeUserMessage("selected follow-up", 3);
+  const next = makeUserMessage("next", 4);
+  const gap = Array.from({ length: 130 }, (_, index) => ({
+    ...makeUserMessage(`status ${index}`, 2),
+    excludeFromContext: true,
+  }));
+  expect(
+    replaceTranscriptEventsSync(target, [
+      { type: "session", id: target.sessionId, version: 3 },
+      messageEvent("question", null, question),
+      messageEvent("answer", "question", assistant("original", 1)),
+      ...gap.map((message, index) =>
+        messageEvent(`gap-${index}`, index ? `gap-${index - 1}` : "answer", message),
+      ),
+      messageEvent("tail", "gap-129", tail),
+    ]),
+  ).toBe(true);
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(
+    target,
+    directory,
+    resolveEmbeddedSessionContextLimits({}),
+  );
+  await view.appendLeafControlAsync({ targetId: "question", appendParentId: "question" });
+  await view.appendMessageAsync(asAppendMessage(makeUserMessage("alternative", 3)));
+  await view.branchAsync("tail");
+  const repaired = assistant("repaired", 1);
+  await expect(rewrite(view, "answer", repaired)).resolves.toMatchObject({ changed: true });
+  expect(getBranchMessages(view)).toEqual([question, repaired, tail]);
+  await view.appendMessageAsync(asAppendMessage(next));
+  expect(getBranchMessages(view)).toEqual([question, repaired, tail, next]);
+  expect(getBranchMessages(await SessionManager.openAsync(target, directory))).toEqual([
+    question,
+    repaired,
+    ...gap,
+    tail,
+    next,
+  ]);
 });
 
 it.each([

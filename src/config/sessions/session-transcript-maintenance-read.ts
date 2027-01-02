@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
@@ -75,30 +76,68 @@ import {
 } from "./session-transcript-report-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 import {
+  isSessionTranscriptLeafControl,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
+type RewriteRequest = Extract<SessionTranscriptMaintenanceRead, { operation: "rewrite" }>;
+
 function readLocalBranchPage(
   projection: CurrentTranscriptProjection,
   leaf: string,
-  entryId: string,
-  retainedIds: readonly string[],
+  request: RewriteRequest,
 ) {
   const {
     database,
     resolved: { sessionId },
   } = projection;
+  const navigation = selectTranscriptNavigationRows(database, sessionId).select([
+    "seq",
+    transcriptEventHeaderReadBytesSql().as("bytes"),
+  ]);
+  if (request.branchWindow) {
+    // A continuation carries the preceding selected row, this page and one lookahead.
+    // Imports can put a parent after its child, so SQL order is not branch order.
+    const seqs = request.branchWindow;
+    if (seqs.length < 2 || seqs.length > REWRITE_PAGE_ROWS + 2) {
+      throw new Error("Invalid transcript rewrite window");
+    }
+    const bySeq = new Map(
+      executeSqliteQuerySync(database.db, navigation.where("seq", "in", seqs)).rows.map((row) => [
+        row.seq,
+        row,
+      ]),
+    );
+    const [previous, ...rows] = seqs.map((seq) => {
+      const row = bySeq.get(seq);
+      const entry = row && asOptionalRecord(JSON.parse(row.event_json));
+      const id = readNonBlankString(entry?.id);
+      if (
+        !row ||
+        !id ||
+        !shouldProjectActiveEvent(entry) ||
+        isSessionTranscriptLeafControl(entry)
+      ) {
+        throw new Error("Invalid transcript rewrite row");
+      }
+      return { id, seq, bytes: row.bytes + 1 };
+    });
+    if (
+      !previous ||
+      rows[0]?.id !== request.entryId ||
+      (rows.length <= REWRITE_PAGE_ROWS && rows.at(-1)?.id !== leaf)
+    ) {
+      throw new Error("Invalid transcript rewrite continuation");
+    }
+    return selectTranscriptRewritePage(rows, request.retainedIds, previous.id, (row) => row.bytes);
+  }
   const throughSeq =
     readTranscriptIdentityByEventId(database, sessionId, leaf)?.seq ??
     findUnindexedNavigationEntry(projection, leaf)?.event_seq;
   if (throughSeq === undefined) {
     throw new Error("Transcript rewrite entry is not on the selected path");
   }
-  const navigation = selectTranscriptNavigationRows(database, sessionId).select([
-    "seq",
-    transcriptEventHeaderReadBytesSql().as("bytes"),
-  ]);
   const metadata = executeSqliteQuerySync(
     database.db,
     navigation.where("seq", "<=", throughSeq),
@@ -120,7 +159,7 @@ function readLocalBranchPage(
     branch = selected();
   }
   const path = branch.filter(({ entry }) => shouldProjectActiveEvent(entry));
-  const start = path.findIndex(({ id }) => id === entryId);
+  const start = path.findIndex(({ id }) => id === request.entryId);
   if (start < 0 || path.at(-1)?.id !== leaf) {
     throw new Error("Transcript rewrite entry is not on the selected path");
   }
@@ -128,18 +167,22 @@ function readLocalBranchPage(
     const { seq, bytes } = metadata[index]!;
     return { id, seq, bytes: bytes + 1 };
   });
-  return selectTranscriptRewritePage(
+  const page = selectTranscriptRewritePage(
     rows,
-    retainedIds,
+    request.retainedIds,
     path[start - 1]?.id ?? null,
     (row) => row.bytes,
   );
+  if (!page.rewrite.nextEntryId) {
+    return page;
+  }
+  // The active index cannot order a locally selected sibling. Replay its controls once,
+  // then let the same version-pinned rewrite page over just the selected sequences.
+  const branchSeqs = path.slice(start).map(({ index }) => metadata[index]!.seq);
+  return { ...page, rewrite: { ...page.rewrite, branchSeqs } };
 }
 
-function readRewritePage(
-  projection: CurrentTranscriptProjection,
-  request: Extract<SessionTranscriptMaintenanceRead, { operation: "rewrite" }>,
-) {
+function readRewritePage(projection: CurrentTranscriptProjection, request: RewriteRequest) {
   const { database, resolved, state } = projection;
   const lookup = (id: string) =>
     executeSqliteQueryTakeFirstSync(
@@ -150,9 +193,9 @@ function readRewritePage(
         .where("identity.event_id", "=", id),
     ) ?? findUnindexedActiveTranscriptEntry(projection, id);
   const leaf = request.pendingLeafId;
-  const tip = leaf ? lookup(leaf) : undefined;
+  const tip = leaf && !request.branchWindow ? lookup(leaf) : undefined;
   if (leaf && !tip) {
-    return readLocalBranchPage(projection, leaf, request.entryId, request.retainedIds);
+    return readLocalBranchPage(projection, leaf, request);
   }
   const anchor = lookup(request.entryId);
   const end = tip ? tip.active_position + 1 : state.activeEventCount;

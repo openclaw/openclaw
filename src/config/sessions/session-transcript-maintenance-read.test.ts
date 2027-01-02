@@ -139,6 +139,33 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
       expect(siblingRows).toBeLessThan(gap.length);
       expect(reads.textBytes.transcript).toBeLessThan(128 * 1024);
       expect(() => read("abandoned")).toThrow("selected");
+      // The sibling starts with two large entries, then crosses the row limit. Only
+      // the first page should read through all 300 later entries to resolve the path.
+      const local = {
+        operation: "rewrite",
+        version,
+        pendingLeafId: "later-299",
+        retainedIds: [],
+      } as const;
+      const head = readSessionTranscriptMaintenance(database, scope, {
+        ...local,
+        entryId: "prefix",
+      });
+      expect(head.rewrite?.order).toEqual(["prefix"]);
+      const seqs = head.rewrite?.branchSeqs;
+      assert(seqs);
+      expect(seqs).toHaveLength(gap.length + 303);
+      const beforeContinuation = reads.rowCounts.transcript;
+      const continuation = readSessionTranscriptMaintenance(database, scope, {
+        ...local,
+        entryId: "start",
+        branchWindow: seqs.slice(0, 130),
+      });
+      expect(continuation.rewrite?.parentId).toBe("prefix");
+      expect(continuation.rewrite?.nextEntryId).toBe("gap-127");
+      expect(continuation.rewrite?.branchSeqs).toBeUndefined();
+      expect(continuation.events?.slice(1)).toEqual(gap.slice(0, 127));
+      expect(reads.rowCounts.transcript - beforeContinuation).toBeLessThan(300);
     } finally {
       reads.restore();
     }

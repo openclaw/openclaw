@@ -100,6 +100,7 @@ export class SessionManagerHydration extends SessionManagerCore {
     let parentId: string | null = null;
     let previous: string | undefined;
     const pendingLeaf = this.pendingDeliberateAppend ? this.leafId : null;
+    let branchSeqs: readonly number[] | undefined;
     let entryId: string | undefined = firstId;
     while (entryId !== undefined) {
       const retained = visible.slice(cursor, cursor + REWRITE_PAGE_ROWS);
@@ -108,6 +109,8 @@ export class SessionManagerHydration extends SessionManagerCore {
         version,
         entryId,
         pendingLeafId: pendingLeaf ?? undefined,
+        // A byte-limited page may consume fewer than REWRITE_PAGE_ROWS entries.
+        branchWindow: branchSeqs?.slice(order.size - 1, order.size + REWRITE_PAGE_ROWS + 1),
         retainedIds: retained.map((entry) => entry.id),
         firstKeptIds: retained.flatMap(({ id }) => {
           const entry = this.byId.get(id);
@@ -152,6 +155,7 @@ export class SessionManagerHydration extends SessionManagerCore {
       if (previous === undefined) {
         parentId = rewrite.parentId;
         appendParentId = page.appendParentId;
+        branchSeqs = rewrite.branchSeqs;
       }
       for (const [control, targetId] of rewrite.keptTargets) {
         keptTargets.set(control, targetId);
