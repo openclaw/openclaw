@@ -12,7 +12,7 @@ import {
 } from "./lib/postgres-conformance-shards.mts";
 
 const usage =
-  "Usage: node scripts/test-database-conformance.mjs --engine postgres [--connection <dsn> | --list] [--shard <index>/<count>] [-- <targets and test options>]\n       node scripts/test-database-conformance.mjs --engine postgres --streaming-split [--list]";
+  "Usage: node scripts/test-database-conformance.mjs --engine postgres [--connection <dsn> | --list] [--shard <index>/<count>] [-- <targets and test options>]\n       node scripts/test-database-conformance.mjs --engine postgres --streaming-split [--multiple-readers] [--list]";
 const writerEnv = "OPENCLAW_TEST_POSTGRES_CONFORMANCE_CONNECTION_STRING";
 const readerEnv = "OPENCLAW_TEST_POSTGRES_CONFORMANCE_READ_CONNECTION_STRING";
 const splitTargets = [
@@ -52,11 +52,12 @@ try {
       engine: { type: "string" },
       connection: { type: "string" },
       "streaming-split": { type: "boolean", default: false },
+      "multiple-readers": { type: "boolean", default: false },
       shard: { type: "string" },
       list: { type: "boolean", default: false },
     },
   }));
-  if (values.engine !== "postgres") {
+  if (values.engine !== "postgres" || (values["multiple-readers"] && !values["streaming-split"])) {
     throw new Error();
   }
   if (values["streaming-split"]) {
@@ -91,7 +92,9 @@ try {
 }
 
 let targets = reader
-  ? splitTargets
+  ? values["multiple-readers"]
+    ? splitTargets.slice(0, 1)
+    : splitTargets
   : explicitTargets
     ? []
     : resolvePostgresConformanceTargets(
@@ -141,6 +144,9 @@ if (reader) {
   env.OPENCLAW_TEST_POSTGRES_READER_CREDENTIALS = reader;
   env.OPENCLAW_TEST_POSTGRES_STREAMING_SPLIT = "1";
   preload.searchParams.set("streaming-split", "1");
+  if (values["multiple-readers"]) {
+    preload.searchParams.set("multiple-readers", "1");
+  }
 } else {
   preload.searchParams.set("connection", connection);
   const catalog = spawnSync(
@@ -170,7 +176,13 @@ const child = spawn(
     fileURLToPath(new URL("./tsx.mjs", import.meta.url)),
     fileURLToPath(new URL("./test-projects.mts", import.meta.url)),
     ...targets,
-    ...(reader ? ["-t", splitCases, "--maxWorkers=1"] : forwarded),
+    ...(reader
+      ? [
+          "-t",
+          values["multiple-readers"] ? "pins an exported state snapshot" : splitCases,
+          "--maxWorkers=1",
+        ]
+      : forwarded),
   ],
   {
     cwd: fileURLToPath(new URL("..", import.meta.url)),

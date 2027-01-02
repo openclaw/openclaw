@@ -30,6 +30,12 @@ back through their store, and require a scan of that store's table on the
 standby. The first application read must return the committed data; only the scan counters may need time to update. A maintenance probe also rejects a different database on the same standby. The runner neither starts nor promotes a server; the existing
 single-server conformance command does not qualify a physical split.
 
+To verify instance affinity, point the reader setting above at one round-robin
+endpoint backed by two physical standbys. Run the same command with
+`--streaming-split --multiple-readers`. This lane checks that the endpoint
+reaches two different servers and that snapshot imports use the exporting
+reader. It also checks the error when no matching instance can be reached.
+
 ## App and node qualification
 
 These checks used OpenClaw 2026.11.12 on macOS arm64 with PostgreSQL 17.12.

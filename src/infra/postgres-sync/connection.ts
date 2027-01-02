@@ -12,6 +12,7 @@ import { observePostgresReader } from "../database-engine/postgres-reader-status
 import {
   describeReplicaLag,
   hasAdmittedSource,
+  markReceiptFailure,
   replayReceiptPending,
   postgresReaderBlocked,
   readerPlatformSql,
@@ -64,7 +65,11 @@ import {
   waitForReader,
   type ReaderTarget,
 } from "./reader.js";
-import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
+import {
+  isCommittingPostgresReadSnapshot,
+  runPostgresTransactionSync,
+  snapshotReaderInstance,
+} from "./transaction.js";
 
 const carrier: { dedicatedPostgresWriter?: boolean } | null = workerData;
 const dedicatedWriter = carrier?.dedicatedPostgresWriter === true;
@@ -174,6 +179,36 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       reader?.discardReader();
       observePostgresReader(status);
       throw new ReaderAdmissionError(status);
+    }
+  }
+
+  private pinReaderInstance(instance: string) {
+    const deadline = this.readerDeadline!;
+    const [pid, started] = instance.split(":");
+    const mismatch = () => new ReaderAdmissionError(postgresReaderBlocked("wrong-instance"));
+    if (!pid || !started) {
+      throw mismatch();
+    }
+    let delay = 0;
+    for (;;) {
+      if (
+        this.prepare(
+          "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid = ?::int AND datname = current_database() AND (extract(epoch FROM backend_start)*1000000)::bigint = ?::bigint",
+        ).get(pid, started)
+      ) {
+        return;
+      }
+      const bridge = this.bridge!;
+      bridge.port.close();
+      this.bridge = undefined;
+      if (performance.now() + delay >= deadline) {
+        throw mismatch();
+      }
+      if (delay > 0) {
+        Atomics.wait(bridge.control, 0, Atomics.load(bridge.control, 0), delay);
+      }
+      delay = Math.min(100, delay * 2 + 5);
+      this.connect();
     }
   }
 
@@ -482,11 +517,18 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     readBigInts: boolean,
   ) {
     validatePostgresBindings(parameters);
+    const readerInstance = prepared.route === "snapshot" ? snapshotReaderInstance(this) : undefined;
+    if (readerInstance && !(this.reader || this.explicitReader)) {
+      throw new ReaderAdmissionError(postgresReaderBlocked("wrong-instance"));
+    }
     if (this.explicitReader && !this.isTransaction) {
       const state = this.explicitReader;
       this.explicitReader = undefined;
       this.readerDeadline = performance.now() + state.input.timeoutMs;
       try {
+        if (readerInstance) {
+          this.pinReaderInstance(readerInstance);
+        }
         this.confirmReaderSource(state.writerUrl);
         const role = waitForReader(
           this,
@@ -521,7 +563,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       this.snapshot ||
       (this.reader && !this.isTransaction && (route === "read" || route === "snapshot"))
     ) {
-      return this.executeOnReader(prepared, parameters, readBigInts);
+      return this.executeOnReader(prepared, parameters, readBigInts, readerInstance);
     }
     const wasTransaction = this.isTransaction;
     if (/^\s*BEGIN\b/i.test(sql)) {
@@ -566,7 +608,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         try {
           this.refreshReceipt(target);
         } catch {
-          Atomics.store(target.position, 1, 1n);
+          markReceiptFailure();
           observePostgresReader(postgresReaderBlocked("replay-pending"));
         }
       }
@@ -595,6 +637,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     prepared: ReturnType<typeof preparePostgresQuery>,
     parameters: readonly SQLInputValue[],
     readBigInts: boolean,
+    readerInstance?: string,
   ): {
     rows: ReturnType<typeof decodePostgresRows>;
     rowCount: number;
@@ -618,6 +661,9 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
           },
         );
         active.traceStore = this.traceStore;
+        if (readerInstance) {
+          active.pinReaderInstance(readerInstance);
+        }
         active.confirmReaderSource(this.bridgeParameters.url);
         admitReaderSnapshot(target, this.schema, this.storeId, active, active.readerDeadline!);
       } catch (cause) {

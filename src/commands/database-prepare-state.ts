@@ -4,7 +4,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import { postgresStoreNamespace } from "../infra/database-engine/postgres-schema.js";
-import { withPostgresReadConnection } from "../infra/database-engine/postgres-store-metadata.js";
+import { withPostgresConnection } from "../infra/database-engine/postgres-store-metadata.js";
 import { assertDatabasePortStartupAllowed } from "../infra/database-port-recovery.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { acquireStateDatabaseSchemaLease } from "../infra/gateway-state-owner.js";
@@ -82,7 +82,7 @@ export async function prepareDatabaseState(options: {
       );
       return result.rows.length !== 0;
     };
-    const exists = await withPostgresReadConnection(input, namespaceExists);
+    const exists = await withPostgresConnection(input, namespaceExists);
     lease.assertCurrent();
     if (!exists) {
       phase = "writable-bootstrap";
@@ -107,10 +107,17 @@ export async function prepareDatabaseState(options: {
           }
         },
       };
-      if (
-        readStateSchemaContentVersion(readerCustody.database.db) !== OPENCLAW_STATE_SCHEMA_VERSION
-      ) {
-        throw new StatePreparationError("Shared state is not ready for this installed version.");
+      const db = readerCustody.database.db;
+      const validate = () => {
+        lease.assertCurrent();
+        if (readStateSchemaContentVersion(db) !== OPENCLAW_STATE_SCHEMA_VERSION) {
+          throw new StatePreparationError("Shared state is not ready for this installed version.");
+        }
+      };
+      if (input.reader) {
+        db.runTransaction(validate);
+      } else {
+        validate();
       }
     });
     return {

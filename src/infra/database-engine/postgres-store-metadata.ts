@@ -5,7 +5,6 @@ import {
   WITHDRAWN_STATE_SCHEMA_VERSION,
 } from "../../state/openclaw-schema-versions.js";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
-import { postgresPoolState } from "../postgres-sync/pool-state.js";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import {
@@ -20,6 +19,8 @@ import {
   requiredReplayPosition,
   replayReceiptPending,
   publishWriterReceipt,
+  failedReceiptCount,
+  markReceiptFailure,
   hasAdmittedSource,
 } from "./postgres-reader.js";
 import { listDatabaseEngineStores } from "./registry.js";
@@ -78,10 +79,7 @@ export function withPostgresConnection<T>(
         try {
           await capture();
         } catch {
-          const buffer = postgresPoolState.endpoints?.replayPosition;
-          if (buffer) {
-            Atomics.store(new BigUint64Array(buffer), 1, 1n);
-          }
+          markReceiptFailure();
         }
       }
     },
@@ -176,6 +174,7 @@ async function admitReadConnection(
     }
     if (writer && !source) {
       const aurora = platform.rows[0]?.aurora === 1;
+      const failures = failedReceiptCount();
       source = await withConnection(
         writer,
         async (primary) => {
@@ -184,7 +183,7 @@ async function admitReadConnection(
         },
         { connectionTimeoutMillis: timeout, query_timeout: timeout, signal, deferControl: true },
       );
-      publishWriterReceipt(source);
+      publishWriterReceipt(source, failures);
       position = requiredReplayPosition();
       const boundary = BigInt(source.position);
       if (position < boundary) {

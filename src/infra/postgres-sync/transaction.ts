@@ -65,7 +65,14 @@ export function runPostgresTransactionSync<T>(
   return runTransaction(db, operation, options, readOnly ? "isolated" : "write", reserved);
 }
 
+const snapshotInstances = new WeakMap<PostgresSqlConnection, string>();
+
+export function snapshotReaderInstance(db: PostgresSqlConnection) {
+  return snapshotInstances.get(db);
+}
+
 type ReadSnapshotOptions<T> = PostgresTransactionOptions & {
+  readerInstance?: string;
   shouldCommit?: (result: T) => boolean;
 };
 
@@ -74,7 +81,15 @@ export function runPostgresReadSnapshotSync<T>(
   operation: () => T,
   options?: ReadSnapshotOptions<T>,
 ): T {
-  return runTransaction(db, operation, options, "snapshot", false);
+  if (!options?.readerInstance || db.isTransaction) {
+    return runTransaction(db, operation, options, "snapshot", false);
+  }
+  snapshotInstances.set(db, options.readerInstance);
+  try {
+    return runTransaction(db, operation, options, "snapshot", false);
+  } finally {
+    snapshotInstances.delete(db);
+  }
 }
 
 function runTransaction<T>(

@@ -322,6 +322,8 @@ export function readOpenClawStateReadOnlyLocation<T>(
     try {
       let operationStarted = false;
       const snapshot = postgresStateReadSnapshot.getStore();
+      const [snapshotId, readerInstance] =
+        snapshot?.path === pathname ? snapshot.snapshot.split("@") : [];
       const read = () =>
         runSqliteReadOperationSync(opened.database.db, () => {
           admitStateSchemaFacts(opened.database.db, pathname, context);
@@ -342,15 +344,19 @@ export function readOpenClawStateReadOnlyLocation<T>(
         });
       const readTransaction = () =>
         isPostgresSqlConnection(opened.database.db)
-          ? runPostgresReadSnapshotSync(opened.database.db, () => {
-              if (snapshot?.path === pathname) {
-                // sqlite-allow-raw: PostgreSQL imports the retained worker's MVCC snapshot before any read.
-                opened.database.db.exec(
-                  `SET TRANSACTION SNAPSHOT '${snapshot.snapshot.replaceAll("'", "''")}'`,
-                );
-              }
-              return read();
-            })
+          ? runPostgresReadSnapshotSync(
+              opened.database.db,
+              () => {
+                if (snapshotId) {
+                  // sqlite-allow-raw: PostgreSQL imports the retained worker's MVCC snapshot before any read.
+                  opened.database.db.exec(
+                    `SET TRANSACTION SNAPSHOT '${snapshotId.replaceAll("'", "''")}'`,
+                  );
+                }
+                return read();
+              },
+              { readerInstance },
+            )
           : retained && ownedSource === pathname
             ? runSqliteReadSnapshotSync(opened.database.db, read)
             : read();

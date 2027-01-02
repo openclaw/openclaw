@@ -9,6 +9,7 @@ import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { getPostgresPool } from "../postgres-sync/pool.js";
 import { runtimeProcessEntrypoints } from "../runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
+import { readSqliteSchemaObjects } from "../sqlite-schema-admission.js";
 import { prepareSqliteReadOnlyLocationSync } from "../sqlite-snapshot-source.js";
 import { createSqliteWalCheckpoint } from "../sqlite-wal-checkpoint.js";
 import { WorkerTaskError } from "../worker-task-pool.js";
@@ -203,6 +204,17 @@ async function preflight(
     { readOnly: !task.probe },
   );
 }
+function incompletePostgresStage(pathname: string) {
+  using anchor = openNodeSqliteDatabase(pathname, { readOnly: true });
+  const objects = readSqliteSchemaObjects(anchor);
+  return (
+    objects.length === 0 ||
+    (objects.length === 1 &&
+      objects[0]?.name === "openclaw_engine_anchor" &&
+      !anchor.prepare("SELECT 1 FROM openclaw_engine_anchor LIMIT 1").get())
+  );
+}
+
 async function stage(
   task: Extract<DatabasePortTask, { operation: "stage" }>,
   descriptor: PortDescriptor,
@@ -271,7 +283,8 @@ async function stage(
         if (
           engine === "postgres" &&
           (task.config.database?.postgres?.readConnection !== undefined ||
-            getScopedDatabaseEngineSelection()?.postgres?.reader)
+            getScopedDatabaseEngineSelection()?.postgres?.reader) &&
+          !incompletePostgresStage(task.targetPath)
         ) {
           throw error;
         }

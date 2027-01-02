@@ -16,7 +16,7 @@ import {
 } from "../infra/gateway-state-owner-record.js";
 import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
 import { enableNodeSqliteKyselyStatementCache } from "../infra/kysely-sync.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import {
   runWithSqliteBusyTimeout,
   setSqliteBusyTimeout,
@@ -484,11 +484,17 @@ function* openNativeStateDatabase(
       installSqliteRowWatch(db, requireNodeSqlite(), getAdmittedSqliteSchemaFacts);
       return sqlite;
     }
-    assertOpenClawStateWriteAllowed({
-      database: selected,
-      databasePath: params.pathname,
-      env: params.env,
-    });
+    const checkWrite = () =>
+      assertOpenClawStateWriteAllowed({
+        database: selected,
+        databasePath: params.pathname,
+        env: params.env,
+      });
+    if (engine?.reader && isPostgresSqlConnection(selected)) {
+      selected.runTransaction(checkWrite);
+    } else {
+      checkWrite();
+    }
     return {
       db: selected,
       path: params.pathname,

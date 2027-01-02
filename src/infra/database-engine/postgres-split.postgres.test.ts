@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { getEnvironmentData } from "node:worker_threads";
@@ -11,12 +12,16 @@ import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { withOpenClawStateDatabaseReadOnly } from "../../state/openclaw-state-db-readonly.js";
+import {
+  withOpenClawStateDatabaseReadOnly,
+  withOpenClawStateDatabaseReadSnapshot,
+} from "../../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
+import { postgresStateReadSnapshot } from "../../state/openclaw-state-postgres-snapshot-context.js";
 import {
   loadBundledPluginFacade,
   resolveBundledPluginPublicModulePath,
@@ -25,6 +30,7 @@ import { getPostgresPool } from "../postgres-sync/pool.js";
 import { createPluginRuntimeProcessEntrypoint } from "../runtime-process-manifest.js";
 import { resolveRuntimeWorkerUrl } from "../runtime-worker-url.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { createConformanceWorker, conformanceWorkerResult } from "./conformance.test-support.js";
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import {
@@ -32,6 +38,11 @@ import {
   openPostgresEngineTestStore,
 } from "./engine-store.test-support.js";
 import { runOwnedReadSnapshotSync } from "./owned-read-snapshot.js";
+import {
+  markReceiptFailure,
+  replayReceiptPending,
+  requiredReplayPosition,
+} from "./postgres-reader.js";
 import { withPostgresConnection, withPostgresReadConnection } from "./postgres-store-metadata.js";
 import { resolveDatabaseFamilyEngines } from "./registry.js";
 import { openEngineWorkerStore, runEngineStoreOperation } from "./worker-store.js";
@@ -168,6 +179,99 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
       expect(read()).toEqual([expected, expected]);
     });
 
+    it("keeps a newer failed write receipt pending when an older worker publishes late", async () => {
+      const pg = input();
+      getPostgresPool();
+      await primary.query(
+        `CREATE SCHEMA "${prefix}_receipts"; CREATE TABLE "${prefix}_receipts".items (id int PRIMARY KEY)`,
+      );
+      const read = () =>
+        withPostgresReadConnection(
+          pg,
+          async (db) =>
+            (await db.query(`SELECT id FROM "${prefix}_receipts".items ORDER BY id`)).rows,
+        );
+      expect(await read()).toEqual([]);
+      const gate = new Int32Array(new SharedArrayBuffer(4));
+      const start = (id: 1 | 2) => {
+        const worker = createConformanceWorker(
+          resolveRuntimeWorkerUrl({
+            currentModuleUrl: import.meta.url,
+            sourceWorkerName: "postgres-receipt.worker.test-support",
+            distWorkerPath: "infra/database-engine/postgres-receipt.worker.test-support.js",
+          }),
+          { postgres: pg, gate: gate.buffer, id },
+          pg,
+        );
+        const done = conformanceWorkerResult<{ committed: number }>(worker, "writer receipt");
+        const signal = Promise.race([once(worker, "message").then(([value]) => value), done]);
+        return { worker, done, signal };
+      };
+      const later = start(2);
+      let earlier: ReturnType<typeof start> | undefined;
+      try {
+        expect(await later.signal).toBe("ready");
+        earlier = start(1);
+        expect(await earlier.signal).toBe("sampled");
+        later.worker.postMessage("commit", []);
+        expect(await later.done).toEqual({ committed: 2 });
+        expect(() => requiredReplayPosition()).toThrow(/replay-pending/);
+        Atomics.store(gate, 0, 1);
+        Atomics.notify(gate, 0);
+        expect(await earlier.done).toEqual({ committed: 1 });
+        expect(() => requiredReplayPosition()).toThrow(/replay-pending/);
+        expect(await read()).toEqual([{ id: 1 }, { id: 2 }]);
+        expect(replayReceiptPending()).toBe(false);
+      } finally {
+        Atomics.store(gate, 0, 1);
+        Atomics.notify(gate, 0);
+        await Promise.allSettled([
+          later.worker.terminate(),
+          earlier?.worker.terminate(),
+          later.done,
+          earlier?.done,
+        ]);
+      }
+    });
+
+    it("pins an exported state snapshot to its exporting reader instance", async () => {
+      if (getEnvironmentData("openclaw.test.state.conformance.multipleReaders")) {
+        const identity = async (client: Client) =>
+          (
+            await client.query(
+              "SELECT pg_is_in_recovery() AS replica,inet_server_addr() AS server,current_setting('port') AS port,extract(epoch FROM pg_postmaster_start_time())::text AS started",
+            )
+          ).rows[0];
+        const other = new Client({ connectionString: input().reader.connection });
+        await other.connect();
+        try {
+          const first = await identity(standby);
+          const second = await identity(other);
+          expect(second.replica).toBe(true);
+          expect(first).not.toEqual(second);
+        } finally {
+          await other.end();
+        }
+      }
+      withEngineStoreAdmission(() => openOpenClawStateDatabase());
+      await withOpenClawStateDatabaseReadSnapshot(async () => {
+        const retained = postgresStateReadSnapshot.getStore();
+        assert(retained);
+        expect.soft(retained.snapshot).toMatch(/^[0-9a-f-]+@[0-9]+:[0-9]+$/iu);
+        const read = () =>
+          withEngineStoreAdmission(() =>
+            withOpenClawStateDatabaseReadOnly(({ db }) =>
+              db.prepare("SELECT pg_is_in_recovery()::int AS reader").get(),
+            ),
+          );
+        expect(read()).toEqual({ reader: 1 });
+        const wrong = retained.snapshot.split("@")[0] + "@0:0";
+        expect(() => postgresStateReadSnapshot.run({ ...retained, snapshot: wrong }, read)).toThrow(
+          /reader.*instance|wrong-instance/i,
+        );
+      });
+    });
+
     it("opens an explicitly read-only store without a writer and never silently replaces a missing reader", async () => {
       const pg = input();
       const absent = "postgresql://localhost/test?host=/nonexistent&sslmode=disable";
@@ -243,18 +347,14 @@ describe.skipIf(reader === undefined && process.env.OPENCLAW_TEST_POSTGRES_STREA
         await client.query(`INSERT INTO "${fixtureWriter.schema}".items VALUES (17)`);
       });
       expect.soft(Atomics.load(position, 0)).toBeGreaterThan(receiptBefore);
-      const before = Atomics.exchange(position, 1, 1n);
-      try {
-        expect.soft(() => fetch(absent, pg.reader.connection)).toThrow(/replay-pending/);
-        await expect(withPostgresReadConnection(pg, async () => 1)).resolves.toBe(1);
-        expect(Atomics.load(position, 1)).toBe(0n);
-        expect(fetch(absent, pg.reader.connection)).toEqual({ replica: 1 });
-        Atomics.store(position, 1, 1n);
-        expect(fetch(pg.connection, pg.reader.connection)).toEqual({ replica: 1 });
-        expect(Atomics.load(position, 1)).toBe(0n);
-      } finally {
-        Atomics.store(position, 1, before);
-      }
+      markReceiptFailure();
+      expect.soft(() => fetch(absent, pg.reader.connection)).toThrow(/replay-pending/);
+      await expect(withPostgresReadConnection(pg, async () => 1)).resolves.toBe(1);
+      expect(replayReceiptPending()).toBe(false);
+      expect(fetch(absent, pg.reader.connection)).toEqual({ replica: 1 });
+      markReceiptFailure();
+      expect(fetch(pg.connection, pg.reader.connection)).toEqual({ replica: 1 });
+      expect(replayReceiptPending()).toBe(false);
     });
 
     it("refuses an independent maintenance snapshot from another database on the same replica", async () => {

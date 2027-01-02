@@ -14,6 +14,7 @@ const reasons = [
   "lagging",
   "read-failed",
   "replay-pending",
+  "wrong-instance",
 ] as const;
 
 export function postgresReaderStatus(): PostgresReaderStatus {

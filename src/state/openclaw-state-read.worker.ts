@@ -221,7 +221,11 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
             const snapshot =
               /* sqlite-allow-raw: PostgreSQL exports the retained transaction's MVCC snapshot. */ db
-                .prepare("SELECT pg_export_snapshot() AS snapshot")
+                .prepare(
+                  getDatabaseEngineSelection()?.postgres?.reader
+                    ? `SELECT pg_catalog.pg_export_snapshot() || '@' || pid::text || ':' || (extract(epoch FROM backend_start)*1000000)::bigint::text AS snapshot FROM pg_catalog.pg_stat_get_activity(pg_catalog.pg_backend_pid())`
+                    : "SELECT pg_export_snapshot() AS snapshot",
+                )
                 .get()?.snapshot;
             const response = await channel.request(snapshot);
             const readSucceeded = response.input === true;

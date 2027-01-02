@@ -96,23 +96,17 @@ Without a reader, `connection` handles everything. To split reads for all Postgr
 readConnection: { source: "env", provider: "default", id: "OPENCLAW_READER_DSN" }
 ```
 
-Point both secrets at the same replicated database with `sslmode=verify-full`:
-
-| Deployment        | Writer           | Reader            |
-| ----------------- | ---------------- | ----------------- |
-| Self-managed      | Primary          | Streaming standby |
-| RDS PostgreSQL    | Primary instance | Read replica      |
-| Aurora PostgreSQL | Cluster writer   | Cluster reader    |
+Point both secrets at the same replicated database with `sslmode=verify-full`. A cluster reader endpoint can reach several replicas. For a retained snapshot, OpenClaw reconnects to find the exporting instance and fails if it cannot match it within `readTimeoutMs`.
 
 Budget one extra session per concurrent reader, up to two idle sessions per worker and separate maintenance connections. Check `:reader:` in `pg_stat_activity.application_name`. Reader sessions are read-only. No extra extensions or superuser required.
 
-Standalone reads, snapshots, reports and lease inspections use the reader. Writes, lock acquisition, schema changes, restores and entire write transactions use the writer. OpenClaw replaces read-only writer sessions without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway.
+Standalone reads, snapshots, reports and lease inspections use the reader. Writes, lock acquisition, schema preparation and verification, restores and entire write transactions use the writer. OpenClaw replaces read-only writer sessions without replaying writes. Losing [installation ownership](#gateway-ownership-in-postgresql) still stops the Gateway.
 
 Maintenance snapshots also need a writer connection to verify the replication source and current write position. Only the reader supplies the data.
 
-Reads never fall back. If the reader is unavailable, mismatched or cannot replay an acknowledged write within `readTimeoutMs`, reads fail. Restore replication, then retry. Check the last route in `openclaw status` and probe with `openclaw doctor`. Replay age can be high or unknown on idle primaries. Aurora reports instance lag. Neither changes routing.
+Reads never fall back. If the reader is unavailable, mismatched or cannot replay an acknowledged write within `readTimeoutMs`, reads fail. Restore replication, then retry. Check the last route in `openclaw status` and probe with `openclaw doctor`. Replay age can be high or unknown on idle primaries. It does not change routing.
 
-OpenClaw refuses an unverified timeline or Aurora writer identity change. Verify replication continuity before restarting after promotion. Qualify managed endpoints before deployment. Remove reader settings to disable the split or downgrade.
+OpenClaw refuses an unverified timeline or writer identity change. Verify replication continuity before restarting after promotion. Qualify managed endpoints before deployment. Remove reader settings to disable the split or downgrade.
 
 ## Requirements
 
@@ -145,11 +139,7 @@ For older pgvector, upgrade the package and run `ALTER EXTENSION vector UPDATE`.
 
 ### Connection poolers
 
-Use direct or session pooling. Transaction mode (including PgBouncer and Supavisor) is unsupported. Undersized [pools](#connection-budget) can block startup.
-
-- **Neon:** use the direct endpoint, not `-pooler`.
-- **RDS Proxy:** not tested. Expect it to hold one backend per connection.
-- **Supabase:** choose the direct or the **session** connection from the [Connect panel](https://supabase.com/docs/guides/database/connecting-to-postgres).
+Use direct connections or session pooling. Transaction pooling is unsupported. Budget one backend for each connection a proxy retains. Undersized [pools](#connection-budget) can block startup.
 
 ### Supply the connection securely
 

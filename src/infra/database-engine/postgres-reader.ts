@@ -11,6 +11,7 @@ export type PostgresReaderStatus = {
     | "unprobed"
     | "unreachable"
     | "wrong-role"
+    | "wrong-instance"
     | "wrong-store"
     | "unknown-lag"
     | "lagging"
@@ -44,20 +45,32 @@ export class ReaderAdmissionError extends Error {
   }
 }
 
+export function failedReceiptCount() {
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  return buffer ? Atomics.load(new BigUint64Array(buffer), 1) : 0n;
+}
+
+export function markReceiptFailure() {
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  if (buffer) {
+    Atomics.add(new BigUint64Array(buffer), 1, 1n);
+  }
+}
+
 export function replayReceiptPending() {
   const buffer = postgresPoolState.endpoints?.replayPosition;
-  return buffer !== undefined && Atomics.load(new BigUint64Array(buffer), 1) !== 0n;
-}
-export function requiredReplayPosition() {
-  const buffer = postgresPoolState.endpoints?.replayPosition;
   if (!buffer) {
-    return 0n;
+    return false;
   }
   const position = new BigUint64Array(buffer);
-  if (Atomics.load(position, 1) !== 0n) {
+  return Atomics.load(position, 1) > Atomics.load(position, 3);
+}
+export function requiredReplayPosition() {
+  if (replayReceiptPending()) {
     throw new ReaderAdmissionError(postgresReaderBlocked("replay-pending"));
   }
-  return Atomics.load(position, 0);
+  const buffer = postgresPoolState.endpoints?.replayPosition;
+  return buffer ? Atomics.load(new BigUint64Array(buffer), 0) : 0n;
 }
 
 function physicalWriter(admission: boolean) {
@@ -120,10 +133,10 @@ export function checkReplicationSource(row: Row, writer = false) {
   }
 }
 
-function publishPosition(position: BigUint64Array, next: bigint) {
-  let previous = Atomics.load(position, 0);
+function advance(position: BigUint64Array, index: 0 | 3, next: bigint) {
+  let previous = Atomics.load(position, index);
   while (previous < next) {
-    const current = Atomics.compareExchange(position, 0, previous, next);
+    const current = Atomics.compareExchange(position, index, previous, next);
     if (current === previous) {
       break;
     }
@@ -131,7 +144,7 @@ function publishPosition(position: BigUint64Array, next: bigint) {
   }
 }
 
-export function publishWriterReceipt(receipt: WriterReceipt) {
+export function publishWriterReceipt(receipt: WriterReceipt, sampledAfterFailures = 0n) {
   const buffer = postgresPoolState.endpoints?.replayPosition;
   if (!buffer) {
     return;
@@ -139,9 +152,9 @@ export function publishWriterReceipt(receipt: WriterReceipt) {
   checkReplicationSource(receipt, true);
   const position = new BigUint64Array(buffer);
   const next = BigInt(receipt.position);
-  publishPosition(position, next);
-  if (next >= Atomics.load(position, 0)) {
-    Atomics.store(position, 1, 0n);
+  advance(position, 0, next);
+  if (sampledAfterFailures > 0n && next >= Atomics.load(position, 0)) {
+    advance(position, 3, sampledAfterFailures);
   }
 }
 

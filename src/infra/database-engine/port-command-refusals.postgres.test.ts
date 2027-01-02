@@ -7,6 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import "./database-suite-workers.test-support.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readBackupEngine } from "./physical-store.js";
 import { connection, seedPortSqlite } from "./port-command.integration.test-support.js";
 import { runDatabasePortTask, type DatabasePortTask } from "./port-command.worker.js";
 import metadata from "./workboard-port.generated.json" with { type: "json" };
@@ -83,6 +84,21 @@ it.skipIf(!connection)(
       };
       await expect(run({ ...stage, resume: true, config: split })).rejects.toThrow(/reader/i);
       expect(await hash(targetPath)).toBe(anchor);
+      for (const name of ["empty", "no-row"]) {
+        const incomplete = path.join(directory, name + ".sqlite");
+        if (name === "empty") {
+          await fs.writeFile(incomplete, "");
+        } else {
+          seedPortSqlite(
+            incomplete,
+            "CREATE TABLE openclaw_engine_anchor (store_id TEXT, engine TEXT, schema TEXT)",
+          );
+        }
+        await expect(
+          run({ ...stage, targetPath: incomplete, resume: true, config: split }),
+        ).resolves.toMatchObject({ verification: copied.verification });
+        expect(readBackupEngine(incomplete)).toEqual({ engine: "postgres", storeId, namespace });
+      }
       await expect(stageAt("occupied.sqlite")).rejects.toThrow("occupied target namespace");
       await client.query(`ALTER SCHEMA "${namespace}" OWNER TO CURRENT_USER`);
       await expect(inspect()).rejects.toThrow("different owner");

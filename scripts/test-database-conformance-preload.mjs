@@ -15,6 +15,10 @@ if (streaming) {
     throw new Error("Streaming split conformance preload requires a reader");
   }
   setEnvironmentData("openclaw.test.state.conformance.reader", reader);
+  setEnvironmentData(
+    "openclaw.test.state.conformance.multipleReaders",
+    params.has("multiple-readers"),
+  );
 }
 setEnvironmentData("openclaw.test.workboard.connection", connection);
 setEnvironmentData("openclaw.test.state.conformance.connection", connection);
