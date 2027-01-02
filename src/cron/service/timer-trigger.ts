@@ -19,12 +19,11 @@ import type {
 import { retireRenewalAlert } from "./failure-alert-state.js";
 import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
+  DEFAULT_MAX_TRANSIENT_RETRIES,
   errorBackoffMs,
   resolveNextRunAtMsOrDisable,
 } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
-
-const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {
   retryable: boolean;

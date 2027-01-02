@@ -8,6 +8,7 @@ import {
   hasScheduledNextRunAtMs,
   isJobEnabled,
   isTimeScheduledJob,
+  resolveCronRefireStartMs,
   resolveJobErrorBackoffUntilMs,
   resolveJobLastRunEndedAtMs,
   resolveJobLastRunStatus,
@@ -42,6 +43,7 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
       nowMs < nextRunAtMs &&
       (job.state.pacedNextRunAtMs === nextRunAtMs ||
         job.state.forcePreservedNextRunAtMs === nextRunAtMs ||
+        resolveCronRefireStartMs(job, nextRunAtMs) !== undefined ||
         rateLimitedSchedule))
   ) {
     return false;
