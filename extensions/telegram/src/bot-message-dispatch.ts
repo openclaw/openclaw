@@ -579,6 +579,7 @@ export const dispatchTelegramMessage = async (
           cfg,
           agentId: dispatchContext.route.agentId,
           agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
+          streamParamsMode: "preferred",
         });
         if (
           !label ||
