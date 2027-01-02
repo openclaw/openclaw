@@ -15,7 +15,7 @@ import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
   getDiscordChannelPolicyBinding,
-  hasDiscordChannelNameRules,
+  listDiscordChannelNameRules,
   listDiscordChannelNameKeys,
   normalizeDiscordDisplaySlug,
 } from "./channel-policy-state.js";
@@ -107,7 +107,9 @@ export function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   return {
     tree: { scopes: { guild, ...(channel ? { channel } : {}) } },
     path: channel ? ["guild", "channel"] : ["guild"],
-    needsName: idKey === undefined && hasDiscordChannelNameRules(channels),
+    needsName:
+      idKey === undefined &&
+      listDiscordChannelNameRules(channels).some((rule) => rule.tools ?? rule.toolsBySender),
     stricterEntries: nameKeys.flatMap((key) => (key === channelKey ? [] : (channels?.[key] ?? []))),
   };
 }

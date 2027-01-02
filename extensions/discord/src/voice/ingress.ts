@@ -79,6 +79,10 @@ export async function resolveDiscordVoiceIngressContext(params: {
     entry.guildName = guild?.name.trim() ? guild.name : undefined;
   }
   const speaker = await params.speakerContext.resolveContext(entry.guildId, userId);
+  const load = loadVoiceSessionChannel.bind(null, params.client);
+  const source = { groupId: entry.channelId, groupChannel: entry.channelName };
+  const { groupChannel } = await load(source);
+  entry.channelName = groupChannel;
   const access = await authorizeDiscordVoiceIngress({
     readPolicy: params.readPolicy,
     cfg: params.cfg,
@@ -103,10 +107,10 @@ export async function resolveDiscordVoiceIngressContext(params: {
   let notice =
     "I couldn’t verify your Discord identity for this conversation, so I didn’t process your voice request. Try again. If it keeps happening, ask an admin to check the bot’s access to the destination.";
   const loadPolicySpeaker = async () => {
-    const known = await loadVoiceSessionChannel(params.client, entry.agentSessionContext);
-    const session = known.groupChannel
-      ? known
-      : await loadVoiceSessionChannel(params.client, known);
+    const saved = entry.agentSessionContext;
+    const own = saved.groupId === entry.channelId;
+    const known = own ? { ...saved, groupChannel } : await load(saved);
+    const session = known.groupChannel ? known : await load(known);
     entry.agentSessionContext = session;
     const scope = resolveDiscordPolicyScope({ ...params, ...session });
     if (session.groupSpace && !session.groupChannel && scope.needsName) {

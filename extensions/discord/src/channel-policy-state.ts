@@ -55,8 +55,9 @@ export function isDiscordChannelIdKey(key = ""): boolean {
   return /^#?\d{17,20}$/.test(key);
 }
 
-export function hasDiscordChannelNameRules(channels?: Record<string, unknown>): boolean {
-  return Object.keys(channels ?? {}).some((key) => key !== "*" && !isDiscordChannelIdKey(key));
+export function listDiscordChannelNameRules<T>(channels: Record<string, T> = {}): T[] {
+  const keys = Object.keys(channels).filter((key) => key !== "*" && !isDiscordChannelIdKey(key));
+  return keys.flatMap((key) => channels[key] ?? []);
 }
 
 export function normalizeDiscordDisplaySlug(value?: string | null) {
