@@ -301,6 +301,7 @@ export async function executeJobCore(
           kind: "human-owner-unavailable",
           catalogUnavailable: error.retryable,
         },
+        ...(job.trigger ? { triggerEval: { fired: false, stateChanged: false } } : {}),
       };
     }
     const paused = resolvePausedOccurrence(job, occurrence);

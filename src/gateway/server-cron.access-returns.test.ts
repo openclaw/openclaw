@@ -998,7 +998,7 @@ it.each([
   "a one-time $kind waits during $cause and runs once afterwards",
   { timeout: 180_000 },
   async ({ kind, cause }) => {
-    await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
+    await withAutomations(async ({ ownerId, marker, allow, add, read, now, pass, until }) => {
       allow(cause);
       const worktreeChat = "agent:main:worktree-chat";
       if (kind === "agent task in a worktree chat") {
@@ -1006,6 +1006,7 @@ it.each([
           { agentId: "main", sessionKey: worktreeChat },
           {
             sessionId: "worktree-chat",
+            createdActor: { type: "human", id: ownerId, source: "profile" },
             updatedAt: 1,
             worktree: { id: "workspace-1", branch: "garden", repoRoot: path.dirname(marker) },
           },
