@@ -1607,6 +1607,17 @@ it
             provider.calls.filter((call) => call.cycle === restrictedWake && call.resumeInput);
           await client.close();
           await instance.crashGateway();
+          const replacement = readRestartSession(
+            instance.state.agentDir("other"),
+            sessionKeyFor(restrictedWake),
+          );
+          expect(replacement?.lifecycleRunId).toEqual(expect.any(String));
+          expect(replacement?.lifecycleRunId).not.toBe(runIds.get(restrictedWake));
+          expect(replacement?.resumeAfterRestart).toMatchObject({
+            sourceRunId: replacement?.lifecycleRunId,
+            admittedSource: { kind: "unavailable" },
+            wakeRequester: { kind: "gateway" },
+          });
           await instance.startGateway();
           client = await connectAs(admin, ["operator.admin"]);
           await vi.waitFor(() => expect(replacements()).toHaveLength(2), { timeout: 15_000 });
