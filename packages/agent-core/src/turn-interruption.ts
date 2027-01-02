@@ -1,5 +1,6 @@
 import type { AssistantMessage, Model } from "@openclaw/llm-core";
 import { coerceErrorMessage, extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { temporaryAuthorizationFailureKind } from "./errors.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
 
@@ -55,7 +56,7 @@ export async function appendInterruptedTurnMessage(
 ): Promise<void> {
   const last = messages.at(-1);
   if (
-    (signal?.reason as { modelSilent?: unknown } | undefined)?.modelSilent === true &&
+    asOptionalRecord(signal?.reason)?.modelSilent === true &&
     last?.role === "assistant" &&
     last.content.every((part) => part.type === "text" && !part.text.trim())
   ) {
