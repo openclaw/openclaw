@@ -93,33 +93,35 @@ it("keeps hidden Goal settlement read when it fails before agent takeover", asyn
   }
 });
 
-it("marks a retained-admission dispatch fallback unread when lifecycle settlement skipped the notice", async ({
-  signal,
-}) => {
-  const fixture = await createFixture({ active: false });
-  const seeded = await seedReadSession(fixture);
-  dispatchInboundMessageMock.mockReset();
-  dispatchInboundMessageMock.mockRejectedValue(new Error("retained admission fallback"));
-  fixture.params.idempotencyKey = "retained-admission-fallback";
-  const persistSpy = vi
-    .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
-    .mockResolvedValue(undefined);
-  try {
-    await fixture.send();
-    await settleFailedSend(fixture, signal);
-    expect(persistSpy).toHaveBeenCalled();
-    const notice = await readLatestSessionTranscriptReport(fixture.scope, [
-      "run-failed-before-reply",
-    ]);
-    const entry = loadSessionEntry(fixture.scope);
-    expect(notice).toMatchObject({ ok: true, value: { customType: "run-failed-before-reply" } });
-    expect(entry?.lastActivityAt).toBeGreaterThan(seeded.readAt);
-    expect(deriveSessionUnread(entry)).toBe(true);
-  } finally {
-    persistSpy.mockRestore();
-    await fixture.cleanup();
-  }
-});
+it.for(["followup", "steer"] as const)(
+  "marks a retained %s dispatch fallback unread when lifecycle settlement skipped the notice",
+  async (queueMode, { signal }) => {
+    const fixture = await createFixture({ active: false });
+    fixture.params.queueMode = queueMode;
+    const seeded = await seedReadSession(fixture);
+    dispatchInboundMessageMock.mockReset();
+    dispatchInboundMessageMock.mockRejectedValue(new Error("retained admission fallback"));
+    fixture.params.idempotencyKey = "retained-admission-fallback";
+    const persistSpy = vi
+      .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
+      .mockResolvedValue(undefined);
+    try {
+      await fixture.send();
+      await settleFailedSend(fixture, signal);
+      expect(persistSpy).toHaveBeenCalled();
+      const notice = await readLatestSessionTranscriptReport(fixture.scope, [
+        "run-failed-before-reply",
+      ]);
+      const entry = loadSessionEntry(fixture.scope);
+      expect(notice).toMatchObject({ ok: true, value: { customType: "run-failed-before-reply" } });
+      expect(entry?.lastActivityAt).toBeGreaterThan(seeded.readAt);
+      expect(deriveSessionUnread(entry)).toBe(true);
+    } finally {
+      persistSpy.mockRestore();
+      await fixture.cleanup();
+    }
+  },
+);
 
 it("keeps lastActivityAt at the committed notice timestamp across a concurrent read acknowledgement", async () => {
   const fixture = await createFixture({ active: false });

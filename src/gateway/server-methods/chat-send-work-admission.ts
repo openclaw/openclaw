@@ -454,7 +454,12 @@ export function createChatSendWorkAdmission(params: {
         sessionId: getRpcSourceIdentity(terminal.sourceRef).sessionId,
         expectedOwner: {
           lifecycleRevision: expectedLifecycleRevision,
-          activeWriterRunId: terminal.sourceRef.input.protocolRunId,
+          // Staged input has no writer until lifecycle start. Undefined requires
+          // an idle session, so a replacement writer still blocks this notice.
+          activeWriterRunId:
+            terminal.sourceRef.adapter.sessionLifecycleState === "started"
+              ? terminal.sourceRef.input.protocolRunId
+              : undefined,
         },
       };
       const assertCommitAllowed = () => {
