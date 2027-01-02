@@ -16,11 +16,11 @@ describe("prompt updates for a section with few changed lines", () => {
   it("names only the lines that changed", () => {
     const hidden = promptDelta(prompt(tools), prompt(without("tool_7")));
     expect(hidden).toEqual([
-      `## Tooling\n(Only these lines changed. The rest of this section still applies.)\nRemoved: ${tools[7]}`,
+      `## Tooling\n(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)\nRemoved: ${tools[7]}`,
     ]);
     const shown = promptDelta(prompt(without("tool_7")), prompt(tools));
     expect(shown).toEqual([
-      `## Tooling\n(Only these lines changed. The rest of this section still applies.)\nAdded after: ${tools[6]}\n${tools[7]}`,
+      `## Tooling\n(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)\nAdded after: ${tools[6]}\n${tools[7]}`,
     ]);
     expect(hidden.join("").length).toBeLessThan(prompt(tools).length * 0.3);
   });
@@ -33,6 +33,55 @@ describe("prompt updates for a section with few changed lines", () => {
     ]);
     const fenced = [...tools, "```", "## Not a heading", "```"];
     expect(promptDelta(prompt(tools), prompt(fenced)).join("")).toContain(tools[20]);
+  });
+
+  it("stays short when the blank lines around a changed line move too", () => {
+    const spaced = (...middle: string[]) =>
+      prompt([...tools.slice(0, 20), ...middle, ...tools.slice(20)]);
+    const before = spaced("", "MCP servers: team.", "", "- MCP: call them by name.", "");
+    const after = spaced("");
+    for (const [from, to] of [
+      [before, after],
+      [after, before],
+    ] as const) {
+      const update = promptDelta(from, to).join("");
+      expect(update).toContain("Partial update");
+      expect(update.length).toBeLessThan(to.length * 0.4);
+    }
+  });
+
+  it("sends the whole section when a line can't be named exactly or sits in an example", () => {
+    const rule = (person: string) => `- ${"Share the daily report ".repeat(5)}with ${person}.`;
+    const both = [...tools, rule("Alice"), rule("Bob")];
+    for (const [from, to] of [
+      [both, [...tools, rule("Bob")]],
+      [both, [...both.slice(0, -1), "New rule.", rule("Bob")]],
+      [
+        [...tools, "```", "old sample", "```"],
+        [...tools, "```", "new sample", "```"],
+      ],
+    ] as const) {
+      const update = promptDelta(prompt([...from]), prompt([...to])).join("");
+      expect(update).not.toContain("Partial update");
+      expect(update).toContain(tools[20]);
+    }
+  });
+
+  it("gives the same section when an update is applied again", () => {
+    const current = prompt([...without("tool_7"), tool("extra")]);
+    const update = updateOf(prompt(tools), current);
+    expect(update).toContain("Partial update");
+    const sent = buildSystemUpdateMessage(update, "prompt-update", false);
+    expect(
+      reconcilePromptUpdate({
+        prefix: prompt(tools),
+        renderedPrefix: current,
+        history: [sent, sent],
+      }),
+    ).toBeUndefined();
+    expect(
+      reconcilePromptUpdate({ prefix: current, renderedPrefix: current, history: [sent] }),
+    ).toBeUndefined();
   });
 
   it("needs no further update once the sent ones add up to the current prompt", () => {

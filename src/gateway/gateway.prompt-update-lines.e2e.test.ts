@@ -50,15 +50,20 @@ function lastPrompt() {
       return known && !part.includes(`\nRemoved: - ${rule}`);
     }, false);
   return {
+    original: parts.find((part) => part.includes(KEPT)),
     rules: [DAY, NIGHT].filter(applies),
     fullCopies: parts.filter((part) => part.includes(KEPT)).length,
   };
 }
 
 it("sends one changed rule without the rest, also after a restart and a compaction", async () => {
+  let pinned: string | undefined;
   const ask = async (message: string) => {
     await sendChatAndWait(chat.client, SESSION, message);
-    return lastPrompt();
+    const { original, ...rest } = lastPrompt();
+    pinned ??= original;
+    expect(original).toBe(pinned);
+    return rest;
   };
   await editRules(DAY);
   expect(await ask("First")).toEqual({ rules: [DAY], fullCopies: 1 });
@@ -78,6 +83,7 @@ it("sends one changed rule without the rest, also after a restart and a compacti
     { timeoutMs: 60_000 },
   );
   expect(compaction.compacted).toBe(true);
+  pinned = undefined;
   expect(await ask("After the compaction")).toEqual({ rules: [DAY], fullCopies: 1 });
   await editRules(NIGHT);
   expect(await ask("Edited after the compaction")).toEqual({ rules: [NIGHT], fullCopies: 1 });

@@ -53,16 +53,21 @@ function promptSections(text: string) {
   return { sections, order };
 }
 
-const LINES_CHANGED = "(Only these lines changed. The rest of this section still applies.)";
+const LINES_CHANGED =
+  "(Partial update, not a replacement: only these lines changed. Keep the rest of this section.)";
 const REMOVED = "Removed: ";
 const ADDED_AFTER = "Added after: ";
 
-const lineReference = (line: string) =>
-  line.length > 80 ? `${truncateUtf16Safe(line, 80)}…` : line;
+const lineBlocks = (text: string) => text.trimEnd().split(/\n(?=[^\n])/);
+
+const lineReference = (block: string) => {
+  const line = block.trimEnd();
+  return line.length > 80 ? `${truncateUtf16Safe(line, 80)}…` : line;
+};
 
 export function applyChangedLines(section: string, update: string): string | undefined {
-  const [heading, marker, ...changes] = update.trimEnd().split("\n");
-  const lines = section.trimEnd().split("\n");
+  const [heading, marker, ...changes] = lineBlocks(update);
+  const lines = lineBlocks(section);
   if (marker !== LINES_CHANGED || lines[0] !== heading) {
     return undefined;
   }
@@ -70,30 +75,35 @@ export function applyChangedLines(section: string, update: string): string | und
     const change = changes.shift()!;
     const removed = change.startsWith(REMOVED);
     const reference = change.slice((removed ? REMOVED : ADDED_AFTER).length);
-    const index = lines.findIndex((line) => lineReference(line) === reference);
-    if (index < 0) {
+    const matches = lines.filter((line) => lineReference(line) === reference);
+    if (matches.length > 1 || (!removed && !matches.length)) {
       return undefined;
     }
+    const index = lines.indexOf(matches[0]!);
     const added = removed ? [] : changes.splice(0, 1);
-    lines.splice(index + added.length, removed ? 1 : 0, ...added);
+    if (removed ? index >= 0 : lines[index + 1] !== added[0]) {
+      lines.splice(index + added.length, removed ? 1 : 0, ...added);
+    }
   }
   return lines.join("\n");
 }
 
 function changedLines(previous: string, current: string): string | undefined {
-  const after = current.trimEnd().split("\n");
-  const kept = new Set(previous.trimEnd().split("\n"));
+  const before = new Set(lineBlocks(previous));
+  const after = lineBlocks(current);
   const update = [
     after[0],
     LINES_CHANGED,
-    ...[...kept.difference(new Set(after))].map((line) => REMOVED + lineReference(line)),
+    ...[...before]
+      .filter((line) => !after.includes(line))
+      .map((line) => REMOVED + lineReference(line)),
     ...after.flatMap((line, index) =>
-      kept.has(line) ? [] : [ADDED_AFTER + lineReference(after[index - 1] ?? ""), line],
+      before.has(line) ? [] : [ADDED_AFTER + lineReference(after[index - 1] ?? ""), line],
     ),
   ].join("\n");
   return update.length * 2 < current.length &&
-    !/^ {0,3}(`{3}|~{3})/m.test(update) &&
-    applyChangedLines(previous, update) === current.trimEnd()
+    !/^ {0,3}(`{3}|~{3})/m.test(`${previous}\n${current}`) &&
+    [previous, current].every((text) => applyChangedLines(text, update) === current.trimEnd())
     ? update
     : undefined;
 }
