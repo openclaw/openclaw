@@ -94,6 +94,11 @@ A single-statement hint does not skip PostgreSQL transaction admission.
 
 ## Measuring contention
 
+Start with `queueWaitMs` on the host's `openclaw.agent-database.reservation`
+channel. It runs from the reservation request until its queue turn starts, not
+until a worker becomes available. `holderAtEnqueue` identifies an active writer
+with overlapping keys or a store-wide reservation, not every cause of delay.
+
 Group completed writer requests by their existing [request class](../../../src/infra/sqlite-worker-request-class.ts).
 For example, compare `session.entry.patch.commit` with `session.turn.commit`.
 The [broker](../../../src/infra/sqlite-worker-broker-reply.ts) selects the request

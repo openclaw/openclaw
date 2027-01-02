@@ -282,9 +282,41 @@ public final class OpenClawChatViewModel {
 
     var fullMessageHistoryRevision = UUID()
     var fullMessageRevisions: [String: UUID] = [:]
+    @ObservationIgnored private var cachedFullMessages: [String: (revision: UUID, message: OpenClawChatMessage)] = [:]
+    @ObservationIgnored private var cachedFullMessageOrder: [String] = []
+    private static let maxCachedFullMessages = 32
 
     func fullMessageRevision(for messageID: String) -> UUID {
         self.fullMessageRevisions[messageID] ?? self.fullMessageHistoryRevision
+    }
+
+    func cachedFullMessage(for messageID: String) -> OpenClawChatMessage? {
+        guard let cached = self.cachedFullMessages[messageID],
+              cached.revision == self.fullMessageRevision(for: messageID)
+        else { return nil }
+        return cached.message
+    }
+
+    func storeCachedFullMessage(_ message: OpenClawChatMessage, for messageID: String, expectedRevision: UUID) {
+        guard self.fullMessageRevision(for: messageID) == expectedRevision else { return }
+        if self.cachedFullMessages[messageID] == nil {
+            self.cachedFullMessageOrder.append(messageID)
+            if self.cachedFullMessageOrder.count > Self.maxCachedFullMessages {
+                let evicted = self.cachedFullMessageOrder.removeFirst()
+                self.cachedFullMessages.removeValue(forKey: evicted)
+            }
+        }
+        self.cachedFullMessages[messageID] = (expectedRevision, message)
+    }
+
+    func invalidateCachedFullMessage(for messageID: String) {
+        self.cachedFullMessages.removeValue(forKey: messageID)
+        self.cachedFullMessageOrder.removeAll { $0 == messageID }
+    }
+
+    func clearCachedFullMessages() {
+        self.cachedFullMessages.removeAll()
+        self.cachedFullMessageOrder.removeAll()
     }
 
     var readerHistoryDeletionRevision: UInt64 = 0
@@ -364,6 +396,9 @@ public final class OpenClawChatViewModel {
 
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
+    var sessionDisplayNamesRevision = 0
+    @ObservationIgnored var observedLegacyAddressedNames: [String: String?] = [:]
+    @ObservationIgnored var observedLegacyAddressedNamesOverflowed = false
     var unobservedLegacySessions: [OpenClawChatSessionEntry] {
         self._legacySessions
     }
@@ -937,6 +972,7 @@ public final class OpenClawChatViewModel {
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
         self.resetOlderHistory()
+        self.clearCachedFullMessages()
         self.sidebarData?.invalidate(clear: true)
         let transport = self.transport
         Task { await transport.releaseActiveSessionSubscription() }
@@ -1749,6 +1785,7 @@ extension OpenClawChatViewModel {
         self.historyCutsTranscript = false
         self.isReplacingPagedHistory = false
         self.resetOlderHistory()
+        self.clearCachedFullMessages()
         self.resetSessionReactions()
         self.sessionPresence.resetChat()
         self.invalidateComposerCapabilities(switchingChat: true)
