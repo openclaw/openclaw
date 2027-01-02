@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,6 +105,40 @@ class GatewaySummaryRuntimeTest {
         )
 
       summaries.forEach { assertNull("an unrequested summary is not a successful empty response", it.summary) }
+    }
+
+  @Test
+  fun skillsFollowTheChatAgentWithoutKeepingAnotherAgentsList() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      gateway.respond = { request ->
+        when (request.method) {
+          "skills.status" -> {
+            when (val agent = request.params["agentId"]?.jsonPrimitive?.content) {
+              "beta" -> throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "beta is unavailable"))
+              else -> """{"skills":[{"name":"Skill of $agent","eligible":true}]}"""
+            }
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      runtime.switchChatSession("agent:alpha:main", "alpha")
+      runtime.refreshSkills()
+      gateway.await {
+        runtime.skillsState.value.summary
+          ?.singleOrNull()
+          ?.name == "Skill of alpha"
+      }
+
+      runtime.switchChatSession("agent:beta:main", "beta")
+      runtime.refreshSkills()
+      gateway.await { runtime.skillsState.value.errorText != null }
+      assertEquals("beta", runtime.skillsAgentId.value)
+      assertNull("alpha's skills must not appear under beta", runtime.skillsState.value.summary)
     }
 
   @Test

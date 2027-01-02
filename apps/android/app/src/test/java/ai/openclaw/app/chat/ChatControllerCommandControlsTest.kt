@@ -873,6 +873,35 @@ class ChatControllerCommandControlsTest {
     }
 
   @Test
+  fun openingChatSavesItsFirstReadOnlyWithoutTimestamps() =
+    runTest {
+      val cases =
+        listOf(
+          Triple("", "operator.write", 1),
+          Triple(""","createdAt":1""", "operator.write", 0),
+          Triple(""","lastReadAt":1""", "operator.write", 0),
+          Triple("", "operator.read", 0),
+          Triple(""","sharingRole":"viewer"""", "operator.write", 0),
+        )
+      for ((fields, scope, expected) in cases) {
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.list", """{"sessions":[{"key":"main","unread":false,"lastActivityAt":20$fields}]}""")
+          }
+        controller.setReactionAccess(ChatReactionAccess(role = "operator", scopes = setOf(scope)))
+
+        controller.refreshSessions()
+        advanceUntilIdle()
+        controller.switchSession("main")
+        advanceUntilIdle()
+        controller.refreshSessions()
+        advanceUntilIdle()
+
+        assertEquals("$fields $scope", expected, requests.count { it.first == "sessions.patch" })
+      }
+    }
+
+  @Test
   fun openSessionReacknowledgesUnreadOncePerEpisode() =
     runTest {
       val (controller, requests) =
@@ -913,6 +942,30 @@ class ChatControllerCommandControlsTest {
       )
       advanceUntilIdle()
       assertEquals(2, requests.count { it.first == "sessions.patch" })
+    }
+
+  @Test
+  fun onlyPeopleWhoCanSendChangeTheChatReadState() =
+    runTest {
+      val sharedViewer = """"sharingRole":"viewer","visibility":"shared""""
+      for ((access, sessionCap, patches) in listOf(
+        Triple(""""sharingRole":"member","invitedAccess":"send"""", null, 0),
+        Triple(""""sharingRole":"viewer","visibility":"suggest"""", null, 0),
+        Triple(sharedViewer, "view", 0),
+        Triple(sharedViewer, "suggest", 0),
+        Triple(sharedViewer, null, 1),
+      )) {
+        val (controller, requests) =
+          chatControllerTestSetup {
+            respond("sessions.list", """{"sessions":[{"key":"main",$access,"unread":true}]}""")
+          }
+        controller.setReactionAccess(ChatReactionAccess(sessionCap = sessionCap))
+        controller.refreshSessions()
+        advanceUntilIdle()
+        controller.switchSession("main")
+        advanceUntilIdle()
+        assertEquals("$access $sessionCap", patches, requests.count { it.first == "sessions.patch" })
+      }
     }
 
   @Test

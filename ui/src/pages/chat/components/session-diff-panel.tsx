@@ -55,6 +55,18 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 const shellArgument = (value: string) =>
   /^[A-Za-z0-9_./:@+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 
+function samePairing(before: SessionSplitDiffRow[], after: SessionSplitDiffRow[]) {
+  return (
+    before.length === after.length &&
+    before.every((row, index) => {
+      const next = after[index]!;
+      return row.kind === "span"
+        ? next.kind === "span" && row.line === next.line
+        : next.kind === "pair" && row.left === next.left && row.right === next.right;
+    })
+  );
+}
+
 export function SessionDiffPanel(props: SessionDiffProps) {
   const desktop = () => props.mobile === false;
   const mobile = () => props.mobile === true;
@@ -232,7 +244,8 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       const budgetBefore = budget.remaining;
       const previouslyExhausted = budget.exhausted;
       budget.exhausted = false;
-      const rows = pairSessionDiffLines(lines, budget);
+      const next = pairSessionDiffLines(lines, budget);
+      const rows = cached?.lines === lines && samePairing(cached.rows, next) ? cached.rows : next;
       const exhausted = budget.exhausted;
       budget.exhausted = previouslyExhausted || exhausted;
       pairingCache.set(view.source, {

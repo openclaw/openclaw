@@ -4,12 +4,12 @@ import {
   withAssistantTurnTaint,
   withToolResultContentSource,
 } from "../../../packages/agent-core/src/turn-taint.js";
-import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
 import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   runWithSessionActorStorage,
 } from "../../config/sessions/session-actor-storage-binding.js";
+import { createSessionTurnHistory } from "../../config/sessions/session-turn-history.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ToolResultMessage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -34,13 +34,12 @@ export function createCliDispatchTranscriptRecorder(params: {
   sessionKey?: string;
   agentId?: string;
   storePath?: string;
-  sessionFile?: string;
   runId: string;
   prompt: string;
   provider: string;
   model?: string;
-  cwd?: string;
   config?: OpenClawConfig;
+  abortSignal?: AbortSignal;
   expectedLifecycleRevision?: string;
   expectedWriterRunId?: string;
   senderIsOwner?: boolean;
@@ -53,13 +52,13 @@ export function createCliDispatchTranscriptRecorder(params: {
   let turnTainted = false;
   let hostResultTainted = false;
   let toolRecordSequence = 0;
+  let recordSequence = 0;
 
   const scope = {
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
     storePath: params.storePath,
-    sessionFile: params.sessionFile,
     expectedLifecycleRevision: params.expectedLifecycleRevision,
     expectedWriterRunId: params.expectedWriterRunId,
   };
@@ -73,16 +72,18 @@ export function createCliDispatchTranscriptRecorder(params: {
     authority: { assertCurrent() {}, authorize() {} },
   });
   void selected.catch(() => {});
+  const history = createSessionTurnHistory({
+    ...scope,
+    runId: params.runId,
+    config: params.config,
+    signal: params.abortSignal,
+  });
 
   const enqueue = (build: () => AgentMessage | Promise<AgentMessage>) => {
+    const idempotencyKey = `cli-dispatch:${params.runId}:${String((recordSequence += 1))}`;
     tail = tail.then(async () => {
-      const message = await build();
-      const append = () =>
-        appendTranscriptMessage(scope, {
-          message,
-          config: params.config,
-          cwd: params.cwd,
-        });
+      const message = Object.assign({}, await build(), { idempotencyKey });
+      const append = () => history.append([message]);
       const binding = await selected;
       if (memory && !binding) {
         return;

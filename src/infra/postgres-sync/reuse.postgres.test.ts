@@ -12,6 +12,7 @@ import {
 import { currentSqliteOperationTiming, withSqliteReaderOwner } from "../sqlite-reader-lifecycle.js";
 import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresTestHarness } from "./postgres.test-support.js";
+import { observeStatementEvents } from "./sql.test-support.js";
 
 const harness = usePostgresTestHarness("reuse");
 const { connection, prefix: schema, client: admin } = harness;
@@ -52,6 +53,52 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
   });
   afterEach(() => opened.splice(0).forEach(close));
   harness.onClose(() => anchor.close());
+
+  it("accounts for advisory lock attempts separately from SQL and commit", async () => {
+    const db = open(connection!, schema, { lockTimeoutMs: 20 });
+    const write = (key?: string) =>
+      run(() =>
+        db.runTransaction(() => db.prepare("DELETE FROM entries WHERE id = ?").run(42), {
+          postgresSessionKey: key,
+        }),
+      );
+    const owner = { ownerKind: "main", operation: "session.turn.commit" } as const;
+    await admin.query("BEGIN");
+    try {
+      await admin.query("SELECT pg_advisory_xact_lock($1::bigint)", [db.advisoryLockKey]);
+      withSqliteReaderOwner(owner, () => {
+        using observed = observeStatementEvents();
+        expect(() => write()).toThrow(/lock timeout/i);
+        const transactions = currentSqliteOperationTiming()!.transactions;
+        expect(transactions.lockWaitMs).toBeUndefined();
+        const totals = transactions.postgresTiming!;
+        expect(totals.lockWaitMs).toBeGreaterThan(0);
+        expect(totals.commitMs).toBeUndefined();
+        expect(observed.events).toEqual([
+          expect.objectContaining({ durationMs: totals.lockWaitMs, outcome: "error" }),
+          expect.objectContaining({ durationMs: totals.statementMs, sql: "ROLLBACK" }),
+        ]);
+      });
+    } finally {
+      await admin.query("ROLLBACK");
+    }
+    withSqliteReaderOwner(owner, () => {
+      using observed = observeStatementEvents();
+      write("fixture-key");
+      const transactions = currentSqliteOperationTiming()!.transactions;
+      expect(transactions.lockWaitMs).toBeUndefined();
+      expect(transactions.commitMs).toBeUndefined();
+      const totals = transactions.postgresTiming!;
+      expect(observed.events).toEqual([
+        expect.objectContaining({ durationMs: totals.lockWaitMs, outcome: "ok" }),
+        expect.objectContaining({
+          durationMs: totals.statementMs,
+          sql: "DELETE FROM entries WHERE id = ?",
+        }),
+        expect.objectContaining({ durationMs: totals.commitMs, sql: "COMMIT" }),
+      ]);
+    });
+  });
 
   it("reuses an idle backend, but overlapping transactions have exclusive connections", () => {
     const first = open();
@@ -202,14 +249,17 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     async (kind) => {
       using now = vi.spyOn(Date, "now").mockReturnValue(0);
       const first = open();
-      const killedPid = pid(first);
+      const { result: killedPid, batch: before } = traced(() => pid(first));
       if (kind === "pooled") {
         close(first);
       }
       await admin.query("SELECT pg_terminate_backend($1)", [killedPid]);
       now.mockReturnValue(2 * 60 * 60_000);
       const recovered = kind === "pooled" ? open() : first;
-      expect(pid(recovered)).not.toBe(killedPid);
+      const { result: newPid, batch: after } = traced(() => pid(recovered));
+      expect(newPid).not.toBe(killedPid);
+      expect(before.statements).toMatchObject([{ backendPid: killedPid }]);
+      expect(after.statements).toMatchObject([{ backendPid: newPid }]);
       expect(get(recovered, "SELECT current_schema() AS schema")).toEqual({ schema });
     },
   );
@@ -547,6 +597,10 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     });
     expect(batch.dropped).toBe(1);
     expect(batch.statements).toHaveLength(1024);
+    expect(batch.roundTrips).toBe(2);
+    const retainedMs = batch.statements.reduce((sum, statement) => sum + statement.durationMs, 0);
+    expect(batch.statementMs).toBeGreaterThan(retainedMs);
+    expect(batch.bridgeMs).toBeGreaterThanOrEqual(batch.statementMs!);
     expect(batch.statements.at(-1)).toMatchObject({
       operation: "SELECT",
       collection: "session_nodes",

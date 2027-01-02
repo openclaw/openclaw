@@ -188,42 +188,40 @@ export function projectGatewaySessionRunState(params: {
     runtimeMs: entry?.runtimeMs,
   };
   if (subagent) {
-    const { endedAt, status: subagentStatus } = subagent;
-    fields.subagentRunState = liveSubagentRunActive
-      ? "active"
-      : subagent.paused
+    if (liveSubagentRunActive) {
+      fields.subagentRunState = "active";
+      fields.status = subagent.status;
+      fields.startedAt = subagent.startedAt;
+      fields.endedAt = subagent.endedAt;
+      fields.runtimeMs = subagent.runtimeMs;
+    } else {
+      const { endedAt } = subagent;
+      fields.subagentRunState = subagent.paused
         ? "paused"
         : typeof endedAt === "number" ||
             isTerminalSessionStatus(fields.status) ||
             typeof fields.endedAt === "number"
           ? "historical"
           : "interrupted";
-    const runId = entry?.lifecycleRunId ?? entry?.lastRunId;
-    const collectorStatus =
-      typeof endedAt === "number" &&
-      runId !== undefined &&
-      (matchesPersistedClientRunId(runId, subagent.runId) ||
-        (subagent.swarmRunId !== undefined &&
-          matchesPersistedClientRunId(runId, subagent.swarmRunId)))
-        ? subagent.collectorStatus
-        : undefined;
-    fields.status = liveSubagentRunActive
-      ? subagentStatus
-      : (collectorStatus ??
-        fields.status ??
-        (typeof endedAt === "number" ? subagentStatus : undefined));
-    const fallbackEndedAt =
-      typeof fields.startedAt === "number" &&
-      typeof endedAt === "number" &&
-      fields.startedAt > endedAt
-        ? undefined
-        : endedAt;
-    fields.startedAt = (liveSubagentRunActive ? undefined : fields.startedAt) ?? subagent.startedAt;
-    fields.endedAt = liveSubagentRunActive ? endedAt : (fields.endedAt ?? fallbackEndedAt);
-    fields.runtimeMs = liveSubagentRunActive
-      ? subagent.runtimeMs
-      : (fields.runtimeMs ??
-        (typeof fallbackEndedAt === "number" ? subagent.runtimeMs : undefined));
+      const fallbackRun =
+        typeof endedAt === "number" &&
+        (typeof fields.startedAt !== "number" || fields.startedAt <= endedAt)
+          ? subagent
+          : undefined;
+      const runId = entry?.lifecycleRunId ?? entry?.lastRunId;
+      const collectorStatus =
+        typeof endedAt === "number" &&
+        runId !== undefined &&
+        (matchesPersistedClientRunId(runId, subagent.runId) ||
+          (subagent.swarmRunId !== undefined &&
+            matchesPersistedClientRunId(runId, subagent.swarmRunId)))
+          ? subagent.collectorStatus
+          : undefined;
+      fields.status = collectorStatus ?? fields.status ?? fallbackRun?.status;
+      fields.startedAt ??= subagent.startedAt;
+      fields.endedAt ??= fallbackRun?.endedAt;
+      fields.runtimeMs ??= fallbackRun?.runtimeMs;
+    }
   }
   const value = { directActive, subagent, fields };
   if (params.cache) {

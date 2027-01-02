@@ -23,11 +23,15 @@ enum ChatCompletedWorkSummary {
         var items: [ChatToolActivityItem] = []
         for message in messages {
             let live = liveTools.filter { $0.runID == message.workRunID }
-            for item in ChatToolActivity.items(message: message, liveTools: live) where item.isVisible {
-                if seen.insert([message.workRunID ?? "", item.id]).inserted { items.append(item) }
+            for item in ChatToolActivity.items(message: message, liveTools: live)
+                where seen.insert([message.workRunID ?? "", item.id]).inserted
+            {
+                items.append(item)
             }
         }
-        return self.headline(items)
+        // Calls without a visible row of their own still name the group when it holds nothing else.
+        let visible = items.filter(\.isVisible)
+        return self.headline(visible.isEmpty ? items : visible)
     }
 
     static func isCommandGroup(_ items: [ChatToolActivityItem]) -> Bool {

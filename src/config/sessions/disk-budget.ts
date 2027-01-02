@@ -16,6 +16,7 @@ import {
 } from "./artifacts.js";
 import {
   isSessionPromptBlobTempArtifactName,
+  readSessionDiskBudgetFiles,
   readSessionPromptBlobFiles,
   readSessionsDirFiles,
   removeFileIfExists,
@@ -382,8 +383,7 @@ export async function enforceSessionDiskBudget(params: {
     return;
   }
   const log = params.log;
-  const sessionsDir = resolveSessionArtifactDirectory(params.storePath);
-  const files = await readSessionsDirFiles(sessionsDir);
+  const { sessionsDir, files } = await readSessionDiskBudgetFiles(params.storePath);
   const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
   const resolvedStorePath = canonicalizePathForComparison(params.storePath);
   const storeFile = files.find((file) => file.canonicalPath === resolvedStorePath);

@@ -159,7 +159,26 @@ const sessionSourceScopes = new AsyncLocalStorage<
 >();
 
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
-const composedSources = new WeakSet<SessionSourceAssertion>();
+const composedSources = new WeakMap<
+  SessionSourceAssertion,
+  readonly (SessionSourceAssertion | undefined)[]
+>();
+
+const dynamicSources = new WeakMap<
+  SessionSourceAssertion,
+  () => SessionSourceAssertion | undefined
+>();
+
+export function canPrepareSessionPredicates(source?: SessionSourceAssertion): boolean {
+  if (!source?.prepareSessionSource) {
+    return false;
+  }
+  const select = dynamicSources.get(source);
+  if (select) {
+    return canPrepareSessionPredicates(select());
+  }
+  return composedSources.get(source)?.some(canPrepareSessionPredicates) ?? true;
+}
 let validatedSources: Map<SessionSourceAssertion, object> | undefined;
 
 export function bindSynchronousSessionSource(assertion: SessionSourceAssertion): void {
@@ -371,6 +390,7 @@ export function createDynamicSessionSourceAssertion(
       },
     },
   );
+  dynamicSources.set(assertion, select);
   return Object.defineProperty(assertion, "nativeSource", {
     enumerable: true,
     get: () => select()?.nativeSource,
@@ -577,7 +597,7 @@ export function composeSessionSourceAssertion(
       },
     },
   );
-  composedSources.add(assertion);
+  composedSources.set(assertion, sources);
   if ((options?.synchronousCheck || check === forwardSessionSources) && synchronous) {
     bindSynchronousSessionSource(assertion);
   }

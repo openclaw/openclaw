@@ -478,11 +478,7 @@ private struct ChatModelSignInStepSection: View {
         switch self.model.outcome {
         case .stopped:
             // The step may be gone on the server; start the same sign-in over.
-            {
-                let attempt = self.model.attempt
-                await self.model.cancel()
-                if let attempt { await self.model.start(attempt) }
-            }
+            { await self.model.restart() }
         case .cancelUnconfirmed:
             { await self.model.cancel() }
         default:

@@ -20,9 +20,6 @@ import ai.openclaw.wear.shared.WearRpcMethod
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Point
-import android.graphics.Rect
-import android.graphics.RectF
 import android.os.Looper
 import android.provider.Settings
 import android.view.View
@@ -38,7 +35,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -49,24 +45,24 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
-import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -187,7 +183,6 @@ class ChatFullMessageOwnershipLayoutTest {
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},
-            onToggleTalk = {},
             onOpenDashboard = {},
             onOpenGatewaySettings = {},
           )
@@ -213,7 +208,7 @@ class ChatFullMessageOwnershipLayoutTest {
     val input = composeRule.onNode(hasSetTextAction())
     input.performTextInput(draft)
     composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    val rewind = clickRewindAndAwaitRequest()
+    val rewind = clickRewindAndAwaitRequest(replacesDraft = true)
     input.performTextClearance()
     input.performTextInput(draft)
     gateway.releaseFullResponses()
@@ -256,7 +251,9 @@ class ChatFullMessageOwnershipLayoutTest {
     if (reply) {
       composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
       composeRule.onNodeWithText("Reply").performClick()
-      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { inputText() == "> $other\n\n" }
+      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
+        composeRule.onAllNodes(hasContentDescription("Cancel reply")).fetchSemanticsNodes().isNotEmpty()
+      }
       input.assertIsFocused()
     }
     gateway.historyTextOverride = "Which project should we plan next?"
@@ -270,7 +267,7 @@ class ChatFullMessageOwnershipLayoutTest {
     assertEquals("Rewound chat's composer after returning", earlier, inputText())
   }
 
-  private fun clickRewindAndAwaitRequest(): Job {
+  private fun clickRewindAndAwaitRequest(replacesDraft: Boolean = false): Job {
     // Capture the caller at the real RPC: its lifetime includes applying the result after history returns.
     val field = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
@@ -284,6 +281,8 @@ class ChatFullMessageOwnershipLayoutTest {
     field.set(runtime.chat, observe)
     try {
       composeRule.onNodeWithText("Rewind to here").performClick()
+      composeRule.onAllNodes(hasText("replace what you have", substring = true)).assertCountEquals(if (replacesDraft) 1 else 0)
+      composeRule.onNodeWithText("Rewind").performClick()
       awaitRewind { gateway.heldResponses.value.isNotEmpty() }
       return checkNotNull(rewind.get())
     } finally {
@@ -300,7 +299,7 @@ class ChatFullMessageOwnershipLayoutTest {
 
   @Test
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun messageTimestampOpensOnlyItsRecordedMetadataAndPreservesActions() {
+  fun messageDetailsShowOnlyItsRecordedUsageAndReturnToItsActions() {
     gateway.historyMessagesOverride =
       Json.parseToJsonElement(
         """[
@@ -320,33 +319,20 @@ class ChatFullMessageOwnershipLayoutTest {
       throw AssertionError("Metadata readiness: ids=" + model.chatMessages.value.map { it.entryId } + "; loading=" + model.chatHistoryLoading.value + "; error=" + model.chatError.value + "; history=" + gateway.historyReads.value.takeLast(5), failure)
     }
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("Input tokens: 1.2k").assertDoesNotExist()
-    captureMessageMetadata("closed")
-    val timestamp = composeRule.onNode(hasContentDescription("Message information for", substring = true) and hasClickAction())
-    timestamp.assertIsDisplayed().performClick()
-    listOf("Input tokens: 1.2k", "Output tokens: 240", "Cache read: 800", "Cache write: 120", "Est. cost: $0.012", "Model: garden-model").forEach {
-      composeRule.onNodeWithText(it).assertIsDisplayed()
-    }
-    captureMessageMetadata("opened")
-    composeRule.runOnIdle {
-      checkNotNull(WindowInspector.getGlobalWindowViews().firstOrNull()?.findViewTreeOnBackPressedDispatcherOwner()).onBackPressedDispatcher.onBackPressed()
-    }
-    composeRule.waitForIdle()
-    // The metadata action must not replace the bubble's existing long-press actions.
+    composeRule.onNodeWithText("Tokens").assertDoesNotExist()
     composeRule
       .onNode(hasContentDescription("OpenClaw") and hasText("Plant herbs", substring = true))
       .performSemanticsAction(SemanticsActions.OnLongClick) { it() }
     composeRule.onNode(hasText("Reply") and hasClickAction()).assertExists()
     composeRule.onNode(hasText("Listen") and hasClickAction()).assertExists()
-  }
-
-  private fun captureMessageMetadata(state: String) {
-    val directory = System.getenv("OPENCLAW_MESSAGE_METADATA_CAPTURE_DIR") ?: return
-    val node = if (state == "opened") composeRule.onNode(isPopup()) else composeRule.onRoot()
-    val image = node.captureToImage().asAndroidBitmap()
-    assertTrue(image.width > 0 && image.height > 0)
-    val output = File(directory).apply { mkdirs() }.resolve("message-metadata-$state.png")
-    output.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    composeRule.onNodeWithText("Details").performClick()
+    listOf("garden-model", "Input", "1,200", "Output", "240", "Cache read", "800", "Cache write", "120", "Est. cost", "$0.012").forEach {
+      composeRule.onNodeWithText(it).performScrollTo().assertIsDisplayed()
+    }
+    composeRule.runOnIdle {
+      checkNotNull(WindowInspector.getGlobalWindowViews().lastOrNull()?.findViewTreeOnBackPressedDispatcherOwner()).onBackPressedDispatcher.onBackPressed()
+    }
+    composeRule.onNode(hasText("Copy") and hasClickAction()).assertExists()
   }
 
   @Test
@@ -423,18 +409,14 @@ class ChatFullMessageOwnershipLayoutTest {
   @Test
   fun viewAllLoadsTheCompleteAnswerAndCloseRestoresThePreview() {
     assertTrue(
-      "Gateway-capped assistant answers must expose View all",
-      composeRule.onAllNodes(hasText("View all") and hasClickAction()).fetchSemanticsNodes().isNotEmpty(),
+      "Gateway-capped assistant answers must offer the full message",
+      composeRule.onAllNodes(hasText("Show full message") and hasClickAction()).fetchSemanticsNodes().isNotEmpty(),
     )
     viewAll().assertIsDisplayed().assertIsEnabled().performClick()
     composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { gateway.fullReads.isNotEmpty() }
     assertEquals(listOf(expectedRequest()), gateway.fullReads.toList())
     awaitInlineExpanded()
-    composeRule
-      .onNodeWithText("Show less")
-      .performScrollTo()
-      .assertIsDisplayed()
-      .performClick()
+    closeReader()
     assertInlineCollapsed()
     viewAll().assertIsDisplayed().performClick()
     awaitInlineExpanded()
@@ -450,7 +432,7 @@ class ChatFullMessageOwnershipLayoutTest {
     assertEquals(listOf(expectedRequest()), gateway.fullReads.toList())
     val timeline = prepareChatHistory(runtime.chat.messages.value, "agent:main:main", mainSessionKey = "agent:main:main").buildTimeline(0, emptyList(), null)
     assertEquals(1, timeline.items.filterIsInstance<ChatTimelineItem.ToolActivity>().size)
-    composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+    closeReader()
     viewAll().performClick()
     awaitInlineExpanded()
     assertEquals(1, gateway.fullReads.size)
@@ -466,7 +448,7 @@ class ChatFullMessageOwnershipLayoutTest {
       awaitExpanded()
       assertEquals(expectedRequest(), gateway.fullReads.last())
       assertEquals(index + 1, gateway.fullReads.size)
-      composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+      closeReader()
       assertExpandedTextAbsent()
     }
   }
@@ -506,7 +488,7 @@ class ChatFullMessageOwnershipLayoutTest {
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
       awaitExpanded(complete)
       assertEquals(index + 1, gateway.fullReads.size)
-      composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+      closeReader()
       assertExpandedTextAbsent(complete.takeLast(128))
     }
   }
@@ -559,7 +541,7 @@ class ChatFullMessageOwnershipLayoutTest {
       gateway.historyMessageToolMirror = true
       refreshSelectedChat()
       assertExpandedTextAbsent()
-      composeRule.onNodeWithText("Show less").assertDoesNotExist()
+      readerClose().assertDoesNotExist()
       viewAll().assertDoesNotExist()
       assertEquals(before + 1, gateway.fullReads.size)
       gateway.historyMessageToolMirror = false
@@ -567,11 +549,7 @@ class ChatFullMessageOwnershipLayoutTest {
       viewAll().assertIsDisplayed().performClick()
       awaitExpanded()
       assertEquals("Restoring a canonical row must not revive its retired cache", before + 2, gateway.fullReads.size)
-      composeRule
-        .onNodeWithText("Show less")
-        .performScrollTo()
-        .assertIsDisplayed()
-        .performClick()
+      closeReader()
     }
   }
 
@@ -618,11 +596,7 @@ class ChatFullMessageOwnershipLayoutTest {
   fun retainedLoadedDisclosureCannotReopenAfterMirrorRefreshBeforeRecomposition() {
     viewAll().assertIsDisplayed().assertIsEnabled().performClick()
     awaitExpanded()
-    composeRule
-      .onNodeWithText("Show less")
-      .performScrollTo()
-      .assertIsDisplayed()
-      .performClick()
+    closeReader()
     assertExpandedTextAbsent()
     val oldAction =
       checkNotNull(
@@ -661,7 +635,7 @@ class ChatFullMessageOwnershipLayoutTest {
     }
     composeRule.waitForIdle()
     assertExpandedTextAbsent()
-    composeRule.onNodeWithText("Show less").assertDoesNotExist()
+    readerClose().assertDoesNotExist()
     viewAll().assertDoesNotExist()
     // A subsequent same-socket history response orders the absence check.
     refreshSelectedChat()
@@ -672,11 +646,7 @@ class ChatFullMessageOwnershipLayoutTest {
     viewAll().assertIsDisplayed().assertIsEnabled().performClick()
     awaitExpanded()
     assertEquals("A fresh canonical row must request again rather than revive the retired cache", listOf(expectedRequest(), expectedRequest()), gateway.fullReads.toList())
-    composeRule
-      .onNodeWithText("Show less")
-      .performScrollTo()
-      .assertIsDisplayed()
-      .performClick()
+    closeReader()
     assertExpandedTextAbsent()
   }
 
@@ -731,8 +701,7 @@ class ChatFullMessageOwnershipLayoutTest {
       assertEquals(9_656, normalText.length)
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
       awaitInlineExpanded()
-      openMessageActions()
-      composeRule.onNodeWithText("Copy").performClick()
+      composeRule.onNodeWithContentDescription("Copy message").performClick()
       assertEquals(
         normalText,
         clipboard.primaryClip
@@ -741,11 +710,7 @@ class ChatFullMessageOwnershipLayoutTest {
           ?.toString(),
       )
       assertEquals(listOf(normalRequest), gateway.fullReads.toList())
-      composeRule
-        .onNodeWithText("Show less")
-        .performScrollTo()
-        .assertIsEnabled()
-        .performClick()
+      closeReader()
       assertInlineCollapsed()
       viewAll().assertIsDisplayed()
       println("FULL_MESSAGE_BOUNDARY normalSizeControl=passed utf16=9656")
@@ -768,15 +733,12 @@ class ChatFullMessageOwnershipLayoutTest {
         JsonObject(response + ("message" to JsonObject(message + ("content" to JsonPrimitive(fullText)))))
       phase = "open-large-inline"
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
-      showEndOfCode()
-      awaitInlineExpanded(tail, fullText)
-      assertInlineTailDisplayed(tail)
+      assertCodeEndsWith(tail)
       assertEquals(listOf(normalRequest, expectedRequest()), gateway.fullReads.toList())
       phase = "complete-buffer-copy"
-      openMessageActions()
-      composeRule.onNodeWithText("Copy").performClick()
+      composeRule.onNodeWithContentDescription("Copy message").performClick()
       assertEquals(
-        "Inline actions must retain the entire answer, including its markdown fences",
+        "Copy must retain the entire answer, including its markdown fences",
         fullText,
         clipboard.primaryClip
           ?.getItemAt(0)
@@ -784,12 +746,7 @@ class ChatFullMessageOwnershipLayoutTest {
           ?.toString(),
       )
       phase = "collapse-large"
-      composeRule.onNodeWithText("Show less", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-      composeRule
-        .onNodeWithText("Show less")
-        .assertIsDisplayed()
-        .assertIsEnabled()
-        .performClick()
+      closeReader()
       assertInlineCollapsed(tail)
       viewAll().assertIsDisplayed()
       assertEquals(
@@ -802,16 +759,9 @@ class ChatFullMessageOwnershipLayoutTest {
       )
       assertEquals(2, gateway.fullReads.size)
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
-      showEndOfCode()
-      awaitInlineExpanded(tail, fullText)
-      assertInlineTailDisplayed(tail)
+      assertCodeEndsWith(tail)
       assertEquals("Reopening preserves the complete loaded answer without refetching", 2, gateway.fullReads.size)
-      composeRule.onNodeWithText("Show less", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-      composeRule
-        .onNodeWithText("Show less")
-        .assertIsDisplayed()
-        .assertIsEnabled()
-        .performClick()
+      closeReader()
       assertInlineCollapsed(tail)
       phase = "complete"
     } finally {
@@ -867,7 +817,7 @@ class ChatFullMessageOwnershipLayoutTest {
     viewAll().assertIsDisplayed().assertIsEnabled().performClick()
     awaitExpanded()
     composeRule.runOnIdle {
-      val owner = WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull { it.findViewTreeOnBackPressedDispatcherOwner() }
+      val owner = WindowInspector.getGlobalWindowViews().reversed().firstNotNullOfOrNull { it.findViewTreeOnBackPressedDispatcherOwner() }
       checkNotNull(owner).onBackPressedDispatcher.onBackPressed()
     }
     assertInlineCollapsed()
@@ -886,11 +836,7 @@ class ChatFullMessageOwnershipLayoutTest {
     scrollToOriginalMessage()
     awaitExpanded(fullText)
     assertEquals("Background history must not replace or reload the open reader", listOf(request), gateway.fullReads.toList())
-    composeRule
-      .onNodeWithText("Show less")
-      .performScrollTo()
-      .assertIsDisplayed()
-      .performClick()
+    closeReader()
     assertExpandedTextAbsent()
   }
 
@@ -906,7 +852,7 @@ class ChatFullMessageOwnershipLayoutTest {
     gateway.holdFullResponses = true
     try {
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
-      composeRule.onNodeWithText("Loading full message…").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Loading full message…").assertIsDisplayed()
       runBlocking { withTimeout(FULL_MESSAGE_READY_TIMEOUT_MS) { gateway.heldResponses.first { it.isNotEmpty() } } }
       appendBackgroundHistoryAndShowLatest()
       assertEquals(owner, currentOwner())
@@ -917,148 +863,16 @@ class ChatFullMessageOwnershipLayoutTest {
         runtime.chat.messages.value
           .first(),
       )
-      composeRule.onNode(hasText("...(truncated)...", substring = true)).assertDoesNotExist()
-      assertExpandedTextAbsent()
 
       gateway.releaseFullResponses()
       scrollToOriginalMessage()
       awaitExpanded()
       assertEquals("The original pending read must complete without another click or request", listOf(request), gateway.fullReads.toList())
-      composeRule
-        .onNodeWithText("Show less")
-        .performScrollTo()
-        .assertIsDisplayed()
-        .assertIsEnabled()
-        .performClick()
+      closeReader()
       assertExpandedTextAbsent()
     } finally {
       gateway.releaseFullResponses()
     }
-  }
-
-  @Test
-  fun readingInsideExpandedCodePausesFollowingUntilJumpToLatest() {
-    assertInnerCodeInputPausesFollowing { viewport ->
-      viewport.performTouchInput { swipeUp(durationMillis = 500) }
-    }
-  }
-
-  @Test
-  fun mouseWheelInsideExpandedCodePausesFollowingUntilJumpToLatest() {
-    assertInnerCodeInputPausesFollowing { viewport ->
-      viewport.performMouseInput {
-        moveTo(center)
-        scroll(1f)
-      }
-    }
-  }
-
-  @Test
-  fun accessibilityScrollInsideExpandedCodePausesFollowingUntilJumpToLatest() {
-    assertInnerCodeInputPausesFollowing { viewport ->
-      val distance = viewport.fetchSemanticsNode().boundsInRoot.height / 2f
-      viewport.performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
-        assertTrue(scroll(0f, distance))
-      }
-    }
-  }
-
-  private fun assertInnerCodeInputPausesFollowing(scrollInsideCode: (SemanticsNodeInteraction) -> Unit) {
-    val code = (0 until 700).joinToString("\n") { "Code line $it: keep this reading position." }
-    val full = "```\n$code\n```"
-    val response = gateway.fullResponse(FULL_MESSAGE_FIRST_CHAT)
-    val message = response.getValue("message").jsonObject
-    gateway.fullResponseOverride = JsonObject(response + ("message" to JsonObject(message + ("content" to JsonPrimitive(full)))))
-    gateway.historyTextOverride = full.take(8_000) + "\n...(truncated)..."
-    gateway.historyAppendRole = "assistant"
-    refreshSelectedChat()
-    val preview =
-      runtime.chat.messages.value
-        .single()
-    val selection = runtime.chat.selectionGeneration.value
-    val catalog = runtime.gatewayCatalogRevision.value
-    viewAll().assertIsDisplayed().assertIsEnabled().performClick()
-    composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
-      gateway.fullReads.size == 1 && composeRule.onAllNodes(hasText("Loading full message…")).fetchSemanticsNodes().isEmpty()
-    }
-    composeRule.onNodeWithText("Show less").assertIsDisplayed()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
-    composeRule.onNode(hasContentDescription("OpenClaw")).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    composeRule.onNodeWithText("Copy").performClick()
-    val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    assertEquals(
-      "The input must read the full answer, not its capped history",
-      full,
-      clipboard.primaryClip
-        ?.getItemAt(0)
-        ?.text
-        ?.toString(),
-    )
-    val insideMessage = hasAnyAncestor(hasContentDescription("OpenClaw"))
-    val codeViewport = composeRule.onNode(hasScrollToNodeAction() and insideMessage, useUnmergedTree = true)
-    val transcript = composeRule.onNode(hasScrollToNodeAction() and insideMessage.not(), useUnmergedTree = true)
-    val jump = composeRule.onNode(hasContentDescription("Jump to latest") and hasClickAction())
-
-    fun appendAssistant(count: Int) {
-      val before = gateway.historyReads.value.size
-      gateway.historyAppendCount = count
-      composeRule.runOnIdle { model.refreshChat() }
-      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
-        shadowOf(Looper.getMainLooper()).idle()
-        gateway.historyReads.value.size > before && !model.chatHistoryLoading.value && model.chatHealthOk.value && model.chatMessages.value.size == count + 1
-      }
-      composeRule.waitForIdle()
-      assertEquals(
-        preview,
-        runtime.chat.messages.value
-          .first(),
-      )
-      assertEquals(selection, runtime.chat.selectionGeneration.value)
-      assertEquals(catalog, runtime.gatewayCatalogRevision.value)
-      assertNull(model.chatError.value)
-    }
-
-    // View all pauses following. Return to latest through the outer list before testing the inner input.
-    val latestViewport = transcript.fetchSemanticsNode().boundsInRoot
-    transcript.performSemanticsAction(SemanticsActions.ScrollBy) { scroll ->
-      assertTrue(scroll(0f, -latestViewport.height))
-    }
-    composeRule.waitForIdle()
-    assertEquals("Explicit outer scrolling must settle at latest", 0f, transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
-
-    // Prove live-follow through consecutive updates, not an assumed Jump affordance after layout settles.
-    appendAssistant(1)
-    composeRule.onNodeWithText(gateway.backgroundText(0)).assertIsDisplayed()
-    assertEquals("The first assistant update must settle at latest", 0f, transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
-    appendAssistant(2)
-    composeRule.onNodeWithText(gateway.backgroundText(1)).assertIsDisplayed()
-    assertEquals("Following must bring the next update to latest without interaction", 0f, transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
-    codeViewport.assertIsDisplayed()
-    val initialCode = codeViewport.fetchSemanticsNode()
-    assertEquals("The input target must stay inside the fully visible code viewport", initialCode.size.height.toFloat(), initialCode.boundsInRoot.height, 0.01f)
-    val outerBefore = transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
-    assertEquals("Start in live-follow at the latest message", 0f, outerBefore, 0f)
-    jump.assertDoesNotExist()
-    val innerBefore = initialCode.config[SemanticsProperties.VerticalScrollAxisRange].value()
-    scrollInsideCode(codeViewport)
-    composeRule.waitForIdle()
-    val reading = codeViewport.fetchSemanticsNode()
-    val readingOffset = reading.config[SemanticsProperties.VerticalScrollAxisRange].value()
-    assertTrue("The selected input must move within the code, not its outer transcript", readingOffset > innerBefore)
-    assertEquals("The child must consume this gesture without moving the transcript", outerBefore, transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
-
-    appendAssistant(3)
-    codeViewport.assertIsDisplayed()
-    val afterAppend = codeViewport.fetchSemanticsNode()
-    assertEquals("New assistant output must preserve the code reading offset", readingOffset, afterAppend.config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
-    assertEquals("New assistant output must not pull the code out of its reading position", reading.positionInRoot.y, afterAppend.positionInRoot.y, 0.01f)
-    jump.assertIsDisplayed().assertIsEnabled().performClick()
-    composeRule.onNodeWithText(gateway.backgroundText(2)).assertIsDisplayed()
-    jump.assertDoesNotExist()
-    appendAssistant(4)
-    composeRule.onNodeWithText(gateway.backgroundText(3)).assertIsDisplayed()
-    jump.assertDoesNotExist()
-    assertEquals("Reading and resuming live-follow must reuse the loaded canonical entry", listOf(expectedRequest()), gateway.fullReads.toList())
   }
 
   @Test
@@ -1222,20 +1036,15 @@ class ChatFullMessageOwnershipLayoutTest {
   fun closingWhileLoadingCancelsPublicationAndAllowsARequestedRetry() {
     gateway.holdFullResponses = true
     viewAll().performClick()
-    composeRule.onNodeWithText("Loading full message…").assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Loading full message…").assertIsDisplayed()
     runBlocking { withTimeout(FULL_MESSAGE_READY_TIMEOUT_MS) { gateway.heldResponses.first { it.isNotEmpty() } } }
-    composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+    closeReader()
     assertExpandedTextAbsent()
     gateway.releaseFullResponses()
     viewAll().performClick()
     awaitExpanded()
     assertEquals("Closing does not cache the canceled response", 2, gateway.fullReads.size)
-    composeRule
-      .onNodeWithText("Show less")
-      .performScrollTo()
-      .assertIsDisplayed()
-      .assertIsEnabled()
-      .performClick()
+    closeReader()
     selectChat(FULL_MESSAGE_SECOND_CHAT)
     val writeLock =
       GatewaySession::class.java
@@ -1248,13 +1057,12 @@ class ChatFullMessageOwnershipLayoutTest {
       runBlocking { withTimeout(FULL_MESSAGE_READY_TIMEOUT_MS) { writeLock.lock(lockOwner) } }
       val beforeClose = gateway.fullReads.toList()
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
-      composeRule.onNodeWithText("Loading full message…").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Loading full message…").assertIsDisplayed()
       composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
       assertEquals("The held transport must prevent the pending read from enqueueing", beforeClose, gateway.fullReads.toList())
       val close =
         checkNotNull(
-          composeRule
-            .onNodeWithText("Show less")
+          readerClose()
             .assertIsDisplayed()
             .assertIsEnabled()
             .fetchSemanticsNode()
@@ -1288,12 +1096,7 @@ class ChatFullMessageOwnershipLayoutTest {
       awaitExpanded()
       assertEquals("Close must cancel the pending read before the next composition frame", beforeClose, packetsBeforeFrame)
       assertEquals("Only the fresh reopening may enqueue a read", beforeClose + expectedRequest(), gateway.fullReads.toList())
-      composeRule
-        .onNodeWithText("Show less")
-        .performScrollTo()
-        .assertIsDisplayed()
-        .assertIsEnabled()
-        .performClick()
+      closeReader()
       assertExpandedTextAbsent()
     } finally {
       if (writeLock.holdsLock(lockOwner)) writeLock.unlock(lockOwner)
@@ -1325,9 +1128,8 @@ class ChatFullMessageOwnershipLayoutTest {
       viewAll().performClick()
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { composeRule.onAllNodes(hasText(expectedText)).fetchSemanticsNodes().isNotEmpty() }
       composeRule.onNodeWithText(expectedText).assertIsDisplayed()
-      assertExpandedTextAbsent()
       composeRule.onNodeWithText("Retry").assertDoesNotExist()
-      composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+      closeReader()
       assertEquals(index + 1, gateway.fullReads.size)
     }
   }
@@ -1340,14 +1142,13 @@ class ChatFullMessageOwnershipLayoutTest {
       composeRule.onAllNodes(hasText("Retry") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
     }
     composeRule.onNodeWithText("The full message could not be loaded.").assertIsDisplayed()
-    composeRule.onNode(hasText("...(truncated)...", substring = true)).assertExists()
-    assertExpandedTextAbsent()
+    viewAll().assertExists()
     assertEquals(listOf(expectedRequest()), gateway.fullReads.toList())
     gateway.fullReadRpcError = false
     composeRule.onNodeWithText("Retry").performClick()
     awaitExpanded()
     assertEquals(listOf(expectedRequest(), expectedRequest()), gateway.fullReads.toList())
-    composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+    closeReader()
     selectChat(FULL_MESSAGE_SECOND_CHAT)
     gateway.fullReadRpcError = true
     viewAll().performClick()
@@ -1367,8 +1168,7 @@ class ChatFullMessageOwnershipLayoutTest {
       )
     val close =
       checkNotNull(
-        composeRule
-          .onNodeWithText("Show less")
+        readerClose()
           .assertIsDisplayed()
           .assertIsEnabled()
           .fetchSemanticsNode()
@@ -1385,7 +1185,7 @@ class ChatFullMessageOwnershipLayoutTest {
       }
       composeRule.waitForIdle()
       assertExpandedTextAbsent()
-      composeRule.onNodeWithText("Show less").assertDoesNotExist()
+      readerClose().assertDoesNotExist()
       viewAll().assertIsDisplayed().assertIsEnabled()
       refreshSelectedChat()
       val beforeReopen = gateway.fullReads.toList()
@@ -1396,11 +1196,7 @@ class ChatFullMessageOwnershipLayoutTest {
       assertEquals("Close must discard the pending retry, so reopening requests a fresh read", beforeReopen + expectedRequest(), gateway.fullReads.toList())
       gateway.releaseFullResponses()
       awaitExpanded()
-      composeRule
-        .onNodeWithText("Show less")
-        .performScrollTo()
-        .assertIsDisplayed()
-        .performClick()
+      closeReader()
       assertExpandedTextAbsent()
     } finally {
       gateway.releaseFullResponses()
@@ -1446,9 +1242,9 @@ class ChatFullMessageOwnershipLayoutTest {
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
         composeRule.onAllNodes(hasText("The full message could not be loaded.")).fetchSemanticsNodes().isNotEmpty()
       }
-      assertExpandedTextAbsent()
       composeRule.onNode(hasText("...(truncated)...", substring = true)).assertExists()
-      composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+      closeReader()
+      assertExpandedTextAbsent()
       gateway.fullResponseOverride = null
       viewAll().assertIsDisplayed().performClick()
       composeRule.onNodeWithText("The full message could not be loaded.").assertIsDisplayed()
@@ -1460,14 +1256,14 @@ class ChatFullMessageOwnershipLayoutTest {
         .performClick()
       awaitExpanded()
       assertEquals("Only the explicit Retry may recover the canonical answer", index * 2 + 2, gateway.fullReads.size)
-      composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+      closeReader()
     }
   }
 
   @Test
   @Config(sdk = [36])
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun closingFullReaderPreservesPreviewActionsAndCachedReopening() {
+  fun truncatedReplyOffersItsActionsOnceTheWholeTextIsLoaded() {
     gateway.includeMedia = true
     refreshSelectedChat()
     val history =
@@ -1475,11 +1271,11 @@ class ChatFullMessageOwnershipLayoutTest {
         .single()
     assertEquals(listOf("image", "text", "file", "text", "audio"), history.content.map { it.type })
     val full = gateway.fullText(FULL_MESSAGE_FIRST_CHAT) + "\n\n" + FULL_MESSAGE_MEDIA_TEXT
-    val preview = gateway.preview(FULL_MESSAGE_FIRST_CHAT) + "\n\n" + FULL_MESSAGE_MEDIA_TEXT
     val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     fun assertMediaOrder() {
-      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT, FULL_MESSAGE_AUDIO)
+      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT)
+      val audio = composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)[0]
       val tops =
         labels.map { label ->
           val matcher = hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw"))
@@ -1488,17 +1284,15 @@ class ChatFullMessageOwnershipLayoutTest {
             .onNode(matcher, useUnmergedTree = true)
             .fetchSemanticsNode()
             .positionInRoot.y
-        }
+        } + audio.fetchSemanticsNode().positionInRoot.y
       assertTrue("Expansion must preserve image/text/file/text/history-audio order without duplicates", tops.all { it.isFinite() } && tops.zipWithNext().all { (before, after) -> before < after })
-      composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)
       labels.forEach { label ->
         composeRule.onNode(hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
       }
     }
 
     fun assertActions(text: String) {
-      // Reply prepends to an existing draft; exercise each content state independently.
-      composeRule.onNode(hasSetTextAction()).performTextClearance()
+      composeRule.onNode(hasSetTextAction()).performTextReplacement("Keep my draft")
       openMessageActions()
       composeRule.onNodeWithText("Copy").performClick()
       assertEquals(
@@ -1516,40 +1310,32 @@ class ChatFullMessageOwnershipLayoutTest {
       composeRule.runOnIdle { model.stopChatMessageSpeech() }
       openMessageActions()
       composeRule.onNodeWithText("Reply").performClick()
-      val expectedReply = quoteChatMessage(text)
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
-        composeRule.onAllNodes(hasSetTextAction() and hasText(expectedReply)).fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodes(hasContentDescription("Cancel reply")).fetchSemanticsNodes().isNotEmpty()
       }
-      composeRule.onNode(hasSetTextAction() and hasText(expectedReply)).assertExists()
+      composeRule.onNode(hasSetTextAction() and hasText("Keep my draft")).assertExists()
+      composeRule.onNodeWithContentDescription("Cancel reply").performClick()
+      composeRule.onNode(hasSetTextAction() and hasText("Keep my draft")).assertExists()
     }
 
     assertMediaOrder()
-    viewAll().performScrollTo().assertIsDisplayed().performClick()
+    openMessageActions()
+    listOf("Copy", "Listen", "Share", "Select text").forEach { composeRule.onNode(hasText(it) and hasClickAction() and hasAnyAncestor(isDialog())).assertDoesNotExist() }
+    composeRule.onNodeWithText("Read full message").performClick()
     awaitExpanded(full)
+    closeReader()
+    assertInlineCollapsed()
     assertMediaOrder()
     assertActions(full)
     openMessageActions()
     composeRule.onNodeWithText("Select text").performClick()
-    awaitSelectionText(full)
-    assertNativeTailAndSelection(full, FULL_MESSAGE_MEDIA_TEXT)
-    composeRule.onNodeWithText("Done").performClick()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
+    awaitSelectionText(chatMarkdownReadableText(full))
+    closeReader()
     composeRule.runOnIdle { assertTrue(nativeReaders().isEmpty()) }
+    viewAll().performScrollTo().assertIsDisplayed().performClick()
     awaitExpanded(full)
-    composeRule.onNodeWithText("Show less").performScrollTo().performClick()
-    assertInlineCollapsed()
-    assertMediaOrder()
-    assertActions(preview)
-    assertExpandedTextAbsent()
-    viewAll()
-      .performScrollTo()
-      .assertIsDisplayed()
-      .assertIsEnabled()
-      .performClick()
-    awaitExpanded(full)
-    assertMediaOrder()
-    assertEquals("Full and preview actions plus cached reopening must not fetch again", 1, gateway.fullReads.size)
-    composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+    assertEquals("Full-text actions and cached reopening must not fetch again", 1, gateway.fullReads.size)
+    closeReader()
     assertInlineCollapsed()
     assertEquals(
       history,
@@ -1564,7 +1350,7 @@ class ChatFullMessageOwnershipLayoutTest {
     gateway.historyTruncated = false
     refreshSelectedChat()
     composeRule.onNode(hasText(FULL_MESSAGE_TAIL, substring = true)).assertDoesNotExist()
-    viewAll().performClick()
+    composeRule.onNode(hasText("View all") and hasClickAction()).performClick()
     composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
       composeRule.onAllNodes(hasText(FULL_MESSAGE_TAIL, substring = true)).fetchSemanticsNodes().isNotEmpty()
     }
@@ -1593,7 +1379,7 @@ class ChatFullMessageOwnershipLayoutTest {
     composeRule.runOnIdle { replaceConnectionBeforeRecomposition() }
     composeRule.waitForIdle()
     assertTrue(runtime.gatewayCatalogRevision.value > catalog)
-    composeRule.onNodeWithText("Show less").assertDoesNotExist()
+    readerClose().assertDoesNotExist()
     assertDisconnectedReaderSurvivesFailedReconnect()
   }
 
@@ -1762,7 +1548,7 @@ class ChatFullMessageOwnershipLayoutTest {
     if (preload) {
       viewAll().performClick()
       awaitExpanded()
-      composeRule.onNodeWithText("Show less").performScrollTo().performClick()
+      closeReader()
     }
     val priorReads = gateway.fullReads.toList()
     val oldAction =
@@ -1871,70 +1657,41 @@ class ChatFullMessageOwnershipLayoutTest {
     tail: String = FULL_MESSAGE_TAIL,
     expected: String = gateway.fullText(runtime.chat.sessionKey.value),
   ) {
-    assertTrue("View all must expand the transcript bubble without opening a dialog", composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty())
-    val assistant = hasAnyAncestor(hasContentDescription("OpenClaw"))
-    val firstParagraph = expected.substringBefore("\n\n").trimEnd()
-    val inlineTail = hasText(tail, substring = true) and assistant
+    val reader = hasAnyAncestor(isDialog())
+    val firstParagraph = hasText(expected.substringBefore("\n\n").trimEnd(), substring = true) and reader
+    val readerTail = hasText(tail, substring = true) and reader
     composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
-      composeRule.onAllNodes(inlineTail, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
-        composeRule.onAllNodes(hasText(firstParagraph, substring = true) and assistant, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+      composeRule.onAllNodes(readerTail, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
-    composeRule.onNode(hasText(firstParagraph, substring = true) and assistant, useUnmergedTree = true).assertExists()
-    composeRule.onNode(inlineTail, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-    composeRule.onNode(hasText("...(truncated)...", substring = true) and assistant, useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.onNode(firstParagraph, useUnmergedTree = true).assertExists()
+    composeRule.onNode(readerTail, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+    composeRule.onNode(hasText("...(truncated)...", substring = true) and reader, useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  private fun readerClose() = composeRule.onNode(hasContentDescription("Close") and hasClickAction())
+
+  private fun closeReader() {
+    readerClose().assertIsDisplayed().performClick()
+    composeRule.waitForIdle()
   }
 
   private fun assertInlineCollapsed(tail: String = FULL_MESSAGE_TAIL) {
-    composeRule.onNode(hasText(tail, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNode(hasText("...(truncated)...", substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true).assertExists()
-    composeRule.onNodeWithText("Show less").assertDoesNotExist()
+    composeRule.onNode(hasText(tail, substring = true) and !hasSetTextAction(), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(isDialog()).assertDoesNotExist()
+    viewAll().assertExists()
   }
 
   private fun awaitExpanded(expected: String = gateway.fullText(runtime.chat.sessionKey.value)) {
     awaitInlineExpanded(tail = expected.lineSequence().last { it.isNotBlank() }.takeLast(128), expected = expected)
   }
 
-  private fun assertInlineTailDisplayed(tail: String) {
-    val target = composeRule.onNode(hasText(tail, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true)
-    target.performScrollTo().assertIsDisplayed()
-    val layouts = mutableListOf<TextLayoutResult>()
-    target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
-    val layout = layouts.single()
-    val start =
-      layout.layoutInput.text.text
-        .lastIndexOf(tail)
-    assertTrue("The rendered text layout must contain the requested ending", start >= 0)
-    val node = target.fetchSemanticsNode()
-    for (index in tail.indices) {
-      if (tail[index].isWhitespace()) continue
-      val glyph = layout.getBoundingBox(start + index).translate(node.positionInRoot)
-      assertTrue("Ending glyph $index must have finite positive geometry", glyph.left.isFinite() && glyph.top.isFinite() && glyph.width > 0 && glyph.height > 0)
-      assertTrue(
-        "Ending glyph $index must be visible inside the transcript: $glyph vs ${node.boundsInRoot}",
-        node.boundsInRoot.contains(glyph.topLeft) &&
-          node.boundsInRoot.contains(
-            glyph.bottomRight -
-              androidx.compose.ui.geometry
-                .Offset(0.01f, 0.01f),
-          ),
-      )
-    }
-  }
-
-  private fun showEndOfCode() {
-    val end = hasText("End of code") and hasClickAction()
-    composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { composeRule.onAllNodes(end).fetchSemanticsNodes().isNotEmpty() }
-    // A merged message can inherit the inner code scroller, which does not own this toolbar.
-    composeRule.onNodeWithText("End of code", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-    composeRule
-      .onNode(end)
-      .assertIsDisplayed()
-      .assertIsEnabled()
-      .performClick()
-    // Bring the bounded code viewport into the transcript viewport using public scrolling.
-    composeRule.onNode(hasScrollToNodeAction() and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+  private fun assertCodeEndsWith(tail: String) {
+    composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { composeRule.onAllNodes(hasText("Show all 400001 lines")).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithText("Show all 400001 lines").performScrollTo().performClick()
+    composeRule.onNode(hasScrollToIndexAction() and hasAnyAncestor(isDialog())).performScrollToIndex(400_000)
+    composeRule.onNodeWithText(tail).assertIsDisplayed()
+    composeRule.onAllNodes(hasContentDescription("Close") and hasClickAction()).onLast().performClick()
+    composeRule.waitForIdle()
   }
 
   private fun scrollToOriginalMessage() {
@@ -1948,7 +1705,6 @@ class ChatFullMessageOwnershipLayoutTest {
       }
     }
     composeRule.onNode(isDialog()).assertExists()
-    composeRule.onNodeWithText("Done").assertIsDisplayed()
     composeRule.runOnIdle {
       val reader = nativeReaders().single()
       assertEquals(expected, reader.text.toString())
@@ -1982,81 +1738,7 @@ class ChatFullMessageOwnershipLayoutTest {
     }
   }
 
-  private fun assertNativeTailAndSelection(
-    expected: String,
-    tail: String,
-  ) {
-    assertEquals(GraphicsMode.Mode.NATIVE, ConfigurationRegistry.get(GraphicsMode.Mode::class.java))
-    composeRule.runOnIdle {
-      val reader = nativeReaders().single()
-      assertEquals(expected, reader.text.toString())
-      assertTrue("Full text must have a bounded viewport", reader.height > 0 && reader.height < reader.resources.displayMetrics.heightPixels)
-      val layout = checkNotNull(reader.layout)
-      assertTrue("Full text must extend beyond its viewport", layout.height > reader.height)
-      // Public native navigation, not a claim about a touch gesture or semantic-string visibility.
-      reader.bringPointIntoView(expected.length)
-    }
-    composeRule.runOnIdle {
-      val reader = nativeReaders().single()
-      assertTrue("Native navigation must actually scroll", reader.scrollY > 0)
-      val layout = checkNotNull(reader.layout)
-      val start = expected.lastIndexOf(tail)
-      assertTrue(start >= 0)
-      val bounds = FloatArray(tail.length * 4)
-      layout.fillCharacterBounds(start, start + tail.length, bounds, 0)
-      val clip = Rect()
-      val offset = Point()
-      assertTrue(reader.isShown && reader.getGlobalVisibleRect(clip, offset))
-      val viewportLeft = offset.x + reader.scrollX
-      val viewportTop = offset.y + reader.scrollY
-      assertTrue("The finite reader must be wholly on screen", clip.contains(viewportLeft, viewportTop, viewportLeft + reader.width, viewportTop + reader.height))
-      val paddedClip =
-        RectF(
-          (viewportLeft + reader.totalPaddingLeft).toFloat(),
-          (viewportTop + reader.totalPaddingTop).toFloat(),
-          (viewportLeft + reader.width - reader.totalPaddingRight).toFloat(),
-          (viewportTop + reader.height - reader.totalPaddingBottom).toFloat(),
-        )
-      assertTrue(paddedClip.intersect(RectF(clip)))
-      for (index in tail.indices) {
-        if (tail[index].isWhitespace()) continue
-        val line = layout.getLineForOffset(start + index)
-        assertTrue(layout.getLineStart(line) <= start + index && start + index < layout.getLineVisibleEnd(line))
-        assertEquals(0, layout.getEllipsisCount(line))
-        val base = index * 4
-        val glyph =
-          RectF(
-            bounds[base] + reader.totalPaddingLeft + offset.x,
-            bounds[base + 1] + reader.totalPaddingTop + offset.y,
-            bounds[base + 2] + reader.totalPaddingLeft + offset.x,
-            bounds[base + 3] + reader.totalPaddingTop + offset.y,
-          )
-        assertTrue((base until base + 4).all { bounds[it].isFinite() })
-        assertTrue(glyph.width() > 0 && glyph.height() > 0)
-        assertTrue("Tail glyph $index must be wholly inside $paddedClip, was $glyph", paddedClip.contains(glyph))
-      }
-      val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-      try {
-        assertTrue(reader.onTextContextMenuItem(android.R.id.selectAll))
-        assertEquals(0, minOf(reader.selectionStart, reader.selectionEnd))
-        assertEquals(expected.length, maxOf(reader.selectionStart, reader.selectionEnd))
-        assertTrue(reader.onTextContextMenuItem(android.R.id.copy))
-        assertEquals(
-          expected,
-          clipboard.primaryClip
-            ?.getItemAt(0)
-            ?.text
-            ?.toString(),
-        )
-        assertEquals(expected, reader.text.toString())
-      } finally {
-        clipboard.clearPrimaryClip()
-      }
-      println("FULL_MESSAGE_NATIVE utf16=${expected.length} viewport=${reader.width}x${reader.height} layoutHeight=${layout.height} scrollY=${reader.scrollY} tail=visible fullRangeCopy=Robolectric-shadow")
-    }
-  }
-
-  private fun viewAll() = composeRule.onNode(hasText("View all") and hasClickAction())
+  private fun viewAll() = composeRule.onNode(hasText("Show full message") and hasClickAction())
 
   private fun expectedRequest() = FullMessageRead(gateway.operatorConnection.get(), model.chatSessionKey.value, "main", FULL_MESSAGE_ENTRY)
 
