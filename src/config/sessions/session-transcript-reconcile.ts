@@ -62,6 +62,7 @@ import {
   type ReconcileDatabaseOptions,
 } from "./session-transcript-projection-writer.js";
 import {
+  TranscriptLeaseCleanupError,
   finishSessionTranscriptReconcileTask,
   isSessionTranscriptReconcileWorkerPoolClosing,
   runSessionTranscriptReconcileOperation,
@@ -196,7 +197,10 @@ async function reconcilePreparedTranscriptIndexes(
       if (result.reconciledSessions > 0) {
         backlog = "defer-rebuilt";
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof TranscriptLeaseCleanupError) {
+        throw error;
+      }
       operation.signal.throwIfAborted();
       params.assertCurrent?.();
       execution?.assertCurrent();
@@ -567,8 +571,12 @@ function startPreparedSessionTranscriptIndexReconcile(params: PreparedReconcileP
     }
   });
   const pending = accepted
-    .catch(() => {
-      log.warn("Session transcript reconcile failed");
+    .catch((error: unknown) => {
+      log.warn(
+        error instanceof TranscriptLeaseCleanupError
+          ? error.message
+          : "Session transcript reconcile failed",
+      );
       return { reconciledSessions: 0 };
     })
     .finally(() => {

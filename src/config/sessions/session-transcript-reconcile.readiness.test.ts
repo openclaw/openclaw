@@ -266,6 +266,31 @@ it.each([
   },
 );
 
+it("reports failed lease cleanup even after the opened chat was published", async () => {
+  const { options, scope, close } = readinessScope("opened-lease", "opened");
+  try {
+    await fixtures.seedTranscript(scope, "seed", "Opened chat", null);
+    await waitForSessionTranscriptIndexReconcile(options);
+    const { db } = openOpenClawAgentDatabase(options);
+    fixtures.markRebuild(db, scope.sessionId);
+    observer.onTask = ({ observeMessage }) => {
+      observeMessage((message) => {
+        if (message.type === "lease-released") {
+          Object.assign(message, { type: "lease-release-failed", error: "private-note" });
+        }
+      });
+    };
+    await expect(
+      reconcileSessionTranscriptIndexes({ ...options, preferredSessionId: scope.sessionId }),
+    ).rejects.toThrow(
+      /^Transcript lease cleanup incomplete; restart OpenClaw before deleting this agent$/,
+    );
+    expect(fixtures.rebuildState(db, scope.sessionId)).toEqual({ needs_rebuild: 0 });
+  } finally {
+    await close();
+  }
+});
+
 it.each(["planner", "publication"] as const)(
   "keeps rebuilding healthy chats without logging damaged data after %s failure",
   async (failure) => {
