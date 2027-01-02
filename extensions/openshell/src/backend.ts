@@ -1017,7 +1017,7 @@ class OpenShellSandboxBackendImpl {
           JSON.stringify([
             openShellRuntimeIdentityKey(this.params.execContext),
             target,
-            files.map(({ path, sha256, executable }) => [path, sha256, executable]),
+            files.map((file) => [file.path, file.sha256, file.executable]),
             state,
           ]),
         )
@@ -1044,7 +1044,7 @@ class OpenShellSandboxBackendImpl {
         'at_target "$@" || exit 1',
         `rm ${files.map((file) => shellEscape("./" + file.path)).join(" ")}`,
         ...Array.from(directories)
-          .reverse()
+          .toReversed()
           .map((dir) => "rmdir " + shellEscape("./" + dir)),
         'at_target "$@" || exit 1',
         'rmdir "$2/$1"',
