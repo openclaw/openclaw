@@ -2173,6 +2173,7 @@ private struct ChatAssistantTextBody: View {
 @MainActor
 struct ChatStreamingAssistantTextBody: View {
     private let inputSnapshot: Snapshot
+    private let revealsIncomingText: Bool
     private let isListItem: Bool
     let markdownVariant: ChatMarkdownVariant
     let textColor: Color
@@ -2188,8 +2189,10 @@ struct ChatStreamingAssistantTextBody: View {
         markdownVariant: ChatMarkdownVariant,
         textColor: Color,
         preparation: MarkdownPreparation? = nil,
+        revealsIncomingText: Bool = true,
         isListItem: Bool = false)
     {
+        self.revealsIncomingText = revealsIncomingText
         self.isListItem = isListItem
         self.markdownVariant = markdownVariant
         self.textColor = textColor
@@ -2201,7 +2204,11 @@ struct ChatStreamingAssistantTextBody: View {
         self.inputSnapshot = snapshot
         let location = snapshot.lastProseLocation
         let revealState = location.map {
-            step(state: ChatStreamingRevealState(), input: snapshot.prose(at: $0).revealInput, now: now)
+            Self.nextRevealState(
+                state: ChatStreamingRevealState(),
+                input: snapshot.prose(at: $0).revealInput,
+                revealsIncomingText: revealsIncomingText,
+                now: now)
         } ?? ChatStreamingRevealState()
         self._snapshot = State(initialValue: snapshot)
         self._revealState = State(initialValue: revealState)
@@ -2215,6 +2222,9 @@ struct ChatStreamingAssistantTextBody: View {
                 self.updateSnapshot()
             }
             .onChange(of: self.inputSnapshot.includesThinking) { _, _ in
+                self.updateSnapshot()
+            }
+            .onChange(of: self.revealsIncomingText) { _, _ in
                 self.updateSnapshot()
             }
             .onChange(of: self.reduceMotion) { _, reduceMotion in
@@ -2250,7 +2260,8 @@ struct ChatStreamingAssistantTextBody: View {
                         variant: self.markdownVariant,
                         typography: segment.kind.markdownTypography,
                         textColor: color,
-                        reveal: reveal)
+                        reveal: reveal,
+                        isLastSegment: entry.offset == self.snapshot.segments.count - 1)
                         .chatMarkdownFileLinks()
                 }
                 #if os(iOS)
@@ -2266,7 +2277,7 @@ struct ChatStreamingAssistantTextBody: View {
     }
 
     private func reveal(segmentIndex: Int) -> ChatMarkdownProseReveal? {
-        guard !self.reduceMotion, self.pendingUntil != nil,
+        guard self.revealsIncomingText, !self.reduceMotion, self.pendingUntil != nil,
               let location = self.revealLocation,
               location.segmentIndex == segmentIndex
         else { return nil }
@@ -2280,9 +2291,10 @@ struct ChatStreamingAssistantTextBody: View {
         let nextSnapshot = self.inputSnapshot
         let nextLocation = nextSnapshot.lastProseLocation
         let nextRevealState = nextLocation.map { location in
-            step(
+            Self.nextRevealState(
                 state: location == self.revealLocation ? self.revealState : ChatStreamingRevealState(),
                 input: nextSnapshot.prose(at: location).revealInput,
+                revealsIncomingText: self.revealsIncomingText,
                 now: now)
         } ?? ChatStreamingRevealState()
 
@@ -2290,6 +2302,16 @@ struct ChatStreamingAssistantTextBody: View {
         self.revealLocation = nextLocation
         self.revealState = nextRevealState
         self.pendingUntil = self.reduceMotion ? nil : self.futureDeadline(now: now, state: nextRevealState)
+    }
+
+    static func nextRevealState(
+        state: ChatStreamingRevealState,
+        input: ChatStreamingRevealInput,
+        revealsIncomingText: Bool,
+        now: TimeInterval) -> ChatStreamingRevealState
+    {
+        guard revealsIncomingText else { return ChatStreamingRevealState(text: input.text) }
+        return step(state: state, input: input, now: now)
     }
 
     private func futureDeadline(

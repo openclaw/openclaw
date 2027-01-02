@@ -603,7 +603,13 @@ struct ChatMarkdownListView: View {
     let typography: ChatMarkdownRenderer.Typography
     let textColor: Color
     var isStreaming = false
+    var markdownIsComplete = true
     var depth = 0
+
+    enum MarkdownRenderMode: Equatable {
+        case completed
+        case streaming(revealsIncomingText: Bool)
+    }
 
     private var codeOffsets: [[Int]] {
         guard self.list.codeCount > 0 else { return [] }
@@ -633,7 +639,10 @@ struct ChatMarkdownListView: View {
                                     .font(self.typography.proseFont)
                             } else {
                                 ForEach(self.list.items[index].content.indices, id: \.self) { contentIndex in
-                                    self.content(self.list.items[index].content[contentIndex])
+                                    self.content(
+                                        self.list.items[index].content[contentIndex],
+                                        itemIndex: index,
+                                        contentIndex: contentIndex)
                                         .chatCodeOffset(codeOffsets.isEmpty ? 0 : codeOffsets[index][contentIndex])
                                 }
                             }
@@ -687,11 +696,35 @@ struct ChatMarkdownListView: View {
         }
     }
 
+    func isGrowingEnd(itemIndex: Int, contentIndex: Int) -> Bool {
+        self.isStreaming &&
+            itemIndex == self.list.items.count - 1 &&
+            contentIndex == self.list.items[itemIndex].content.count - 1
+    }
+
+    func markdownRenderMode(itemIndex: Int, contentIndex: Int) -> MarkdownRenderMode? {
+        guard self.list.items.indices.contains(itemIndex),
+              self.list.items[itemIndex].content.indices.contains(contentIndex),
+              case .markdown = self.list.items[itemIndex].content[contentIndex]
+        else { return nil }
+        guard !self.markdownIsComplete else { return .completed }
+        return .streaming(revealsIncomingText: self.isGrowingEnd(
+            itemIndex: itemIndex,
+            contentIndex: contentIndex))
+    }
+
     @ViewBuilder
-    private func content(_ content: ChatMarkdownListItemContent) -> some View {
+    private func content(
+        _ content: ChatMarkdownListItemContent,
+        itemIndex: Int,
+        contentIndex: Int) -> some View
+    {
         switch content {
         case let .markdown(markdown):
-            if self.isStreaming {
+            switch self.markdownRenderMode(itemIndex: itemIndex, contentIndex: contentIndex) {
+            case .completed:
+                self.markdownRenderer(markdown)
+            case let .streaming(revealsIncomingText):
                 let kind: AssistantTextSegment.Kind = self.typography == .thinking ? .thinking : .response
                 let variant = self.variant
                 let ink = self.textColor
@@ -700,15 +733,18 @@ struct ChatMarkdownListView: View {
                         text: ChatStreamingAssistantText(markdown: markdown, kind: kind),
                         markdownVariant: variant,
                         textColor: ink,
+                        revealsIncomingText: revealsIncomingText,
                         isListItem: true)
                 }
-            } else {
-                self.markdownRenderer(markdown)
+            case nil:
+                EmptyView()
             }
         case let .code(code):
             self.codeBlockView(code)
         case let .list(list):
-            self.nestedListView(list)
+            self.nestedListView(
+                list,
+                isStreaming: self.isGrowingEnd(itemIndex: itemIndex, contentIndex: contentIndex))
         }
     }
 
@@ -722,17 +758,19 @@ struct ChatMarkdownListView: View {
             context: self.context,
             variant: self.variant,
             typography: self.typography,
-            textColor: self.textColor)
+            textColor: self.textColor,
+            isComplete: self.markdownIsComplete)
     }
 
-    func nestedListView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
+    func nestedListView(_ list: ChatMarkdownList, isStreaming: Bool) -> ChatMarkdownListView {
         ChatMarkdownListView(
             list: list,
             context: self.context,
             variant: self.variant,
             typography: self.typography,
             textColor: self.textColor,
-            isStreaming: self.isStreaming,
+            isStreaming: isStreaming,
+            markdownIsComplete: self.markdownIsComplete,
             depth: self.depth + 1)
     }
 
