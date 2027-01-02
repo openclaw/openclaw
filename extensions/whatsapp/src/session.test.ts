@@ -382,6 +382,159 @@ describe("web session", () => {
     expect(logContent).not.toContain("output getter must not be read");
   });
 
+  it("strips contact identifiers and redacts JIDs and phone/LID strings from non-verbose Baileys logs", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-privacy-log"), "session.log");
+    setLoggerOverride({ level: "warn", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-privacy-auth"),
+    });
+    const passedLogger = readLastSocketOptions().logger;
+
+    passedLogger?.error?.(
+      {
+        key: {
+          remoteJid: "15550001234@s.whatsapp.net",
+          participant: "987654321012345@lid",
+          id: "MSG-1",
+        },
+        sender: "15550001234@s.whatsapp.net",
+        author: "987654321012345@lid",
+        messageType: "pkmsg",
+        isSessionRecordError: true,
+        err: Object.assign(new Error("Bad MAC"), { statusCode: 400 }),
+      },
+      "failed to decrypt message",
+    );
+    passedLogger?.warn?.(
+      {
+        sender: "15550001234@s.whatsapp.net",
+        senderAlt: "987654321012345@lid",
+        peerJid: "15550001234@s.whatsapp.net",
+        contactPhone: "+15550001234",
+        nestedNote: "retry for 15550001234@s.whatsapp.net via 987654321012345",
+        httpStatus: 500,
+        code: "ECONNRESET",
+      },
+      "Failed to store LID mapping",
+    );
+    passedLogger?.warn?.("Invalid LID-PN mapping: 987654321012345@lid, 15550001234@s.whatsapp.net");
+    passedLogger?.warn?.('Invalid or empty LID user for PN 15550001234: lidUser = ""');
+    passedLogger?.warn?.("Invalid entry for +15550001234 (pair not resolved)");
+    passedLogger?.warn?.(
+      "Formatted phone numbers: +1 (555) 000-1234, 1-555-000-1234, +1 555 000 1234, (555) 000-1234",
+    );
+    passedLogger?.warn?.("+1 (555) 000-1234: retry");
+    passedLogger?.warn?.("(555) 000-1234: retry");
+    passedLogger?.warn?.("1-555-000-1234: retry");
+    passedLogger?.warn?.("+1 555 000 1234: retry");
+    passedLogger?.warn?.("Dotted phone numbers: +1.555.000.1234, 1.555.000.1234, 192.168.100.100");
+    passedLogger?.warn?.("Agent device JID: 15550001234_1:12@s.whatsapp.net");
+    passedLogger?.warn?.("Try +15550001234.");
+    passedLogger?.warn?.("Version 7.0.0-rc14 and 10.100.100 at 12:34:56 returned 400");
+    passedLogger?.warn?.(
+      {
+        map: {
+          "15550001234@s.whatsapp.net": true,
+          "+15550001234": true,
+        },
+        valid: false,
+        invalid: true,
+        isValid: false,
+        status: 503,
+        senderLid: "987654321012345@lid",
+        target_lid: "111222333444555@lid",
+        err: Object.assign(new Error("boom"), {
+          name: "ERR_15550001234@s.whatsapp.net",
+          code: "ERR_15550001234",
+          errno: 15550001234,
+        }),
+        numericCodeErr: Object.assign(new Error("numeric"), {
+          code: 15550001234,
+        }),
+        smallCodeErr: Object.assign(new Error("small"), {
+          code: 401,
+          errno: -110,
+        }),
+      },
+      "privacy edge cases",
+    );
+    const childLogger = passedLogger?.child?.({
+      map: {
+        "15550001234@s.whatsapp.net": true,
+        "+15550001234": true,
+      },
+      valid: false,
+    });
+    childLogger?.warn?.("child map log");
+    passedLogger?.error?.("failed to parse mex notification JSON");
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("failed to decrypt message");
+      expect(content).toContain("Failed to store LID mapping");
+      expect(content).toContain("Invalid LID-PN mapping");
+      expect(content).toContain("Invalid or empty LID user");
+      expect(content).toContain("Invalid entry");
+      expect(content).toContain("Formatted phone numbers");
+      expect(content).toContain("Agent device JID");
+      expect(content).toContain("Try [redacted-id].");
+      expect(content).toContain("privacy edge cases");
+      expect(content).toContain("child map log");
+      expect(content).toContain("failed to parse mex notification JSON");
+    });
+
+    const logContent = fsSync.readFileSync(logPath, "utf8");
+    const childLogLine = logContent.split("\n").find((line) => line.includes("child map log"));
+    expect(childLogLine).toContain('\\"[redacted-jid]\\":true');
+    expect(childLogLine).toContain('\\"[redacted-id]\\":true');
+    expect(childLogLine).toContain('\\"valid\\":false');
+    expect(childLogLine).not.toContain("15550001234");
+    expect(logContent).toContain("statusCode");
+    expect(logContent).toContain("400");
+    expect(logContent).toContain("401");
+    expect(logContent).toContain("-110");
+    expect(logContent).toContain("500");
+    expect(logContent).toContain("503");
+    expect(logContent).toContain("7.0.0-rc14");
+    expect(logContent).toContain("10.100.100");
+    expect(logContent).toContain("12:34:56");
+    expect(logContent).toContain("ECONNRESET");
+    expect(logContent).toContain("Error");
+    expect(logContent).toContain("pkmsg");
+    expect(logContent).toContain("[redacted-jid]");
+    expect(logContent).toContain("[redacted-id]");
+    expect(logContent).toContain(
+      "Formatted phone numbers: [redacted-id], [redacted-id], [redacted-id], [redacted-id]",
+    );
+    expect(logContent).toContain(
+      "Dotted phone numbers: [redacted-id], [redacted-id], 192.168.100.100",
+    );
+    const retryLines = logContent
+      .split("\n")
+      .filter((line) => line.includes("[redacted-id]: retry"));
+    expect(retryLines).toHaveLength(4);
+    expect(logContent).toContain("Agent device JID: [redacted-jid]");
+    expect(logContent).toContain("ERR_[redacted-jid]");
+    expect(logContent).toContain("ERR_[redacted-id]");
+    expect(logContent).toContain('"numericCodeErr":{"name":"Error","code":"[redacted-id]"}');
+    expect(logContent).toContain('"map":{"[redacted-jid]":true,"[redacted-id]":true}');
+    expect(logContent).toContain('"valid":false');
+    expect(logContent).toContain('"invalid":true');
+    expect(logContent).toContain('"isValid":false');
+    expect(logContent).not.toContain("15550001234");
+    expect(logContent).not.toContain("987654321012345");
+    expect(logContent).not.toContain("111222333444555");
+    expect(logContent).not.toContain("555) 000-1234");
+    expect(logContent).not.toContain("1-555-000-1234");
+    expect(logContent).not.toContain("555 000 1234");
+    expect(logContent).not.toContain("555.000.1234");
+    expect(logContent).not.toContain("senderLid");
+    expect(logContent).not.toContain("target_lid");
+    expect(logContent).not.toContain("s.whatsapp.net");
+    expect(logContent).not.toContain("@lid");
+    expect(logContent).not.toContain("Bad MAC");
+  });
+
   it("inherits restrictive logging.level thresholds (error/fatal) and config reloads on non-verbose Baileys sockets", async () => {
     const logPath = path.join(createTempAuthDir("openclaw-wa-threshold-log"), "session.log");
     setLoggerOverride({ level: "error", file: logPath });

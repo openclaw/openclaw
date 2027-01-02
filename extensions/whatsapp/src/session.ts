@@ -158,13 +158,87 @@ const BAILEYS_REDACTED_LOG_KEYS = new Set([
   "response",
   "res",
   "errors",
+  "key",
+  "jid",
+  "jids",
+  "remotejid",
+  "remotejidalt",
+  "participant",
+  "participantalt",
+  "participants",
+  "sender",
+  "senderalt",
+  "senderpn",
+  "senderlid",
+  "author",
+  "chat",
+  "chatid",
+  "from",
+  "to",
+  "pn",
+  "pns",
+  "lid",
+  "lids",
+  "pnuser",
+  "liduser",
+  "user",
+  "phone",
+  "phonenumber",
+  "recipient",
+  "target",
+  "address",
+  "addresses",
+  "contacts",
+  "pairmap",
 ]);
 
 const BAILEYS_ERROR_VALUE_KEYS = new Set(["err", "error", "e"]);
 
+const BAILEYS_JID_PATTERN =
+  /(?<![A-Za-z0-9])\+?\d+(?:_\d+)?(?::\d+)?(?:-\d+)?@(?:s\.whatsapp\.net|hosted\.lid|hosted|lid|g\.us|c\.us|newsletter|broadcast)(?![A-Za-z0-9-]|\.[A-Za-z0-9])/gi;
+const BAILEYS_FORMATTED_PHONE_PATTERN =
+  /(?<![A-Za-z0-9.-])(?:(?:(?:\+\d{1,3}|\d)[ .-]?)?\(\d{2,4}\)[ .-]?\d{2,4}[ .-]?\d{3,5}|\+\d{1,3}[ .-]\d{6,14}|\+\d{1,3}(?:[ .-]\d{2,5}){2,4}|\d{1,3}(?:-\d{2,5}){2,4}|\d{1,3}(?:\.\d{2,5}){2,4}|\d{1,3}(?: \d{2,5}){2,4})(?![A-Za-z0-9]|:\d|\.\d)/g;
+const BAILEYS_NUMERIC_ID_PATTERN = /(?<![A-Za-z0-9.-])\+?\d{7,15}(?![A-Za-z0-9]|\.\d)/g;
+const BAILEYS_IPV4_PATTERN = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const BAILEYS_DOTTED_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+const BAILEYS_ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const BAILEYS_REDACTED_KEY_SEPARATOR_SUFFIX_PATTERN =
+  /(?:^|[_-])(?:jids?|lids?|pns?|phone|participant|sender|author)$/i;
+const BAILEYS_REDACTED_KEY_CAMEL_SUFFIX_PATTERN =
+  /[a-z0-9](?:Jids?|Lids?|Pns?|JIDs?|LIDs?|PNs?|Phone|Participant|Sender|Author)$/;
+
 const BAILEYS_LOG_MAX_DEPTH = 4;
 
 type BaileysPinoLogger = ReturnType<typeof toPinoLikeLogger>;
+
+function isIpv4Address(value: string): boolean {
+  return (
+    BAILEYS_IPV4_PATTERN.test(value) && value.split(".").every((octet) => Number(octet) <= 255)
+  );
+}
+
+function redactFormattedPhoneMatch(match: string): string {
+  if (
+    isIpv4Address(match) ||
+    BAILEYS_DOTTED_VERSION_PATTERN.test(match) ||
+    BAILEYS_ISO_DATE_PATTERN.test(match)
+  ) {
+    return match;
+  }
+  const digitCount = match.replace(/\D/g, "").length;
+  return digitCount >= 7 && digitCount <= 15 ? "[redacted-id]" : match;
+}
+
+function sanitizeBaileysLogString(value: string): string {
+  return value
+    .replace(BAILEYS_JID_PATTERN, "[redacted-jid]")
+    .replace(BAILEYS_FORMATTED_PHONE_PATTERN, redactFormattedPhoneMatch)
+    .replace(BAILEYS_NUMERIC_ID_PATTERN, "[redacted-id]");
+}
+
+function sanitizeBaileysErrorCodeNumber(value: number): number | string {
+  return Math.abs(value) >= 1_000_000 ? "[redacted-id]" : value;
+}
 
 function sanitizeBaileysErrorRecord(
   value: object,
@@ -174,19 +248,23 @@ function sanitizeBaileysErrorRecord(
   const rawName = "name" in value ? value.name : undefined;
   const name = typeof rawName === "string" ? rawName : fallbackName;
   if (name) {
-    out.name = name;
+    out.name = sanitizeBaileysLogString(name);
   }
   const code = "code" in value ? value.code : undefined;
-  if (typeof code === "string" || typeof code === "number") {
-    out.code = code;
+  if (typeof code === "string") {
+    out.code = sanitizeBaileysLogString(code);
+  } else if (typeof code === "number") {
+    out.code = sanitizeBaileysErrorCodeNumber(code);
   }
   const errno = "errno" in value ? value.errno : undefined;
-  if (typeof errno === "string" || typeof errno === "number") {
-    out.errno = errno;
+  if (typeof errno === "string") {
+    out.errno = sanitizeBaileysLogString(errno);
+  } else if (typeof errno === "number") {
+    out.errno = sanitizeBaileysErrorCodeNumber(errno);
   }
   const syscall = "syscall" in value ? value.syscall : undefined;
   if (typeof syscall === "string") {
-    out.syscall = syscall;
+    out.syscall = sanitizeBaileysLogString(syscall);
   }
   const directStatusCode = "statusCode" in value ? value.statusCode : undefined;
   if (typeof directStatusCode === "number") {
@@ -210,7 +288,7 @@ function sanitizeBaileysErrorRecord(
 function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
   return (
     sanitizeBaileysErrorRecord(value, value.name) ?? {
-      name: value.name,
+      name: sanitizeBaileysLogString(value.name),
     }
   );
 }
@@ -223,7 +301,9 @@ function shouldStripBaileysLogKey(key: string): boolean {
     normalized.endsWith("trace") ||
     normalized.endsWith("stack") ||
     normalized.endsWith("result") ||
-    normalized.endsWith("response")
+    normalized.endsWith("response") ||
+    BAILEYS_REDACTED_KEY_SEPARATOR_SUFFIX_PATTERN.test(key) ||
+    BAILEYS_REDACTED_KEY_CAMEL_SUFFIX_PATTERN.test(key)
   );
 }
 
@@ -240,6 +320,9 @@ function isBaileysErrorValueKey(key: string): boolean {
 }
 
 function sanitizeBaileysLogValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (typeof value === "string") {
+    return sanitizeBaileysLogString(value);
+  }
   if (value === null || typeof value !== "object") {
     return value;
   }
@@ -264,9 +347,10 @@ function sanitizeBaileysLogValue(value: unknown, depth: number, seen: WeakSet<ob
     if (shouldStripBaileysLogKey(key)) {
       continue;
     }
+    const sanitizedKey = sanitizeBaileysLogString(key);
     if (isBaileysErrorValueKey(key)) {
       if (entryValue instanceof Error) {
-        sanitized[key] = sanitizeBaileysErrorValue(entryValue);
+        sanitized[sanitizedKey] = sanitizeBaileysErrorValue(entryValue);
       } else if (
         entryValue !== null &&
         typeof entryValue === "object" &&
@@ -277,14 +361,14 @@ function sanitizeBaileysLogValue(value: unknown, depth: number, seen: WeakSet<ob
       ) {
         const sanitizedErr = sanitizeBaileysErrorRecord(entryValue);
         if (sanitizedErr) {
-          sanitized[key] = sanitizedErr;
+          sanitized[sanitizedKey] = sanitizedErr;
         }
       }
       continue;
     }
     const nextValue = sanitizeBaileysLogValue(entryValue, depth + 1, seen);
     if (nextValue !== undefined) {
-      sanitized[key] = nextValue;
+      sanitized[sanitizedKey] = nextValue;
     }
   }
   return Object.keys(sanitized).length > 0 ? sanitized : undefined;
