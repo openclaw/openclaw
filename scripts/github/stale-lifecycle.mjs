@@ -1026,8 +1026,8 @@ function overlappingReviewStart(snapshot, marker, handoff) {
   return Math.min(handoff.since, currentHeadWait(snapshot, marker, applied, status, before));
 }
 
-function reminderStart(snapshot, ci, handoff, marker) {
-  const reviewStart = overlappingReviewStart(snapshot, marker, handoff);
+function waitTimes(snapshot, ci, handoff, marker) {
+  let reviewStart = overlappingReviewStart(snapshot, marker, handoff);
   let since = reviewStart ?? Infinity;
   const intervals = [
     ...(ci.approvalIntervals ?? []),
@@ -1036,18 +1036,20 @@ function reminderStart(snapshot, ci, handoff, marker) {
   ].filter((interval) => interval.since > 0 && interval.through >= interval.since);
   for (const interval of intervals.toSorted((a, b) => b.since - a.since)) {
     if (interval.through >= since && interval.since < since) {
-      since = reviewAtApproval(snapshot, marker, handoff, interval.since);
+      const priorReview = reviewAtApproval(snapshot, marker, handoff, interval.since);
+      since = priorReview ?? interval.since;
+      reviewStart = priorReview ?? reviewStart;
     }
   }
-  return since;
+  return { since, reviewStart };
 }
 
 function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   if (!handoff.task && (handoff.released ? handoff.released < approvalStart : !marker?.handback)) {
-    return approvalStart;
+    return undefined;
   }
   if (!marker || marker.head !== snapshot.pr.head.sha) {
-    return approvalStart;
+    return undefined;
   }
   const changeRequests = (snapshot.changeRequests ?? []).filter(({ at }) => at <= approvalStart);
   const changeRequestedAt = Math.max(
@@ -1072,7 +1074,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
   if (marker.at > approvalStart) {
     const active = PR_HANDOFFS.filter((name) => labels.includes(name));
     if (active.length !== 1) {
-      return approvalStart;
+      return undefined;
     }
     const applied = timeline.findLast(
       (event) => event.event === "labeled" && event.label?.name?.toLowerCase() === active[0],
@@ -1080,7 +1082,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     const since = time(applied?.created_at);
     const outgoing = typedOutgoing(historical, marker, active[0], since, approvalStart);
     if (!handoff.task && !handoff.released && !outgoing) {
-      return approvalStart;
+      return undefined;
     }
     const pushed = time(latestForcePush(historical)?.created_at);
     const reviewed = outgoing
@@ -1108,12 +1110,12 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
       (authorAt && authorAt >= assigned) ||
       changeRequestedAt > (reviewed ?? (confirmed ? marker.assignmentStart : assigned))
     ) {
-      return approvalStart;
+      return undefined;
     }
     return start;
   }
   const prior = labelHandoff(historical, []);
-  return prior.task ? prior.since : approvalStart;
+  return prior.task ? prior.since : undefined;
 }
 
 function activityAt(snapshot, witnesses, released, ignoredComment) {
@@ -1222,7 +1224,7 @@ function pendingHandoff(snapshot, witnesses) {
     handoff,
     marker,
     task,
-    since: task ? reminderStart(snapshot, ci, handoff, marker) : undefined,
+    ...(task && waitTimes(snapshot, ci, handoff, marker)),
   };
 }
 
@@ -1238,9 +1240,8 @@ export function verifiedMaintainerWait(snapshot, now) {
     snapshot,
     headWitnesses(snapshot).toSorted((a, b) => a.at - b.at),
   );
-  const { ci, handoff, marker, task } = observed;
+  const { ci, handoff, marker, task, reviewStart } = observed;
   let { since } = observed;
-  const reviewStart = since < ci.since ? since : handoff.since;
   if (ci.protection) {
     return { state: "unknown" };
   }

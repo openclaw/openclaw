@@ -566,6 +566,27 @@ describe("read-only maintainer queue", () => {
     assert.equal((await scan(h))[0].rows[1]?.days, 2);
     h.rows.get(2).workflows[0].created_at = "2026-12-21T00:00:00Z";
     assert.equal((await scan(h))[0].rows[1]?.days, 2);
+    const { workflows } = h.rows.get(2);
+    const [pending] = workflows;
+    workflows.unshift(
+      { ...pending, id: 79, created_at: "2026-12-19T00:00:00Z" },
+      { ...pending, id: 80, created_at: "2026-12-20T00:00:00Z", conclusion: "success" },
+    );
+    const started = "2026-12-22T00:00:00Z";
+    h.github.rest.actions.listJobsForWorkflowRunAttempt = async () => ({
+      data: {
+        total_count: 1,
+        jobs: [
+          {
+            run_id: 80,
+            head_sha: pending.head_sha,
+            started_at: started,
+            steps: [{ status: "completed", conclusion: "success", started_at: started }],
+          },
+        ],
+      },
+    });
+    assert.equal((await scan(h))[0].rows[1]?.days, 2);
     const item = h.rows.get(1);
     item.timeline.push(...h.rows.get(2).timeline);
     const marker = item.comments[0];
