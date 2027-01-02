@@ -102,7 +102,11 @@ export async function loadPairedComputerUseAvailabilityForSurface(params: {
   const nodeTargets = eligible
     // oxlint-disable-next-line unicorn/no-array-sort -- filter created this private array; node records stay untouched.
     .sort((a, b) => a.nodeId.localeCompare(b.nodeId))
-    .map(({ nodeId, computerUse }) => ({ nodeId, computerUse }));
+    .map(({ nodeId, computerUse, connectedAtMs }) => ({
+      nodeId,
+      connectedAtMs,
+      computerUse,
+    }));
   const capabilities = [
     ...eligible.map((node) => node.computerUse),
     ...(gateway.configured && gateway.computerUse ? [gateway.computerUse] : []),

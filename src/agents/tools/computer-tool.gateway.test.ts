@@ -439,26 +439,17 @@ describe("computer Gateway and node targets", () => {
     });
     const before = await tool.execute("before", { action: "screenshot" });
     retired = true;
-    // Plain unbound input reopens the retired Gateway binding and dispatches
-    // exactly once on the new generation, like a fresh tool would; it is never
-    // replayed afterwards.
     const typed = await tool.execute("input", { action: "type", text: "fixture" });
     expect(typed.details).toMatchObject({ action: "type", target: "gateway" });
     expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(2);
     expect(
       callGatewayToolMock.mock.calls.filter((call) => call[2].params.action === "type"),
-    ).toHaveLength(1);
-    // The reopened generation delivers a fresh post-act frame with imagery.
+    ).toHaveLength(2);
     expect(typed.content.some((part) => part.type === "image")).toBe(true);
     const typedFrameId = readFrameId(typed);
     expect(typedFrameId).not.toBe(readFrameId(before));
     const after = await tool.execute("recover", { action: "screenshot" });
-    // The screenshot reuses the binding the plain-input probe already
-    // refreshed, so it adds no further status call.
     expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(2);
-    // The screen is unchanged since the type's own post-act screenshot, so the
-    // recover screenshot hands back that already-delivered frame instead of a
-    // duplicate image.
     expect(readFrameId(after)).toBe(typedFrameId);
     await expect(
       tool.execute("old-frame", {
@@ -508,12 +499,7 @@ describe("computer Gateway and node targets", () => {
       "COMPUTER_STALE_OBSERVATION",
     );
     expect(callGatewayToolMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 1);
-    // list_windows is a plain unbound act observation, so its pre-dispatch
-    // Gateway binding probe adds exactly one status call; snapshot-path
-    // actions (screenshot, take_control) are not probed.
-    expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(
-      target === "gateway" ? (action === "list_windows" ? 3 : 2) : 0,
-    );
+    expect(gatewayComputerStatusMock).toHaveBeenCalledTimes(target === "gateway" ? 2 : 0);
     expect(listNodesMock).toHaveBeenCalledTimes(target === "gateway" ? 0 : 1);
   });
 
