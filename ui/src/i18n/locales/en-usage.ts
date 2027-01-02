@@ -116,6 +116,7 @@ const enUsage = {
       all: "All identities",
       allUsage: "All models and providers",
       tokensByModel: "{name}: {tokens} tokens by recorded model ID",
+      breakdownWaiting: "Model breakdown is waiting for complete usage.",
       breakdownUnavailable:
         "Model breakdown unavailable: recorded usage cannot establish this split.",
       retryBreakdown: "Retry model breakdown for {name}",

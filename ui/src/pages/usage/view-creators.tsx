@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import type {
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -221,6 +221,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
   const metric = () => (byTokens() ? tokens : (group: UsageCreatorGroup) => group.totals.totalCost);
   const expandedKey = createMemo(() => props.breakdown?.key);
   const suspended = () => props.breakdown?.status === "suspended";
+  const waitingId = createUniqueId();
   const hasRanking = () => suspended() || props.groups.length > 1 || props.selectedKey !== null;
   const rankingVisible = () =>
     props.modelScope
@@ -422,6 +423,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                               tokens: formatUsageTokens(tokens(group())),
                             })}
                             aria-expanded={expanded() ? "true" : "false"}
+                            aria-describedby={expanded() && suspended() ? waitingId : undefined}
                             onClick={() => props.onToggleBreakdown?.(group().key, tokens(group()))}
                           >
                             {formatUsageTokens(tokens(group()))}
@@ -442,9 +444,22 @@ export function UsageCreators(props: UsageCreatorsProps) {
                   </Show>
                 </tr>
                 <Show when={expanded() && suspended()}>
-                  <tr aria-hidden="true">
-                    <td colspan={4} style={{ "grid-column": "1 / -1" }}>
-                      <div style={{ "min-height": `max(1lh, ${loadedHeight()}px)` }} />
+                  <tr>
+                    <td
+                      colspan={4}
+                      style={{
+                        "grid-column": "1 / -1",
+                        "text-align": "left",
+                        "white-space": "normal",
+                      }}
+                    >
+                      <div
+                        id={waitingId}
+                        role="status"
+                        style={{ "min-height": `${loadedHeight()}px`, contain: "inline-size" }}
+                      >
+                        {t("usage.creators.breakdownWaiting")}
+                      </div>
                     </td>
                   </tr>
                 </Show>

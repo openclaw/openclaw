@@ -1069,6 +1069,11 @@ it.each(["ready", "pending", "dismissed"] as const)(
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(page.querySelector(".usage-creator-tokens[aria-expanded=false]")).toBeNull();
     expect(page.querySelector(".usage-creator-models")).toBeNull();
+    const status = trigger.closest("tr")?.nextElementSibling?.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("Model breakdown is waiting for complete usage.");
+    expect(status?.closest('[aria-hidden="true"], [hidden], [inert]')).toBeNull();
+    expect(status?.id).toBeTruthy();
+    expect(trigger.getAttribute("aria-describedby")).toBe(status?.id);
     expect(reads).toHaveLength(3);
     if (state === "dismissed") {
       trigger.click();
@@ -1081,6 +1086,10 @@ it.each(["ready", "pending", "dismissed"] as const)(
     await waitForSolid(() => expect(reads).toHaveLength(4));
     actions.updated();
     await waitForSolid(() => expect(page.usageLoading).toBe(false));
+    expect(status?.isConnected).toBe(false);
+    expect(page.querySelector(".usage-creator-tokens")?.hasAttribute("aria-describedby")).toBe(
+      false,
+    );
     if (state === "dismissed") {
       expect(reads).toHaveLength(4);
       expect(page.querySelector(".usage-creator-tokens")?.getAttribute("aria-expanded")).toBe(
