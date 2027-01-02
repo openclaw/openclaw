@@ -13,7 +13,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(clearPluginMetadataLifecycleCaches);
 
 const id = "tool-policy";
-const enabled = { entries: { [id]: { enabled: true } } };
+const enabled: NonNullable<OpenClawConfig["plugins"]> = { entries: { [id]: { enabled: true } } };
 
 function createFixture(manifest: Record<string, unknown> | undefined, pluginId = id) {
   const root = tempDirs.make("openclaw-standalone-startup-diagnostic-");
