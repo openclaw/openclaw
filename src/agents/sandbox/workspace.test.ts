@@ -46,8 +46,11 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 const filesystemBlock = useWorkspaceFilesystemBlock();
 
-async function workspaceFixture(files: Record<string, string> = {}) {
+async function workspaceFixture(files: Record<string, string> = {}, rootMode?: number) {
   const root = tempDirs.make("openclaw-sandbox-workspace-");
+  if (rootMode !== undefined) {
+    await fs.chmod(root, rootMode);
+  }
   const seed = path.join(root, "seed");
   const sandbox = path.join(root, "sandbox");
   await fs.mkdir(seed);
@@ -72,8 +75,10 @@ it.skipIf(process.platform === "win32")(
     const { executeWorkspaceFilesystemOperation } =
       await import("../workspace-filesystem.worker.js");
     const { captureWorkspaceFilesystemEvidence } = await import("../workspace-state-guard.js");
-    const { root, sandbox: dir } = await workspaceFixture();
-    await fs.chmod(root, process.platform === "linux" ? 0o2775 : 0o775);
+    const { root, sandbox: dir } = await workspaceFixture(
+      {},
+      process.platform === "linux" ? 0o2775 : 0o775,
+    );
     const canonical = await fs.realpath(root);
     const parent = await fs.stat(canonical);
     let restore: string | undefined;
@@ -104,7 +109,6 @@ it.skipIf(process.platform === "win32")(
     const child = await stat(dir);
     expect(child.gid).toBe(parent.gid);
     expect(child.mode & 0o2072).toBe(process.platform === "linux" ? 0o2070 : 0o070);
-    await fs.chmod(root, 0o775);
     await fs.rmdir(dir);
     expect((await prepare("worker")).type).toBe("workspace");
     expect((await stat(dir)).mode).toBe((await stat(path.join(root, "seed"))).mode);
