@@ -84,16 +84,9 @@ no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-binary.yml	1
 no-self-blob-url extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml	2
 no-self-blob-url extensions/amazon-bedrock/model-profiles/claude.yml	2
 no-self-blob-url extensions/amazon-bedrock/model-profiles/ergo.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/api-key-cache.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/fable-5.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/haiku-5-5.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/modern-output-limit.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/mythos-5.yml	2
 no-self-blob-url extensions/anthropic/model-profiles/opus-5-5.yml	2
 no-self-blob-url extensions/anthropic/model-profiles/opus-5-6.yml	2
 no-self-blob-url extensions/anthropic/model-profiles/opus-5.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/opus-sonnet-5.yml	2
-no-self-blob-url extensions/anthropic/model-profiles/sonnet-5-5.yml	2
 no-self-blob-url extensions/azure-speech/model-profiles/speech.yml	2
 no-self-blob-url extensions/baseten/model-profiles/binary-template.yml	4
 no-self-blob-url extensions/baseten/model-profiles/deepseek-v4-1-flash.yml	4
