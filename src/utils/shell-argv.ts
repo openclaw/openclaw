@@ -115,7 +115,7 @@ function splitQuotedArgs(
       backslashEscapes &&
       !quote &&
       ch === "\\" &&
-      (syntax !== "prompt" || /\W/u.test(raw[i + 1] ?? ""))
+      (syntax !== "prompt" || !/\w/u.test(raw[i + 1] ?? ""))
     ) {
       escaped = true;
       wordStarted = true;

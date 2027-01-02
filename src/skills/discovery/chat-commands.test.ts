@@ -150,6 +150,7 @@ describe("skill commands", () => {
     const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
     for (const [args, expected] of [
       ["old.md new.md", "Compare old.md against new.md."],
+      ["C:\\ D:\\", "Compare C:\\ against D:\\."],
       [
         String.raw`C:\docs\old.md D:\docs\new.md`,
         String.raw`Compare C:\docs\old.md against D:\docs\new.md.`,
