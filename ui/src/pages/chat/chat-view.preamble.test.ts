@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -224,4 +224,92 @@ it("announces a run preamble and its later terminal answer separately", async ()
   expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
     "Terminal answer",
   );
+});
+
+describe("streamed replies with attachments", () => {
+  const streamRun = "run-media-stream";
+  const assistant = (reply: string, key: string, timestamp: number, messageRun = streamRun) =>
+    createMessageGroup({ role: "assistant", content: reply, runId: messageRun }, "assistant", {
+      key: `group:assistant:${key}`,
+      timestamp,
+      runId: messageRun,
+    });
+  const earlier = assistant("Earlier answer.", "media-earlier", 1, "run-earlier");
+  const ask = createMessageGroup(
+    {
+      role: "user",
+      content: "Send the report",
+      __openclaw: { id: "user:media-stream", idempotencyKey: `${streamRun}:user` },
+    },
+    "user",
+    { key: "group:user:media-stream", timestamp: 2 },
+  );
+  const live = (text: string) => [
+    {
+      kind: "stream" as const,
+      key: "stream:media",
+      text,
+      startedAt: 3,
+      isStreaming: true,
+      runId: streamRun,
+    },
+    { kind: "reading-indicator" as const, key: "reading:media", startedAt: 3, runId: streamRun },
+  ];
+  const open = async (...initial: ReturnType<typeof live>) => {
+    const builder = vi.spyOn(chatThread, "buildCachedChatItems");
+    onTestFinished(() => builder.mockRestore());
+    const transcript = createTestTranscript();
+    const container = createComposerContainer();
+    const publish = (...next: ReturnType<typeof chatThread.buildCachedChatItems>) => {
+      const items = [earlier, ask, ...next];
+      const region = container.querySelector(".chat-transcript-announcement");
+      const previous = region?.firstChild;
+      builder.mockReturnValue(items);
+      renderChatInto(container, { transcript, messages: items });
+      return region?.firstChild === previous ? null : region?.textContent;
+    };
+    publish(...initial);
+    await waitForElement(container, ".chat-virtual-row");
+    return publish;
+  };
+
+  it.each([false, true])(
+    "stays quiet until a directive-only stream has prose (opened mid-stream=%s)",
+    async (midStream) => {
+      const publish = await open(...(midStream ? live("MEDIA:/tmp/report.png") : []));
+      expect(publish(...live("MEDIA:/tmp/report.png"))).toBeNull();
+      expect(publish()).toBeNull();
+      expect(publish(...live("MEDIA:/tmp/report.png\nYour report is ready."))).toBe(
+        "Your report is ready.",
+      );
+    },
+  );
+
+  it("reads streamed prose once when the saved reply repeats it", async () => {
+    const publish = await open();
+    expect(publish(...live("Your report."))).toBe("Your report.");
+    expect(publish(assistant("Your report.\nMEDIA:/tmp/report.png", "media-final", 4))).toBe(
+      "Attached file: report.png",
+    );
+  });
+
+  it.each([
+    ["another run", "run-next"],
+    ["a gap in the same run", streamRun],
+  ])("announces identical saved prose after %s", async (_case, nextRun) => {
+    const publish = await open();
+    expect(publish(...live("Done."))).toBe("Done.");
+    if (nextRun === streamRun) {
+      expect(publish()).toBeNull();
+    }
+    expect(publish(assistant("Done.", "next", 4, nextRun))).toBe("Done.");
+  });
+
+  it("reads later prose of a run whose live row keeps its key", async () => {
+    const publish = await open();
+    const saved = assistant("Checking the files.", "media-progress", 3);
+    expect(publish(...live("Checking the files."))).toBe("Checking the files.");
+    expect(publish(saved, live("")[1]!)).toBeNull();
+    expect(publish(saved, ...live("Your report is ready."))).toBe("Your report is ready.");
+  });
 });
