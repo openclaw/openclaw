@@ -14,6 +14,7 @@ import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import ai.openclaw.app.ui.design.clawFocusRing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -147,6 +148,7 @@ internal fun SettingsPage(
   footer: (@Composable () -> Unit)? = null,
   maxWidth: Dp = 660.dp,
   notice: SettingsNotice? = null,
+  scrollState: ScrollState = rememberScrollState(),
   content: @Composable () -> Unit,
 ) {
   Box(
@@ -169,7 +171,7 @@ internal fun SettingsPage(
             else -> 4.dp
           }
         CompositionLocalProvider(LocalSettingsDensity provides density) {
-          Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+          Column(Modifier.fillMaxSize().verticalScroll(scrollState), horizontalAlignment = Alignment.CenterHorizontally) {
             SettingsStack(
               Modifier
                 .padding(horizontal = 8.dp)
